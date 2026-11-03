@@ -22,23 +22,27 @@
  *
  * waitOnGuide and waitOnTunePage hold a stream's page waits on the shared page wait, with the readinesses untilSelector and untilRead build. Their rows drive
  * the general page double on a mocked or virtual clock: each window, the stream's and the caller's endings and the page's close, and what a wait leaves behind.
+ *
+ * walkIntoDraft runs one discovery walk into a draft of a real provider cache, and its rows read what its answer projects from the draft's mark.
  */
 import type { Browser, CDPSession, Frame, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installChannelNameNormalizer, installOncePerPage, installOrReplaceOnNewDocument,
-  installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage } from "./shared.ts";
+  installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage,
+  walkIntoDraft } from "./shared.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, registeredScript, withDocument } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { ChannelSelectionProfile } from "../../types/index.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import type { LogEntry } from "../../utils/logEmitter.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { PageWaitError } from "../pageWait.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createProviderChannelCache } from "./cache.ts";
 import { getEventListeners } from "node:events";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isPageWaitError } from "../pageWait.ts";
@@ -1190,6 +1194,50 @@ describe("attemptGuideRecovery", () => {
 
     assert.ok(refusal, "the skip is logged with the dedicated no-count message");
     assert.match(refusal.message, /Test Provider/, "the refusal names the provider");
+  });
+});
+
+describe("walkIntoDraft - what its answer says about the lineup", () => {
+
+  const READ: DiscoveredChannel[] = [{ channelSelector: "Stub", name: "Stub" }];
+
+  /**
+   * Runs one walk over a fresh cache on an open page.
+   * @param options - The channels the walk answers, and whether it marks its draft.
+   * @returns The walk's answer.
+   */
+  async function walkOver({ channels, marks }: { channels: DiscoveredChannel[]; marks: boolean }): Promise<GuideLineup> {
+
+    return walkIntoDraft({ cache: createProviderChannelCache<DiscoveredChannel>((entry) => entry), listeners: () => ({}), page: makeFakePage().page,
+      walk: async (draft): Promise<DiscoveredChannel[]> => {
+
+        for(const channel of READ) {
+
+          draft.map.set(channel.name, channel);
+        }
+
+        if(marks) {
+
+          draft.markComplete();
+        }
+
+        return channels;
+      } });
+  }
+
+  test("a walk that marks its draft and found channels answers them as the whole lineup", async () => {
+
+    assert.deepEqual(await walkOver({ channels: READ, marks: true }), { channels: READ, complete: true });
+  });
+
+  test("a walk that leaves its draft unmarked answers its channels short of the whole lineup", async () => {
+
+    assert.deepEqual(await walkOver({ channels: READ, marks: false }), { channels: READ, complete: false });
+  });
+
+  test("a walk that marks its draft and lists no channel answers false, as a fold that lists nothing playable does", async () => {
+
+    assert.deepEqual(await walkOver({ channels: [], marks: true }), { channels: [], complete: false });
   });
 });
 

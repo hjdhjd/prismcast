@@ -4,7 +4,7 @@
  */
 import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -890,9 +890,9 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
  * here, which the walk commits only while its page is still open. A walk its caller stopped leaves the lineup the cache holds in place, and so does a read that
  * never answers or whose fold lists no channel the site plays here, which returns an empty list for the next walk to try again.
  * @param page - The Puppeteer page on the Fios guide.
- * @returns The discovered channels the site plays here.
+ * @returns The discovered channels the site plays here, and whether they are the whole lineup.
  */
-async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverFiosChannels(page: Page): Promise<GuideLineup> {
 
   return walkIntoDraft({
 

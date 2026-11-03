@@ -1887,7 +1887,7 @@ describe("live guide entry", () => {
     // Discovery and the tune share the one route, so a walk's first document load is the hub, and the walk reaches the guide's Channels tab wait from there.
     const settle = mockPagePauses(t);
     const walk = makeEntryPage({ rejectSelectors: ["#CHANNELS"] });
-    const discovered = await settle(huluProvider.discoverChannels(walk.fake.page));
+    const { channels: discovered } = await settle(huluProvider.discoverChannels(walk.fake.page));
 
     assert.deepEqual(discovered, [], "the walk stops where this row withholds the Channels tab");
     assert.deepEqual(loadedUrlsOf(walk.fake), [HULU_HUB_URL], "having entered through the hub");
@@ -2359,7 +2359,7 @@ describe("Hulu channel discovery", () => {
 
     read.resolve(SECOND_GUIDE);
 
-    assert.deepEqual(lineupNames(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
+    assert.deepEqual(lineupNames((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ],
       "the read replaced the held lineup, dropping the channel it lacks");
   });
@@ -2370,7 +2370,7 @@ describe("Hulu channel discovery", () => {
 
     await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
 
-    const failed = await settle(huluProvider.discoverChannels(makeWalkPage(SECOND_GUIDE, { rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR }).page));
+    const { channels: failed } = await settle(huluProvider.discoverChannels(makeWalkPage(SECOND_GUIDE, { rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR }).page));
 
     assert.deepEqual(failed, [], "the failed walk answers an empty list");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
@@ -2391,7 +2391,7 @@ describe("Hulu channel discovery", () => {
     fake.setClosed(true);
     read.resolve(SECOND_GUIDE);
 
-    assert.deepEqual(lineupNames(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it made");
+    assert.deepEqual(lineupNames((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it made");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
@@ -2408,7 +2408,7 @@ describe("Hulu channel discovery", () => {
     fake.setClosed(true);
     read.resolve({ gridDocTop: 0, rowHeight: 100, totalRows: SECOND_GUIDE.length });
 
-    assert.deepEqual(lineupNames(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers the read it made after the close");
+    assert.deepEqual(lineupNames((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the walk answers the read it made after the close");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
@@ -2458,7 +2458,7 @@ describe("Hulu channel discovery", () => {
 
     read.resolve(null);
 
-    assert.deepEqual(await settle(walk), [], "the walk answers an empty list");
+    assert.deepEqual((await settle(walk)).channels, [], "the walk answers an empty list");
     assert.equal(await liveHoldsIdentifier("Tuned Network"), true, "the tune's entry stands");
     assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
   });
@@ -2478,7 +2478,7 @@ describe("Hulu channel discovery", () => {
 
     read.resolve(AFFILIATE_GUIDE);
 
-    assert.deepEqual(lineupNames(await settle(walk)), [ "AAA Network", "Alpha Network", "WXXD" ], "the walk answers its own read");
+    assert.deepEqual(lineupNames((await settle(walk)).channels), [ "AAA Network", "Alpha Network", "WXXD" ], "the walk answers its own read");
     assert.equal(await liveHoldsIdentifier("ABC"), true, "the live cache resolves the affiliate by its network's name");
     assert.deepEqual(huluProvider.getCachedChannels()?.find((channel) => channel.name === "WXXD"), { affiliate: "ABC", channelSelector: "ABC", name: "WXXD" },
       "and its cached lineup tags the affiliate with its network");
@@ -2491,7 +2491,7 @@ describe("Hulu channel discovery", () => {
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
 
-    assert.deepEqual(await settle(huluProvider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
+    assert.deepEqual((await settle(huluProvider.discoverChannels(fake.page))).channels, [], "the first walk on the page found nothing");
 
     const walk = huluProvider.discoverChannels(fake.page);
     const read = await heldRead(fake, settle);
@@ -2502,7 +2502,7 @@ describe("Hulu channel discovery", () => {
 
     read.resolve(FIRST_GUIDE);
 
-    assert.deepEqual(lineupNames(await settle(walk)), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
+    assert.deepEqual(lineupNames((await settle(walk)).channels), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "its draft committed");
     assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "carrying the identifier the retry's own listener read");
     assert.equal(fake.listeners.length, 0, "and neither walk left a listener on the page");
@@ -2542,7 +2542,7 @@ describe("Hulu channel discovery", () => {
     const tabLocates = (): number => fake.evaluations.filter((call) => ((call.args[0] as { name?: string }).name === "locateSelectorCoordinate") &&
       (call.args[1] === "#CHANNELS")).length;
 
-    assert.deepEqual(lineupNames(await settle(huluProvider.discoverChannels(fake.page))), [ "Alpha Network", "Bravo Network" ],
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page))).channels), [ "Alpha Network", "Bravo Network" ],
       "the walk reads the guide once the rows render");
     assert.deepEqual(fake.selectorWaits.map((call) => call.args[0]), [ HULU_LIVE_NAV_SELECTOR, "#CHANNELS", GUIDE_ROW_SELECTOR ],
       "the Live link's wait, the tab's wait, then one rows wait");
@@ -2560,7 +2560,7 @@ describe("Hulu channel discovery", () => {
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: true } });
 
-    assert.deepEqual(lineupNames(await settle(huluProvider.discoverChannels(fake.page))), [ "Alpha Network", "Bravo Network" ],
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(fake.page))).channels), [ "Alpha Network", "Bravo Network" ],
       "the walk reads the guide past the screen");
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
     assert.equal(fake.selectorWaits.filter((call) => call.args[0] === "#CHANNELS").length, 2, "the tab was waited for again once the screen was passed");
@@ -2599,7 +2599,7 @@ describe("Hulu's guide waits", () => {
     mockPagePauses(t);
 
     const walkPage = makeWalkPage([], { loading: true, rowsNeverRender: true });
-    const channels = await settleOnMockTimers(huluProvider.discoverChannels(walkPage.page), { maxSteps: 800, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(huluProvider.discoverChannels(walkPage.page), { maxSteps: 800, timers: t.mock.timers });
     const rowWaits = walkPage.selectorWaits.filter((call) => call.args[0] === GUIDE_ROW_SELECTOR);
     const tabWait = walkPage.selectorWaits.find((call) => call.args[0] === "#CHANNELS");
     const full = Date.now() - (rowWaits[0]?.at ?? 0);
@@ -2618,7 +2618,8 @@ describe("Hulu's guide waits", () => {
     const walkPage = makeWalkPage(FIRST_GUIDE);
     const resolutionReads = (): number => walkPage.evaluations.filter((call) => String(call.args[0]).includes("__prismcastIsDirectTuneResolved")).length;
 
-    assert.deepEqual(lineupNames(await settle(huluProvider.discoverChannels(walkPage.page))), [ "Alpha Network", "Bravo Network" ], "the walk reads the guide");
+    assert.deepEqual(lineupNames((await settle(huluProvider.discoverChannels(walkPage.page))).channels), [ "Alpha Network", "Bravo Network" ],
+      "the walk reads the guide");
     assert.equal(resolutionReads(), 0, "without asking the interceptor whether a tune resolved");
   });
 });

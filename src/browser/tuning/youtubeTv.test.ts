@@ -344,7 +344,7 @@ describe("channel discovery", () => {
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    const discovered = await yttvProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await yttvProvider.discoverChannels(guide.page);
 
     assert.deepEqual(namesOf(discovered), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "every guide row is discovered, sorted by name");
     assert.equal(discovered.find((channel) => channel.name === "NBC 99")?.affiliate, "NBC", "a local affiliate is tagged with the network it belongs to");
@@ -354,7 +354,7 @@ describe("channel discovery", () => {
 
     const guide = makeGuidePage([ { name: "KQED", watchPath: "watch/kqed" }, { name: "NJ PBS", watchPath: "watch/njpbs" } ]);
 
-    const discovered = await yttvProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await yttvProvider.discoverChannels(guide.page);
 
     assert.deepEqual(discovered.map((channel) => channel.affiliate), [ "PBS", "PBS" ], "each row is tagged with the table's network");
   });
@@ -371,7 +371,7 @@ describe("channel discovery", () => {
 
     guide.setLineup(TRIMMED_LINEUP);
 
-    const second = await yttvProvider.discoverChannels(guide.page);
+    const { channels: second } = await yttvProvider.discoverChannels(guide.page);
 
     assert.equal(guide.evaluations.length, 2, "the second discovery call read the guide again");
     assert.deepEqual(namesOf(second), [ "Alpha Channel", "NBC 99" ], "and answered what that read found");
@@ -386,7 +386,7 @@ describe("channel discovery", () => {
 
     guide.setLineup([]);
 
-    const second = await yttvProvider.discoverChannels(guide.page);
+    const { channels: second } = await yttvProvider.discoverChannels(guide.page);
 
     assert.deepEqual(second, [], "the empty read answers its own empty result");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the lineup the cache held stands");
@@ -425,7 +425,7 @@ describe("channel discovery", () => {
     fake.setClosed(true);
     heldRead.resolve(LATE_LINEUP);
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf((await walk).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
 
     await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
@@ -451,7 +451,7 @@ describe("channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve(null);
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the walk answers the read it made after the close");
+    assert.deepEqual(namesOf((await walk).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the walk answers the read it made after the close");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
 
     await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
@@ -536,7 +536,7 @@ describe("YouTube TV's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive" });
 
-    const channels = await settleOnMockTimers(yttvProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(yttvProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");

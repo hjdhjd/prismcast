@@ -2,7 +2,7 @@
  *
  * comcastPolymer.ts: Shared Comcast Polymer SPA factory for providers built on the TV-APP platform (Xfinity Stream, Cox Contour TV).
  */
-import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable,
+import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
@@ -1009,9 +1009,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader while the walk runs and stays
    * in place when the walk finds nothing. Sets handlesOwnNavigation so the route handler does not navigate before calling this function.
    * @param page - The Puppeteer page object (fresh page, not yet navigated).
-   * @returns Array of discovered channels.
+   * @returns The discovered channels, and whether they are the whole lineup.
    */
-  async function discoverChannels(page: Page): Promise<DiscoveredChannel[]> {
+  async function discoverChannels(page: Page): Promise<GuideLineup> {
 
     // The walk's listener is registered before navigation so it captures the channelmap API response during page load.
     return walkIntoDraft({

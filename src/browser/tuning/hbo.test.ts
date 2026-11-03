@@ -563,7 +563,7 @@ describe("HBO Max channel discovery", () => {
 
     assert.ok(hboProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const second = await settle(hboProvider.discoverChannels(makeRailPage([{ name: "HBO Hits", watchPath: "/channel/watch/hits/1" }]).page));
+    const { channels: second } = await settle(hboProvider.discoverChannels(makeRailPage([{ name: "HBO Hits", watchPath: "/channel/watch/hits/1" }]).page));
 
     assert.deepEqual(second.map((channel) => channel.name), ["HBO Hits"], "the second call answered what its own read found");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO Hits"], "and that read replaced the cached lineup");
@@ -587,7 +587,7 @@ describe("HBO Max channel discovery", () => {
     fake.setClosed(true);
     heldRead.resolve(LATE_TILES);
 
-    assert.deepEqual((await settle(walk)).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual((await settle(walk)).channels.map((channel) => channel.name), [ "HBO", "HBO Family" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
   });
 
@@ -607,7 +607,7 @@ describe("HBO Max channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve({});
 
-    assert.deepEqual((await settle(walk)).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
+    assert.deepEqual((await settle(walk)).channels.map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
   });
 });
@@ -621,7 +621,7 @@ describe("HBO Max's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive" });
 
-    const channels = await settleOnMockTimers(hboProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(hboProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");

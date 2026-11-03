@@ -4,7 +4,7 @@
  */
 import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -462,9 +462,9 @@ async function resolveSpectrumDirectUrl(channelSelector: string, _page: Page): P
  * then extracts all streamable channels via discoverGuideChannels() into a draft of the cache, which the walk commits only while its page is still open. A walk its
  * caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
- * @returns Array of discovered channels with affiliate tagging and Gracenote station IDs.
+ * @returns The discovered channels with affiliate tagging and Gracenote station IDs, and whether they are the whole lineup.
  */
-async function discoverSpectrumChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverSpectrumChannels(page: Page): Promise<GuideLineup> {
 
   return walkIntoDraft({
 

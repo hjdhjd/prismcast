@@ -2,7 +2,7 @@
  *
  * hbo.ts: HBO Max channel selection strategy. Lands on the /channels hub and reads the "Everything You Love From HBO" rail for live linear channel watch URLs.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, delay, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
@@ -319,9 +319,9 @@ async function resolveHboDirectUrlAsync(channelSelector: string, _page: Page): P
  * provider.guideUrl before it calls this. The rail read fills a draft of the cache, which the walk commits only while its page is still open, so a walk its
  * caller stopped leaves the lineup the cache holds in place, and so does a rail that is missing or lists nothing, which returns an empty list.
  * @param page - The Puppeteer page object, on https://play.hbomax.com/channels as withProviderGuidePage loaded it.
- * @returns Array of discovered channels.
+ * @returns The discovered channels, and whether they are the whole lineup.
  */
-async function discoverHboChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverHboChannels(page: Page): Promise<GuideLineup> {
 
   return walkIntoDraft({
 

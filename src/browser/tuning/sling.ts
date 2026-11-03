@@ -2,7 +2,8 @@
  *
  * sling.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
@@ -1050,9 +1051,9 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
  * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
  * while the walk runs and stays in place when the walk finds nothing, and a partial walk never replaces a complete lineup.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
- * @returns Array of discovered channels with tier tagging.
+ * @returns The discovered channels with tier tagging, and whether they are the whole lineup.
  */
-async function discoverSlingChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
 
   // The walk's listener is registered BEFORE navigation so it captures all paginated grid API responses during page load, filling the draft discovery reads.
   return walkIntoDraft({

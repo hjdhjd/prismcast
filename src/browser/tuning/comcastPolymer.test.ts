@@ -177,7 +177,7 @@ async function walkWithResponse(provider: ProviderModule, channels: readonly Api
 
   fake.emit("response", channelmapResponse(channels));
 
-  return settle(walk);
+  return (await settle(walk)).channels;
 }
 
 describe("Comcast Polymer channel discovery", () => {
@@ -202,7 +202,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     fake.emit("response", channelmapResponse(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ],
       "the read replaced the held lineup, dropping the channel it lacks");
   });
@@ -219,7 +219,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     const fake = makeGuidePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
 
-    assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the failed walk answers an empty list");
+    assert.deepEqual((await settle(provider.discoverChannels(fake.page))).channels, [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
@@ -246,7 +246,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed."));
 
-    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed before the load failed");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed before the load failed");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ], "and that read replaced the held lineup");
   });
 
@@ -271,7 +271,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     fake.setClosed(true);
 
-    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
@@ -292,7 +292,7 @@ describe("Comcast Polymer channel discovery", () => {
     fake.setClosed(true);
     fake.emit("response", channelmapResponse(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed in its draft");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
@@ -332,7 +332,7 @@ describe("Comcast Polymer channel discovery", () => {
     const provider = makeProvider();
     const fake = makeGuidePage({ onGoto: (call, index) => { if(index === 0) { call.reject(new Error("Navigation failed.")); } } });
 
-    assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
+    assert.deepEqual((await settle(provider.discoverChannels(fake.page))).channels, [], "the first walk on the page found nothing");
 
     assert.deepEqual(namesOf(await walkWithResponse(provider, FIRST_LINEUP, settle, fake)), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and its draft committed");
@@ -345,7 +345,7 @@ describe("Comcast Polymer channel discovery", () => {
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
     const fake = makeGuidePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
 
-    assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the failed walk answers an empty list");
+    assert.deepEqual((await makeProvider().discoverChannels(fake.page)).channels, [], "the failed walk answers an empty list");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "Failed to load %s guide page: %s.", "Comcast Polymer Test" ]],
       "the failure warns once");
     assert.equal(linesOf(debug.mock.calls, CLOSED_LOAD_LINE), 0, "and records no closed page");
@@ -362,7 +362,7 @@ describe("Comcast Polymer channel discovery", () => {
     fake.setClosed(true);
     nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed because the target closed."));
 
-    assert.deepEqual(await walk, [], "the stopped walk answers an empty list");
+    assert.deepEqual((await walk).channels, [], "the stopped walk answers an empty list");
     assert.equal(warn.mock.calls.length, 0, "the close's failed load warns nothing");
     assert.equal(linesOf(debug.mock.calls, CLOSED_LOAD_LINE), 1, "and is recorded once at debug level, in the provider's category");
   });
@@ -379,7 +379,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     const fake = makeGuidePage({ onGoto: (call) => { call.resolve(null); } });
 
-    assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the empty walk answers an empty list");
+    assert.deepEqual((await makeProvider().discoverChannels(fake.page)).channels, [], "the empty walk answers an empty list");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "%s channel lineup did not return any channels: %s.", "Comcast Polymer Test" ]],
       "the empty read warns once");
     assert.ok(String(warn.mock.calls[0]?.arguments[2]).startsWith("The page made no progress for 0ms while waiting for the Comcast Polymer Test channel lineup"),
@@ -400,7 +400,7 @@ describe("Comcast Polymer channel discovery", () => {
     fake.setClosed(true);
     fake.emit("close");
 
-    assert.deepEqual(await walk, [], "the stopped walk answers an empty list");
+    assert.deepEqual((await walk).channels, [], "the stopped walk answers an empty list");
     assert.equal(warn.mock.calls.length, 0, "the close's empty read warns nothing");
     assert.equal(linesOf(debug.mock.calls, CLOSED_READ_LINE), 1, "and is recorded once at debug level, in the provider's category");
   });
@@ -476,7 +476,7 @@ describe("Comcast Polymer guide waits", () => {
 
     const provider = makeProvider();
     const fake = makeGuidePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
-    const walk = track(provider.discoverChannels(fake.page));
+    const walk = track(provider.discoverChannels(fake.page).then(({ channels }) => channels));
 
     await tick(t, 0);
     await tick(t, CONFIG.streaming.videoTimeout + 1000);
@@ -500,7 +500,7 @@ describe("Comcast Polymer guide waits", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const provider = makeProvider();
     const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
-    const walk = track(provider.discoverChannels(fake.page));
+    const walk = track(provider.discoverChannels(fake.page).then(({ channels }) => channels));
 
     await tick(t, 0);
 

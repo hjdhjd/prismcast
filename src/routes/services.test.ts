@@ -441,7 +441,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
 
         const channels = await row.walk();
 
-        await options?.afterWalk?.({} as unknown as Page, channels);
+        await options?.afterWalk?.({} as unknown as Page, { channels, complete: channels.length > 0 });
 
         return channels;
       }

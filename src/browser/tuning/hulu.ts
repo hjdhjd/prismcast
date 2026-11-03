@@ -4,7 +4,8 @@
  */
 import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector,
   waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { PageWaitError, isPageWaitError } from "../pageWait.ts";
@@ -2389,9 +2390,9 @@ function invalidateHuluDirectUrl(channelSelector: string): void {
  * replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune while the walk runs and stays in place when the walk finds
  * nothing.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
- * @returns Array of discovered channels with affiliate detection and selector mapping.
+ * @returns The discovered channels with affiliate detection and selector mapping, and whether they are the whole lineup.
  */
-async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
 
   /* The walk's listeners are registered BEFORE navigation so they capture the initial details and listing API responses during page load. These responses fill
    * the draft with UUID, programs, and display names for all ~130 channels, which warms the tuning cache once the draft commits. The listeners come from the

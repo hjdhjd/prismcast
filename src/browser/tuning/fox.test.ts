@@ -97,7 +97,7 @@ describe("Fox channel discovery", () => {
     assert.deepEqual(selectorsOf(foxProvider.getCachedChannels()), [ "FNC", "WQQC", "FS1" ], "precondition: the first read left its lineup cached");
 
     const trimmed = makeGuidePage(FULL_GUIDE.slice(1, 2));
-    const second = await foxProvider.discoverChannels(trimmed.page);
+    const { channels: second } = await foxProvider.discoverChannels(trimmed.page);
 
     assert.equal(trimmed.evaluations.length, 1, "the second call read the guide");
     assert.deepEqual(selectorsOf(second), ["FNC"], "and answered what that read found");
@@ -108,7 +108,7 @@ describe("Fox channel discovery", () => {
 
     await foxProvider.discoverChannels(makeGuidePage(FULL_GUIDE).page);
 
-    const second = await foxProvider.discoverChannels(makeGuidePage([]).page);
+    const { channels: second } = await foxProvider.discoverChannels(makeGuidePage([]).page);
 
     assert.deepEqual(second, [], "the empty read answers its own empty result");
     assert.deepEqual(selectorsOf(foxProvider.getCachedChannels()), [ "FNC", "WQQC", "FS1" ], "and the lineup the cache held stands");
@@ -174,7 +174,7 @@ describe("Fox channel discovery", () => {
     fake.setClosed(true);
     heldRead.resolve(LATE_GUIDE);
 
-    assert.deepEqual(selectorsOf(await walk), [ "BTN", "FNC" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(selectorsOf((await walk).channels), [ "BTN", "FNC" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(selectorsOf(foxProvider.getCachedChannels()), [ "FNC", "WQQC", "FS1" ], "and the held lineup stands");
   });
 
@@ -191,7 +191,7 @@ describe("Fox channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve({});
 
-    assert.deepEqual(selectorsOf(await walk), [ "BTN", "FNC" ], "the walk answers the read it made after the close");
+    assert.deepEqual(selectorsOf((await walk).channels), [ "BTN", "FNC" ], "the walk answers the read it made after the close");
     assert.deepEqual(selectorsOf(foxProvider.getCachedChannels()), [ "FNC", "WQQC", "FS1" ], "and the held lineup stands");
   });
 });
@@ -229,7 +229,7 @@ describe("Fox's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive" });
 
-    const channels = await settleOnMockTimers(foxProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(foxProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");

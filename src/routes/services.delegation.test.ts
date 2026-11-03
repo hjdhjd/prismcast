@@ -35,7 +35,7 @@
  * first wait or between two; and a shutdown during the wait fails the read with nothing walked.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
   withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
 import type { GuideRead, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
@@ -69,7 +69,7 @@ const UNSORTED_CHANNELS = [ { channelSelector: "Bravo", name: "Bravo" }, { chann
 
 const stubProvider = {
 
-  discoverChannels: async (): Promise<DiscoveredChannel[]> => UNSORTED_CHANNELS,
+  discoverChannels: async (): Promise<GuideLineup> => ({ channels: UNSORTED_CHANNELS, complete: true }),
   getCachedChannels: (): null => null,
   guideUrl: STUB_GUIDE_URL,
   handlesOwnNavigation: false,
@@ -433,25 +433,27 @@ const sequencedDeps: ServiceDiscoveryDeps = {
     service.events.push("walk-started");
     walk.started.resolve();
 
-    return await walkIntoDraft({ cache: service.cache, listeners: () => ({}), page, walk: async (draft): Promise<DiscoveredChannel[]> => {
+    const { channels } = await walkIntoDraft({ cache: service.cache, listeners: () => ({}), page, walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-      const channels = await walk.result.promise;
+      const read = await walk.result.promise;
 
-      for(const channel of channels) {
+      for(const channel of read) {
 
         draft.map.set(channel.name, channel);
       }
 
-      if(channels.length > 0) {
+      if(read.length > 0) {
 
         draft.markComplete();
       }
 
-      return channels;
+      return read;
     } }).finally((): void => {
 
       service.events.push("walk-settled");
     });
+
+    return channels;
   }
 };
 
@@ -1036,8 +1038,8 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
     // The read the scheduler runs: the service's guide walked through the real precacheService, whose validator rejects it so its outcome writes nothing.
-    const reader = { discoverChannels: async (): Promise<DiscoveredChannel[]> => gate.promise, guideUrl: service.provider.guideUrl, handlesOwnNavigation: true,
-      label: slug, slug, strategy: {}, validatePrecache: (): boolean => false } as unknown as ProviderModule;
+    const reader = { discoverChannels: async (): Promise<GuideLineup> => ({ channels: await gate.promise, complete: true }), guideUrl: service.provider.guideUrl,
+      handlesOwnNavigation: true, label: slug, slug, strategy: {}, validatePrecache: (): boolean => false } as unknown as ProviderModule;
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 

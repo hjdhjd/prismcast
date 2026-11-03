@@ -160,6 +160,19 @@ export interface DiscoveredChannel {
 }
 
 /**
+ * What one read of a provider's guide answers: the channels it found, and whether they are the whole lineup. The draft's completeness mark decides that, projected
+ * here by the one walk lifecycle, so a read holding channels it cannot vouch for answers them with complete false rather than failing the caller that wants them.
+ */
+export interface GuideLineup {
+
+  // The read's own channels, possibly none, whatever lineup is held.
+  readonly channels: DiscoveredChannel[];
+
+  // True only when the read found channels and its draft was marked complete: an empty read and a read its provider left unmarked answer false.
+  readonly complete: boolean;
+}
+
+/**
  * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk returns zero channels
  * and when a tune fails, and the selectors by the guide read's login watch while a walk runs.
  * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an element the page renders. Any match classifies the page
@@ -211,10 +224,11 @@ export interface ProviderModule {
   /**
    * Discovers all available channels from the provider's guide, reading the guide on every call whatever the cache holds; a caller that wants the held lineup
    * reads getCachedChannels first. The route handler navigates to guideUrl before calling this function unless handlesOwnNavigation is set. A read that succeeds
-   * replaces the provider's cached lineup, and a read that fails, finds nothing, or is stopped leaves it in place. Returns a standardized DiscoveredChannel
-   * array: this read's own result, which is empty when the read found nothing even while a lineup is held.
+   * replaces the provider's cached lineup, and a read that fails, finds nothing, or is stopped leaves it in place. Returns this read's own result: its standardized
+   * DiscoveredChannel array, which is empty when the read found nothing even while a lineup is held, and whether those channels are the whole lineup, so an
+   * incomplete read answers what it read.
    */
-  discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>;
+  discoverChannels: (page: Page) => Promise<GuideLineup>;
 
   /**
    * Returns the provider's own statement of which lineup facts outlive the browser session that discovered them, for the persisted lineup store. A provider whose

@@ -3,7 +3,7 @@
  * precaching.ts: Service channel lineup precaching for PrismCast.
  */
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
-import type { DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
@@ -920,22 +920,21 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
  * afterWalk skips the recorder once the walk's signal has aborted - so its partial read marks nothing and settles nothing. A walk stopped after its afterWalk
  * ran has already been recorded, and a read the recorder accepted keeps its mark and its order.
  * @param provider - The provider whose discovery completed.
- * @param channels - The discovered channels (possibly empty).
+ * @param walk - The walk's channels (possibly empty), whether they are the whole lineup, and any classification the caller already performed against the page state
+ *   it wants recorded. When it carries none, the still-open page is classified here, which is what every caller that has not already looked does.
  * @param page - The still-open discovery page, inspected only when the result is empty.
  * @param deps - The injected dependencies; the saved-lineup read and the lineup write both run through this port, and the page's classification on its clock.
- * @param classification - A classification the caller already performed against the page state it wants recorded. When omitted, the still-open page is classified
- *   here, which is what every caller that has not already looked does.
  * @returns The walk's login verdict once any classification and state recording completes: confirmed for an accepted walk, logged out for the login wall, and
  *   unconfirmed for a consent overlay, a page that explains nothing, or a walk the validator rejects.
  */
-export async function recordDiscoveryOutcome(provider: ProviderModule, channels: DiscoveredChannel[], page: Page, deps: PrecachingDeps,
-  classification?: BlockedPageClassification): Promise<LoginVerdict> {
+export async function recordDiscoveryOutcome(provider: ProviderModule, walk: GuideWalk, page: Page, deps: PrecachingDeps): Promise<LoginVerdict> {
 
   const domain = resolveProviderAuthDomain(provider);
 
-  if(channels.length === 0) {
+  if(walk.channels.length === 0) {
 
-    const outcome = classification ?? await classifyBlockedPage(page, { clock: deps.clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
+    const outcome = walk.classification ??
+      await classifyBlockedPage(page, { clock: deps.clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
 
     switch(outcome.kind) {
 
@@ -990,7 +989,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
    * A walk the validator rejects skips this block: its channels came back without proof of paid access, so the domain's login state stands as it is, a flag
    * clearing only on a confirmed login or the user's dismissal, and the walk persists nothing.
    */
-  if(!provider.validatePrecache || provider.validatePrecache(channels)) {
+  if(!provider.validatePrecache || provider.validatePrecache(walk.channels)) {
 
     markDomainAuth(domain);
 
@@ -1005,10 +1004,10 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
      */
     const saved = deps.getPersistedLineup(provider.slug);
 
-    if((saved !== null) && (channels.length < (saved.length * SUSPECT_WALK_RATIO))) {
+    if((saved !== null) && (walk.channels.length < (saved.length * SUSPECT_WALK_RATIO))) {
 
       LOG.warn("%s returned %d channels where its saved lineup holds %d, so the walk is treated as incomplete and the saved lineup is kept.", provider.label,
-        channels.length, saved.length);
+        walk.channels.length, saved.length);
 
       return "confirmed";
     }
@@ -1027,7 +1026,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
      * durability guarantee they did not ask for.
      */
     const lineup: PersistedLineupChannel[] = provider.exportDurableLineup?.() ??
-      channels.map((channel) => ({ channelSelector: channel.channelSelector, name: channel.name }));
+      walk.channels.map((channel) => ({ channelSelector: channel.channelSelector, name: channel.name }));
 
     // The real write absorbs its own failures, so the trailing catch is about the port rather than the store: whatever a caller injects here, this call site can
     // never become a rejection source that takes down the walk it belongs to. The health-state flush guards its own fire-and-forget write the same way.
@@ -1043,12 +1042,9 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
 }
 
 /**
- * A guide walk's outcome: the channels it found, and a classification that already describes the page when it found none.
+ * A guide walk's outcome: the read's channels and whether they are the whole lineup, and a classification that already describes the page when it found none.
  */
-interface GuideWalk {
-
-  // What the walk found, possibly nothing.
-  readonly channels: DiscoveredChannel[];
+export interface GuideWalk extends GuideLineup {
 
   // The classification describing the page the outcome recorder will act on: the login page the login watch held when it stopped the walk, the retry's walk
   // included, or the first walk's page when the retry was declined. Absent when the recorder must classify the page in front of it, a page a second walk ran on
@@ -1071,7 +1067,7 @@ interface GuideWalk {
  * @param provider - The provider whose walk to run.
  * @param page - The guide page the walk runs against, closed if the deadline lapses or the login watch stops the walk.
  * @param clock - The clock the deadline and the login watch arm on.
- * @returns The discovered channels (possibly empty), and the login page's classification when the login watch stopped the walk.
+ * @returns The discovered channels (possibly empty), whether they are the whole lineup, and the login page's classification when the login watch stopped the walk.
  * @throws DiscoveryWalkTimeoutError when the walk outlives its budget, and whatever the walk itself rejected with otherwise.
  */
 async function walkWithDeadline(provider: ProviderModule, page: Page, clock: Clock): Promise<GuideWalk> {
@@ -1089,7 +1085,7 @@ async function walkWithDeadline(provider: ProviderModule, page: Page, clock: Clo
 
   try {
 
-    const walking = provider.discoverChannels(page).then((channels): GuideWalk => ({ channels }));
+    const walking: Promise<GuideWalk> = provider.discoverChannels(page);
 
     // A provider declaring no marker selector shows the watch no login page it could recognize, so its walk runs unwatched.
     if(!indicators?.selectors?.length) {
@@ -1099,7 +1095,7 @@ async function walkWithDeadline(provider: ProviderModule, page: Page, clock: Clo
 
     // A watch that answers null saw no login page, and it defers to the walk, so the watch wins the race only with the login page's classification.
     const watching = watchForLoginPage(page, { clock, indicators, requestedUrl: provider.guideUrl, signal: watchController.signal })
-      .then(async (classification): Promise<GuideWalk> => (classification ? { channels: [], classification } : walking));
+      .then(async (classification): Promise<GuideWalk> => (classification ? { channels: [], classification, complete: false } : walking));
     const walk = await waitWithSignal(Promise.race([ walking, watching ]), deadline.signal);
 
     // Only the watch's win carries a classification, and the watch reports the login page alone.
@@ -1123,16 +1119,16 @@ async function walkWithDeadline(provider: ProviderModule, page: Page, clock: Clo
  */
 interface WithProviderGuidePageOptions {
 
-  /* Runs after the discovery walk completes, with the still-open (and now poll-quiet) page and the discovered channels. Used to record the discovery outcome while
+  /* Runs after the discovery walk completes, with the still-open (and now poll-quiet) page and the walk that stands. Used to record the discovery outcome while
    * the page still holds its evidence. A walk the login watch stopped hands its page as that page closes, with the watch's classification, so nothing reads it.
    *
-   * The third argument carries a classification the session already performed and whose page state is the one worth recording. That happens on these paths: a
+   * The walk carries a classification the session already performed and whose page state is the one worth recording. That happens on these paths: a
    * walk the login watch stopped on the provider's login page, the retry's included; an empty walk whose page classified as blocked, where no reload is
    * attempted; and an empty walk whose page classified as unknown but whose reload before the retry failed, where the first walk's classification still
    * describes the page. Every other path leaves it absent, and the recorder classifies the page in front of it, which is what keeps a retried walk's outcome
    * describing the page the retry actually saw.
    */
-  readonly afterWalk?: (page: Page, channels: DiscoveredChannel[], classification?: BlockedPageClassification) => Promise<void>;
+  readonly afterWalk?: (page: Page, walk: GuideWalk) => Promise<void>;
 
   // Aborts the walk. When it fires, the page is closed, which throws any in-progress Puppeteer operation and propagates the cancellation through discoverChannels.
   readonly signal?: AbortSignal;
@@ -1179,7 +1175,7 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 
     LOG.debug("precache", "%s returned no channels and the page classified as %s; recording that rather than retrying.", provider.label, classification.kind);
 
-    return { channels: [], classification };
+    return { channels: [], classification, complete: false };
   }
 
   if(provider.handlesOwnNavigation) {
@@ -1196,7 +1192,7 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 
       LOG.debug("precache", "The reload before retrying %s failed: %s. Recording the first walk's outcome instead.", provider.label, formatError(error));
 
-      return { channels: [], classification };
+      return { channels: [], classification, complete: false };
     }
   }
 
@@ -1569,7 +1565,7 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
     waitUntil: provider.handlesOwnNavigation ? null : "load",
     work: async ({ page, profile, stopOverlay }): Promise<DiscoveredChannel[]> => {
 
-      let { channels, classification } = await walkWithDeadline(provider, page, deps.clock);
+      let walk = await walkWithDeadline(provider, page, deps.clock);
 
       // The walk is complete. Stop the overlay poll so the page is quiet by construction before anything classifies it.
       stopOverlay();
@@ -1580,17 +1576,17 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
        * login watch stopped carries its classification and is never retried: its emptiness is explained, and Puppeteer reads the page the watch is closing as
        * open until the close's round trip completes, so the closed-page gate alone could retry it.
        */
-      if((channels.length === 0) && !classification && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown()) {
+      if((walk.channels.length === 0) && !walk.classification && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown()) {
 
-        ({ channels, classification } = await retryAfterEmptyWalk({ deps, page, profile, provider }));
+        walk = await retryAfterEmptyWalk({ deps, page, profile, provider });
       }
 
       // The hook runs once, on whichever result stands - and receives a classification only when the page it is handed is the one that classification describes:
       // the login page the watch stopped a walk on, or the first walk's page when no second walk ran (the page classified as blocked, or the reload before the
       // retry failed).
-      await afterWalk?.(page, channels, classification);
+      await afterWalk?.(page, walk);
 
-      return channels;
+      return walk.channels;
     }
   }, deps);
 }
@@ -1695,7 +1691,7 @@ async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheSe
 
     const channels = await withProviderGuidePage(provider, {
 
-      afterWalk: async (page, discovered, classification): Promise<void> => {
+      afterWalk: async (page, walk): Promise<void> => {
 
         // A stop can close the page mid-load and hand an empty result here, so a stopped walk's timing and outcome are left out rather than read as an empty guide.
         if(signal?.aborted) {
@@ -1703,11 +1699,11 @@ async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheSe
           return;
         }
 
-        LOG.info("Precached %s: %d channels (%ss).", provider.label, discovered.length, (serviceElapsed() / 1000).toFixed(1).replace(/\.0$/, ""));
+        LOG.info("Precached %s: %d channels (%ss).", provider.label, walk.channels.length, (serviceElapsed() / 1000).toFixed(1).replace(/\.0$/, ""));
 
         // Record the outcome - an empty result classifies the page it walked, unless the session already classified it (the login watch stopped the walk, the
         // page classified as blocked, or the reload before the retry failed), in which case that classification travels here rather than being re-derived.
-        verdict = await recordDiscoveryOutcome(provider, discovered, page, deps, classification);
+        verdict = await recordDiscoveryOutcome(provider, walk, page, deps);
       },
       signal
     }, deps);

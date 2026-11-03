@@ -50,7 +50,7 @@ import { yttvProvider } from "./tuning/youtubeTv.ts";
  *    - strategyName: The ChannelSelectionStrategy union value that site profiles reference.
  *    - profile, profileName: The SiteProfile definition and its name (e.g., "huluLive"). Registered automatically by the coordinator at import time.
  *    - strategy: A ChannelStrategyEntry with at minimum an execute hook. Also set clearCache, resolveDirectUrl, and invalidateDirectUrl as needed.
- *    - discoverChannels: Reads the provider's guide for all available channels, returning DiscoveredChannel[].
+ *    - discoverChannels: Reads the provider's guide for all available channels, returning a GuideLineup: the channels it read and whether they are the whole lineup.
  * 3. Import the provider here and add it to the providerModules array.
  * 4. Add the strategy name to the ChannelSelectionStrategy union type in types/profiles.ts (re-exported via types/index.ts).
  * 5. Add a DOMAIN_CONFIG entry in config/sites.ts mapping the provider's domain to the profileName.

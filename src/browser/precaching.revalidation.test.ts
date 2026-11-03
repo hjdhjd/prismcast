@@ -29,12 +29,12 @@
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
-import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
   isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
   setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
+import type { GuideWalk, LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { LOG, extractDomain, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
-import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { TMPDIR_PREFIX, makeFakePage } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -237,6 +237,16 @@ function makeStubPage(evaluate = async (): Promise<unknown> => false): Page {
   } as unknown as Page;
 }
 
+/**
+ * Answers a stand-in walk's channels as a walk that marks its draft does: complete when it found channels.
+ * @param channels - The channels the walk read.
+ * @returns The walk's answer.
+ */
+function lineupOf(channels: DiscoveredChannel[]): GuideLineup {
+
+  return { channels, complete: channels.length > 0 };
+}
+
 /* Builds a stub ProviderModule for the login check's rows. handlesOwnNavigation skips page.goto (a stub page has nothing to navigate), and strategy is present
  * because the provider shape requires one. The double-cast documents that the flow touches this subset, not the full provider surface.
  */
@@ -244,7 +254,7 @@ function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredCh
 
   return {
 
-    discoverChannels,
+    discoverChannels: async (page: Page): Promise<GuideLineup> => lineupOf(await discoverChannels(page)),
     guideUrl: "https://www.stub-check.test/guide",
     handlesOwnNavigation: true,
     label: "Stub Check",
@@ -844,7 +854,7 @@ describe("the deferred discovery re-attempt", () => {
 
     return {
 
-      discoverChannels: async (page: Page): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (page: Page): Promise<GuideLineup> => {
 
         if(!attemptedPages.has(page)) {
 
@@ -854,12 +864,12 @@ describe("the deferred discovery re-attempt", () => {
 
         if(walk) {
 
-          return walk(page);
+          return lineupOf(await walk(page));
         }
 
         walks[slug] = (walks[slug] ?? 0) + 1;
 
-        return walkResults[slug] ?? [];
+        return lineupOf(walkResults[slug] ?? []);
       },
       guideUrl: "https://www." + slug + ".test/guide",
       handlesOwnNavigation: true,
@@ -988,9 +998,9 @@ describe("the deferred discovery re-attempt", () => {
 
     await withProviderGuidePage(provider, {
 
-      afterWalk: async (page, channels, classification): Promise<void> => {
+      afterWalk: async (page, walk): Promise<void> => {
 
-        await recordDiscoveryOutcome(provider, channels, page, deps, classification);
+        await recordDiscoveryOutcome(provider, walk, page, deps);
       }
     }, deps);
   }
@@ -5128,7 +5138,7 @@ describe("precacheService - navigation and cleanup", () => {
 
     const provider = {
 
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL,
+      discoverChannels: async (): Promise<GuideLineup> => lineupOf(ONE_CHANNEL),
       guideUrl: "https://www.stub-check.test/guide",
       handlesOwnNavigation: false,
       label: "Stub Navigate",
@@ -5352,7 +5362,7 @@ describe("withProviderGuidePage", () => {
 
     return {
 
-      discoverChannels,
+      discoverChannels: async (page: Page): Promise<GuideLineup> => lineupOf(await discoverChannels(page)),
       guideUrl: "https://www.stub-guide.test/guide",
       handlesOwnNavigation,
       label: "Stub Guide",
@@ -5717,13 +5727,13 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
 
       ...(options.wallIndicators === true ? { authWallIndicators: { hosts: ["stub-guide.test"] } } : {}),
       ...(options.marker !== undefined ? { authWallIndicators: { selectors: [options.marker] } } : {}),
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (): Promise<GuideLineup> => {
 
         const result = walkResults[walks] ?? [];
 
         walks++;
 
-        return result;
+        return lineupOf(result);
       },
       guideUrl: "https://www.stub-guide.test/guide",
       handlesOwnNavigation: options.handlesOwnNavigation ?? false,
@@ -5734,7 +5744,7 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
   }
 
   // The outcome hook every row installs: records what it was handed so the assertions can read the whole call history rather than one flag.
-  const afterWalk = async (_page: Page, channels: DiscoveredChannel[], classification?: BlockedPageClassification): Promise<void> => {
+  const afterWalk = async (_page: Page, { channels, classification }: GuideWalk): Promise<void> => {
 
     recorded.push({ channels, classification });
 
@@ -5912,12 +5922,12 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     const provider = {
 
       ...retryProvider(),
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (): Promise<GuideLineup> => {
 
         walks++;
         controller.abort();
 
-        return [];
+        return lineupOf([]);
       }
     } as unknown as ProviderModule;
 
@@ -5960,11 +5970,11 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     const provider = {
 
       ...retryProvider(),
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (): Promise<GuideLineup> => {
 
         walks++;
 
-        return (walks === 1) ? [] : hang.promise;
+        return lineupOf((walks === 1) ? [] : await hang.promise);
       }
     } as unknown as ProviderModule;
 
@@ -5999,21 +6009,21 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     const provider = {
 
       ...retryProvider({ marker }),
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (): Promise<GuideLineup> => {
 
         walks++;
 
-        return hang.promise;
+        return lineupOf(await hang.promise);
       }
     } as unknown as ProviderModule;
 
     const pending = withProviderGuidePage(provider, {
 
-      afterWalk: async (page, channels, classification): Promise<void> => {
+      afterWalk: async (page, walk): Promise<void> => {
 
         retryEvents.push("afterWalk");
 
-        await afterWalk(page, channels, classification);
+        await afterWalk(page, walk);
       }
     }, deps);
 

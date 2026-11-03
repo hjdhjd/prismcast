@@ -23,14 +23,14 @@
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
  * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
  */
-import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
   precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
+import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
-import type { LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
@@ -306,8 +306,9 @@ describe("recordDiscoveryOutcome", () => {
     } as unknown as Page;
   }
 
-  // A single discovered channel for the non-empty scenarios; the recorder only reads channels.length and hands the array to validatePrecache.
-  const ONE_CHANNEL = [{ channelSelector: "Stub", name: "Stub" }] as unknown as DiscoveredChannel[];
+  // A complete walk of a single discovered channel for the non-empty scenarios, and the walk that found nothing for the empty ones.
+  const NO_CHANNELS: GuideWalk = { channels: [], complete: false };
+  const ONE_CHANNEL: GuideWalk = { channels: [{ channelSelector: "Stub", name: "Stub" }], complete: true };
 
   test("an empty result classified as an auth wall marks the domain needs-sign-in and warns with the remedy", async (t) => {
 
@@ -318,7 +319,7 @@ describe("recordDiscoveryOutcome", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall.test"] }, guideUrl: "https://www.case-wall.test/guide" });
 
-    const verdict = await recordDiscoveryOutcome(provider, [], makePage("https://auth.case-wall.test/login"), recorderDeps);
+    const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://auth.case-wall.test/login"), recorderDeps);
 
     assert.equal(verdict, "loggedOut", "the login wall reads as logged out");
     assert.deepEqual(getDomainAuthState("case-wall.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "domain marked needs-sign-in");
@@ -341,7 +342,7 @@ describe("recordDiscoveryOutcome", () => {
     const provider = makeProvider({ guideUrl: "https://www.case-consent.test/guide" });
     const page = makePage("https://www.case-consent.test/guide", (arg) => Array.isArray(arg));
 
-    assert.equal(await recordDiscoveryOutcome(provider, [], page, recorderDeps), "unconfirmed", "a consent overlay confirms nothing");
+    assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "a consent overlay confirms nothing");
     assert.equal(getDomainAuthState("case-consent.test"), null, "no auth state change on a consent overlay");
     assert.equal(warn.mock.calls.length, 1, "the overlay is reported at WARN");
   });
@@ -364,7 +365,7 @@ describe("recordDiscoveryOutcome", () => {
       return ((typeof arg === "object") && (arg !== null) && ("maxDepth" in arg)) ? [] : null;
     });
 
-    assert.equal(await recordDiscoveryOutcome(provider, [], page, recorderDeps), "unconfirmed", "a page that explains nothing confirms nothing");
+    assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "a page that explains nothing confirms nothing");
     assert.equal(getDomainAuthState("case-unknown.test"), null, "no auth state change on unknown");
     assert.equal(warn.mock.calls.length, 0, "no WARN on unknown");
   });
@@ -478,7 +479,7 @@ describe("recordDiscoveryOutcome", () => {
     // reach the store would erase the very hints a failed discovery most needs - the store's own empty-array guard is the second line, this is the first.
     const provider = makeProvider({ guideUrl: "https://www.case-empty-lineup.test/guide", slug: "case-empty-lineup" });
 
-    await recordDiscoveryOutcome(provider, [], makePage("https://www.case-empty-lineup.test/guide"), recorderDeps);
+    await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://www.case-empty-lineup.test/guide"), recorderDeps);
 
     assert.deepEqual(persistedLineups, [], "an empty walk never reaches the lineup store");
   });
@@ -490,13 +491,15 @@ describe("recordDiscoveryOutcome", () => {
   describe("the saved-lineup plausibility guard", () => {
 
     /**
-     * Builds a walk result of the requested size. The guard reads only the count, so the rows below vary that and nothing else.
+     * Builds a complete walk of the requested size. The guard reads only the count, so the rows below vary that and nothing else.
      * @param count - How many channels the walk returned.
-     * @returns The synthetic walk result.
+     * @returns The synthetic walk.
      */
-    function walkOf(count: number): DiscoveredChannel[] {
+    function walkOf(count: number): GuideWalk {
 
-      return Array.from({ length: count }, (_unused, index) => ({ channelSelector: "Walk" + String(index), name: "Walk " + String(index) }));
+      const channels = Array.from({ length: count }, (_unused, index) => ({ channelSelector: "Walk" + String(index), name: "Walk " + String(index) }));
+
+      return { channels, complete: true };
     }
 
     /**
@@ -616,7 +619,8 @@ describe("recordDiscoveryOutcome", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall-again.test"] }, guideUrl: "https://www.case-wall-again.test/guide" });
-    const walkToWall = async (): Promise<LoginVerdict> => recordDiscoveryOutcome(provider, [], makePage("https://auth.case-wall-again.test/login"), recorderDeps);
+    const walkToWall = async (): Promise<LoginVerdict> => recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://auth.case-wall-again.test/login"),
+      recorderDeps);
     const STANDING_LINE = "%s returned no channels because it needs you to log in (%s), and it is already marked as needing login.";
 
     assert.equal(await walkToWall(), "loggedOut", "the first walk reads as logged out");
@@ -822,7 +826,7 @@ describe("withProviderGuidePage - page preparation", () => {
 
     const provider = {
 
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => [{ channelSelector: "Stub", name: "Stub" }],
+      discoverChannels: async (): Promise<GuideLineup> => ({ channels: [{ channelSelector: "Stub", name: "Stub" }], complete: true }),
       guideUrl: "https://www.hulu.com/live",
       handlesOwnNavigation: false,
       label: "Stub Guide",
@@ -947,7 +951,7 @@ describe("withProviderPage", () => {
   }
 
   /**
-   * Builds a stand-in provider carrying only what the helper and the walk read.
+   * Builds a stand-in provider carrying only what the helper and the walk read, whose walk answers complete when it found channels.
    * @param slug - The provider's slug.
    * @param discoverChannels - The provider's walk.
    * @returns The provider.
@@ -956,7 +960,12 @@ describe("withProviderPage", () => {
 
     return {
 
-      discoverChannels,
+      discoverChannels: async (): Promise<GuideLineup> => {
+
+        const channels = await discoverChannels();
+
+        return { channels, complete: channels.length > 0 };
+      },
       guideUrl: "https://www." + slug + ".test/guide",
       handlesOwnNavigation: true,
       label: "Held Stub",
@@ -1396,7 +1405,7 @@ describe("precacheService - the held lineup", () => {
 
     const provider = {
 
-      discoverChannels: async (page: Page): Promise<DiscoveredChannel[]> => walkIntoDraft({ cache, listeners: () => ({}), page,
+      discoverChannels: async (page: Page): Promise<GuideLineup> => walkIntoDraft({ cache, listeners: () => ({}), page,
         walk: async (draft): Promise<DiscoveredChannel[]> => {
 
           const channels = await gate.promise;

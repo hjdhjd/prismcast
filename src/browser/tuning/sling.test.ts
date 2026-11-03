@@ -18,7 +18,7 @@
  * that meets the screen puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle it returns, which steps
  * the mocked clock until the provider answers.
  */
-import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "./shared.ts";
 import type { HTTPRequest, Page } from "puppeteer-core";
 import { TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
@@ -168,7 +168,7 @@ async function networkIdleWait(fake: FakePage, index = 0): Promise<FakePage["net
  * @param waitIndex - The network-idle wait this walk's first one is, counted across the walks the page has run.
  * @returns The walk's result.
  */
-async function walkWithLineup(names: readonly string[], fake: FakePage = makeSlingPage(), waitIndex = 0): Promise<DiscoveredChannel[]> {
+async function walkWithLineup(names: readonly string[], fake: FakePage = makeSlingPage(), waitIndex = 0): Promise<GuideLineup> {
 
   const walk = slingProvider.discoverChannels(fake.page);
   const idle = await networkIdleWait(fake, waitIndex);
@@ -243,7 +243,7 @@ describe("Sling channel discovery", () => {
 
     idle.resolve(undefined);
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers its own read");
+    assert.deepEqual(namesOf((await walk).channels), SECOND_LINEUP, "the walk answers its own read");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), SECOND_LINEUP, "the read replaced the held lineup, dropping the channel it lacks");
   });
 
@@ -251,7 +251,7 @@ describe("Sling channel discovery", () => {
 
     await walkWithLineup(FIRST_LINEUP);
 
-    assert.deepEqual(await slingProvider.discoverChannels(makeSlingPage({ rowWaitRejects: true }).page), [], "the failed walk answers an empty list");
+    assert.deepEqual((await slingProvider.discoverChannels(makeSlingPage({ rowWaitRejects: true }).page)).channels, [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -270,7 +270,7 @@ describe("Sling channel discovery", () => {
 
     nthOf(fake.navigations, 0, "guide load").resolve(null);
 
-    assert.deepEqual(await walk, [], "the failed walk answers an empty list");
+    assert.deepEqual((await walk).channels, [], "the failed walk answers an empty list");
     assert.equal(liveHolds("Tuned Channel"), true, "the tune's entry stands");
     assert.equal(liveHolds("Channel 001"), false, "and none of the walk's read reached the live cache");
   });
@@ -292,7 +292,7 @@ describe("Sling channel discovery", () => {
     fake.setClosed(true);
     idle.resolve(undefined);
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the stopped walk still answers the read it made");
+    assert.deepEqual(namesOf((await walk).channels), SECOND_LINEUP, "the stopped walk still answers the read it made");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -312,7 +312,7 @@ describe("Sling channel discovery", () => {
     // A closed page rejects the wait it was holding, which the walk treats as a wait that ran out.
     idle.reject(new Error("Target closed."));
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf((await walk).channels), SECOND_LINEUP, "the walk answers the read that landed in its draft");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -337,9 +337,12 @@ describe("Sling channel discovery", () => {
 
   test("a partial walk never replaces a complete lineup, and answers what it read", async () => {
 
-    await walkWithLineup(FIRST_LINEUP);
+    assert.equal((await walkWithLineup(FIRST_LINEUP)).complete, true, "a walk at the floor claims the whole lineup");
 
-    assert.deepEqual(namesOf(await walkWithLineup(lineup(500, 10))), lineup(500, 10), "the partial walk answers its own read");
+    const partial = await walkWithLineup(lineup(500, COMPLETE_LINEUP_SIZE - 1));
+
+    assert.deepEqual(namesOf(partial.channels), lineup(500, COMPLETE_LINEUP_SIZE - 1), "the partial walk answers its own read");
+    assert.equal(partial.complete, false, "marked short of the whole lineup, one channel under the floor");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "and the complete lineup stands");
   });
 
@@ -384,8 +387,8 @@ describe("Sling channel discovery", () => {
       }
     });
 
-    assert.deepEqual(await slingProvider.discoverChannels(fake.page), [], "the first walk on the page found nothing");
-    assert.deepEqual(namesOf(await walkWithLineup(FIRST_LINEUP, fake)), FIRST_LINEUP, "the retry answers its own read");
+    assert.deepEqual((await slingProvider.discoverChannels(fake.page)).channels, [], "the first walk on the page found nothing");
+    assert.deepEqual(namesOf((await walkWithLineup(FIRST_LINEUP, fake)).channels), FIRST_LINEUP, "the retry answers its own read");
     assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "and its draft committed");
     assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
   });
@@ -618,7 +621,7 @@ describe("Sling's profile screen", () => {
 
     idle.resolve(undefined);
 
-    assert.deepEqual(namesOf(await settle(walk)), FIRST_LINEUP, "the walk reads the guide past the screen");
+    assert.deepEqual(namesOf((await settle(walk)).channels), FIRST_LINEUP, "the walk reads the guide past the screen");
     assert.deepEqual(screen.clicks, [ control, confirm, tile ], "the setting, its confirmation, then the first profile");
     assert.deepEqual(loadedUrlsOf(screen.fake), [ SLING_GUIDE_URL, SLING_GUIDE_URL ], "the guide load, then the load back");
     assert.ok(lines.includes(SLING_DONT_ASK) && lines.includes(SLING_CHOSE), "both choices are logged");
@@ -886,7 +889,7 @@ describe("Sling's guide rows wait", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive", onGoto: (call) => { call.resolve(null); } });
 
-    const channels = await settleOnMockTimers(slingProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(slingProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its rows wait, past the video timeout");

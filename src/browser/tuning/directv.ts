@@ -4,7 +4,7 @@
  */
 import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead,
   untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -1001,9 +1001,9 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
  * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
  * while the walk runs and stays in place when the walk finds nothing.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
- * @returns Array of discovered channels.
+ * @returns The discovered channels, and whether they are the whole lineup.
  */
-async function discoverDirectvChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverDirectvChannels(page: Page): Promise<GuideLineup> {
 
   // The walk's console listener is registered before navigation so it captures the [DIRECTV-CHANNELS] signal.
   return walkIntoDraft({

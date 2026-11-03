@@ -2,7 +2,7 @@
  *
  * fox.ts: Fox.com guide grid channel selection strategy.
  */
-import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { logAvailableChannels, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -178,7 +178,7 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
 
   try {
 
-    channels = foxCache.cached() ?? (await discoverFoxChannels(page));
+    channels = foxCache.cached() ?? (await discoverFoxChannels(page)).channels;
   } catch(error) {
 
     LOG.debug("tuning:fox", "discoverFoxChannels threw during category resolution for \"%s\": %s.", selector, formatError(error));
@@ -453,9 +453,9 @@ async function readFoxChannels(page: Page): Promise<FoxChannelInfo[]> {
  * on every call into a draft of the cache, which the walk commits only while its page is still open, and a read that finds channels replaces the cached lineup
  * whole; the tune path's category resolution checks the cache itself and walks only when it is cold.
  * @param page - The Puppeteer page object, expected to be on the Fox live channels page.
- * @returns Array of discovered channels with station codes, affiliate tagging, and tier information.
+ * @returns The discovered channels with station codes, affiliate tagging, and tier information, and whether they are the whole lineup.
  */
-async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
+async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
 
   return walkIntoDraft({
 

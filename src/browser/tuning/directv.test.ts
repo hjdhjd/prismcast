@@ -129,7 +129,7 @@ async function walkWithLineup(names: readonly string[], settle: PauseSettle, fak
 
   fake.emit("console", lineupMessage(names));
 
-  return settle(walk);
+  return (await settle(walk)).channels;
 }
 
 /**
@@ -174,7 +174,7 @@ describe("DirecTV channel discovery", () => {
 
     fake.emit("console", lineupMessage(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the walk answers its own read");
+    assert.deepEqual(namesOf((await settle(walk)).channels), SECOND_LINEUP, "the walk answers its own read");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), SECOND_LINEUP, "the read replaced the held lineup, dropping the channel it lacks");
   });
 
@@ -186,7 +186,8 @@ describe("DirecTV channel discovery", () => {
 
     await walkWithLineup(FIRST_LINEUP, settle);
 
-    assert.deepEqual(await settle(directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page)), [], "the failed walk answers an empty list");
+    assert.deepEqual((await settle(directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page))).channels, [],
+      "the failed walk answers an empty list");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -195,7 +196,7 @@ describe("DirecTV channel discovery", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
 
-    assert.deepEqual(await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page), [], "the failed walk answers an empty list");
+    assert.deepEqual((await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page)).channels, [], "the failed walk answers an empty list");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["Failed to install DirecTV discovery interceptor: %s."], "the failure warns once");
     assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === CLOSED_INSTALL_LINE).length, 0, "and records no closed page");
   });
@@ -212,7 +213,7 @@ describe("DirecTV channel discovery", () => {
       call.reject(new Error("The new-document script could not be installed because the target closed."));
     } });
 
-    assert.deepEqual(await directvProvider.discoverChannels(fake.page), [], "the stopped walk answers an empty list");
+    assert.deepEqual((await directvProvider.discoverChannels(fake.page)).channels, [], "the stopped walk answers an empty list");
     assert.equal(warn.mock.calls.length, 0, "the close's failed install warns nothing");
     assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === CLOSED_INSTALL_LINE).map((call) => call.arguments[0]), ["tuning:directv"],
       "and is recorded once at debug level, in the walk's category");
@@ -234,7 +235,7 @@ describe("DirecTV channel discovery", () => {
     fake.emit("console", lineupMessage(SECOND_LINEUP));
     fake.setClosed(true);
 
-    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf((await settle(walk)).channels), SECOND_LINEUP, "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -253,7 +254,7 @@ describe("DirecTV channel discovery", () => {
     fake.setClosed(true);
     fake.emit("console", lineupMessage(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf((await settle(walk)).channels), SECOND_LINEUP, "the walk answers the read that landed in its draft");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -290,7 +291,7 @@ describe("DirecTV channel discovery", () => {
     // reach the retry's own draft.
     const fake = makeDirectvPage({ installRejects: true });
 
-    assert.deepEqual(await settle(directvProvider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
+    assert.deepEqual((await settle(directvProvider.discoverChannels(fake.page))).channels, [], "the first walk on the page found nothing");
     assert.deepEqual(namesOf(await walkWithLineup(FIRST_LINEUP, settle, fake)), FIRST_LINEUP, "the retry answers its own read");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and its draft committed");
     assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
@@ -479,7 +480,7 @@ describe("DirecTV's guide waits", () => {
 
     await guideLoad(fake);
 
-    assert.deepEqual(await settleOnMockTimers(walk, { maxSteps: 200, stepMs: 500, timers: t.mock.timers }), [], "the walk answers nothing");
+    assert.deepEqual((await settleOnMockTimers(walk, { maxSteps: 200, stepMs: 500, timers: t.mock.timers })).channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_TIMEOUT, "once its lineup wait ended at the discovery budget");
   });
 });

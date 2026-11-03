@@ -195,7 +195,7 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
 
     const channels = await deps.withProviderGuidePage(provider, {
 
-      afterWalk: async (page, discovered, classification): Promise<void> => {
+      afterWalk: async (page, walk): Promise<void> => {
 
         // Record the outcome of this discovery unless a refresh=true request aborted the walk, since an aborted walk says nothing about the provider. An empty
         // result classifies the page it walked, unless the session already classified it (the login watch stopped the walk, the page classified as blocked, or the
@@ -204,7 +204,7 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
         // port rather than from a default inside the recorder, so a call site that forgets them is a compile error instead of a silent fall-through.
         if(!signal.aborted) {
 
-          verdict = await deps.recordDiscoveryOutcome(provider, discovered, page, deps.precachingDeps, classification);
+          verdict = await deps.recordDiscoveryOutcome(provider, walk, page, deps.precachingDeps);
         }
       },
       signal

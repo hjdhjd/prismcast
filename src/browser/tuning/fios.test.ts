@@ -311,7 +311,7 @@ async function resolvedRow(channelSelector: string, lineup: FiosLineupRead = FIX
  */
 async function discoverFixture(): Promise<DiscoveredChannel[]> {
 
-  return fiosProvider.discoverChannels(makeGuidePage().page);
+  return (await fiosProvider.discoverChannels(makeGuidePage().page)).channels;
 }
 
 /**
@@ -663,7 +663,7 @@ describe("readFiosLineup - the in-page lineup reader", () => {
 
     assert.ok(read, "precondition: the store held a lineup");
 
-    const listed = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
+    const { channels: listed } = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
 
     assert.deepEqual(listed.map((channel) => channel.channelSelector), ["HLN"], "discovery answers the channel the site plays out of the home alone");
     assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and so does the cached lineup");
@@ -877,7 +877,7 @@ describe("Fios TV channel discovery", () => {
 
     assert.ok(fiosProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead(["90101"]) }).page);
+    const { channels: second } = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead(["90101"]) }).page);
 
     assert.deepEqual(second.map((channel) => channel.channelSelector), ["HLN"], "the second call answered what its own read found");
     assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and that read replaced the cached lineup");
@@ -890,7 +890,7 @@ describe("Fios TV channel discovery", () => {
      * list its read produced and the cache stands.
      */
     const held = await discoverFixture();
-    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead([]) }).page);
+    const { channels: second } = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead([]) }).page);
 
     assert.deepEqual(second, [], "the empty fold answers an empty list");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
@@ -909,7 +909,7 @@ describe("Fios TV channel discovery", () => {
     fake.setClosed(true);
     heldRead.resolve(LATE_READ);
 
-    assert.deepEqual((await walk).map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual((await walk).channels.map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
   });
 
@@ -925,7 +925,7 @@ describe("Fios TV channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve({});
 
-    assert.deepEqual((await walk).map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the walk answers the read it made after the close");
+    assert.deepEqual((await walk).channels.map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the walk answers the read it made after the close");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
   });
 });
@@ -946,7 +946,7 @@ describe("Fios TV playable listing", () => {
    */
   async function listingOf(read: FiosLineupRead): Promise<{ cached: Nullable<string[]>; discovered: string[] }> {
 
-    const discovered = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
+    const { channels: discovered } = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
 
     return { cached: fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector) ?? null,
       discovered: discovered.map((channel) => channel.channelSelector) };
@@ -1241,7 +1241,7 @@ describe("Fios TV's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive" });
 
-    const channels = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
@@ -1254,7 +1254,7 @@ describe("Fios TV's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive", onEvaluate: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve({}); } });
 
-    const channels = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its lineup read, past the video timeout");

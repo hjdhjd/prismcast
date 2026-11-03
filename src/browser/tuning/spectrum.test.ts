@@ -13,7 +13,7 @@
  * (for a broadcast affiliate) a network-name key, so a projection that iterated the map's values without reducing to distinct entries would report two channels as
  * five.
  */
-import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
@@ -229,7 +229,7 @@ describe("durable lineup export", () => {
     // suggestion list disagree about what the provider carries.
     const guide = makeGuidePage(LINEUP);
 
-    const discovered: DiscoveredChannel[] = await spectrumProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await spectrumProvider.discoverChannels(guide.page);
 
     assert.deepEqual(spectrumProvider.exportDurableLineup?.()?.map((channel) => channel.name).sort(), discovered.map((channel) => channel.name).sort(),
       "the durable lineup names the same channels the walk reported");
@@ -245,7 +245,7 @@ describe("channel discovery", () => {
 
     assert.ok(spectrumProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const second = await spectrumProvider.discoverChannels(makeGuidePage(LINEUP.slice(0, 1)).page);
+    const { channels: second } = await spectrumProvider.discoverChannels(makeGuidePage(LINEUP.slice(0, 1)).page);
 
     assert.deepEqual(second.map((channel) => channel.name), ["ESPN"], "the second call answered what its own read found");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), ["ESPN"], "and that read replaced the cached lineup");
@@ -284,7 +284,7 @@ describe("channel discovery", () => {
     fake.setClosed(true);
     heldRead.resolve(LATE_LINEUP);
 
-    assert.deepEqual((await walk).map((channel) => channel.name), [ "CNN", "ESPN" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual((await walk).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
 
     await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
@@ -310,7 +310,7 @@ describe("channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve(null);
 
-    assert.deepEqual((await walk).map((channel) => channel.name), [ "CNN", "ESPN" ], "the walk answers the read it made after the close");
+    assert.deepEqual((await walk).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the walk answers the read it made after the close");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
 
     await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
@@ -385,7 +385,7 @@ describe("Spectrum's guide waits", () => {
 
     const fake = makeFakePage({ documentReadyState: "interactive" });
 
-    const channels = await settleOnMockTimers(spectrumProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const { channels } = await settleOnMockTimers(spectrumProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
 
     assert.deepEqual(channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
