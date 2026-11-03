@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recovery.metrics.test.ts: Unit tests for recovery metrics tracking - createRecoveryMetrics, getTotalRecoveryAttempts, recordRecoveryAttempt,
- * recordRecoverySuccess, the pending recovery's first-progress stamp (recordRecoveryProgress, clearPendingRecovery), formatRecoveryDuration, and
- * formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's and its null answer when no ladder acted. Issue classification
- * helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
+ * recordRecoverySuccess, the current failure's start (recordFailureStart, recordRecoveryProgress), the pending recovery's first-progress stamp
+ * (recordRecoveryProgress, clearPendingRecovery), formatRecoveryDuration, and formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall
+ * ladder's and its null answer when no ladder acted. Issue classification helpers live in recovery.test.ts; circuit-breaker primitives live in
+ * recovery.circuitBreaker.test.ts.
  */
 import { RECOVERY_METHODS, clearPendingRecovery, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts,
-  recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess } from "./recovery.ts";
+  recordFailureStart, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess } from "./recovery.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -19,6 +20,7 @@ describe("createRecoveryMetrics", () => {
 
     const metrics = createRecoveryMetrics();
 
+    assert.equal(metrics.currentFailureStartTime, null, "no failure stands");
     assert.equal(metrics.currentRecoveryStartTime, null, "no recovery in progress");
     assert.equal(metrics.currentRecoveryMethod, null, "no method recorded");
     assert.equal(metrics.currentRecoveryProgressTime, null, "no first-progress stamp");
@@ -122,6 +124,86 @@ describe("recordRecoveryAttempt", () => {
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, BASE_TIME_MS);
 
     assert.equal(metrics.tabReplacementAttempts, 3, "three sequential attempts increment the counter three times");
+  });
+});
+
+describe("the current failure's start", () => {
+
+  test("is stamped by the first tick that reads no progress, held by the next, and cleared by a progressing tick", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS);
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS + 2000);
+
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS, "the first tick's instant is held, with no recovery pending");
+
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 4000);
+
+    assert.equal(metrics.currentFailureStartTime, null, "a progressing tick clears it");
+  });
+
+  test("moves back to an earlier instant a trigger holds, and to no later one", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordFailureStart(metrics, null);
+
+    assert.equal(metrics.currentFailureStartTime, null, "no instant moves nothing");
+
+    recordFailureStart(metrics, BASE_TIME_MS);
+
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS, "an instant stands when none did");
+
+    recordFailureStart(metrics, BASE_TIME_MS + 2000);
+
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS, "a later instant leaves the earlier one standing");
+
+    recordFailureStart(metrics, BASE_TIME_MS - 2000);
+
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS - 2000, "and an earlier one moves it back");
+
+    recordFailureStart(metrics, null);
+
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS - 2000, "and no instant leaves a standing one alone");
+  });
+
+  test("starts a recovery, which takes the attempt's own instant only when no failure stands", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS);
+
+    assert.equal(metrics.currentRecoveryStartTime, BASE_TIME_MS, "no failure stands, so the attempt's own instant starts it");
+
+    recordRecoverySuccess(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS + 1000);
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS + 2000);
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 6000);
+
+    assert.equal(metrics.currentRecoveryStartTime, BASE_TIME_MS + 2000, "a standing failure starts it instead");
+  });
+
+  test("leaves a pending recovery's start alone through a second attempt, and the next recovery takes a fresh one", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS);
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS + 4000);
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 6000);
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS + 8000);
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 12000);
+
+    assert.equal(metrics.currentRecoveryStartTime, BASE_TIME_MS, "the failure that opened the episode still starts it, past a blip and a later stamp");
+    assert.equal(metrics.currentFailureStartTime, BASE_TIME_MS + 8000, "precondition: the stamp itself moved with the blip");
+
+    recordRecoverySuccess(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 14000);
+
+    assert.equal(metrics.totalRecoveryTimeMs, 14000, "the success counts the episode whole");
+
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 16000);
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS + 20000);
+
+    assert.equal(metrics.currentRecoveryStartTime, BASE_TIME_MS + 20000, "and the episode that follows opens on its own start");
   });
 });
 

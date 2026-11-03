@@ -19,7 +19,14 @@ import type { StreamHealthStatus } from "./statusEmitter.ts";
  */
 export interface RecoveryMetrics {
 
-  // Timestamp when current recovery started, or null if not recovering. Used to calculate recovery duration.
+  /* The instant the current failure began, or null while playback progresses. A tick that reads no progress stamps it, a progressing tick clears it, and a trigger
+   * holding an earlier instant moves it back through recordFailureStart. A recovery times from this instant, however long the monitor took to answer, and from its own
+   * attempt when none stands.
+   */
+  currentFailureStartTime: Nullable<number>;
+
+  // The instant the failure the pending recovery answers began, or null if not recovering. The recovery line and the stream end line's average read it, so each
+  // says how long playback was out.
   currentRecoveryStartTime: Nullable<number>;
 
   // The recovery method currently in progress, for logging success. Null if not recovering.
@@ -154,6 +161,7 @@ export function createRecoveryMetrics(): RecoveryMetrics {
 
   return {
 
+    currentFailureStartTime: null,
     currentRecoveryMethod: null,
     currentRecoveryProgressTime: null,
     currentRecoveryStartTime: null,
@@ -225,7 +233,7 @@ function getResolutionSteps(resolution: ResolutionRecoveryMetrics): number {
 
 /**
  * Formats recovery duration from start time to the supplied instant.
- * @param startTime - The timestamp when recovery started.
+ * @param startTime - The instant the recovery's failure began.
  * @param now - The instant to measure against.
  * @returns Formatted duration string like "2.1s".
  */
@@ -297,7 +305,7 @@ export function getRecoveryMethod(level: number): string {
  * attempt, not per callback invocation.
  * @param metrics - The metrics object to update.
  * @param method - The recovery method being attempted.
- * @param now - The instant the attempt starts.
+ * @param now - The instant the attempt starts, which is the recovery's start when no recovery is pending and no failure stands.
  */
 export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, now: number): void {
 
@@ -309,7 +317,9 @@ export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, 
     (metrics[field] as number)++;
   }
 
-  metrics.currentRecoveryStartTime = now;
+  // One episode has one start. A pending recovery keeps its start through an escalation, a blip inside a grace and another trigger's replacement, because playback
+  // has been out since then whichever attempt finally brings it back.
+  metrics.currentRecoveryStartTime ??= metrics.currentFailureStartTime ?? now;
   metrics.currentRecoveryMethod = method;
   metrics.currentRecoveryProgressTime = null;
 }
@@ -352,13 +362,38 @@ export function clearPendingRecovery(metrics: RecoveryMetrics): void {
 }
 
 /**
- * Records one tick's reading against the pending recovery's first-progress stamp: a progressing tick stamps the instant when none is held, and any other tick
- * clears it, so the stamp always marks the start of the run of progressing ticks the confirmation will judge. Nothing is written while no recovery is pending.
+ * Moves the current failure's start back to an instant a trigger holds, so the earlier instant stands. An absent instant moves nothing.
+ * @param metrics - The metrics object to update.
+ * @param instant - The instant the trigger holds, or null when it holds none.
+ */
+export function recordFailureStart(metrics: RecoveryMetrics, instant: Nullable<number>): void {
+
+  if(instant === null) {
+
+    return;
+  }
+
+  metrics.currentFailureStartTime = Math.min(metrics.currentFailureStartTime ?? instant, instant);
+}
+
+/**
+ * Records one tick's reading against the current failure's start and the pending recovery's first-progress stamp. A progressing tick clears the failure's start,
+ * and any other tick stamps its instant when none stands, whether or not a recovery is pending. A progressing tick stamps the first-progress instant when none is
+ * held, and any other tick clears it, so that stamp always marks the start of the run of progressing ticks the confirmation will judge, and it is written only
+ * while a recovery is pending.
  * @param metrics - The metrics object to update.
  * @param progressing - Whether the tick read playback as progressing: advancing, and neither paused, ended nor errored.
  * @param now - The tick's instant.
  */
 export function recordRecoveryProgress(metrics: RecoveryMetrics, progressing: boolean, now: number): void {
+
+  if(progressing) {
+
+    metrics.currentFailureStartTime = null;
+  } else {
+
+    metrics.currentFailureStartTime ??= now;
+  }
 
   if(metrics.currentRecoveryMethod === null) {
 

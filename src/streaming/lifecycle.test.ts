@@ -468,22 +468,7 @@ describe("terminateStream", () => {
     const monitor: NonNullable<StreamRegistryEntry["monitor"]> = {
 
       dispose,
-      getMetrics: () => ({
-
-        currentRecoveryMethod: null,
-        currentRecoveryProgressTime: null,
-        currentRecoveryStartTime: null,
-        pageNavigationAttempts: 0,
-        pageNavigationSuccesses: 0,
-        playUnmuteAttempts: 0,
-        playUnmuteSuccesses: 0,
-        resolution: { accepted: 0, pageReloads: 0, restoredByPageReload: 0, restoredByTabReplacement: 0, tabReplacements: 0 },
-        sourceReloadAttempts: 0,
-        sourceReloadSuccesses: 0,
-        tabReplacementAttempts: 0,
-        tabReplacementSuccesses: 0,
-        totalRecoveryTimeMs: 0
-      }),
+      getMetrics: createRecoveryMetrics,
       [Symbol.dispose]: dispose
     };
 

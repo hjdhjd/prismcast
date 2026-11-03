@@ -11,8 +11,8 @@ import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
 import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, clearPendingRecovery, computeNextRecoveryLevel, createRecoveryMetrics,
   deriveStreamHealth, describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod,
-  isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess, resetCircuitBreaker,
-  resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+  isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordFailureStart, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess,
+  resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
 import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
@@ -441,7 +441,7 @@ export function monitorPlaybackHealth(
    */
   const MINUTE_OF_TICKS = Math.ceil(60000 / streamInfo.settings.monitorInterval);
 
-  // Five minutes of ticks at this stream's own cadence, the interval between reads of the stream page's metrics.
+  // Five minutes of ticks at this stream's own cadence, the interval between reads of the stream page's object heap and metrics.
   const PAGE_METRICS_TICK_INTERVAL = Math.ceil(300000 / streamInfo.settings.monitorInterval);
 
   // The bytes in the binary megabyte the page metrics line states the heap in, the unit it prints as MB.
@@ -1018,6 +1018,11 @@ export function monitorPlaybackHealth(
      */
     entry.identity = makePendingCaptureIdentity();
 
+    // The relay's last segment is when this stream's delivery stopped. A relay that has delivered none holds no instant, so the fallback times from its own attempt.
+    const lastSegmentTime = previousIdentity.nativeProxy.getLastSegmentTime();
+
+    recordFailureStart(metrics, (lastSegmentTime > 0) ? lastSegmentTime : null);
+
     // Use the existing tab replacement infrastructure. It begins a disruption through beginDisruption(), which raises the in-progress flag, and lowers the flag in
     // finalizeTabReplacement. It creates a new page with capture, navigates, sets up playback, creates a segmenter, and swaps the registry entry over to the new
     // page and capture session.
@@ -1264,15 +1269,16 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Resets the failure and retry counters to zero, clears the buffering timer, and makes a trying fullscreen episode's retry due, so a fresh page or document is
-   * corrected at its first steady tick and times any buffering from its own first tick rather than from one the page before it saw. Called by a tab replacement's
-   * success, by each page navigation's success, and by the sustained-healthy reset, to give the stream a fresh start. It leaves the reinforcement's stuck-warning
-   * stamp, so a problem that lasts across a recovery still warns only on its repeat, and a holding episode's minute, so a hold carries across the recovery and
-   * the fresh page's steady ticks finish it; the episode itself carries across in every phase.
+   * Resets the failure and retry counters to zero, clears the buffering timer and the failure's start, and makes a trying fullscreen episode's retry due, so a fresh
+   * page or document is corrected at its first steady tick and times any buffering or failure from its own first tick rather than from one the page before it saw.
+   * Called by a tab replacement's success, by each page navigation's success, and by the sustained-healthy reset, to give the stream a fresh start. It leaves the
+   * reinforcement's stuck-warning stamp, so a problem that lasts across a recovery still warns only on its repeat, and a holding episode's minute, so a hold carries
+   * across the recovery and the fresh page's steady ticks finish it; the episode itself carries across in every phase.
    */
   function resetRecoveryCounters(): void {
 
     bufferingStartTime = null;
+    metrics.currentFailureStartTime = null;
     consecutiveTimeouts = 0;
     consecutiveNavigationFailures = 0;
     fullscreenReapplyCount = 0;
@@ -1720,6 +1726,13 @@ export function monitorPlaybackHealth(
 
     if(canReplaceTab()) {
 
+      // The recording last delivered when the segment index last moved. A static capture's ticks never read the index, so its instant says nothing there, and a crash
+      // already holds an instant of its own.
+      if((cause !== "rendererCrashed") && !profile.staticCapture) {
+
+        recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
+      }
+
       await executeTabReplacement(ending);
 
       return;
@@ -2133,6 +2146,8 @@ export function monitorPlaybackHealth(
       // terminates the stream, because no replacement can be started and the in-page ladder cannot revive a dead capture.
       if(canReplaceTab() && !recoveryState.inProgress) {
 
+        recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
+
         await executeTabReplacement("segment staleness");
 
         return true;
@@ -2375,6 +2390,9 @@ export function monitorPlaybackHealth(
         // Count the tab replacement the ladder's second step issues, before the await as the page reload is counted.
         metrics.resolution.tabReplacements++;
 
+        // The picture played throughout, so a no-progress reading ahead of this tick is no part of what this replacement answers, and it times from its own attempt.
+        metrics.currentFailureStartTime = null;
+
         await executeTabReplacement("resolution degraded");
 
         resolutionState.consecutiveDegradedReadings = 0;
@@ -2559,6 +2577,8 @@ export function monitorPlaybackHealth(
       if(canReplaceTab()) {
 
         LOG.warn("Capture pipeline still stalled - escalating to %s.", RECOVERY_METHODS.tabReplacement);
+
+        recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
 
         await executeTabReplacement("capture pipeline stalled");
 
@@ -2951,6 +2971,10 @@ export function monitorPlaybackHealth(
    * A stream with no attached segmenter is left alone. A pending one may still turn native, whose monitor a closed page stops with the stream still running, so its
    * crash takes the timeouts. A native stream has no capture to replace, and no timeouts read its page. A page keeps its listeners until it closes, so this one is
    * never removed, and the handler asks whether its page is still the stream's.
+   *
+   * The crash's instant is the failure's start, unless an earlier one stands. On a static capture a refused close clears it along with the crash, because no later tick
+   * would, and the attempt a much later dead recording draws would otherwise time from a crash the page outlived. On any other stream it stands, because later ticks
+   * answer it and an earlier instant must not be lost.
    */
   function watchPageCrash(): void {
 
@@ -2965,6 +2989,8 @@ export function monitorPlaybackHealth(
 
       rendererCrashed = true;
 
+      recordFailureStart(metrics, deps.clock.now());
+
       void runWithStreamContext(streamContext, async (): Promise<void> => {
 
         try {
@@ -2973,6 +2999,11 @@ export function monitorPlaybackHealth(
         } catch(error) {
 
           rendererCrashed = false;
+
+          if(profile.staticCapture) {
+
+            metrics.currentFailureStartTime = null;
+          }
 
           LOG.debug("recovery:tab", "Could not close the page whose renderer crashed: %s.", formatError(error));
         }
@@ -3246,8 +3277,11 @@ export function monitorPlaybackHealth(
     if(nativeEntry?.identity.mode === "native") {
 
       // A native stream has no video for the monitor to read, so an episode its capture ticks timed before it turned native ends here, and the status the
-      // monitor emits for it while a recovery runs reports no buffering.
+      // monitor emits for it while a recovery runs reports no buffering. The failure and the recovery those ticks left pending end with it, so a capture fallback
+      // times from the relay's last segment rather than from a capture tick's reading.
       bufferingStartTime = null;
+      metrics.currentFailureStartTime = null;
+      clearPendingRecovery(metrics);
 
       // Re-establish stream context for this interval tick before running the native health check. AsyncLocalStorage context is lost when entering the callback
       // timer, so without this wrapper the native path's non-debug warnings would emit without the stream-ID prefix. This mirrors the capture-mode branch below.
@@ -3266,6 +3300,10 @@ export function monitorPlaybackHealth(
       // would find nothing registered; the signal held from here still reads as aborted for the rest of the tick.
       const abortSignal = getAbortSignal(streamId);
 
+      // Capture current timestamp for all timing calculations in this check cycle. It sits above the try because a read that fails or hangs began at this instant, and
+      // the catches below hand it to the failure's start however long the read's bound took to end the tick.
+      const now = deps.clock.now();
+
       try {
 
         // Early exit if the stream's abort signal has been triggered. This prevents wasted work when the stream is being terminated.
@@ -3275,9 +3313,6 @@ export function monitorPlaybackHealth(
 
           return;
         }
-
-        // Capture current timestamp for all timing calculations in this check cycle.
-        const now = deps.clock.now();
 
         // Gather current video state for analysis. The getVideoState helper encapsulates video element selection and returns all properties needed for health analysis.
         // We catch frame detachment errors specifically to handle context invalidation differently from normal "video not found" cases.
@@ -3587,7 +3622,7 @@ export function monitorPlaybackHealth(
             // A closed session ended this tick, and it can do so after the video's state was read, from a later call such as the volume write, so the tick
             // counts as no progress whatever it read. On a monitor that keeps ticking it ends the run of progressing ticks a pending recovery's confirmation
             // judges, as a tick that timed out does.
-            recordRecoveryProgress(metrics, false, deps.clock.now());
+            recordRecoveryProgress(metrics, false, now);
 
             emitStatusUpdate();
 
@@ -3613,7 +3648,7 @@ export function monitorPlaybackHealth(
           // A timeout ended this tick, and it can come after the video's state was read, from a later call such as the volume write under the evaluate wrapper's
           // default bound, so the tick counts as no progress whatever it read and ends the run of progressing ticks a pending recovery's confirmation judges, as
           // a tick that finds no video does.
-          recordRecoveryProgress(metrics, false, lastIssueTime);
+          recordRecoveryProgress(metrics, false, now);
 
           /* After 3 consecutive timeouts the tab has stopped answering and only a replacement can save the stream. When one cannot be started, the stream is
            * unrecoverable: the ladder has nothing left to try, and leaving it in the registry would hold open the very relaunch that would cure a marked browser.
@@ -3664,7 +3699,7 @@ export function monitorPlaybackHealth(
 
         // A failure ended this live stream's check, and it can come after the video's state was read, from a later call such as the volume write, so the tick
         // counts as no progress whatever it read and ends the run of progressing ticks as a tick that timed out does.
-        recordRecoveryProgress(metrics, false, deps.clock.now());
+        recordRecoveryProgress(metrics, false, now);
 
         emitStatusUpdate();
       }

@@ -260,6 +260,39 @@ async function driveHealthyTicks(clock: TestClock, fake: ReturnType<typeof makeF
 }
 
 /**
+ * A reading of a video whose ready state sits below the fullscreen check's threshold, so a tick on it issues the state read alone.
+ * @param currentTime - The playhead.
+ * @param size - The intrinsic size. Defaults to none, which keeps the resolution check out of the row.
+ * @returns The state object a getVideoState read resolves with.
+ */
+function answeringState(currentTime: number, size: { height: number; width: number } = { height: 0, width: 0 }): Record<string, unknown> {
+
+  return { currentTime, ended: false, error: false, muted: false, networkState: 1, paused: false, readyState: 2, videoHeight: size.height, videoWidth: size.width,
+    volume: 1 };
+}
+
+/**
+ * Builds a page double that answers every read the moment it is issued with a progressing video whose ready state sits below the fullscreen check's threshold,
+ * so each tick issues the state read alone and runs to completion inside its own firing. A row that reads which tick a trigger fires on needs every tick to
+ * reach the segment check, which a drive that leaves a read outstanding across a firing does not give it.
+ * @param clock - The clock the double stamps its issue times from.
+ * @returns The page double.
+ */
+function makeAnsweringPage(clock: TestClock): ReturnType<typeof makeFakePage> {
+
+  return makeFakePage({
+
+    clock,
+    onEvaluate: (call): void => {
+
+      playheadSeconds++;
+
+      call.resolve(answeringState(playheadSeconds));
+    }
+  });
+}
+
+/**
  * Builds the registry entry a row registers under the id its monitor was started with.
  * @param numericStreamId - The id the monitor and registry agree on.
  * @returns The entry.
@@ -638,28 +671,6 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
       encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), ended, lastSampleArrivals, segmenter,
       [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
-  }
-
-  /**
-   * Builds a page double that answers every read the moment it is issued with a progressing video whose ready state sits below the fullscreen check's threshold,
-   * so each tick issues the state read alone and runs to completion inside its own firing. A row that reads which tick a trigger fires on needs every tick to
-   * reach the segment check, which a drive that leaves a read outstanding across a firing does not give it.
-   * @param clock - The clock the double stamps its issue times from.
-   * @returns The page double.
-   */
-  function makeAnsweringPage(clock: TestClock): ReturnType<typeof makeFakePage> {
-
-    return makeFakePage({
-
-      clock,
-      onEvaluate: (call): void => {
-
-        playheadSeconds++;
-
-        call.resolve({ currentTime: playheadSeconds, ended: false, error: false, muted: false, networkState: 1, paused: false, readyState: 2, videoHeight: 0,
-          videoWidth: 0, volume: 1 });
-      }
-    });
   }
 
   test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
@@ -3141,5 +3152,480 @@ describe("monitorPlaybackHealth: a stream that turns native ends an episode with
     assert.equal(countMessages(messages, "Capture fallback failed for"), 1, "precondition: the native tick ran the capture fallback, which failed");
     assert.notEqual(collector.statuses.at(-1)?.health, "buffering", "and the status its exhaustion emitted reports no buffering in its health");
     assert.equal(collector.statuses.at(-1)?.bufferingDuration, null, "nor in its buffering duration");
+  });
+});
+
+describe("monitorPlaybackHealth: a replacement's time runs from the start of the failure it answers", () => {
+
+  /**
+   * Registers a capture stream whose segmenter reports one segment from the first tick on and never moves again, and whose recording ends when the row says.
+   * @param numericStreamId - The id the monitor and registry agree on.
+   * @param ended - Reads whether the recording has ended.
+   */
+  function registerRecording(numericStreamId: number, ended: () => boolean): void {
+
+    const segmenter = { getSegmentIndex: (): number => 1, markDiscontinuity: (): void => undefined, pipe: (): void => undefined,
+      stop: (): void => undefined } as unknown as FMP4SegmenterResult;
+    const session = {
+
+      attachSegmenter: (): void => undefined,
+      dispose: (): void => undefined,
+      disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+
+      get ended(): boolean {
+
+        return ended();
+      },
+
+      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+      segmenter,
+      [Symbol.dispose]: (): void => undefined
+    } as unknown as CaptureSession;
+
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
+    registerStream(entry);
+  }
+
+  /**
+   * Captures the recovery lines a row reads, each rendered the way the logger renders it.
+   * @param t - The test context whose mock registry restores the method at row end.
+   * @returns The array the rendered lines accumulate into.
+   */
+  function captureRecoveredLines(t: TestContext): string[] {
+
+    const lines: string[] = [];
+
+    t.mock.method(LOG, "info", (message: string, ...args: unknown[]): void => {
+
+      if(message.startsWith("Recovered in ")) {
+
+        lines.push(format(message, ...args));
+      }
+    });
+
+    return lines;
+  }
+
+  /**
+   * Starts the row's monitor with a handler that swaps the stream onto a fresh page.
+   * @param options - The row's monitor.
+   * @param options.clock - The clock the monitor runs on.
+   * @param options.id - The numeric stream id.
+   * @param options.page - The page double the monitor starts on.
+   * @param options.replace - What the handler runs ahead of its swap. Defaults to nothing.
+   * @param options.staticCapture - Whether the profile is a static capture's. Defaults to a profile with a video.
+   * @returns The monitor handle, which the suite's teardown also disposes.
+   */
+  function startSwappable({ clock, id, page, replace = (): void => undefined, staticCapture = false }: { clock: TestClock; id: number;
+    page: ReturnType<typeof makeFakePage>["page"]; replace?: () => void; staticCapture?: boolean; }): MonitorHandle {
+
+    const fresh = makeFakePage({ clock });
+
+    handle = monitorPlaybackHealth(page, page, makeProfile({ staticCapture }), "https://two-phase.test/watch", "failure-start-" + String(id), streamInfo(id, clock), {
+
+      onCircuitBreak: (): void => undefined,
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replace();
+
+        return { context: fresh.page, page: fresh.page };
+      }
+    }, makeUnmarkedDeps(clock));
+
+    return handle;
+  }
+
+  test("times a frozen segment index from the index's last advance", async (t) => {
+
+    // The index moves on the first tick, at two seconds, and never again, so the staleness trigger's swap lands well past its own timeout.
+    const clock = new TestClock();
+
+    registerRecording(9731, () => false);
+
+    const lines = captureRecoveredLines(t);
+    const fake = makeFakePage({ clock });
+
+    const monitor = startSwappable({ clock, id: 9731, page: fake.page });
+
+    await driveHealthyTicks(clock, fake, 13);
+
+    assert.deepEqual(lines, ["Recovered in 24.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 24000, "and the total reads the same time");
+  });
+
+  test("times a recording that ended from the index's last advance", async (t) => {
+
+    // Healthy ticks through six seconds, the index last moving at two, and the recording ends ahead of the tick at eight.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9732, () => ended);
+
+    const lines = captureRecoveredLines(t);
+
+    const monitor = startSwappable({ clock, id: 9732, page: makeAnsweringPage(clock).page });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    ended = true;
+
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 6.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 6000, "and the total reads the same time");
+  });
+
+  test("times a static capture's ended recording from its own attempt, because its ticks never read the index", async (t) => {
+
+    // The last advance the monitor holds is the instant it started, ten minutes before the recording ended, which says nothing about this capture's delivery.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9733, () => ended);
+
+    const lines = captureRecoveredLines(t);
+    const fake = makeFakePage({ clock });
+
+    const monitor = startSwappable({ clock, id: 9733, page: fake.page, staticCapture: true });
+
+    await advance(clock, 600000);
+
+    ended = true;
+
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+  });
+
+  test("times a crash from its own instant, whatever the index last did", async (t) => {
+
+    // Healthy ticks through six seconds, the index last moving at two, and the renderer crashes at 6.7 seconds. The close answers it by ending the recording.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9734, () => ended);
+
+    const lines = captureRecoveredLines(t);
+    const fake = makeAnsweringPage(clock);
+
+    Object.assign(fake.page, { close: async (): Promise<void> => { ended = true; } });
+    const monitor = startSwappable({ clock, id: 9734, page: fake.page });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    clock.advance(700);
+    fake.emit("error", new Error("Page crashed!"));
+
+    await settle();
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the crash");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2000, "and the total reads the same time");
+  });
+
+  test("times a static capture's later death from its own attempt after a crash whose close was refused", async (t) => {
+
+    // A refused close leaves the page open and the crash unrecorded, so nothing marks the crash at ten seconds as the start of a recording that ends ten minutes on.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9735, () => ended);
+
+    const lines = captureRecoveredLines(t);
+    const fake = makeFakePage({ clock });
+
+    Object.assign(fake.page, { close: async (): Promise<void> => { throw new Error("Target closed."); } });
+    startSwappable({ clock, id: 9735, page: fake.page, staticCapture: true });
+
+    await advance(clock, 10000);
+
+    fake.emit("error", new Error("Page crashed!"));
+
+    await settle();
+    await advance(clock, 590000);
+
+    ended = true;
+
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
+  });
+
+  test("keeps the debug timing line on the replacement's own span beside the recovery line's failure time", async (t) => {
+
+    // The recording ends ahead of the tick at eight seconds, the index last moving at two, and the handler takes half a second over its swap.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9736, () => ended);
+
+    const debug: string[] = [];
+
+    initDebugFilter("timing:recovery");
+    t.after(() => { initDebugFilter(""); });
+    t.mock.method(LOG, "debug", (category: string, message: string, ...args: unknown[]): void => {
+
+      if(category === "timing:recovery") {
+
+        debug.push(format(message, ...args));
+      }
+    });
+
+    const lines = captureRecoveredLines(t);
+
+    startSwappable({ clock, id: 9736, page: makeAnsweringPage(clock).page, replace: (): void => { clock.advance(500); } });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    ended = true;
+
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(debug, ["Tab replacement completed. Total: 500ms."], "the timing line reads the replacement alone");
+    assert.deepEqual(lines, ["Recovered in 6.5s via tab replacement."], "and the recovery line reads the outage");
+  });
+
+  test("times a capture fallback from the relay's last segment, past the failure and the recovery its capture ticks left pending", async (t) => {
+
+    // The playhead holds from six seconds, so the capture ticks run a source reload whose recovery stands pending from six. The stream then turns native on a relay
+    // whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback until it closes at twenty-two.
+    const clock = new TestClock();
+    const start = clock.now();
+    const lines = captureRecoveredLines(t);
+
+    entry = makeEntry(9737);
+    registerStream(entry);
+
+    let reads = 0;
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+      if(String(call.args[0]).includes("currentTime")) {
+
+        reads++;
+
+        call.resolve(answeringState(Math.min(reads, 2)));
+
+        return;
+      }
+
+      call.resolve(true);
+    } });
+
+    const monitor = startSwappable({ clock, id: 9737, page: fake.page });
+
+    await advance(clock, 16000);
+
+    assert.equal(monitor.getMetrics().currentRecoveryStartTime, start + 6000, "precondition: the capture ticks left a recovery pending from six seconds");
+
+    entry.identity = makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: true, lastSegmentTime: start + 15000 }).proxy });
+
+    await advance(clock, 16000);
+
+    assert.deepEqual(lines, ["Recovered in 7.0s via tab replacement."], "the line runs from the relay's last segment");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 7000, "and the total reads the same time");
+  });
+
+  test("times a resolution replacement from its own attempt, past a reading of no progress just before it", async (t) => {
+
+    // The picture sticks well below its peak, the ladder's page reload fails, and the reading just ahead of its second step holds the playhead still. The picture played
+    // throughout, so that one reading is no part of what the replacement answers.
+    const clock = new TestClock();
+    const lines = captureRecoveredLines(t);
+
+    entry = makeEntry(9738);
+    registerStream(entry);
+
+    let holdNext = false;
+    let holds = 0;
+    let playhead = 0;
+    let reads = 0;
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+      if(!String(call.args[0]).includes("currentTime")) {
+
+        call.resolve(true);
+
+        return;
+      }
+
+      playhead += holdNext ? 0 : 1;
+      holds += holdNext ? 1 : 0;
+      holdNext = false;
+
+      call.resolve(answeringState(playhead, (++reads <= 16) ? { height: 1080, width: 1920 } : { height: 270, width: 480 }));
+    }, onGoto: (call): void => call.reject(new Error("net::ERR_ABORTED")), onWaitForSelector: (call): void => call.resolve(null) });
+
+    const monitor = startSwappable({ clock, id: 9738, page: fake.page });
+
+    t.mock.method(LOG, "debug", (category: string, _message: string, ...args: unknown[]): void => {
+
+      // The line names each degraded reading's place in the wait. The read after the one a step short of the wait's end is the one to hold, ahead of the step's own.
+      if((category === "recovery:resolution") && (monitor.getMetrics().resolution.pageReloads === 1) && (args[6] === String(Number(args[7]) - 1))) {
+
+        holdNext = true;
+      }
+    });
+
+    for(let tick = 0; (tick < 500) && (monitor.getMetrics().resolution.tabReplacements === 0); tick++) {
+
+      // Sequential by definition: each tick's work must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+    }
+
+    await settle();
+
+    assert.equal(monitor.getMetrics().resolution.tabReplacements, 1, "precondition: the ladder reached its second step");
+    assert.equal(holds, 1, "precondition: and one reading just ahead of the step held the playhead still");
+    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+  });
+
+  test("times a closed tab from the index's last advance", async (t) => {
+
+    // Healthy ticks through six seconds, the index last moving at two, and the tab closes ahead of its recording's socket before the tick at eight.
+    const clock = new TestClock();
+
+    registerRecording(9739, () => false);
+
+    const lines = captureRecoveredLines(t);
+    const fake = makeAnsweringPage(clock);
+    const monitor = startSwappable({ clock, id: 9739, page: fake.page });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    fake.setClosed(true);
+
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 6.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 6000, "and the total reads the same time");
+  });
+
+  test("times a capture fallback from its own attempt when the relay has delivered no segment", async (t) => {
+
+    // A relay that stopped itself before its first segment reads a last segment time of zero, which is no instant of this stream's.
+    const clock = new TestClock();
+    const lines = captureRecoveredLines(t);
+
+    entry = makeEntry(9740);
+    registerStream(entry);
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(true); } });
+    const monitor = startSwappable({ clock, id: 9740, page: fake.page });
+
+    entry.identity = makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: true }).proxy });
+
+    await advance(clock, MONITOR_INTERVAL * 2);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+  });
+
+  test("keeps the earlier instant when a crash lands on a stream already out", async (t) => {
+
+    // The playhead holds from six seconds and the renderer crashes at 6.7, so the failure began at six. The close answers the crash by ending the recording.
+    const clock = new TestClock();
+
+    let ended = false;
+
+    registerRecording(9741, () => ended);
+
+    const lines = captureRecoveredLines(t);
+
+    let reads = 0;
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+      if(String(call.args[0]).includes("currentTime")) {
+
+        reads++;
+
+        call.resolve(answeringState(Math.min(reads, 2)));
+
+        return;
+      }
+
+      call.resolve(true);
+    } });
+
+    Object.assign(fake.page, { close: async (): Promise<void> => { ended = true; } });
+
+    const monitor = startSwappable({ clock, id: 9741, page: fake.page });
+
+    await advance(clock, MONITOR_INTERVAL * 3);
+
+    clock.advance(700);
+    fake.emit("error", new Error("Page crashed!"));
+
+    await settle();
+    await advance(clock, MONITOR_INTERVAL);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 2.7s via tab replacement."], "the line runs from the still reading at six, ahead of the crash");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2700, "and the total reads the same time");
+  });
+
+  test("keeps a capture stream's earlier instant through a crash whose close was refused", async (t) => {
+
+    /* The playhead holds at four seconds, where the failure begins, and the read at six never answers. The renderer crashes at fourteen and its close is refused, which
+     * leaves the page open and the read outstanding, so the timeouts go on to replace the hung tab. That replacement runs from four seconds. A close that cleared the
+     * instant here would leave the catch to stamp the read's own issue at six.
+     */
+    const clock = new TestClock();
+
+    registerRecording(9742, () => false);
+
+    const lines = captureRecoveredLines(t);
+
+    let reads = 0;
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+      if(!String(call.args[0]).includes("currentTime")) {
+
+        call.resolve(true);
+
+        return;
+      }
+
+      reads++;
+
+      if(reads <= 2) {
+
+        call.resolve(answeringState(1));
+      }
+    } });
+
+    Object.assign(fake.page, { close: async (): Promise<void> => { throw new Error("Target closed."); } });
+
+    const monitor = startSwappable({ clock, id: 9742, page: fake.page });
+
+    await advance(clock, 14000);
+
+    fake.emit("error", new Error("Page crashed!"));
+
+    await settle();
+    await advance(clock, 20000);
+    await settle();
+
+    assert.deepEqual(lines, ["Recovered in 26.0s via tab replacement."], "the line runs from four seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 26000, "and the total reads the same time");
   });
 });

@@ -1846,9 +1846,9 @@ interface ObservedPageOptions {
   // finding it on a document a navigation loaded, and in the context a re-search found after a state read the program answered DETACHED.
   readonly validation?: (index: number) => boolean;
 
-  // How the volume write a muted reading draws answers: at once, or failing on a frame that detached while the page stays open, an error the session-closed
-  // patterns match. Defaults to answered.
-  readonly volumeWrites?: "answered" | "detached";
+  // How the volume write a muted reading draws answers: at once, failing on a frame that detached while the page stays open, an error the session-closed patterns
+  // match, or not at all, left for the row to settle. Defaults to answered.
+  readonly volumeWrites?: "answered" | "detached" | "held";
 }
 
 /**
@@ -1859,7 +1859,7 @@ interface ObservedPageOptions {
  * navigation is rejected, so each page navigation the monitor issues fails, unless the row asks for loaded navigations, whose documents load at once. A
  * validation probe answers from the row's validation program when it gives one, and otherwise finds the video on a document a navigation loaded, so a re-search
  * before the navigation finds none, and in the context the tick's re-search validates after a state read the program answered DETACHED. The volume write a
- * muted reading draws fails on a detached frame when the row asks for that, and is otherwise answered as a recovery's read is.
+ * muted reading draws fails on a detached frame or stays open when the row asks for that, and is otherwise answered as a recovery's read is.
  * @param options - The row's clock, its reading, presence and validation programs, how its navigations answer, how a recovery's reads answer, what the
  *                  reloaded video's ready state reads, and how a muted reading's volume write does.
  * @returns The double, beside a count of the recovery reads it answered or refused.
@@ -1910,10 +1910,13 @@ function makeObservedPage({ clock, navigations = "rejected", presence, reading, 
         return;
       }
 
-      if((volumeWrites === "detached") && (typeof lastReading === "object") && (lastReading?.["muted"] === true) &&
+      if((volumeWrites !== "answered") && (typeof lastReading === "object") && (lastReading?.["muted"] === true) &&
         String(call.args[0]).includes("video.volume = 1")) {
 
-        call.reject(new Error("Attempted to use detached Frame 'F1'."));
+        if(volumeWrites === "detached") {
+
+          call.reject(new Error("Attempted to use detached Frame 'F1'."));
+        }
 
         return;
       }
@@ -2530,7 +2533,7 @@ describe("monitorPlaybackHealth: a play or source-reload recovery is confirmed o
 
     await advanceSettled({ clock, totalMs: 2000 });
 
-    assert.deepEqual(recoveredLines(lines), ["Recovered in 2.0s via play/unmute."], "the first tick past it confirms the rung, timed to ten seconds");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 6.0s via play/unmute."], "the first tick past it confirms the rung, timed from four seconds to ten");
 
     handle.dispose();
   });
@@ -2552,7 +2555,7 @@ describe("monitorPlaybackHealth: a play or source-reload recovery is confirmed o
 
     await advanceSettled({ clock, totalMs: 1000 });
 
-    assert.deepEqual(recoveredLines(lines), ["Recovered in 3.5s via page navigation."], "the first tick past the grace confirms it, timed to its first progress");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 17.5s via page navigation."], "the first tick past the grace confirms it, timed from seven seconds on");
 
     handle.dispose();
   });
@@ -2583,6 +2586,269 @@ describe("monitorPlaybackHealth: a play or source-reload recovery is confirmed o
     assert.deepEqual([ metrics.currentRecoveryStartTime, metrics.currentRecoveryMethod, metrics.currentRecoveryProgressTime ], [ null, null, null ],
       "the exhaustion cleared the pending recovery and its stamp");
     assert.deepEqual([ metrics.sourceReloadSuccesses, metrics.tabReplacementSuccesses ], [ 0, 0 ], "and no success was counted");
+
+    handle.dispose();
+  });
+});
+
+describe("monitorPlaybackHealth: a recovery's time runs from the start of its failure", () => {
+
+  /* Each row ticks every two seconds and reads by index, the read of index zero landing at two seconds, and a firing a recovery holds takes no index, so a read after
+   * a rung lands later than its index alone says. Every row reads the recovery line beside the total the stream's end line averages, which read one start.
+   */
+  const INTERVAL_MS = 2000;
+
+  // A reading of a video that is paused and otherwise ready to play.
+  const PAUSED = { ...playing({ size: SIZE_720, time: 1 }), paused: true, readyState: 4 };
+
+  // The rendered recovery lines a row reads.
+  const recoveredLines = (lines: string[]): string[] => lines.filter((line) => line.startsWith("Recovered in "));
+
+  // What a hung tab's row answers for each replacement attempt, handed the attempt's count and the stream's own answer, the swap.
+  type ReplaceAttempt = (attempt: number, swap: () => Promise<Nullable<TabReplacementResult>>) => Promise<Nullable<TabReplacementResult>>;
+
+  /**
+   * Starts a monitor on a tab that answers its first read and hangs on every read after it, on a registered capture stream whose replacement the row answers.
+   * @param t - The row's test context, whose mocks capture the rendered lines and whose teardown stops the monitor and unregisters the stream.
+   * @param id - The numeric stream id.
+   * @param replace - Answers each replacement attempt the handler is asked for.
+   * @returns The clock, the handle and the rendered lines.
+   */
+  function startHungTab(t: TestContext, id: number, replace: ReplaceAttempt): { clock: TestClock; handle: MonitorHandle; lines: string[] } {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(id, { context: replacement.fake.page, page: replacement.fake.page });
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
+
+    let attempts = 0;
+
+    const handle = startMonitor(fake.page, "failure-start-" + String(id), id, clock, {
+
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => replace(++attempts, stream.onTabReplacement),
+      settings: makeStreamSettings({ monitorInterval: INTERVAL_MS })
+    });
+
+    t.after(() => {
+
+      handle.dispose();
+      unregisterStream(id);
+    });
+
+    return { clock, handle, lines };
+  }
+
+  test("times a hung tab from the read that hung, through the bound and the probes that noticed it", async (t) => {
+
+    // The read at four seconds never answers. Its bound lapses at nineteen, the short probes after it run out by twenty-six, and the swap lands there.
+    const { clock, handle, lines } = startHungTab(t, 9711, async (_attempt, swap) => swap());
+
+    await advanceSettled({ clock, totalMs: 30000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 22.0s via tab replacement."], "the line runs from the read's issue to the swap");
+    assert.equal(formatRecoveryMetricsSummary(handle.getMetrics()), "Recoveries: 1 (1x tab replacement), avg 22.0s.", "and the end line's average reads the same time");
+  });
+
+  test("keeps a hung tab's start through a replacement that failed, for the attempt that follows it", async (t) => {
+
+    // The replacement at twenty-six fails its attempts and arms its grace, so the next one swaps at thirty-eight. The failure began at four seconds all along.
+    const { clock, handle, lines } = startHungTab(t, 9712, async (attempt, swap) => ((attempt <= 2) ? null : swap()));
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 34.0s via tab replacement."], "the line runs from the read's issue to the swap the retry made");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 34000, "and the total reads the same time");
+  });
+
+  test("times a video that cannot be found from the first tick that found none", async (t) => {
+
+    // No video at four, six and eight seconds, and the navigation at eight finds it at once.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, navigations: "loaded", reading: (index) => (((index >= 1) && (index <= 3)) ? null :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9713", 9713, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 20000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 4.0s via page navigation."], "the line runs from four seconds");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 4000, "and the total reads the same time");
+
+    handle.dispose();
+  });
+
+  test("times a video that never becomes ready from the first tick that found none ready", async (t) => {
+
+    // A video none of whose readings is ready from four seconds, which outlasts the gentle ladder's wait and navigates at twenty-eight.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, navigations: "loaded", presence: (): Record<string, unknown> => ({ anyVideoExists: true, maxReadyState: 1,
+      readyVideoFound: false, videoCount: 1 }), reading: (index) => (((index >= 1) && (index <= 14)) ? null : playing({ size: SIZE_720, time: index + 1 })),
+    recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9714", 9714, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 40000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 24.0s via page navigation."], "the line runs from four seconds");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 24000, "and the total reads the same time");
+
+    handle.dispose();
+  });
+
+  test("times a video buffering in place from the first tick that read it still", async (t) => {
+
+    // A video buffering at one playhead from four seconds, which outlasts the buffering grace before the source reload runs.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 9)) ? { ...playing({ size: SIZE_720, time: 1 }), networkState: 2,
+      readyState: 2 } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9715", 9715, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.ok(lines.includes("Playback buffering - recovering via source reload."), "precondition: the buffering reached the source reload");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 20.0s via source reload."], "the line runs from four seconds");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 20000, "and the total reads the same time");
+
+    handle.dispose();
+  });
+
+  test("keeps a pending recovery's start through a blip inside its grace and the escalation after it", async (t) => {
+
+    // Paused readings at four, six and eight seconds run the play/unmute rung, playback moves at ten inside its grace, and paused readings from twelve escalate.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((((index >= 1) && (index <= 3)) || ((index >= 5) && (index <= 8))) ? PAUSED :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9716", 9716, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 40000 });
+
+    assert.ok(lines.includes("Play/unmute did not resolve the issue - escalating to source reload."), "precondition: the rung was read as unresolved");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 18.0s via source reload."], "the line runs from the first paused reading at four seconds");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 18000, "and the total reads the same time");
+
+    handle.dispose();
+  });
+
+  test("starts a later failure fresh once playback progressed past an earlier reading of no progress", async (t) => {
+
+    // The playhead holds for one reading at four seconds and moves on, and it holds again from thirty-four until a source reload answers it. Nothing at four seconds
+    // is any part of that later failure.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: (index === 1) ? 1 : (((index >= 16) && (index <= 18)) ? 16 :
+      index + 1) }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9717", 9717, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 70000 });
+
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 8.0s via source reload."], "the line runs from thirty-four seconds");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 8000, "and the total reads the same time");
+
+    handle.dispose();
+  });
+
+  test("starts a fresh page's failure fresh after a swap that answered a hung tab", async (t) => {
+
+    // The swap at twenty-six answers the hung tab from four seconds, and the fresh page then holds its playhead still into a failure of its own.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const replacement = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: (index <= 7) ? 1 : index + 1 }), recoveryReads: "answered" });
+    const stream = registerReplaceableStream(9718, { context: replacement.fake.page, page: replacement.fake.page });
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9718", 9718, clock, { onTabReplacement: stream.onTabReplacement,
+      settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    t.after(() => { unregisterStream(9718); });
+
+    await advanceSettled({ clock, totalMs: 70000 });
+
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 22.0s via tab replacement.", "Recovered in 18.0s via source reload." ],
+      "the fresh page's line runs from its own first still reading");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 40000, "and the total sums the lines");
+
+    handle.dispose();
+  });
+
+  test("times a stalled capture pipeline from the segment index's last advance, past the source reload it followed", async (t) => {
+
+    /* An errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The post-recovery check then finds no
+     * segment past it, and the replacement it escalates to runs from the last advance the monitor holds, which is its own start.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const replacement = makeSteadyPage(clock);
+    const captureSession = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), end: new AbortController().signal, ended: false, fault: (): void => undefined,
+      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+      segmenter: { getSegmentIndex: (): number => 0 } as unknown as FMP4SegmenterResult, videoRate: null,
+      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+
+    registerStream(makeRegistryEntry({ id: 9719, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+    t.after(() => { unregisterStream(9719); });
+
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9719", 9719, clock, {
+
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: replacement.fake.page, page: replacement.fake.page }),
+      settings: makeStreamSettings({ monitorInterval: INTERVAL_MS })
+    });
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.ok(lines.includes("Capture pipeline still stalled - escalating to tab replacement."), "precondition: the stalled pipeline reached the replacement");
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 20.0s via tab replacement." ],
+      "the replacement's line runs from the monitor's start");
+
+    handle.dispose();
+  });
+
+  test("times a check that failed late from the read's issue, whenever its failure ended the tick", async (t) => {
+
+    // The read issued at four seconds fails at nine with an error no page-death pattern matches, and the playhead stays still until a source reload answers it.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? HANG : playing({ size: SIZE_720, time: (index <= 4) ? 1 : index + 1 })),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "failure-start-9720", 9720, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 9000 });
+
+    fake.evaluations.at(-1)?.reject(new Error("Protocol error: something unrelated"));
+
+    await advanceSettled({ clock, totalMs: 31000 });
+
+    assert.ok(lines.some((line) => line.startsWith("Monitor check failed: ")), "precondition: the read's failure ended the tick");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 14.0s via source reload."], "the line runs from the read's issue at four seconds");
+
+    handle.dispose();
+  });
+
+  test("times a closed session that ended a tick late from the tick's start", async (t) => {
+
+    // The muted reading at four seconds draws a volume write that fails at nine on a detached frame, which the session-closed patterns match on a page still open, so the
+    // registered capture stream's monitor keeps ticking, and the playhead stays still until a source reload answers it.
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+
+    registerStream(makeRegistryEntry({ id: 9721, identity: makePendingCaptureIdentity() }));
+    t.after(() => { unregisterStream(9721); });
+
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 1 }), muted: true } :
+      playing({ size: SIZE_720, time: (index <= 4) ? 1 : index + 1 })), recoveryReads: "answered", volumeWrites: "held" });
+    const handle = startMonitor(fake.page, "failure-start-9721", 9721, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 9000 });
+
+    fake.evaluations.at(-1)?.reject(new Error("Attempted to use detached Frame 'F1'."));
+
+    await advanceSettled({ clock, totalMs: 31000 });
+
+    assert.equal(countMessages(lines, "Monitor check failed"), 0, "precondition: the tick met the closed session rather than failing");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 14.0s via source reload."], "the line runs from the tick's start at four seconds");
 
     handle.dispose();
   });

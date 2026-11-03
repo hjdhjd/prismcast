@@ -66,7 +66,7 @@ describe("recovery state machine - escalation, accumulation, and breaker reset",
     assert.equal(metrics.currentRecoveryMethod, RECOVERY_METHODS.sourceReload, "escalation flips current method to source reload");
     assert.equal(metrics.sourceReloadAttempts, 1, "L2 attempt incremented source-reload counter");
     assert.equal(metrics.playUnmuteAttempts, 1, "L1's counter is unchanged by L2 escalation");
-    assert.equal(metrics.currentRecoveryStartTime, baseTime + 800, "L2 attempt captures the instant it was handed");
+    assert.equal(metrics.currentRecoveryStartTime, baseTime, "L2 attempt keeps the episode's start");
 
     // 2000ms passes; L2 also failed. Escalate to L3.
     now += 2000;
@@ -90,9 +90,9 @@ describe("recovery state machine - escalation, accumulation, and breaker reset",
     // Total attempts across all methods reflects the three escalations exactly.
     assert.equal(getTotalRecoveryAttempts(metrics), 3, "exactly three attempts recorded across the cycle");
 
-    // totalRecoveryTimeMs accumulates only on success and only since the most recent attempt's start time. The L3 attempt started at baseTime+2800 and
-    // succeeded 1500ms later, so the duration credited is 1500ms - L1 and L2 do not contribute because they had no recordRecoverySuccess paired with them.
-    assert.equal(metrics.totalRecoveryTimeMs, 1500, "duration credited equals only the L3 attempt-to-success delta");
+    // totalRecoveryTimeMs accumulates only on success, from the start of the episode. L1 opened the episode at baseTime and L3 succeeded 4300ms later, so the
+    // duration credited is 4300ms - L2 and L3 kept L1's start because the failure they answered is the one L1 did.
+    assert.equal(metrics.totalRecoveryTimeMs, 4300, "duration credited runs from the episode's start to the success");
   });
 
   test("two consecutive recovery cycles accumulate metrics; nothing resets between cycles unless a reset call happens", async () => {
@@ -129,8 +129,8 @@ describe("recovery state machine - escalation, accumulation, and breaker reset",
     assert.equal(metrics.playUnmuteSuccesses, 1, "one L1 success (cycle 1)");
     assert.equal(metrics.sourceReloadSuccesses, 1, "one L2 success (cycle 2)");
 
-    // Total duration is the sum of cycle 1's L1 (600ms) and cycle 2's L2 (2000ms). Cycle 2's L1 had no success so its duration is not credited.
-    assert.equal(metrics.totalRecoveryTimeMs, 2600, "totalRecoveryTimeMs sums both successful recoveries");
+    // Total duration is the sum of cycle 1 (600ms) and cycle 2 (2500ms). Cycle 2's L2 kept the start its L1 opened, so that episode's whole span is credited.
+    assert.equal(metrics.totalRecoveryTimeMs, 3100, "totalRecoveryTimeMs sums both successful recoveries");
   });
 
   test("circuit breaker accumulates failures within the window, trips at threshold, and starts fresh after an explicit reset", async () => {
