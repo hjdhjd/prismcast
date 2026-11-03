@@ -2,9 +2,9 @@
  *
  * video.diagnosis.test.ts: Unit tests for the failed-tune blocked-page diagnosis in video.ts (diagnoseBlockedTune, reached through initializePlayback's failure
  * sites, and the classifyBlockedTune decision it throws from, read directly where its answer is the subject). initializePlayback accepts its tune collaborators
- * (selectChannel and the overlay poll on the main path; the provider lookup and blocked-page classifier on the failure path) as an injected VideoTuneDeps
- * parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health module is real, so marking assertions go through
- * getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated. A provider's playback walls are read from the page
+ * (selectChannel, the overlay poll and the provider lookup on the main path; that lookup and the blocked-page classifier on the failure path) as an injected
+ * VideoTuneDeps parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health module is real, so marking assertions go
+ * through getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated. A provider's playback walls are read from the page
  * itself rather than through an injected collaborator, so the wall rows hand the classification a page whose evaluate answers the shared shown-marker check.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
@@ -62,9 +62,9 @@ let mockSelectResult: ChannelSelectorResult = { success: true };
 let overlayCalls: OverlayCallRecord[] = [];
 let classifyTuneSetupAborted: (boolean | null)[] = [];
 
-/* The injected tune collaborators: channel selection and the overlay poll on the main path, plus the provider lookup and blocked-page classifier on the failure
- * path, substituted at video.ts's VideoTuneDeps interface so the diagnosis paths run without a real browser. Each field reads the mutable module state above at call
- * time. classifyBlockedPage records every options object into classifyCalls and snapshots the tuneSetup poll's aborted state into classifyTuneSetupAborted, and
+/* The injected tune collaborators: channel selection, the overlay poll and the provider lookup on the main path, plus that lookup and the blocked-page classifier on the
+ * failure path, substituted at video.ts's VideoTuneDeps interface so the diagnosis paths run without a real browser. Each field reads the mutable module state above at
+ * call time. classifyBlockedPage records every options object into classifyCalls and snapshots the tuneSetup poll's aborted state into classifyTuneSetupAborted, and
  * startOverlayHandling records every poll's phase, its own aborted-at-call state, and (for videoWait) the embed-gate resolver - the channels the phase-poll
  * lifecycle tests assert over. Typed as the production port so the doubles cannot drift, and contextually typed so options resolves to StartOverlayHandlingOptions
  * without importing it; invalidateDirectUrl/resolveDirectUrl stay real because initializePlayback's tested paths never call them.

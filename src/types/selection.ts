@@ -269,6 +269,10 @@ export interface ProviderModule {
   // shown answering the tune. Omitted for every provider whose site shows none.
   playbackWalls?: readonly PlaybackWall[];
 
+  // The path of the page this provider's channels play on. A channel's tune that reads a ready video on any other path has not reached its channel, so it fails. A
+  // provider that omits it has its tunes left alone.
+  playerPathPattern?: RegExp;
+
   // The site profile definition for this provider. Contains behavior flags, channel selection strategy configuration, and other provider-specific settings.
   // When defined, this profile is registered in the provider profile namespace and can be referenced by DOMAIN_CONFIG entries and channel definitions.
   profile?: SiteProfile;

@@ -16,9 +16,12 @@
  * The video wait's other second pass is held here too: the requested site's profile selection screen, showing during the wait, is passed in place of a reload.
  * Those rows run on Paramount+'s declared screen, with the page double playing the site: the page sits on the screen when the wait begins, the first profile's
  * tile reads while the page is there, a pointer click on it lands the page where the row says, and a document load moves the page or pends forever.
+ *
+ * The check that closes the video wait is held here as well: a channel's tune must read its ready video on the page its provider's channels play on. Those rows hand the
+ * deps a provider of the row's own and sit the page double on the address the row names.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
-import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
 import type { FirstTuneReload, VideoTuneDeps } from "./video.ts";
 import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { MANIFEST_REFUSAL_GRACE_MS, POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits, initializePlayback } from "./video.ts";
@@ -29,8 +32,10 @@ import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
 import { PageWaitError } from "./pageWait.ts";
 import { ProfilePickerError } from "./profilePicker.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { huluProvider } from "./tuning/hulu.ts";
+import { invalidateDirectUrl } from "./channelSelection.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -940,6 +945,140 @@ describe("initializePlayback - a profile selection screen during the video wait"
     assert.ok(clock.now() >= CONFIG.streaming.navigationTimeout, "and the tune waited the bound out");
     assert.equal(videoWaits.length, 2, "the wait runs once more after the lapse");
     assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+});
+
+describe("initializePlayback - a channel tune's player page", () => {
+
+  // The format string of the warning a tune off its player page writes, the failure it answers, and a provider that declares its player page.
+  const PLAYER_LINE = "The tune failed because %s did not open its player page.";
+  const PLAYER_FAILURE = "Tune failed: Stub TV did not open its player page.";
+  const PATTERNED = { label: "Stub TV", playerPathPattern: /\/watch$/ } as ProviderModule;
+
+  // A selector tune, which a provider's channel always is.
+  const SELECTOR: Partial<ResolvedSiteProfile> = { channelSelection: { strategy: "spectrumGrid" }, channelSelector: "ESPN" };
+
+  beforeEach(async () => {
+
+    classifyResult = { kind: "unknown" };
+    events = [];
+    phases = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  /**
+   * Starts a tune whose video wait resolves at once, on a page that sits at the path given.
+   * @param path - The path the page sits on.
+   * @param provider - The provider the lookup answers.
+   * @param overrides - What the row's profile states, the selector tune's by default.
+   * @param options - How the tune reached the page, its direct URL route by default.
+   * @returns The tune, the clock the row drains so the tune can finish, and each domain the provider lookup was asked for.
+   */
+  function tuneOn(path: string, provider: ProviderModule, overrides: Partial<ResolvedSiteProfile> = SELECTOR,
+    options: Parameters<typeof initializePlayback>[2] = { skipChannelSelection: true }): { clock: TestClock; domains: string[]; page: Page; tune: Promise<TuneResult> } {
+
+    const clock = new TestClock();
+    const address = "https://www.stub-first-tune.test" + path;
+    const { page } = makeTunePage([resolveNow], { address, landing: address, loadSettles: true, screen: "" });
+    const domains: string[] = [];
+    const deps = { ...makeDeps(clock), getProvidersForDomain: (domain: string): ProviderModule[] => {
+
+      domains.push(domain);
+
+      return [provider];
+    } };
+
+    return { clock, domains, page, tune: initializePlayback(page, makeTuneProfile(overrides), options, deps) };
+  }
+
+  /**
+   * Runs a tune the check should pass, reading that it completes on its page with no warning from the check.
+   * @param t - The row's test context.
+   * @param tuneArgs - The tune's path, provider, profile and route. See tuneOn.
+   */
+  async function assertTunePasses(t: TestContext, ...tuneArgs: Parameters<typeof tuneOn>): Promise<void> {
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const { clock, page, tune } = tuneOn(...tuneArgs);
+
+    await finish(clock);
+
+    assert.equal((await tune).context, page, "the tune completes");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === PLAYER_LINE).length, 0, "with no warning");
+  }
+
+  for(const [ route, options ] of [ [ "direct URL", { skipChannelSelection: true } ], [ "guide", { requestedUrl: STUB_URL } ] ] as const) {
+
+    test("fails a selector tune through its " + route + " whose ready video stands off the player page, warning once and playing nothing", async (t) => {
+
+      const debug = t.mock.method(LOG, "debug", () => undefined);
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { clock, tune } = tuneOn("/dashboard/home", PATTERNED, SELECTOR, options);
+      const rejection = assert.rejects(tune, { message: PLAYER_FAILURE }, "the tune fails on the player page's own error");
+
+      await finish(clock);
+      await rejection;
+
+      assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === PLAYER_LINE).map((call) => call.arguments.slice(1)), [["Stub TV"]],
+        "the warning is written once");
+      assert.deepEqual(events, [], "with no diagnosis of a page whose video is ready, and no reload");
+      assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Playback ensured")).length, 0, "and the playback step never runs");
+    });
+  }
+
+  test("counts the failure against a direct URL, which earns the tune its retry through the guide", async (t) => {
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const { clock, tune } = tuneOn("/dashboard/home", PATTERNED);
+    const failure = tune.then(() => null, (error: unknown) => error);
+
+    await finish(clock);
+
+    // A strategy with no provider behind it reaches no lineup store, so the row reads the retention policy's verdict alone.
+    assert.equal(invalidateDirectUrl(makeTuneProfile({ channelSelection: { strategy: "tileClick" }, channelSelector: "ESPN" }), await failure), true,
+      "the policy reads the failure as evidence");
+  });
+
+  test("passes a selector tune whose ready video stands on the player page", async (t) => {
+
+    await assertTunePasses(t, "/1/asset/abc/watch", PATTERNED);
+  });
+
+  test("passes a selector tune whose player address carries a query, because the check reads the path alone", async (t) => {
+
+    await assertTunePasses(t, "/1/asset/abc/watch?x=1", PATTERNED);
+  });
+
+  test("asks the provider lookup for the page's own domain", async (t) => {
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const { clock, domains, tune } = tuneOn("/1/asset/abc/watch", PATTERNED);
+
+    await finish(clock);
+    await tune;
+
+    assert.deepEqual(domains, ["stub-first-tune.test"], "a lookup keyed on anything else would turn the check off");
+  });
+
+  test("leaves a tune with no selector alone, whatever page of the site it asked for", async (t) => {
+
+    await assertTunePasses(t, "/dashboard/home", PATTERNED, {}, {});
+  });
+
+  test("leaves a selector tune alone when its provider declares no player page", async (t) => {
+
+    await assertTunePasses(t, "/dashboard/home", { label: "Stub TV" } as ProviderModule);
   });
 });
 

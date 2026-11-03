@@ -2446,9 +2446,9 @@ export async function ensurePlayback(
   }
 }
 
-/* VideoTuneDeps is the set of cross-module tune collaborators initializePlayback and its failure-path diagnosis compose on: channel selection and the overlay-
- * handling poll on the main path, plus the provider lookup and blocked-page classifier on the failure path. It is injected as a default parameter so a test can
- * substitute stubs at the same injection point - no loader mock - while production uses the real defaultVideoTuneDeps. The default is a shared module const,
+/* VideoTuneDeps is the set of cross-module tune collaborators initializePlayback and its failure-path diagnosis compose on: channel selection, the overlay-handling
+ * poll and the provider lookup on the main path, plus that lookup and the blocked-page classifier on the failure path. It is injected as a default parameter so a
+ * test can substitute stubs at the same injection point - no loader mock - while production uses the real defaultVideoTuneDeps. The default is a shared module const,
  * allocated once at load, because initializePlayback is on the streaming hot path (every stream start and every recovery tune) and a per-call deps object would
  * allocate on each tune. It is cycle-safe: none of channelSelection/consent/blockedPage import video.ts, and every member is a hoisted function declaration, so
  * the const's references resolve at load with no temporal-dead-zone hazard. markDomainAuthRequired stays a direct import - it is not a substituted collaborator
@@ -2740,6 +2740,8 @@ async function withOverlayGuard<T>(page: Page, profile: ResolvedSiteProfile, pha
  * playable after a grace, or the readiness wait lapsed on a page that classifies as unknown. The screen enters the second pass through its pass and every
  * other trigger through a reload. Each second pass re-runs context resolution and a second readiness wait, never a third, and a first tune reloads only when
  * that second pass fits what is left of the establishment's bound and its stream is still running.
+ *
+ * Once the video is ready, a channel's tune whose provider declares its player page fails ahead of the playback step when the page stands on any other path.
  *
  * @param page - The Puppeteer page object.
  * @param profile - The site profile containing all behavior flags.
@@ -3197,6 +3199,22 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   }
 
   LOG.debug("timing:tune", "Video ready. (+%sms)", elapsed());
+
+  /* A channel's tune has reached its channel only on the page its provider's channels play on, so a ready video read on any other path fails the tune, whichever route
+   * it took. The failure counts against a direct URL, which earns the tune its one retry through the guide. A tune with no channel selector asked for the page it is
+   * on, so it is left alone.
+   */
+  if(profile.channelSelector) {
+
+    const provider = deps.getProvidersForDomain(extractDomain(page.url()))[0];
+
+    if(provider?.playerPathPattern && !provider.playerPathPattern.test(URL.parse(page.url())?.pathname ?? "")) {
+
+      LOG.warn("The tune failed because %s did not open its player page.", provider.label);
+
+      throw new Error("Tune failed: " + provider.label + " did not open its player page.");
+    }
+  }
 
   // Ensure playback is started, unmuted, and fullscreen. This triggers native fullscreen, applies the CSS styling that raises the video above the page, and
   // enforces volume settings.

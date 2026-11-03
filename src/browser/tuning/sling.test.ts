@@ -1025,6 +1025,24 @@ describe("Sling's direct loads", () => {
   });
 });
 
+describe("Sling's player page", () => {
+
+  test("the provider's player page matches each observed player address, and none of the pages that hold no channel's stream", () => {
+
+    const pattern = slingProvider.playerPathPattern ?? assert.fail("the provider declares its player page");
+
+    for(const path of [ "/1/program/abc/watch", "/1/asset/abc/watch" ]) {
+
+      assert.ok(pattern.test(path), path + " is a player page");
+    }
+
+    for(const path of [ "/dashboard/home", "/1/asset/abc/watchlist", "/1/channel/abc", "/1/channel/abc/browse", "/dashboard/grid_guide/grid_guide_a_z" ]) {
+
+      assert.ok(!pattern.test(path), path + " is no player page");
+    }
+  });
+});
+
 describe("Sling channel lookup", () => {
 
   // The playback info request a resolution makes for a channel, under the base the grid responses' playback URLs give, its path carrying the channel's GUID.

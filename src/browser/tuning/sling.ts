@@ -1242,6 +1242,9 @@ export const slingProvider: ProviderModule = {
   handlesOwnNavigation: true,
   label: "Sling TV",
 
+  // A guide click opens /1/program/{id}/watch and a direct load opens /1/asset/{id}/watch, while the channel, browse and dashboard pages hold no channel's stream.
+  playerPathPattern: /\/watch$/,
+
   // Sling TV live guide grid profile. The A-Z guide renders a virtualized grid of ~638 rows (120px each) with channel identification via
   // data-testid="channel-{NAME}" attributes. The slingGrid strategy performs binary search on .guide-cell scrollTop to locate the target channel, then clicks
   // the on-now program cell which navigates to a player page where a single <video> element auto-plays. Does not use waitForNetworkIdle - the strategy's own
