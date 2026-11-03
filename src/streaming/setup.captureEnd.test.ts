@@ -13,10 +13,14 @@
  * when it rejects as Puppeteer's does on a closed target, or until a row rejects it, and the capture's recording completes when a row settles it, so a row ends
  * the tune at the instant it chooses and reads what the establishment did with that end. Every row asserts that no rejection went unhandled, because a tune the
  * race abandons goes on settling in the background against the closed page.
+ *
+ * The rig also reads the ad SDK's retry hold, whose registration the same establishment runs: it is registered when the navigation starts, on a first tune and on
+ * a replacement alike, and a page that refuses it leaves the tune to go on.
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { assertNoUnhandledRejections, registeredScript } from "../testing.helpers.ts";
 import { getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
@@ -25,10 +29,10 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { Readable } from "node:stream";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
-import { assertNoUnhandledRejections } from "../testing.helpers.ts";
 import { createPageWithCapture } from "./setup.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { installAdRetryHold } from "../browser/adRetryHold.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
@@ -56,18 +60,20 @@ interface StubPage {
 }
 
 // The page and the capture the current case's establishment acquired, the hook the stub navigation runs once it has recorded its target, the navigation targets,
-// and the count of failures handed to the capture verdict.
+// the text of each script registered on a new document and of the one the stub page refuses, and the count of failures handed to the capture verdict.
 let capture: Nullable<Readable> = null;
 let gotoUrls: string[] = [];
+let newDocumentScripts: string[] = [];
 let onNavigate: () => void = (): void => { /* Most rows act from the hook; this default records only. */ };
 let recording = Promise.withResolvers<undefined>();
+let refusedScript: Nullable<string> = null;
 let stub: Nullable<StubPage> = null;
 let verdictCalls = 0;
 
 /**
  * Builds a stub page whose navigation records its target, runs the case's hook, and then holds until the page is closed or the case rejects it. The close rejects
- * a pending navigation with the closed-target error and reads the page closed from then on. The remaining members are the ones createPageWithCapture and its
- * disposer touch on the way to the navigation.
+ * a pending navigation with the closed-target error and reads the page closed from then on. A new-document registration records its script's text, unless it is
+ * the text the case refuses. The remaining members are the ones createPageWithCapture and its disposer touch on the way to the navigation.
  * @returns The stub page and its controls.
  */
 function makeStubPage(): StubPage {
@@ -83,7 +89,15 @@ function makeStubPage(): StubPage {
       navigation?.reject(new Error(TARGET_CLOSED));
     },
     evaluate: async (): Promise<unknown> => undefined,
-    evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
+    evaluateOnNewDocument: async (script: unknown): Promise<void> => {
+
+      if(String(script) === refusedScript) {
+
+        throw new Error(TARGET_CLOSED);
+      }
+
+      newDocumentScripts.push(String(script));
+    },
     goto: async (url: string): Promise<undefined> => {
 
       gotoUrls.push(url);
@@ -203,8 +217,10 @@ beforeEach(async () => {
 
   capture = null;
   gotoUrls = [];
+  newDocumentScripts = [];
   onNavigate = (): void => { /* Most rows act from the hook; this default records only. */ };
   recording = Promise.withResolvers<undefined>();
+  refusedScript = null;
   stub = null;
   verdictCalls = 0;
 
@@ -317,6 +333,53 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
     assert.equal(capture?.destroyed, true, "and its capture destroyed");
     assert.equal(verdictCalls, 0, "and no failure was handed to the capture verdict");
 
+    await immediate();
+    restore();
+  });
+});
+
+describe("createPageWithCapture - the ad SDK's retry hold", () => {
+
+  for(const tabReplacement of [ false, true ]) {
+
+    test("registers ahead of the navigation on " + (tabReplacement ? "a tab replacement" : "a first tune"), async () => {
+
+      const hold = String(await registeredScript(installAdRetryHold));
+      const restore = assertNoUnhandledRejections();
+      const navigated = Promise.withResolvers<boolean>();
+
+      onNavigate = (): void => { navigated.resolve(newDocumentScripts.includes(hold)); };
+
+      const establishment = createPageWithCapture(makeOptions({ tabReplacement }), deps);
+
+      assert.equal(await navigated.promise, true, "the hold is registered when the navigation starts");
+
+      stub?.rejectNavigation(new Error("Navigation refused."));
+
+      await assert.rejects(establishment);
+      await immediate();
+      restore();
+    });
+  }
+
+  test("reaches the navigation when the page refuses the hold's registration", async () => {
+
+    refusedScript = String(await registeredScript(installAdRetryHold));
+
+    const restore = assertNoUnhandledRejections();
+    const navigated = Promise.withResolvers<undefined>();
+
+    onNavigate = (): void => { navigated.resolve(undefined); };
+
+    const establishment = createPageWithCapture(makeOptions(), deps);
+
+    await navigated.promise;
+
+    assert.equal(newDocumentScripts.includes(refusedScript), false, "precondition: the page refused the hold");
+
+    stub?.rejectNavigation(new Error("Navigation refused."));
+
+    await assert.rejects(establishment);
     await immediate();
     restore();
   });

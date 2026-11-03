@@ -37,6 +37,7 @@ import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { getCachedEncryption } from "../native/probe.ts";
 import { getDomainAuthState } from "../config/health.ts";
+import { installAdRetryHold } from "../browser/adRetryHold.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isKnownProfile } from "../config/userProfiles.ts";
 import { loadDocument } from "../browser/navigation.ts";
@@ -740,6 +741,9 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
   // Inject the shared video selector helper into the browser context. This must happen before navigation so the helper is available when evaluate calls run during
   // initializePlayback (startVideoPlayback, applyVideoStyles, verifyFullscreen, lockVolumeProperties) and subsequent health monitoring (getVideoState).
   await injectVideoSelector(page);
+
+  // Hold an ad SDK's config retries beside it, so a loop behind a DNS filter cannot grow the renderer's heap until it crashes.
+  await installAdRetryHold(page);
 
   // Install the tab-activation heal alongside it, before capture is acquired, so the page is enrolled and carries its listener from its first document onward:
   // whichever way this tab becomes the selected one, the capture's composition moves back to the emulated surface about a second later.
