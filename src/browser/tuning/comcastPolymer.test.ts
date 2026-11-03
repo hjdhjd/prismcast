@@ -327,7 +327,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     t.mock.method(LOG, "warn", () => { /* The first walk's load failure is not under test here. */ });
 
-    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's response has to
+    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's response has to
     // reach the retry's own draft.
     const provider = makeProvider();
     const fake = makeGuidePage({ onGoto: (call, index) => { if(index === 0) { call.reject(new Error("Navigation failed.")); } } });

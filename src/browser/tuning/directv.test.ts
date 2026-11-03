@@ -287,7 +287,7 @@ describe("DirecTV channel discovery", () => {
 
     t.mock.method(LOG, "warn", () => { /* The first walk's install failure is not under test here. */ });
 
-    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's lineup has to
+    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's lineup has to
     // reach the retry's own draft.
     const fake = makeDirectvPage({ installRejects: true });
 

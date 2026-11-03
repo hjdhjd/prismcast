@@ -2486,7 +2486,7 @@ describe("Hulu channel discovery", () => {
 
   test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
 
-    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listeners are gone with that walk, so the retry's details response
+    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk's listeners are gone with that walk, so the retry's details response
     // has to reach the retry's own draft, which the identifier it carries shows.
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
@@ -2568,7 +2568,7 @@ describe("Hulu channel discovery", () => {
 
   test("a walk whose hub shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async (t) => {
 
-    // Finding nothing would earn the walk its empty-walk retry, which would enter through the same screen, so the pass's own error ends the walk at the hub.
+    // Finding nothing would earn the walk its incomplete-walk retry, which would enter through the same screen, so the pass's own error ends the walk at the hub.
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "hub", clears: false } });
 

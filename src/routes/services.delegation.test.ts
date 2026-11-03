@@ -38,7 +38,7 @@ import type { Browser, Page } from "puppeteer-core";
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
   withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
-import type { GuideRead, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
+import type { GuideRead, LoginVerdict, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -397,8 +397,9 @@ const sequencedPrecachingDeps: PrecachingDeps = { ...stubPrecachingDeps, clock: 
  * against the service's real cache. The walk reads the deferred the assertion settles by hand into its draft, and its page reports closed once the session's signal
  * has aborted, which is what the guarded session's close-on-abort does to a real page - so whether a walk's read reaches the live lineup is decided by the production
  * commit rule rather than by this stand-in. The settlement is logged from a finally, so the event log carries the walk's settlement at the moment the route's own
- * await of it can first observe it. recordDiscoveryOutcome is real but never reached: this session never invokes the afterWalk hook the route wires into it. The
- * stand-in walk holds no page of its service, so it never holds another request back.
+ * await of it can first observe it. The session hands the route's afterWalk hook the walk's answer as the real one does, so the route reads whether it was the whole
+ * lineup, and the recorder is a stand-in of its own, because the page here answers no classification. The stand-in walk holds no page of its service, so it never holds
+ * another request back.
  *
  * The background-read lookup answers the read a row stands in for its service, and otherwise the scheduler's own record, so a row can start a real background
  * read. The held-page check and the notice are the shared page helper's own unless the row stands its own in for its service, and every wait records the bound
@@ -420,7 +421,7 @@ const sequencedDeps: ServiceDiscoveryDeps = {
   joinBackgroundRead: (slug: string): Nullable<Promise<GuideRead>> => backgroundReads.get(slug) ?? joinBackgroundRead(slug),
   precachingDeps: sequencedPrecachingDeps,
   providerNeedsLogin: (provider: ProviderModule): boolean => sequencedServices.get(provider.slug)?.flagged ?? false,
-  recordDiscoveryOutcome,
+  recordDiscoveryOutcome: async (): Promise<LoginVerdict> => "unconfirmed",
   withProviderGuidePage: async (provider, options): Promise<DiscoveredChannel[]> => {
 
     const service = sequencedServices.get(provider.slug)!;
@@ -433,7 +434,7 @@ const sequencedDeps: ServiceDiscoveryDeps = {
     service.events.push("walk-started");
     walk.started.resolve();
 
-    const { channels } = await walkIntoDraft({ cache: service.cache, listeners: () => ({}), page, walk: async (draft): Promise<DiscoveredChannel[]> => {
+    const answer = await walkIntoDraft({ cache: service.cache, listeners: () => ({}), page, walk: async (draft): Promise<DiscoveredChannel[]> => {
 
       const read = await walk.result.promise;
 
@@ -453,7 +454,9 @@ const sequencedDeps: ServiceDiscoveryDeps = {
       service.events.push("walk-settled");
     });
 
-    return channels;
+    await options?.afterWalk?.(page, answer);
+
+    return answer.channels;
   }
 };
 
@@ -729,7 +732,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
 
     await Promise.all([ doomedRes.json(), refreshRes.json() ]);
 
-    assert.deepEqual(reattempts, [[ slug, "empty" ]], "only the replacement's own empty walk armed the re-attempt");
+    assert.deepEqual(reattempts, [[ slug, "incomplete" ]], "only the replacement's own empty walk armed the re-attempt");
   });
 
   test("a refresh never clears the held lineup, which answers a request that arrives while the refresh walks", async () => {
@@ -787,7 +790,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
     // The cached-check proves the request reached its join before the background read lands.
     await service.cacheCheck(0).promise;
 
-    background.resolve({ channels: read, verdict: "confirmed" });
+    background.resolve({ channels: read, complete: true, verdict: "confirmed" });
 
     const res = await response;
     const body = await res.json() as DiscoveredChannel[];
@@ -862,7 +865,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     assert.equal(service.started(), 0, "the refresh opened no page beside the read in progress");
 
-    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
+    background.resolve({ channels: UNSORTED_CHANNELS, complete: true, verdict: "confirmed" });
 
     const res = await response;
     const body = await res.json() as DiscoveredChannel[];
@@ -896,7 +899,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     assert.equal(service.started(), 0, "neither request opened a page beside the read in progress");
 
-    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
+    background.resolve({ channels: UNSORTED_CHANNELS, complete: true, verdict: "confirmed" });
 
     const [ joinedRes, refreshRes ] = await Promise.all([ joinedResponse, refreshResponse ]);
     const [ joinedBody, refreshBody ] = await Promise.all([ joinedRes.json() as Promise<DiscoveredChannel[]>, refreshRes.json() as Promise<DiscoveredChannel[]> ]);
@@ -926,7 +929,7 @@ describe("setupServicesEndpoint - the login answer never pre-empts a read alread
 
     await service.cacheCheck(0).promise;
 
-    background.resolve({ channels: [], verdict: "loggedOut" });
+    background.resolve({ channels: [], complete: false, verdict: "loggedOut" });
 
     const res = await response;
 
@@ -950,7 +953,7 @@ describe("setupServicesEndpoint - the login answer never pre-empts a read alread
     await service.cacheCheck(0).promise;
 
     // The read finds the login completed, which is the answer a request the flag pre-empted would never see.
-    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
+    background.resolve({ channels: UNSORTED_CHANNELS, complete: true, verdict: "confirmed" });
 
     const res = await response;
     const body = await res.json() as DiscoveredChannel[];

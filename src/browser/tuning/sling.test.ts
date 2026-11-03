@@ -356,9 +356,14 @@ describe("Sling channel discovery", () => {
     assert.equal(slingProvider.getCachedChannels(), null, "which stays unmarked, so no reader is served it as the whole lineup");
   });
 
+  test("the provider declares that a short read waits for the deferred re-attempt, because its guide limits requests", () => {
+
+    assert.equal(slingProvider.deferShortReadRetry, true, "a second walk straight after a short read would be refused");
+  });
+
   test("a retry on the same page reads into a draft of its own, which commits", async () => {
 
-    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's responses have
+    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's responses have
     // to reach the retry's own draft. The page answers every network-idle wait after its first at once, as makeSlingPage's does, so a retry whose draft stays
     // short of the completeness threshold ends its walk rather than waiting on the page.
     let rowWaits = 0;

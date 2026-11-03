@@ -178,17 +178,18 @@ function sortByName(channels: DiscoveredChannel[]): DiscoveredChannel[] {
 /**
  * Runs service channel discovery through the shared guarded guide-page session, applying this endpoint's discovery-outcome policy. The helper owns the page
  * lifecycle, the consent-overlay poll, and the close-on-abort mechanics; this function contributes only the endpoint's policy: record the discovery outcome unless
- * the walk was aborted, arm the deferred re-attempt for a walk of its own that found nothing or failed, sort the results beside the recorder's verdict, and settle
+ * the walk was aborted, arm the deferred re-attempt for a walk of its own short of the whole lineup or failed, sort the results beside the recorder's verdict, and settle
  * every aborted walk as a DiscoveryAbortError, whether the walk failed or resolved, so the request loop follows it to the discovery started in its place.
  * @param provider - The provider module to discover channels for.
  * @param signal - Abort signal for cancellation by refresh requests.
  * @param deps - The injected discovery collaborators; the walk, the outcome recording and the re-attempt run through deps.withProviderGuidePage,
  *   deps.recordDiscoveryOutcome and deps.armDeferredRetry.
- * @returns The discovered channels sorted by name, and the verdict the recorder gave the walk.
+ * @returns The discovered channels sorted by name, whether they are the whole lineup, and the verdict the recorder gave the walk.
  */
 async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<GuideRead> {
 
-  // The recorder's verdict on the walk, unconfirmed until the recorder gives one, as for a walk the recorder never saw.
+  // Whether the walk read the whole lineup and the recorder's verdict on it, false and unconfirmed until the recorder gives one, as for a walk the recorder never saw.
+  let complete = false;
   let verdict: LoginVerdict = "unconfirmed";
 
   try {
@@ -204,6 +205,7 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
         // port rather than from a default inside the recorder, so a call site that forgets them is a compile error instead of a silent fall-through.
         if(!signal.aborted) {
 
+          complete = walk.complete;
           verdict = await deps.recordDiscoveryOutcome(provider, walk, page, deps.precachingDeps);
         }
       },
@@ -212,14 +214,16 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
 
     if(!signal.aborted) {
 
-      // A walk of this route's own that found nothing is a failed read like any other, so it earns the service the deferred re-attempt the precache module
-      // owns, on the route's own precaching collaborators. An aborted walk said nothing about the provider, so it earns none.
-      if(channels.length === 0) {
+      const read: GuideRead = { channels: sortByName(channels), complete, verdict };
 
-        deps.armDeferredRetry(provider, "empty", deps.precachingDeps);
+      // A walk of this route's own short of the whole lineup is a failed read like any other, so it earns the service the deferred re-attempt the precache module
+      // owns, on the route's own precaching collaborators. An aborted walk said nothing about the provider, so it earns none.
+      if(!read.complete) {
+
+        deps.armDeferredRetry(provider, "incomplete", deps.precachingDeps);
       }
 
-      return { channels: sortByName(channels), verdict };
+      return read;
     }
   } catch(error) {
 
@@ -257,11 +261,11 @@ function throwIfDiscoveryAborted(signal: AbortSignal): void {
  * Reads a service's channels for a request that would walk its guide - a refresh, or a read with nothing cached - without opening a second page of the service,
  * in passes until one answers. Each pass reads the entry's signal first, so an aborted entry settles as a DiscoveryAbortError and its requesters follow the
  * discovery the refresh that aborted it started in its place. It then joins the background read of the service in progress: a joined read answers with its
- * channels, sorted by name, and its own verdict; a background read a stream or the shutdown stopped answers no channels, so the request goes round again; and
- * any other rejection is the answer, as a failed walk's is. With no read to join, a graceful shutdown fails the read with a DiscoveryShutdownError, since a page
- * opened then would land on a browser teardown is closing; a service with no page open or opening is walked through runDiscovery in the same turn as the check
- * that found it free, so the walk's hold on the service lands before any other reader can check; and a service with another page open or opening waits for the
- * service's notice, given when that page closes or when a background read of the service starts, so the next pass opens a page or joins that read.
+ * channels, sorted by name, whether they are the whole lineup, and its own verdict; a background read a stream or the shutdown stopped answers no channels, so the
+ * request goes round again; and any other rejection is the answer, as a failed walk's is. With no read to join, a graceful shutdown fails the read with a
+ * DiscoveryShutdownError, since a page opened then would land on a browser teardown is closing; a service with no page open or opening is walked through runDiscovery
+ * in the same turn as the check that found it free, so the walk's hold on the service lands before any other reader can check; and a service with another page open or
+ * opening waits for the service's notice, given when that page closes or when a background read of the service starts, so the next pass opens a page or joins that read.
  *
  * The wait is bounded by heldPageWaitMs, read when a pass first finds a page held. The deadline that fixes stands across the waits that follow until a join
  * clears it, so time spent in a join never spends a wait, and a wait that runs out with the page still held fails the read with a ProviderPageBusyError. The
@@ -272,7 +276,7 @@ function throwIfDiscoveryAborted(signal: AbortSignal): void {
  * @param signal - Abort signal for cancellation by refresh requests.
  * @param deps - The injected discovery collaborators; the background read comes from deps.joinBackgroundRead, the held state and the notice from
  *   deps.isProviderPageHeld and deps.awaitProviderPageNotice, and the shutdown flag and the wait's clock from deps.precachingDeps.
- * @returns The discovered channels sorted by name, and the verdict the recorder gave the read that found them.
+ * @returns The discovered channels sorted by name, whether they are the whole lineup, and the verdict the recorder gave the read that found them.
  * @throws DiscoveryAbortError when the entry's signal aborted, DiscoveryShutdownError during a graceful shutdown, ProviderPageBusyError when another page of the
  *   service stayed open past the wait's bound, and a joined read's or a walk's own rejection otherwise.
  */
@@ -301,7 +305,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
 
         if(!signal.aborted) {
 
-          return { channels: sortByName(read.channels), verdict: read.verdict };
+          return { ...read, channels: sortByName(read.channels) };
         }
       } catch(error) {
 

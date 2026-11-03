@@ -60,16 +60,17 @@ import { startOverlayHandling } from "./consent.ts";
  * that finds no browser running stops, and the next launch requests its own, and a requested read is queued only while a browser is connected. Each service has
  * its own try/catch - one failure does not stop the rest.
  *
- * A read that fails on any path - a cycle's, a requested read's, or an on-demand discovery's - earns the service one deferred re-attempt, and so does a login
- * check that could not confirm its login; a later confirmed read of the service, by any path, cancels it. A confirmed read is one the recorder accepts: a walk
- * of the whole lineup its provider's validator, when it has one, accepts. One counter orders every failure, every request and every confirmed read, which is how the
- * re-attempt tells a failure a later read settled from one still owed, and how a requested read or a login check tells a request a later read answered.
+ * A read that fails or falls short of the whole lineup on any path - a cycle's, a requested read's, or an on-demand discovery's - earns the service one deferred
+ * re-attempt, and so does a login check that could not confirm its login; a later confirmed read of the service, by any path, cancels it. A confirmed read is one
+ * the recorder accepts: a walk of the whole lineup its provider's validator, when it has one, accepts. One counter orders every failure, every request and every
+ * confirmed read, which is how the re-attempt tells a failure a later read settled from one still owed, and how a requested read or a login check tells a request a
+ * later read answered.
  *
  * This module also owns the discovery-outcome policy (recordDiscoveryOutcome): the single source of truth for how a completed discovery walk translates into domain
  * auth state and a persisted channel lineup, shared by the precache cycle here and the /services/:slug/channels endpoint. The routes layer records no discovery
  * outcome itself - the endpoint hands its walk to the recorder, which calls the health mutators and the lineup store. The page session itself is owned by
  * withProviderPage: the one guarded-page primitive every background page of a provider is opened through, which also records the providers it holds pages for.
- * The guide walks of the precache cycle and of that endpoint run on it through withProviderGuidePage, the one place the empty-walk retry policy lives, so no
+ * The guide walks of the precache cycle and of that endpoint run on it through withProviderGuidePage, the one place the incomplete-walk retry policy lives, so no
  * provider carries a retry of its own.
  *
  * Every timer and deadline this module arms - the settle delay before a cycle, the busy re-check, the periodic tick, the deferred re-attempt, a login check's
@@ -91,14 +92,14 @@ const PRECACHE_BUSY_RECHECK = 60000;
 const PRECACHE_INTERVAL = 21600000;
 
 /* Delay in milliseconds before a service whose read failed is read again. Five minutes puts the second pass well past the contention a boot creates - the browser
- * launch, the first tunes, the DVR's own channel scan - which is the likeliest reason a provider's lazy content never appeared inside its walk. Every failed read,
- * on any path, earns exactly one such pass, and a confirmed read of the service before it fires cancels it: failed again on a quiet system, the service has a
- * standing problem another walk will not solve, so a failed re-attempt arms nothing rather than waking the browser for it indefinitely. A read that found nothing
- * on a service it left flagged as needing login earns no pass either, because that is the login wall, which no walk gets past until the user logs in. A service
- * a pass stood aside from - a login session on screen, or another page of its site open - is the separate case: its read never ran, so the pass re-arms itself
- * for it rather than spending its one attempt on a window the user is working in. A login check's service a pass leaves unread because no browser is running
- * is kept as well, with no timer rather than re-armed, since the cycle the next launch requests reads only the services in use: the next full request, a
- * launch's or a periodic tick's, arms it, so a browser that stays gone wakes nothing every few minutes.
+ * launch, the first tunes, the DVR's own channel scan - which is the likeliest reason a provider's lazy content never appeared inside its walk. Every read that
+ * fails or falls short of the whole lineup, on any path, earns exactly one such pass, and a confirmed read of the service before it fires cancels it: short again
+ * or failed again on a quiet system, the service has a standing problem another walk will not solve, so a failed re-attempt arms nothing rather than waking the
+ * browser for it indefinitely. A read that fell short on a service it left flagged as needing login earns no pass either, because that is the login wall, which no
+ * walk gets past until the user logs in. A service a pass stood aside from - a login session on screen, or another page of its site open - is the separate case: its
+ * read never ran, so the pass re-arms itself for it rather than spending its one attempt on a window the user is working in. A login check's service a pass leaves
+ * unread because no browser is running is kept as well, with no timer rather than re-armed, since the cycle the next launch requests reads only the services in use:
+ * the next full request, a launch's or a periodic tick's, arms it, so a browser that stays gone wakes nothing every few minutes.
  */
 const PRECACHE_RETRY_DELAY = 300000;
 
@@ -923,7 +924,8 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
  * @param provider - The provider whose discovery completed.
  * @param walk - The walk's channels (possibly empty), whether they are the whole lineup, and any classification the caller already performed against the page state
  *   it wants recorded. When it carries none, the still-open page is classified here, which is what every caller that has not already looked does.
- * @param page - The still-open discovery page, inspected only when the result is empty.
+ * @param page - The still-open discovery page, inspected only when the result is empty. A first read that stands after its second walk lapsed hands the page that lapse
+ *   closed, which a read with channels never inspects.
  * @param deps - The injected dependencies; the saved-lineup read and the lineup write both run through this port, and the page's classification on its clock.
  * @returns The walk's login verdict once any classification and state recording completes: confirmed for an accepted walk, whole or short, logged out for the login
  *   wall, and unconfirmed for a consent overlay, a page that explains nothing, or a walk the validator rejects.
@@ -1059,7 +1061,7 @@ export interface GuideWalk extends GuideLineup {
 
   // The classification describing the page the outcome recorder will act on: the login page the login watch held when it stopped the walk, the retry's walk
   // included, or the first walk's page when the retry was declined. Absent when the recorder must classify the page in front of it, a page a second walk ran on
-  // included.
+  // included. The recorder reads it only for a walk that found no channels.
   readonly classification?: BlockedPageClassification;
 }
 
@@ -1069,7 +1071,7 @@ export interface GuideWalk extends GuideLineup {
  * The cancellation is the whole point. A lapse closes the page, which throws whatever Puppeteer operation the walk is sitting on and unwinds the walk itself -
  * the same mechanism the guarded session uses for a caller's abort. A bound that only stopped the wait would leave the walk driving a page the session has moved
  * on from. The lapse is held in a local and handed to the timeout as its abort reason, so the rejection carries that exact error object; every other rejection
- * travels through untouched. Each call gets its own budget, which is what lets an empty walk's retry be bounded exactly like the first attempt.
+ * travels through untouched. Each call gets its own budget, which is what lets an incomplete walk's retry be bounded exactly like the first attempt.
  *
  * A provider that declares a login marker selector has its walk raced against the login watch, under the same deadline. A watch that holds the provider's
  * login page cancels the walk the same way the deadline does, by closing its page, and the walk answers no channels with the watch's classification, so a
@@ -1132,10 +1134,11 @@ interface WithProviderGuidePageOptions {
 
   /* Runs after the discovery walk completes, with the still-open (and now poll-quiet) page and the walk that stands. Used to record the discovery outcome while
    * the page still holds its evidence. A walk the login watch stopped hands its page as that page closes, with the watch's classification, so nothing reads it.
+   * A first read that stands after its second walk lapsed hands the page that lapse closed, and the recorder reads no page for a read with channels.
    *
    * The walk carries a classification the session already performed and whose page state is the one worth recording. That happens on these paths: a
-   * walk the login watch stopped on the provider's login page, the retry's included; an empty walk whose page classified as blocked, where no reload is
-   * attempted; and an empty walk whose page classified as unknown but whose reload before the retry failed, where the first walk's classification still
+   * walk the login watch stopped on the provider's login page, the retry's included; an incomplete walk whose page classified as blocked, where no reload is
+   * attempted; and an incomplete walk whose page classified as unknown but whose reload before the retry failed, where the first walk's classification still
    * describes the page. Every other path leaves it absent, and the recorder classifies the page in front of it, which is what keeps a retried walk's outcome
    * describing the page the retry actually saw.
    */
@@ -1146,55 +1149,67 @@ interface WithProviderGuidePageOptions {
 }
 
 /**
- * Options for retryAfterEmptyWalk().
+ * Options for retryIncompleteWalk().
  */
-interface RetryAfterEmptyWalkOptions {
+interface RetryIncompleteWalkOptions {
 
   // The injected browser and overlay-poll dependencies.
   readonly deps: PrecachingDeps;
 
-  // The still-open page the empty walk ran against.
+  // The walk short of the whole lineup, which answers when the retry is declined and when the second walk reads fewer channels short of it too.
+  readonly first: GuideWalk;
+
+  // The still-open page the incomplete walk ran against.
   readonly page: Page;
 
   // The resolved site profile for the guide URL, handed to the retry's own overlay poll.
   readonly profile: ResolvedSiteProfile;
 
-  // The provider whose walk came back empty.
+  // The provider whose walk came back short of the whole lineup.
   readonly provider: ProviderModule;
+
+  // The session's stop. A second walk that rejects after it fired fails the read whatever the first found.
+  readonly signal?: AbortSignal;
 }
 
 /**
- * Gives an empty discovery walk one more chance, when the page it left behind says the emptiness is unexplained.
+ * Gives a discovery walk short of the whole lineup one more chance, when the page it left behind says the shortfall is unexplained.
  *
- * The classification comes first and decides everything. A confirmed authentication wall or a standing consent overlay explains the empty result completely, and
- * neither is something a reload can fix - so those skip the retry and hand their classification back, because the evidence that justified it is on the page as it
- * stands and a reload would only put a fresh, undismissed banner in front of the recorder. An unclassifiable page is the case worth retrying: the guide rendered,
- * nothing blocked it, and the lineup simply never populated within the walk's budget, which a reload plausibly cures.
+ * The classification comes first and decides everything. A confirmed authentication wall or a standing consent overlay explains the shortfall completely, and
+ * neither is something a reload can fix - so those skip the retry and hand the first walk back with their classification, because the evidence that justified it is
+ * on the page as it stands and a reload would only put a fresh, undismissed banner in front of the recorder. An unclassifiable page is the case worth retrying: the
+ * guide rendered, nothing blocked it, and the lineup simply never finished populating within the walk's budget, which a reload plausibly cures.
  *
  * The reload goes through the shared document reload to the load event, holding while the page makes progress up to the reload's ceiling. It is skipped for a
  * provider that navigates inside its own walk, since the retry re-navigates for itself; a reload that throws or gives up ends the retry rather than risking a
- * second walk against a page in an unknown state, and the first walk's classification is what gets recorded.
- * @param options - The page, provider, profile, and dependencies. See RetryAfterEmptyWalkOptions.
- * @returns The second walk's outcome, or, when the retry was declined, no channels and the classification to record.
+ * second walk against a page in an unknown state, and the first walk, with its classification, is what gets recorded.
+ *
+ * The second walk stands when it reads the whole lineup, when its login watch found the login page, or when it read at least as many channels as the first, so an
+ * empty first read always takes it and a read with channels never trades them for fewer. A second walk that rejects leaves a first read with channels standing, and it
+ * fails a read that found nothing, or any read once a stop or the shutdown has ended the session. A smaller second walk's draft can replace the first's in a cold live
+ * cache though the first read answers, and that needs no answer of its own: both drafts are unmarked, so the cache claims nothing and no reader serves it.
+ * @param options - The first walk, the page, provider, profile, stop and dependencies. See RetryIncompleteWalkOptions.
+ * @returns The walk that stands, which is the first with the classification to record when the retry was declined.
  */
-async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise<GuideWalk> {
+async function retryIncompleteWalk(options: RetryIncompleteWalkOptions): Promise<GuideWalk> {
 
-  const { deps, page, profile, provider } = options;
+  const { deps, first, page, profile, provider, signal } = options;
   const classification = await classifyBlockedPage(page, { clock: deps.clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
 
   if(classification.kind !== "unknown") {
 
-    LOG.debug("precache", "%s returned no channels and the page classified as %s; recording that rather than retrying.", provider.label, classification.kind);
+    LOG.debug("precache", "%s returned %d channels short of its whole lineup and the page classified as %s; recording that rather than retrying.", provider.label,
+      first.channels.length, classification.kind);
 
-    return { channels: [], classification, complete: false };
+    return { ...first, classification };
   }
 
   if(provider.handlesOwnNavigation) {
 
-    LOG.debug("precache", "Retrying the empty discovery walk for %s without a reload: its walk navigates for itself.", provider.label);
+    LOG.debug("precache", "Retrying the incomplete discovery walk for %s without a reload: its walk navigates for itself.", provider.label);
   } else {
 
-    LOG.debug("precache", "Reloading the guide and retrying the empty discovery walk for %s.", provider.label);
+    LOG.debug("precache", "Reloading the guide and retrying the incomplete discovery walk for %s.", provider.label);
 
     try {
 
@@ -1203,7 +1218,7 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 
       LOG.debug("precache", "The reload before retrying %s failed: %s. Recording the first walk's outcome instead.", provider.label, formatError(error));
 
-      return { channels: [], classification, complete: false };
+      return { ...first, classification };
     }
   }
 
@@ -1215,7 +1230,19 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 
     void deps.startOverlayHandling(page, profile, { clock: deps.clock, phase: "discovery", signal: retryController.signal });
 
-    return await walkWithDeadline(provider, page, deps.clock);
+    const second = await walkWithDeadline(provider, page, deps.clock);
+
+    return (second.complete || second.classification || (second.channels.length >= first.channels.length)) ? second : first;
+  } catch(error) {
+
+    if((first.channels.length === 0) || signal?.aborted || deps.isGracefulShutdown()) {
+
+      throw error;
+    }
+
+    LOG.debug("precache", "The second walk of %s failed: %s. The first read stands.", provider.label, formatError(error));
+
+    return first;
   } finally {
 
     retryController.abort();
@@ -1481,7 +1508,7 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
     // of its own, and every guide strategy was written against the preset's dimensions.
     await deps.emulateLayoutSurface(page);
 
-    // The profile the URL resolves to decides the overlay rules and the preparation below, and the work is handed it too, since an empty walk's retry reads it.
+    // The profile the URL resolves to decides the overlay rules and the preparation below, and the work is handed it too, since an incomplete walk's retry reads it.
     const { profile } = getProfileForUrl(url);
 
     // Launch the discovery-phase overlay poll before navigation: a provider that navigates inside its own walk does so after this, and the tick-error taxonomy lets
@@ -1551,8 +1578,9 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
  * watch beside the walk is the exception, reading the page while the poll still runs, because the poll can only take a login marker off the page, so the worst
  * it costs the watch is a missed stop, never a false one.
  *
- * A walk that comes back empty gets one reload-and-retry, on the terms retryAfterEmptyWalk sets out, unless the login watch stopped it, which explains the
- * empty result already. The hook still runs exactly once, against whichever result stands.
+ * A walk short of the whole lineup, an empty one among them, gets one reload-and-retry, on the terms retryIncompleteWalk sets out, unless the login watch stopped
+ * it, which explains the read already, a login session is on screen, or the walk found channels on a provider that defers a short read's retry. The hook still runs
+ * exactly once, against whichever walk stands.
  * @param provider - The provider whose guide to walk.
  * @param options - The optional post-walk hook and abort signal. See WithProviderGuidePageOptions.
  * @param deps - The injected browser and overlay-poll dependencies; defaults to defaultPrecachingDeps.
@@ -1581,18 +1609,22 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
       // The walk is complete. Stop the overlay poll so the page is quiet by construction before anything classifies it.
       stopOverlay();
 
-      /* An empty walk gets one more attempt, because the failure it most often represents is transient: a rail or grid whose lazy content never populated inside
-       * the walk's budget, on a page that is otherwise fine. The gates are the ones that make a second walk meaningful at all - a closed or cancelled session has
-       * nothing to retry against, and a shutdown must not open new work - and the retry's own classification decides whether a reload could help. A walk the
-       * login watch stopped carries its classification and is never retried: its emptiness is explained, and Puppeteer reads the page the watch is closing as
-       * open until the close's round trip completes, so the closed-page gate alone could retry it.
+      /* A walk short of the whole lineup gets one more attempt, because the failure it most often represents is transient: a rail or grid whose lazy content never
+       * finished populating inside the walk's budget, on a page that is otherwise fine. An empty read answers complete false, so one condition covers both. The gates
+       * are the ones that make a second walk meaningful at all - a closed or cancelled session has nothing to retry against, and a shutdown must not open new work -
+       * and the retry's own classification decides whether a reload could help. A walk the login watch stopped carries its classification and is never retried: its
+       * emptiness is explained, and Puppeteer reads the page the watch is closing as open until the close's round trip completes, so the closed-page gate alone could
+       * retry it. A provider that defers a short read's retry leaves a read that found channels to the deferred re-attempt, and a login session on screen keeps any read
+       * from loading the guide again in the tab strip the user is logging in through.
        */
-      if((walk.channels.length === 0) && !walk.classification && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown()) {
+      const deferred = (provider.deferShortReadRetry === true) && (walk.channels.length > 0);
 
-        walk = await retryAfterEmptyWalk({ deps, page, profile, provider });
+      if(!walk.complete && !walk.classification && !deferred && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown() && !isLoginModeActive()) {
+
+        walk = await retryIncompleteWalk({ deps, first: walk, page, profile, provider, signal });
       }
 
-      // The hook runs once, on whichever result stands - and receives a classification only when the page it is handed is the one that classification describes:
+      // The hook runs once, on whichever walk stands - and receives a classification only when the page it is handed is the one that classification describes:
       // the login page the watch stopped a walk on, or the first walk's page when no second walk ran (the page classified as blocked, or the reload before the
       // retry failed).
       await afterWalk?.(page, walk);
@@ -1613,12 +1645,15 @@ interface PrecacheServiceOptions {
 }
 
 /**
- * What a guide read settles as: the walk's own discovered channels, possibly none, and the login verdict the recorder gave the walk.
+ * What a guide read settles as: the walk's own discovered channels, possibly none, whether they are the whole lineup, and the login verdict the recorder gave the walk.
  */
 export interface GuideRead {
 
   // The walk's own discovered channels, never the held lineup.
   readonly channels: DiscoveredChannel[];
+
+  // Whether the walk that stood read the whole lineup, which is false for a read that found nothing.
+  readonly complete: boolean;
 
   // The login verdict the recorder gave the walk.
   readonly verdict: LoginVerdict;
@@ -1642,8 +1677,8 @@ export interface GuideRead {
  * @param provider - The provider to precache.
  * @param options - The optional stop signal. See PrecacheServiceOptions.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
- * @returns The walk's own discovered channels (possibly empty), never the held lineup, so a caller counts a walk that found nothing as a failed read, and the
- *   login verdict the recorder gave the walk, which a login check answers with.
+ * @returns The walk's own discovered channels (possibly empty), never the held lineup, whether they are the whole lineup, so a caller counts a walk short of it as
+ *   a failed read, and the login verdict the recorder gave the walk, which a login check answers with.
  * @throws DiscoveryWalkStoppedError when the signal stopped the walk, and whatever the walk rejected with otherwise.
  */
 export async function precacheService(provider: ProviderModule, options: PrecacheServiceOptions = {},
@@ -1688,14 +1723,16 @@ export function joinBackgroundRead(slug: string): Nullable<Promise<GuideRead>> {
  * @param provider - The provider to precache.
  * @param options - The optional stop signal. See PrecacheServiceOptions.
  * @param deps - The injected dependencies.
- * @returns The walk's own discovered channels (possibly empty), and the verdict the recorder gave them.
+ * @returns The walk's own discovered channels (possibly empty), whether they are the whole lineup, and the verdict the recorder gave them.
  * @throws DiscoveryWalkStoppedError when the signal stopped the walk, and whatever the walk rejected with otherwise.
  */
 async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheServiceOptions, deps: PrecachingDeps): Promise<GuideRead> {
 
   const serviceElapsed = startTimer(deps.clock);
 
-  // The recorder's verdict on the walk. A walk that returns with its signal unstopped ran its afterWalk unstopped, so the recorder has given the verdict by then.
+  // Whether the walk read the whole lineup and the recorder's verdict on it. A walk that returns with its signal unstopped ran its afterWalk unstopped, so both stand
+  // by then.
+  let complete = false;
   let verdict: LoginVerdict = "unconfirmed";
 
   try {
@@ -1712,6 +1749,8 @@ async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheSe
 
         LOG.info("Precached %s: %d channels (%ss).", provider.label, walk.channels.length, (serviceElapsed() / 1000).toFixed(1).replace(/\.0$/, ""));
 
+        complete = walk.complete;
+
         // Record the outcome - an empty result classifies the page it walked, unless the session already classified it (the login watch stopped the walk, the
         // page classified as blocked, or the reload before the retry failed), in which case that classification travels here rather than being re-derived.
         verdict = await recordDiscoveryOutcome(provider, walk, page, deps);
@@ -1721,7 +1760,7 @@ async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheSe
 
     if(!signal?.aborted) {
 
-      return { channels, verdict };
+      return { channels, complete, verdict };
     }
   } catch(error) {
 
@@ -1739,9 +1778,9 @@ async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheSe
   throw new DiscoveryWalkStoppedError(provider.label);
 }
 
-// Why a service is owed the deferred re-attempt: a pass stood aside from it without reading, its read found nothing, its read rejected other than by a stop, or
-// a login check could not confirm its login.
-type DeferredRetryCause = "check" | "deferred" | "empty" | "rejected";
+// Why a service is owed the deferred re-attempt: a pass stood aside from it without reading, its read fell short of the whole lineup, its read rejected other than by
+// a stop, or a login check could not confirm its login.
+type DeferredRetryCause = "check" | "deferred" | "incomplete" | "rejected";
 
 /**
  * Reads whether a re-attempt entry still owes its login check an answer: its mark is the identity of its service's newest check. An entry no check earned, and one
@@ -1827,20 +1866,21 @@ function holdCheckRetries(unread: readonly (readonly [ string, OwedRead ])[]): v
 }
 
 /**
- * Arms the deferred re-attempt for a service whose read failed or never ran, and is the one place such a service is handed to it, from every path that reads a
- * guide: a cycle's or a pick's walk that found nothing or rejected, a service a cycle stood aside from for a login session or for another page of its site, a
- * pick standing aside for another page of its site, a login check that could not confirm its login, and an on-demand discovery's own failed walk. The failure
- * takes the next read order, so a later confirmed read of the service, by any path, settles the re-attempt it earned. A login check's re-attempt is marked with
- * the identity of the check that earned it, and while that check is its service's newest its pass reads the service whether or not it is in use and answers it.
+ * Arms the deferred re-attempt for a service whose read failed, fell short of the whole lineup or never ran, and is the one place such a service is handed to it,
+ * from every path that reads a guide: a cycle's or a pick's walk that fell short or rejected, a service a cycle stood aside from for a login session or for another
+ * page of its site, a pick standing aside for another page of its site, a login check that could not confirm its login or that a short read answered, and an
+ * on-demand discovery's own short or failed walk. The failure takes the next read order, so a later confirmed read of the service, by any path, settles the re-attempt
+ * it earned. A login check's re-attempt is marked with the identity of the check that earned it, and while that check is its service's newest its pass reads the
+ * service whether or not it is in use and answers it.
  *
  * The check's cause takes that identity, and the overloads hold it to that cause alone: a check's cause cannot be passed without it, and every other cause keeps
  * the plain form a caller outside this module, which never arms a check's re-attempt, passes and its stand-ins take.
  *
- * It arms nothing during a shutdown, and nothing for a read that found nothing on a service whose recorded outcome left it flagged as needing login: that is the
+ * It arms nothing during a shutdown, and nothing for a read that fell short on a service whose recorded outcome left it flagged as needing login: that is the
  * login wall, which another walk cannot get past until the user logs in, and that login's own check reads the service then. A failed re-attempt never calls it,
  * so a standing problem gets its one more pass and no loop.
  * @param provider - The provider owed a read.
- * @param cause - Why the provider is owed a read: a login check that could not confirm its login, deferred, a read that found nothing, or a read that rejected.
+ * @param cause - Why the provider is owed a read: a login check that could not confirm its login, deferred, a read short of the whole lineup, or a read that rejected.
  * @param deps - The injected dependencies, handed to the pass this arms; defaults to defaultPrecachingDeps.
  * @param check - The identity of the login check that earned the re-attempt, its request's order, which the check's cause alone takes.
  * @returns True when a re-attempt was armed for the service.
@@ -1850,7 +1890,7 @@ export function armDeferredRetry(provider: ProviderModule, cause: "check", deps:
 export function armDeferredRetry(provider: ProviderModule, cause: DeferredRetryCause, deps: PrecachingDeps = defaultPrecachingDeps,
   check: Nullable<number> = null): boolean {
 
-  if((cause === "empty") && providerNeedsLogin(provider)) {
+  if((cause === "incomplete") && providerNeedsLogin(provider)) {
 
     return false;
   }
@@ -1880,8 +1920,9 @@ function busyReason(deps: PrecachingDeps, streamReason: string): Nullable<string
   return null;
 }
 
-// How a service's read ended: the walk read the guide, with its channels and the recorder's verdict, the walk was stopped, or it rejected otherwise.
-type ServiceReadOutcome = { readonly channels: DiscoveredChannel[]; readonly kind: "read"; readonly verdict: LoginVerdict } |
+// How a service's read ended: the walk read the guide, with its channels, whether they are the whole lineup and the recorder's verdict, the walk was stopped, or it
+// rejected otherwise.
+type ServiceReadOutcome = { readonly channels: DiscoveredChannel[]; readonly complete: boolean; readonly kind: "read"; readonly verdict: LoginVerdict } |
   { readonly error: unknown; readonly kind: "failed" } | { readonly kind: "stopped" };
 
 // How one service's turn in a pass ended: the browser was found busy before the walk, or the walk's read ended as ServiceReadOutcome says.
@@ -2089,12 +2130,13 @@ async function awaitHeldPageUnderController(provider: ProviderModule, deadline: 
  * turn's browser check and the browser acquisition, the first await precacheService reaches, so the run never launches a browser.
  *
  * A pick comes off the queue past those gates: one read successfully since its request is skipped, one whose site has another page open is handed to the
- * deferred re-attempt, and one that finds nothing or rejects arms the re-attempt by its cause, as a cycle's does. A login check stays on the queue until its walk
- * starts or it answers, so a gate that ends the run leaves it queued for the next: one a confirmed read answered since its request answers confirmed without a
- * walk; one past that has started, so the run tells the observer it is checking, once, the first time it gets that far; one whose service has another page
+ * deferred re-attempt, and one that falls short of the whole lineup or rejects arms the re-attempt by its cause, as a cycle's does. A login check stays on the queue
+ * until its walk starts or it answers, so a gate that ends the run leaves it queued for the next: one a confirmed read answered since its request answers confirmed
+ * without a walk; one past that has started, so the run tells the observer it is checking, once, the first time it gets that far; one whose service has another page
  * open waits for that page to close, its deadline fixed at heldPageWaitMs from its first held finding in the run, and runs the turn again from its first gate at each
- * notice, a lapse answering unconfirmed; and its walk answers the recorder's verdict, a failed walk unconfirmed. A stopped walk or wait answers nothing, and so
- * does a walk a newer request for its service overtook, which arms no re-attempt, because only a service's newest check answers.
+ * notice, a lapse answering unconfirmed; and its walk answers the recorder's verdict, a failed walk unconfirmed, and a walk short of the whole lineup arms the
+ * re-attempt whatever verdict it answers. A stopped walk or wait answers nothing, and so does a walk a newer request for its service overtook, which arms no re-attempt,
+ * because only a service's newest check answers.
  *
  * The run reads the queue live, so a read requested while it runs is read in the same run, a check ahead of the picks, and a pick withdrawn before its turn is
  * not. Its release hands on any scope that waited and never runs the queue.
@@ -2170,9 +2212,9 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
           case "read": {
 
-            if(outcome.channels.length === 0) {
+            if(!outcome.complete) {
 
-              armDeferredRetry(provider, "empty", deps);
+              armDeferredRetry(provider, "incomplete", deps);
             }
 
             break;
@@ -2271,9 +2313,16 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
         case "read": {
 
-          if(answerLoginCheck(provider, queued.order, outcome.verdict) && (outcome.verdict === "unconfirmed")) {
+          const answered = answerLoginCheck(provider, queued.order, outcome.verdict);
+
+          // A check its read could not confirm keeps its own re-attempt, which answers it again. One it answered on a read short of the whole lineup has its answer,
+          // and its service is owed the lineup the read did not deliver.
+          if(answered && (outcome.verdict === "unconfirmed")) {
 
             armDeferredRetry(provider, "check", deps, queued.order);
+          } else if(answered && !outcome.complete) {
+
+            armDeferredRetry(provider, "incomplete", deps);
           }
 
           break;
@@ -2319,7 +2368,8 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
  * own. A login session that begins before the pass reaches a service stops the pass where it stands and re-arms everything still owed, so the walks resume once
  * the user is done rather than putting a tab in the tab strip they are logging in through or flagging the service they are logging into, and a stream starting
  * stops it the same way. A requested read waiting pauses it at the next turn after the login check the same way, so the requested reads run at its release. A
- * service another page of whose site is open is re-armed alone and the pass goes on. A read that fails here arms nothing: this is the one pass a failure earns.
+ * service another page of whose site is open is re-armed alone and the pass goes on. A read that fails or falls short here arms nothing: this is the one pass a
+ * failure earns.
  * A pass that meets no browser, at its fire or between its services, keeps the entries it has not reached that still owe a login check an answer for the next
  * full request and drops the rest.
  *
@@ -2506,7 +2556,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
           attempted++;
 
-          if(outcome.channels.length > 0) {
+          if(outcome.complete) {
 
             succeeded++;
           }
@@ -2584,8 +2634,8 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 /**
  * Executes one sequential precache cycle over the services in use its scope admits, each walk replacing its service's lineup only when its read succeeds.
  * Which services are in use is read when the cycle fires, so a service that falls out of use during the settle delay is never walked, and again at each
- * service's turn, so one that falls out of use while the cycle walks an earlier service is skipped. A service whose read fails - it found nothing, its walk ran
- * past its budget, its guide page's load gave up, or it rejected otherwise - and one the cycle stands aside from because a
+ * service's turn, so one that falls out of use while the cycle walks an earlier service is skipped. A service whose read fails - it fell short of the whole lineup,
+ * its walk ran past its budget, its guide page's load gave up, or it rejected otherwise - and one the cycle stands aside from because a
  * login session is on screen or another page of its site is open each earn the deferred re-attempt at once, minutes later, once whatever contention or user
  * session may have starved them has passed. A stream registering stops the walk in flight and pauses the cycle, which hands every service it had not finished on
  * to a cycle that waits for quiet. A requested read waiting pauses it the same way at its next turn after the login stand-aside, and its release runs the
@@ -2770,11 +2820,11 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
 
         case "read": {
 
-          // A walk that found nothing is a failed read, and earns the re-attempt unless its own outcome left the service behind a login wall.
-          if(outcome.channels.length > 0) {
+          // A walk short of the whole lineup is a failed read, and earns the re-attempt unless its own outcome left the service behind a login wall.
+          if(outcome.complete) {
 
             succeeded++;
-          } else if(armDeferredRetry(provider, "empty", deps)) {
+          } else if(armDeferredRetry(provider, "incomplete", deps)) {
 
             failed.push(slug);
           }

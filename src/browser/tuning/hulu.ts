@@ -2417,7 +2417,7 @@ async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
  */
 async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>): Promise<DiscoveredChannel[]> {
 
-  // A guide the walk cannot enter ends it with nothing found, which the empty-walk retry in withProviderGuidePage answers. A profile screen the pass could not
+  // A guide the walk cannot enter ends it with nothing found, which the incomplete-walk retry in withProviderGuidePage answers. A profile screen the pass could not
   // answer ends it on the pass's own error instead, because a retry would meet the same screen.
   try {
 

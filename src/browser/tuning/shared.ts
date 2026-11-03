@@ -227,7 +227,7 @@ export async function installReduxStoreFinder(page: Page): Promise<void> {
 
 /**
  * The page listeners a guide read fills a cache through. A tune registers its own once per page, into the live cache, and a discovery walk registers its own for
- * that walk alone and removes them when it ends, so a later walk on the same page, the empty-walk retry among them, reads through listeners of its own.
+ * that walk alone and removes them when it ends, so a later walk on the same page, the incomplete-walk retry among them, reads through listeners of its own.
  */
 export interface GuideReadListeners {
 
@@ -240,7 +240,7 @@ export interface GuideReadListeners {
 
 /**
  * The ceiling on a single discovery walk, in milliseconds. Most guides' walks finish within seconds, and Sling's, the longest measured, takes about 41 seconds,
- * about 38 of them its scroll pass (measured 2026-10-31), which leaves its walk about 19 seconds under a minute. An empty walk's reload-and-retry gets a budget
+ * about 38 of them its scroll pass (measured 2026-10-31), which leaves its walk about 19 seconds under a minute. An incomplete walk's reload-and-retry gets a budget
  * of its own, so a minute holds every healthy walk with that margin: a walk still running at that point is wedged on a page that is not going to answer.
  * The ceiling is a failure to report rather than a delay anyone pays, and it sits deliberately low because the alternative is worse - the stale-page sweep is a
  * safety net for pages nothing owns, not this walk's timer, so a walk without a ceiling of its own has none at all. Failing fast hands the service to the

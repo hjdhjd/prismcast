@@ -1046,7 +1046,7 @@ describe("withProviderPage", () => {
   test("a guide walk holds its provider from before its walk until its page has closed, and releases it after", async () => {
 
     // The walk pends on a gate, so the held state is read while the walk is in progress, then at the close the finally runs, then once the session has settled. The
-    // gate opens on a channel, so the walk never reaches the empty-walk retry.
+    // gate opens on a channel, so the walk never reaches the incomplete-walk retry.
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
     const provider = heldProvider("held-walk", async (): Promise<DiscoveredChannel[]> => gate.promise);
 
@@ -1280,7 +1280,7 @@ describe("withProviderPage", () => {
 
     const settled = await read;
 
-    assert.deepEqual(settled, { channels: walked, verdict: "unconfirmed" }, "the read's caller meets its channels with the recorder's verdict");
+    assert.deepEqual(settled, { channels: walked, complete: true, verdict: "unconfirmed" }, "the read's caller meets its channels with the recorder's verdict");
     assert.equal(await joined, settled, "and the joiner meets that same read");
   });
 

@@ -9,7 +9,7 @@
  * the login check observer where it stands, and the rows that read a check install an observer that records each report.
  *
  * The same injection point carries two further surfaces: the lineup write the discovery-outcome recorder performs, observed rather than executed, and the
- * empty-walk retry the guarded session owns, whose rows drive a stub page that records what it was asked to do and a provider whose successive walks are scripted.
+ * incomplete-walk retry the guarded session owns, whose rows drive a stub page that records what it was asked to do and a provider whose successive walks are scripted.
  *
  * It carries the clock as well. Every timer the scheduler arms - the settle delay before a cycle, the deferred re-attempt, and each walk's deadline - runs on
  * deps.clock, so a row drives the whole schedule by advancing one TestClock and reads what was armed off that clock's ledger. An empty walk's page
@@ -781,7 +781,7 @@ describe("startPrecaching - graceful-shutdown guard", () => {
  * finding that the walk never happened - not by inspecting a handle.
  *
  * The counter every row reads is attempts per provider, taken at the first discovery call on each page, since every attempt opens a page of its own and an
- * empty walk's retry calls discovery again on the same one. It counts attempts rather than guide walks, which keeps the assertions about the schedule rather
+ * incomplete walk's retry calls discovery again on the same one. It counts attempts rather than guide walks, which keeps the assertions about the schedule rather
  * than about what the guarded session does with each walk. An attempt whose guide page never finishes loading never reaches discovery, so the rows that drive
  * one count the browser acquisitions each attempt makes instead. The describes nested last drive the same schedule from everything else that moves it: which
  * services a pass reads, the launch and the periodic tick, a busy browser and a stream that stops a walk, a paused pass's hand-off, another page of a service's
@@ -845,7 +845,7 @@ describe("the deferred discovery re-attempt", () => {
 
   /* Builds a provider whose discovery counts one attempt per page, at its first call on that page, and then runs the walk: by default one that counts itself in
    * walks and returns whatever walkResults holds for its slug, or the walk a row supplies in its place. Counting at the first call per page is what makes the
-   * count attempts rather than walks, because an empty walk's retry runs on the same page and calls discovery again. handlesOwnNavigation keeps the stub page
+   * count attempts rather than walks, because an incomplete walk's retry runs on the same page and calls discovery again. handlesOwnNavigation keeps the stub page
    * free of navigation.
    */
   function deferredProvider(slug: string, walk?: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
@@ -877,6 +877,38 @@ describe("the deferred discovery re-attempt", () => {
       slug,
       strategy: {}
     } as unknown as ProviderModule;
+  }
+
+  /**
+   * Builds a provider over deferredProvider whose every walk answers what it read short of the whole lineup, as a read its provider left unmarked does.
+   * @param slug - The provider's slug.
+   * @returns The provider.
+   */
+  function shortProvider(slug: string): ProviderModule {
+
+    const provider = deferredProvider(slug);
+
+    return { ...provider, discoverChannels: async (page: Page): Promise<GuideLineup> => ({ ...await provider.discoverChannels(page), complete: false }) };
+  }
+
+  /**
+   * Builds a browser whose pages explain nothing to the blocked-page classifier, so a read short of the whole lineup gets its one more walk.
+   * @returns The browser.
+   */
+  function unexplainedBrowser(): Browser {
+
+    return { newPage: async (): Promise<Page> => Object.assign(makeStubPage(), {
+
+      evaluate: async (_fn: unknown, arg?: unknown): Promise<unknown> => {
+
+        if(Array.isArray(arg)) {
+
+          return false;
+        }
+
+        return ((typeof arg === "object") && (arg !== null) && ("maxDepth" in arg)) ? [] : null;
+      }
+    }) } as unknown as Browser;
   }
 
   /**
@@ -1464,6 +1496,78 @@ describe("the deferred discovery re-attempt", () => {
     assert.deepEqual(attempts, { "wall-flagged": 1, "wall-unexplained": 2 }, "the re-attempt read the unexplained service alone");
   });
 
+  test("a read still short of the whole lineup after its one more walk earns one re-attempt from the cycle, and the re-attempt's short read arms nothing", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+    enable(shortProvider("cycle-short"));
+    walkResults = { "cycle-short": ONE_CHANNEL };
+    stubBrowser = unexplainedBrowser();
+
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    assert.deepEqual(attempts, { "cycle-short": 1 }, "the cycle attempted the service once");
+    assert.deepEqual(walks, { "cycle-short": 2 }, "and the read got its one more walk");
+    assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "the read still short armed the re-attempt");
+    assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"), "and the cycle counts it as one the re-attempt will read");
+
+    await fire(PRECACHE_RETRY_DELAY);
+
+    assert.deepEqual(attempts, { "cycle-short": 2 }, "the re-attempt read the service, the first short read having settled nothing");
+    assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and its own short read armed no further pass");
+    assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "Deferred channel discovery re-attempt complete: %d of %d service%s now have a lineup.") &&
+      (call.arguments[1] === 0) && (call.arguments[2] === 1)), "reading as no service with a lineup");
+  });
+
+  test("a read short of the whole lineup on a provider that defers its retry takes no second walk, and the re-attempt's whole read settles it", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+    const provider = deferredProvider("cycle-deferred");
+
+    enable({ ...provider, deferShortReadRetry: true, discoverChannels: async (page: Page): Promise<GuideLineup> => {
+
+      const read = await provider.discoverChannels(page);
+
+      return { ...read, complete: walks["cycle-deferred"] === 2 };
+    } });
+    walkResults = { "cycle-deferred": ONE_CHANNEL };
+    stubBrowser = unexplainedBrowser();
+
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    assert.deepEqual(walks, { "cycle-deferred": 1 }, "the short read took no second walk");
+    assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and armed the re-attempt");
+
+    await fire(PRECACHE_RETRY_DELAY);
+
+    assert.deepEqual(walks, { "cycle-deferred": 2 }, "the re-attempt walked the guide");
+    assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and its whole read armed no further pass");
+  });
+
+  test("a read short of the whole lineup on a service left flagged as needing login earns no re-attempt", async (t) => {
+
+    // The validator rejects the read, so the flag stands, and that login's own check reads the service once the user logs in.
+    t.mock.method(LOG, "warn", () => { /* The classifier's line is not under test here. */ });
+
+    enable({ ...shortProvider("short-flagged"), validatePrecache: (): boolean => false });
+    markDomainAuthRequired("short-flagged.test");
+    walkResults = { "short-flagged": ONE_CHANNEL };
+
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    assert.deepEqual(attempts, { "short-flagged": 1 }, "the cycle attempted the service");
+    assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and armed no re-attempt for it");
+  });
+
   /* A walk's tab would appear in the tab strip of the shared window the user is logging in through, and a walk of the service being logged into would meet its
    * login wall and flag the service mid-login. So the automatic walks stand aside while a session is on screen and come back for the services afterwards, on the
    * same deferred schedule the rows above drive. The user-initiated browse endpoint is deliberately not gated: the user asked for that walk.
@@ -1523,7 +1627,7 @@ describe("the deferred discovery re-attempt", () => {
       await fire(PRECACHE_DELAY);
 
       // Counted as precacheService invocations, exactly as the rows above count them, because the attempt is the unit the scheduler owes. The stub page classifies
-      // an empty walk as a consent overlay, so no empty-walk retry runs here.
+      // an empty walk as a consent overlay, so no incomplete-walk retry runs here.
       assert.deepEqual(attempts, { "deferred-first": 1, "deferred-second": 1 }, "the cycle attempted both services, and both came back empty");
 
       // The session opens inside the re-attempt's delay, so the pass meets it on its first service.
@@ -2482,7 +2586,8 @@ describe("the deferred discovery re-attempt", () => {
 
       gate.resolve(ONE_CHANNEL);
 
-      assert.deepEqual(await joined, { channels: ONE_CHANNEL, verdict: "confirmed" }, "a joiner meets the read's own channels beside the verdict the recorder gave them");
+      assert.deepEqual(await joined, { channels: ONE_CHANNEL, complete: true, verdict: "confirmed" },
+        "a joiner meets the read's own channels beside the verdict the recorder gave them");
 
       await settle(SETTLE_TURNS);
 
@@ -3138,6 +3243,22 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "req-held": 1, "req-next": 1 }, "the re-attempt read the service once its page had closed");
     });
 
+    test("a requested read still short of the whole lineup after its one more walk earns one re-attempt", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+      mockProviders = { "req-short": shortProvider("req-short") };
+      walkResults = { "req-short": ONE_CHANNEL };
+      stubBrowser = unexplainedBrowser();
+
+      requestServiceReads(new Set(["req-short"]), deps);
+
+      await settle(SETTLE_TURNS);
+
+      assert.deepEqual(walks, { "req-short": 2 }, "the read got its one more walk");
+      assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the read still short armed the re-attempt");
+    });
+
     test("a requested read that fails logs the cycle's failure line and earns the re-attempt, as one that finds nothing does", async (t) => {
 
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
@@ -3496,6 +3617,30 @@ describe("the deferred discovery re-attempt", () => {
           return later;
         });
       }
+
+      test("a check answered on a read short of the whole lineup confirms its login and arms one re-attempt, which reads the lineup it did not deliver", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+        enable(shortProvider("check-short"));
+        walkResults = { "check-short": ONE_CHANNEL };
+        stubBrowser = unexplainedBrowser();
+
+        checkLogin("check-short");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("check-short"), [ "checking", "confirmed" ], "channels came back, so the check answered its login");
+        assert.deepEqual(walks, { "check-short": 2 }, "after the read's one more walk");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the read short of the whole lineup armed one re-attempt");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "check-short": 2 }, "which read the service");
+        assert.deepEqual(statesOf("check-short"), [ "checking", "confirmed" ], "and answered no check, since the check has its answer");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and armed nothing further");
+      });
 
       test("a check requested while a requested walk runs is read after it in that run, and starts only at its turn", async () => {
 
@@ -4728,6 +4873,43 @@ describe("the deferred discovery re-attempt", () => {
         assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt armed");
       });
 
+      test("an overtaken check's read short of the whole lineup arms nothing, and the newer check's own walk answers", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+        let walksSeen = 0;
+
+        const provider = deferredProvider("mid-short", async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL));
+
+        // The older check's walk waits on the gate and reads short, and a declaring provider gives that read no second walk, so the newer check's walk is the next.
+        mockProviders = { "mid-short": { ...provider, deferShortReadRetry: true,
+          discoverChannels: async (page: Page): Promise<GuideLineup> => ({ ...await provider.discoverChannels(page), complete: walksSeen > 1 }) } };
+
+        checkLogin("mid-short");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("mid-short");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("mid-short"), ["checking"], "precondition: the older check walks, and the newer check waits its turn");
+
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "mid-short"),
+          "the short read answered nothing");
+        assert.deepEqual(attempts, { "mid-short": 2 }, "and a short read answers no later check, so the newer check walked");
+        assert.deepEqual(statesOf("mid-short"), [ "checking", "checking", "confirmed" ], "which answered it");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and neither read armed a re-attempt");
+      });
+
       test("a superseded check's re-attempt for a service out of use is skipped without a walk", async (t) => {
 
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
@@ -5640,10 +5822,10 @@ describe("withProviderGuidePage", () => {
  *
  * Every row here observes behavior rather than call counts where it can: what the page was asked to do, how many walks ran, and what the outcome hook was handed.
  */
-describe("withProviderGuidePage - the empty-walk retry", () => {
+describe("withProviderGuidePage - the incomplete-walk retry", () => {
 
-  // The channels each successive walk returns, and the page operations the stub recorded. Reset per test.
-  let walkResults: DiscoveredChannel[][] = [];
+  // What each successive walk answers, its channels alone for a walk reading as lineupOf reads them, and the page operations the stub recorded. Reset per test.
+  let walkResults: (DiscoveredChannel[] | GuideLineup)[] = [];
   let walks = 0;
   let retryEvents: string[] = [];
 
@@ -5733,7 +5915,7 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
 
         walks++;
 
-        return lineupOf(result);
+        return Array.isArray(result) ? lineupOf(result) : result;
       },
       guideUrl: "https://www.stub-guide.test/guide",
       handlesOwnNavigation: options.handlesOwnNavigation ?? false,
@@ -5992,6 +6174,336 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     await assert.rejects(pending, DiscoveryWalkTimeoutError, "and the retry's lapse is what the session rejects with");
 
     hang.resolve([]);
+  });
+
+  /* The retry a walk short of the whole lineup earns, a read with channels in hand. Each walk's channels carry the walk's own letter, so a row reads which walk stood
+   * by what the session answers and what the hook was handed, rather than by a count two walks can share.
+   */
+  describe("a read short of the whole lineup", () => {
+
+    /**
+     * Builds the channels one walk read.
+     * @param letter - The walk's letter, which names its channels.
+     * @param count - How many channels the walk read.
+     * @returns The channels.
+     */
+    function channelsOf(letter: string, count: number): DiscoveredChannel[] {
+
+      return Array.from({ length: count }, (_unused, index) => ({ channelSelector: letter + String(index), name: letter + " " + String(index) }));
+    }
+
+    /**
+     * Builds a walk's answer short of the whole lineup.
+     * @param letter - The walk's letter, which names its channels.
+     * @param count - How many channels the walk read.
+     * @returns The walk's answer.
+     */
+    function shortOf(letter: string, count: number): GuideLineup {
+
+      return { channels: channelsOf(letter, count), complete: false };
+    }
+
+    test("reloads and walks again, and a second walk of the whole lineup stands, recorded once", async () => {
+
+      walkResults = [ shortOf("a", 3), channelsOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+      assert.equal(walks, 2, "the read was walked once more");
+      assert.equal(retryEvents.filter((event) => event === "reload").length, 1, "on a page reloaded once");
+      assert.deepEqual(channels, channelsOf("b", 5), "the second walk's read is what the session answers");
+      assert.deepEqual(recorded, [{ channels: channelsOf("b", 5), classification: undefined }], "and what the hook was handed, once");
+    });
+
+    test("a second walk still short stands when it read at least as many channels, and no third walk runs", async () => {
+
+      walkResults = [ shortOf("a", 3), shortOf("b", 3), channelsOf("c", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+      assert.equal(walks, 2, "the read gets one more walk and no other");
+      assert.deepEqual(channels, channelsOf("b", 3), "the second walk's equal read stands");
+      assert.deepEqual(recorded, [{ channels: channelsOf("b", 3), classification: undefined }], "recorded once");
+    });
+
+    for(const [ name, second ] of [ [ "smaller", shortOf("b", 2) ], [ "empty", [] ] ] as const) {
+
+      test("a second walk that comes back " + name + " leaves the first read standing, recorded once", async () => {
+
+        walkResults = [ shortOf("a", 3), second as DiscoveredChannel[] | GuideLineup ];
+        stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+        const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+        assert.equal(walks, 2, "the retry ran");
+        assert.deepEqual(channels, channelsOf("a", 3), "the session answers the first read");
+        assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: undefined }], "and the hook was handed it, once");
+      });
+    }
+
+    test("a smaller second walk of the whole lineup stands over the first read", async () => {
+
+      walkResults = [ shortOf("a", 5), { channels: channelsOf("b", 3), complete: true } ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      assert.deepEqual(await withProviderGuidePage(retryProvider(), { afterWalk }, deps), channelsOf("b", 3), "the whole lineup answers, smaller or not");
+    });
+
+    /**
+     * Builds a provider whose first walk answers the read given and whose second rejects, after what the row has happen as it fails.
+     * @param first - The first walk's answer.
+     * @param stop - What happens as the second walk fails: a stop firing, or nothing.
+     * @returns The provider.
+     */
+    function secondWalkRejects(first: GuideLineup, stop: () => void = (): void => { /* The walk fails on its own. */ }): ProviderModule {
+
+      return {
+
+        ...retryProvider(),
+        discoverChannels: async (): Promise<GuideLineup> => {
+
+          if(walks++ === 0) {
+
+            return first;
+          }
+
+          stop();
+
+          throw new Error("The second walk failed.");
+        }
+      };
+    }
+
+    test("a second walk that rejects leaves the first read standing, recorded once", async () => {
+
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(secondWalkRejects(shortOf("a", 3)), { afterWalk }, deps);
+
+      assert.equal(walks, 2, "the second walk ran");
+      assert.deepEqual(channels, channelsOf("a", 3), "the first read answers");
+      assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: undefined }], "and is what the hook recorded");
+    });
+
+    test("a second walk that hangs to its deadline leaves the first read standing, recorded once on the page the lapse closed", async () => {
+
+      const hang = Promise.withResolvers<GuideLineup>();
+
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const provider = { ...retryProvider(), discoverChannels: async (): Promise<GuideLineup> => ((walks++ === 0) ? shortOf("a", 3) : hang.promise) };
+      const pending = withProviderGuidePage(provider, { afterWalk }, deps);
+
+      await settle(SETTLE_TURNS);
+
+      assert.equal(walks, 2, "the short first read earned its second walk");
+      assert.equal(clock.pending, 1, "whose deadline is the one timer still live");
+      assert.ok(clock.advanceToNext(), "the clock stepped to that deadline");
+      assert.ok(retryEvents.includes("close"), "and its lapse closes the page");
+      assert.deepEqual(await pending, channelsOf("a", 3), "the first read answers");
+      assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: undefined }], "and is what the hook recorded");
+
+      hang.resolve(shortOf("b", 5));
+    });
+
+    test("a second walk a stop ended fails the read whatever the first found", async () => {
+
+      const controller = new AbortController();
+
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      await assert.rejects(withProviderGuidePage(secondWalkRejects(shortOf("a", 3), () => { controller.abort(); }), { afterWalk, signal: controller.signal }, deps),
+        /The second walk failed\./, "the walk's own rejection propagates");
+      assert.deepEqual(recorded, [], "and the hook heard nothing");
+    });
+
+    test("a second walk a shutdown ended fails the read whatever the first found", async () => {
+
+      let shuttingDown = false;
+
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      await assert.rejects(withProviderGuidePage(secondWalkRejects(shortOf("a", 3), () => { shuttingDown = true; }), { afterWalk },
+        { ...deps, isGracefulShutdown: (): boolean => shuttingDown }), /The second walk failed\./, "the walk's own rejection propagates");
+      assert.deepEqual(recorded, [], "and the hook heard nothing");
+    });
+
+    test("a second walk that rejects after a read that found nothing fails the read", async () => {
+
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      await assert.rejects(withProviderGuidePage(secondWalkRejects(lineupOf([])), { afterWalk }, deps), /The second walk failed\./, "there is no read to stand on");
+    });
+
+    test("a provider that defers a short read's retry keeps its read with no second walk and no reload", async () => {
+
+      walkResults = [ shortOf("a", 3), shortOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage({ ...retryProvider(), deferShortReadRetry: true }, { afterWalk }, deps);
+
+      assert.equal(walks, 1, "no second walk ran");
+      assert.ok(!retryEvents.includes("reload"), "and nothing reloaded");
+      assert.deepEqual(channels, channelsOf("a", 3), "the first read answers");
+      assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: undefined }], "recorded once, the page unclassified");
+    });
+
+    test("a provider that defers a short read's retry still walks again after a read that found nothing", async () => {
+
+      walkResults = [ [], shortOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage({ ...retryProvider(), deferShortReadRetry: true }, { afterWalk }, deps);
+
+      assert.equal(walks, 2, "the empty read took its second walk");
+      assert.deepEqual(channels, channelsOf("b", 5), "which answers");
+    });
+
+    /**
+     * Runs a row's read with a login session on screen.
+     * @param read - The row's read and its assertions.
+     */
+    async function duringLoginSession(read: () => Promise<void>): Promise<void> {
+
+      setLoginDeps({
+
+        getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+        prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
+        restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+        syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test. */ }
+      });
+
+      await startLoginMode("https://www.stub-check.test/login");
+
+      try {
+
+        await read();
+      } finally {
+
+        clearLoginState();
+      }
+    }
+
+    test("a login session on screen keeps a short read from a second walk and its reload", async () => {
+
+      walkResults = [ shortOf("a", 3), shortOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      await duringLoginSession(async () => {
+
+        const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+        assert.equal(walks, 1, "no second walk ran");
+        assert.ok(!retryEvents.includes("reload"), "and nothing loaded in the tab strip the user is logging in through");
+        assert.deepEqual(channels, channelsOf("a", 3), "the first read answers");
+      });
+    });
+
+    test("a login session on screen keeps an empty read from a second walk and its reload", async () => {
+
+      walkResults = [ [], shortOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      await duringLoginSession(async () => {
+
+        const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+        assert.equal(walks, 1, "no second walk ran");
+        assert.ok(!retryEvents.includes("reload"), "and nothing loaded in the tab strip the user is logging in through");
+        assert.deepEqual(channels, [], "the empty read answers");
+        assert.deepEqual(recorded, [{ channels: [], classification: undefined }], "and the recorder classifies the page in front of it");
+      });
+    });
+
+    test("a consent overlay declines the retry and keeps the first read beside its classification", async () => {
+
+      walkResults = [shortOf("a", 3)];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage({ consentPresent: true }) } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+      assert.equal(walks, 1, "a reload cures an overlay no better for a read with channels");
+      assert.ok(!retryEvents.includes("reload"), "so the page was never reloaded");
+      assert.deepEqual(channels, channelsOf("a", 3), "the session answers the first read");
+      assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: { kind: "consentOverlay" } }], "and the hook was handed it with the classification");
+    });
+
+    test("a reload that fails keeps the first read beside its classification", async () => {
+
+      walkResults = [ shortOf("a", 3), channelsOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage({ reloadFails: true }) } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+      assert.equal(walks, 1, "no second walk ran against a page whose reload failed");
+      assert.deepEqual(channels, channelsOf("a", 3), "the session answers the first read");
+      assert.deepEqual(recorded, [{ channels: channelsOf("a", 3), classification: { kind: "unknown" } }], "and the hook was handed it with the classification");
+    });
+
+    test("a provider that navigates for itself walks again with no reload", async () => {
+
+      walkResults = [ shortOf("a", 3), channelsOf("b", 5) ];
+      stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage() } as unknown as Browser;
+
+      const channels = await withProviderGuidePage(retryProvider({ handlesOwnNavigation: true }), { afterWalk }, deps);
+
+      assert.equal(walks, 2, "the retry ran");
+      assert.ok(!retryEvents.includes("reload"), "and the session drove no reload of its own");
+      assert.deepEqual(channels, channelsOf("b", 5), "the second walk stands");
+    });
+
+    test("a login page the second walk's watch holds answers rather than the first read", async () => {
+
+      // The first walk answers at once, on a page showing no login marker, so the retry runs. The marker shows once the page has reloaded, and the second walk hangs,
+      // so the watch's hold is what ends it, with a classification the first read has no answer to.
+      const hang = Promise.withResolvers<GuideLineup>();
+      const marker = ".stub-login";
+
+      let reloaded = false;
+
+      stubBrowser = { newPage: async (): Promise<Page> => {
+
+        const page = makeRetryPage();
+        const reading = page.evaluate.bind(page) as (fn: unknown, arg?: unknown) => Promise<unknown>;
+
+        return Object.assign(page, {
+
+          evaluate: async (fn: unknown, arg?: unknown): Promise<unknown> => (reloaded && Array.isArray(arg) && arg.includes(marker)) ? true : reading(fn, arg),
+          reload: async (): Promise<void> => {
+
+            reloaded = true;
+            retryEvents.push("reload");
+          }
+        });
+      } } as unknown as Browser;
+
+      const provider = {
+
+        ...retryProvider({ marker }),
+        discoverChannels: async (): Promise<GuideLineup> => ((++walks === 1) ? shortOf("a", 3) : hang.promise)
+      } as unknown as ProviderModule;
+      const pending = withProviderGuidePage(provider, { afterWalk }, deps);
+
+      await settle(SETTLE_TURNS);
+
+      for(let elapsed = 0; elapsed < LOGIN_WATCH_HOLD; elapsed += LOGIN_WATCH_INTERVAL) {
+
+        clock.advance(LOGIN_WATCH_INTERVAL);
+
+        // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+        await settle(SETTLE_TURNS);
+      }
+
+      assert.equal(walks, 2, "the retry ran");
+      assert.deepEqual(recorded, [{ channels: [], classification: { evidence: "a provider login page selector matched at www.stub-guide.test/guide",
+        kind: "authWall" } }], "the hook was handed no channels and the login page's classification, once");
+
+      hang.resolve(shortOf("b", 3));
+
+      assert.deepEqual(await pending, [], "the session answers the login page rather than the first read");
+    });
   });
 
   test("stops a walk whose login page holds, closing its page and handing afterWalk the login page's classification with no retry and no read after", async () => {

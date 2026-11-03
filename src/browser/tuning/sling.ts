@@ -1080,7 +1080,7 @@ async function walkSlingGuide(
   await loadSlingPage(page, SLING_GUIDE_URL);
 
   // Wait for channel entries to appear in the DOM (confirms guide grid has loaded), passing the profile screen Sling may route to first. A profile screen the pass
-  // could not answer ends the walk on the pass's own error, because the empty-walk retry an empty answer would earn meets the same screen.
+  // could not answer ends the walk on the pass's own error, because the incomplete-walk retry an empty answer would earn meets the same screen.
   try {
 
     await waitForSlingRows(page);
@@ -1185,6 +1185,8 @@ async function walkSlingGuide(
 
 export const slingProvider: ProviderModule = {
 
+  // The grid API allows about 100 requests a minute and a walk asks for 80 pages (measured 2026-11-02), so a second walk straight after a short read is refused.
+  deferShortReadRetry: true,
   discoverChannels: discoverSlingChannels,
   getCachedChannels: slingCache.cached,
   guideUrl: SLING_GUIDE_URL,

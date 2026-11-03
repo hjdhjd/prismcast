@@ -173,8 +173,8 @@ export interface GuideLineup {
 }
 
 /**
- * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk returns zero channels
- * and when a tune fails, and the selectors by the guide read's login watch while a walk runs.
+ * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk answers short of the whole
+ * lineup and when a tune fails, and the selectors by the guide read's login watch while a walk runs.
  * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an element the page renders. Any match classifies the page
  * as an auth wall ahead of the generic sign-in shape probe.
  */
@@ -220,6 +220,11 @@ export interface ProviderModule {
   // (Hulu, Sling, etc.). When present, the type system guarantees the entire feature is configured - selectors, resolver, and strict-resolution flag travel
   // together; declaring the list without a resolver is structurally impossible. See CategoryResolutionConfig for the per-field semantics.
   categoryResolution?: CategoryResolutionConfig;
+
+  // When true, a read that found channels short of the whole lineup gets no second walk on its page and waits for the deferred re-attempt alone. Declared by a provider
+  // whose guide limits its API by the minute, where one walk spends most of a window and a second walk straight after it is refused and spends the next. A read that
+  // found nothing still gets its second walk.
+  deferShortReadRetry?: boolean;
 
   /**
    * Discovers all available channels from the provider's guide, reading the guide on every call whatever the cache holds; a caller that wants the held lineup

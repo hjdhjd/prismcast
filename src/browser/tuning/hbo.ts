@@ -130,7 +130,7 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
   /* Wait for the HBO channel rail section to appear. If it doesn't appear, the page structure may have changed or the user's HBO Max subscription may not be
    * active. The wait passes the "Who's watching?" screen HBO Max can route to first, loading the hub back through the strategy's own navigator under the
    * navigation timeout once a profile is chosen. A profile screen the pass could not answer ends the read on the pass's own error rather than as a missing rail,
-   * which a tune's guide retry or a walk's empty-walk retry would answer by loading the same screen again. The rail waits through the shared guide wait, the
+   * which a tune's guide retry or a walk's incomplete-walk retry would answer by loading the same screen again. The rail waits through the shared guide wait, the
    * pass's race ending a wait it superseded beside the tune's stream: on a tune for the video timeout, and on a background read while the hub makes progress, up
    * to the walk's budget.
    */

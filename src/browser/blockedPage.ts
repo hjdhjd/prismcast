@@ -8,7 +8,7 @@ import { evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 
-/* When a channel discovery walk returns zero channels, the page it walked is still open - and what is on that page is evidence. This module classifies that
+/* When a channel discovery walk answers short of the whole lineup, the page it walked is still open - and what is on that page is evidence. This module classifies that
  * still-open page as a provider authentication wall, a consent overlay, or unknown, so the discovery-outcome policy in precaching.ts can persist the needs-sign-in
  * domain state on positive evidence rather than guessing from redirects or URL shapes.
  *
@@ -64,12 +64,12 @@ const LOGIN_WATCH_INTERVAL_MS = 500;
 const LOGIN_WATCH_HOLD_MS = 2000;
 
 /**
- * The classification of a page whose discovery walk returned zero channels.
+ * The classification of a page whose discovery walk answered short of the whole lineup.
  *
  * - "authWall": the provider is presenting an authentication wall; evidence is a short human-readable summary naming the landed page's host and path, and the
  *   requested page's when the page landed on another host.
  * - "consentOverlay": a consent or cookie prompt is present and may be masking the guide (or a wall behind it).
- * - "unknown": nothing recognizable - the emptiness is unexplained and no state should change on its account.
+ * - "unknown": nothing recognizable - the shortfall is unexplained and no state should change on its account.
  */
 export type BlockedPageClassification = { evidence: string; kind: "authWall" } | { kind: "consentOverlay" } | { kind: "unknown" };
 
@@ -339,9 +339,9 @@ export async function isDeclaredMarkerRendered(page: Page, selectors: readonly s
 }
 
 /**
- * Classifies a still-open page whose discovery walk returned zero channels. Gathers signals lazily in decision order - each probe is skipped once an earlier signal
- * already decides the outcome - and hands them to the pure decision core. The gathering is bounded by BLOCKED_PAGE_CLASSIFY_TIMEOUT internally, so the classifier is
- * both never-throwing AND never-hanging: every caller gets an advisory result within the budget with no wrapper of its own.
+ * Classifies a still-open page whose discovery walk answered short of the whole lineup. Gathers signals lazily in decision order - each probe is skipped once an
+ * earlier signal already decides the outcome - and hands them to the pure decision core. The gathering is bounded by BLOCKED_PAGE_CLASSIFY_TIMEOUT internally,
+ * so the classifier is both never-throwing AND never-hanging: every caller gets an advisory result within the budget with no wrapper of its own.
  * @param page - The still-open discovery page.
  * @param options - The clock, the provider's optional auth wall indicators and the originally requested URL.
  * @returns The page's classification.

@@ -163,14 +163,17 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
   });
 
   /**
-   * Serves one refresh request against a stub provider and answers the response's status, refresh header and body.
+   * Serves one refresh request against a stub provider and answers the response's status, refresh header and body. The stub guide-page session runs the route's
+   * afterWalk hook on the walk's answer as the real one does, the recorder a stand-in that writes nothing, and the answer reads as the whole lineup when the walk
+   * found channels unless the row says otherwise.
    * @param walk - What the stub guide-page session does with the walk.
    * @param held - The lineup the stub provider's cache holds, or null.
    * @param overrides - The held-page check, the notice and the precaching collaborators a row drives itself, in place of the real ones.
+   * @param complete - Whether a walk that found channels read the whole lineup.
    * @returns The response's status, its refresh header, and its parsed body.
    */
   async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>,
-    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "precachingDeps">> = {}):
+    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "precachingDeps">> = {}, complete = true):
   Promise<{ body: unknown; header: Nullable<string>; status: number }> {
 
     const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => held, label: "Stub Refresh", slug: "stub-refresh", strategy: {} } as unknown as
@@ -189,8 +192,15 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
       joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
       providerNeedsLogin: (): boolean => false,
-      recordDiscoveryOutcome,
-      withProviderGuidePage: walk,
+      recordDiscoveryOutcome: async (): Promise<LoginVerdict> => "unconfirmed",
+      withProviderGuidePage: async (_provider, options): Promise<DiscoveredChannel[]> => {
+
+        const channels = await walk();
+
+        await options?.afterWalk?.({} as unknown as Page, { channels, complete: complete && (channels.length > 0) });
+
+        return channels;
+      },
       ...overrides
     });
 
@@ -211,7 +221,13 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     assert.deepEqual(await refreshWith(async () => [], HELD), { body: HELD, header: "incomplete", status: 200 });
     assert.equal(warn.mock.callCount(), 0, "a walk that found nothing logs no failure");
-    assert.deepEqual(reattempts, [[ "stub-refresh", "empty", true ]], "and arms the re-attempt for a read that found nothing, on the route's collaborators");
+    assert.deepEqual(reattempts, [[ "stub-refresh", "incomplete", true ]], "and arms the re-attempt for a read that found nothing, on the route's collaborators");
+  });
+
+  test("a walk of the route's own short of the whole lineup answers what it read with nothing held, and arms the re-attempt", async () => {
+
+    assert.deepEqual(await refreshWith(async () => WALKED, null, {}, false), { body: WALKED, header: null, status: 200 });
+    assert.deepEqual(reattempts, [[ "stub-refresh", "incomplete", true ]], "the read short of the whole lineup armed the re-attempt, on the route's collaborators");
   });
 
   test("a refresh whose walk throws answers the held lineup, marked incomplete", async (t) => {
