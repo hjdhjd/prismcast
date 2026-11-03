@@ -146,6 +146,20 @@ function statusResponse(status = 429, url = GRID_API_URL): unknown {
 }
 
 /**
+ * Builds a grid response whose body carries page links, as the guide's own pages do. A gridResponse body carries none, so a row built on one reads a page chain with
+ * nothing in it.
+ * @param names - The channel names the response lists.
+ * @param links - The body's own address and its neighbors'.
+ * @returns The response double.
+ */
+function linkedResponse(names: readonly string[], links: { readonly href?: string; readonly "vertical_next"?: string; readonly "vertical_prev"?: string }): unknown {
+
+  const response = gridResponse(names) as { json: () => Promise<object> };
+
+  return { ...response, json: async (): Promise<unknown> => ({ ...(await response.json()), ...links }) };
+}
+
+/**
  * Builds a page double for a walk: the guide load, the channel-row wait and the scroll read settle at once, the scroll read finding no scroll host. The page's
  * first network-idle wait stays open for the row to deliver the guide's responses and settle it, and every later one, which only a walk short of the
  * completeness threshold makes, settles at once.
@@ -684,6 +698,172 @@ describe("Sling channel discovery", () => {
     await tuneDelivers(["Tuned Channel"]);
 
     assert.equal(liveHolds("Tuned Channel"), true, "the tune's own listener filed the channel in the live cache");
+  });
+});
+
+/* The page chain describe delivers bodies carrying the links the guide's own pages carry, each a page of the walk, so a row reads the mark a walk at the floor leaves
+ * from the links alone: the first page's lineup reaches the floor by itself, and the others hold no channel unless the row names one.
+ */
+describe("Sling's page chain", () => {
+
+  // A grid page's address, by what its query reads. The first page is asked for with no number, and page 1 names it page 0.
+  const pageAddress = (query: string): string => "https://cdn.sling.test/pres/grid_guide_a_z?" + query;
+  const FIRST_PAGE = pageAddress("zone=1");
+  const PAGE_ONE = pageAddress("vertical_page=1&zone=1");
+  const PAGE_TWO = pageAddress("vertical_page=2&zone=1");
+
+  // The lines a read short of the whole lineup logs.
+  const LEFT_UNREAD = "The Sling TV guide left a page of its channels unread, so this read stays short of the whole lineup.";
+  const REFUSED = "The Sling TV guide refused a page of its channels, so this read stays short of the whole lineup.";
+
+  // A first page at the floor that names page 1, the page the row then delivers or loses.
+  const namingPageOne = (names = FIRST_LINEUP): unknown => linkedResponse(names, { href: FIRST_PAGE, "vertical_next": PAGE_ONE });
+
+  /**
+   * Runs a walk that receives the responses given during its first network-idle wait.
+   * @param responses - The responses, in order.
+   * @param fake - The page the walk runs on.
+   * @returns The walk's result.
+   */
+  async function walkPages(responses: readonly unknown[], fake = makeSlingPage()): Promise<GuideLineup> {
+
+    const walk = slingProvider.discoverChannels(fake.page);
+    const idle = await networkIdleWait(fake);
+
+    for(const response of responses) {
+
+      fake.emit("response", response);
+    }
+
+    await immediate();
+
+    idle.resolve(undefined);
+
+    return walk;
+  }
+
+  /**
+   * Mocks the warning log, so a row reads every warning a walk writes.
+   * @param t - The row's test context.
+   * @returns Reads the warnings written so far.
+   */
+  function warningsOf(t: TestContext): () => unknown[] {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The lines are read from the mock's calls. */ });
+
+    return () => warn.mock.calls.map((call) => call.arguments[0]);
+  }
+
+  test("bodies whose links close mark a walk at the floor complete, with no wait past the first", async (t) => {
+
+    const warnings = warningsOf(t);
+    const fake = makeSlingPage();
+    const pages = [ namingPageOne(), linkedResponse([], { href: PAGE_ONE, "vertical_next": PAGE_TWO, "vertical_prev": FIRST_PAGE }),
+      linkedResponse([], { href: PAGE_TWO, "vertical_prev": PAGE_ONE }) ];
+
+    assert.equal((await walkPages(pages, fake)).complete, true, "the walk claims the whole lineup");
+    assert.deepEqual(warnings(), [], "with nothing to say");
+    assert.equal(fake.networkIdleWaits.length, 1, "and a healthy read waits as it would with no links at all");
+  });
+
+  test("a body naming a next page that never arrives leaves the mark unset, keeps the held lineup and warns once", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    await walkWithLineup(FIRST_LINEUP);
+
+    const lost = await walkPages([namingPageOne(SECOND_LINEUP)]);
+
+    assert.deepEqual(namesOf(lost.channels), SECOND_LINEUP, "the walk answers what it read");
+    assert.equal(lost.complete, false, "and claims nothing, at the floor");
+    assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "so the complete lineup stands");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "and the lost page is told once");
+  });
+
+  test("a body naming a previous page that never arrives leaves the mark unset", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    assert.equal((await walkPages([linkedResponse(FIRST_LINEUP, { href: PAGE_TWO, "vertical_prev": PAGE_ONE })])).complete, false,
+      "a vertical_prev names a page the read owes, as a vertical_next does");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "and the lost page is told once");
+  });
+
+  test("a page 1 naming page 0 by vertical_prev closes beside a first page asked for with no number", async () => {
+
+    const pages = [ namingPageOne(), linkedResponse([], { href: PAGE_ONE, "vertical_prev": pageAddress("vertical_page=0&zone=1") }) ];
+
+    assert.equal((await walkPages(pages)).complete, true, "the address with no number is page 0");
+  });
+
+  test("the same page named with its query in another order closes", async () => {
+
+    const pages = [ namingPageOne(), linkedResponse([], { href: pageAddress("zone=1&vertical_page=1") }) ];
+
+    assert.equal((await walkPages(pages)).complete, true, "pages compare by number rather than by whole address");
+  });
+
+  test("a page_size=large first page naming page_size=large&vertical_page=1, a plain first page and page 1 mark complete", async () => {
+
+    const pages = [ linkedResponse(FIRST_LINEUP, { href: pageAddress("page_size=large"), "vertical_next": pageAddress("page_size=large&vertical_page=1") }),
+      namingPageOne([]), linkedResponse([], { href: PAGE_ONE, "vertical_prev": FIRST_PAGE }) ];
+
+    assert.equal((await walkPages(pages)).complete, true, "the guide's own second copy of its first page names the same page 1, so the numbers form one series");
+  });
+
+  test("a next page whose body fails to parse leaves the mark unset", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    assert.equal((await walkPages([ namingPageOne(), statusResponse(200) ])).complete, false, "the page answered 200 and its channels never reached the draft");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "and the lost page is told once");
+  });
+
+  test("a next page whose body states no address of its own files nothing", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    assert.equal((await walkPages([ namingPageOne(), linkedResponse([], { "vertical_prev": FIRST_PAGE }) ])).complete, false, "nothing says which page it was");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "so the named page reads as lost");
+  });
+
+  test("a chain short of whole makes one idle wait alone, so a body later than that wait reads as a lost page", async (t) => {
+
+    const warnings = warningsOf(t);
+    const fake = makeSlingPage();
+
+    assert.equal((await walkPages([namingPageOne()], fake)).complete, false, "the read stays unmarked, for the deferred re-attempt to answer");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "and the lost page is told once");
+    assert.equal(fake.networkIdleWaits.length, 1, "a chain short of whole earns no further wait, which leaves a late body to the deferred re-attempt");
+  });
+
+  test("a refused page warns the refusal's line alone", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    assert.equal((await walkPages([ namingPageOne(), statusResponse() ])).complete, false, "a rate limit's refusal withholds the claim");
+    assert.equal((await walkPages([ namingPageOne(), statusResponse(500) ])).complete, false, "and so does a server error's");
+    assert.deepEqual(warnings(), [ REFUSED, REFUSED ], "each told by the refusal's line alone, though each also lost a page its bodies named");
+  });
+
+  test("with no links anywhere the floor alone decides", async (t) => {
+
+    const warnings = warningsOf(t);
+    const fake = makeSlingPage();
+
+    assert.equal((await walkPages([gridResponse(FIRST_LINEUP)], fake)).complete, true, "a read at the floor claims the whole lineup");
+    assert.equal(fake.networkIdleWaits.length, 1, "with no extra wait");
+    assert.equal((await walkPages([gridResponse(lineup(500, COMPLETE_LINEUP_SIZE - 1))])).complete, false, "and one channel under it claims nothing");
+    assert.deepEqual(warnings(), [], "with nothing to say, since nothing was named");
+  });
+
+  test("a walk after one that lost a page claims the whole lineup, because a chain ends with its read", async (t) => {
+
+    const warnings = warningsOf(t);
+
+    assert.equal((await walkPages([namingPageOne()])).complete, false, "the short walk claims nothing");
+    assert.equal((await walkPages([gridResponse(SECOND_LINEUP)])).complete, true, "and the next walk reads clean");
+    assert.deepEqual(warnings(), [LEFT_UNREAD], "with the lost page told once, by the walk that lost it");
   });
 });
 

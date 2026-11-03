@@ -563,7 +563,10 @@ interface SlingGridApiRibbon {
 
 interface SlingGridApiResponse {
 
+  href?: string;
   ribbons?: SlingGridApiRibbon[];
+  vertical_next?: string;
+  vertical_prev?: string;
 }
 
 /**
@@ -628,19 +631,75 @@ function processGridApiResponse(data: SlingGridApiResponse, target: Map<string, 
 
 }
 
+// One discovery walk's page chain: what it records of each parsed body, and whether every page those bodies name has been filed.
+interface GridPageChain {
+
+  readonly record: (data: SlingGridApiResponse) => void;
+  readonly whole: () => boolean;
+}
+
+/**
+ * Reads a grid page's number from its address: its vertical_page, or 0 for an address with none, because the first page is asked for with no number and page 1 names it
+ * page 0 (measured 2026-11-03).
+ * @param address - The page's address.
+ * @returns The page's number.
+ */
+const gridPageNumber = (address: string): number => Number(URL.parse(address)?.searchParams.get("vertical_page") ?? 0);
+
+/**
+ * Builds the page chain one discovery walk keeps, which reads whether the guide's pages all arrived from the links those pages carry, so it needs no expected count for
+ * a lineup change to falsify. Each body states its own address in href and its neighbors' in vertical_next and vertical_prev, and the pages are compared by number,
+ * because the same page's addresses differ in query order (measured 2026-11-03). A body with no href files nothing, and a read whose bodies carry no links names nothing,
+ * so it reads as whole.
+ * @returns The chain.
+ */
+function createGridPageChain(): GridPageChain {
+
+  const filed = new Set<number>();
+  const named = new Set<number>();
+
+  return {
+
+    record: (data: SlingGridApiResponse): void => {
+
+      if(data.href) {
+
+        filed.add(gridPageNumber(data.href));
+      }
+
+      for(const link of [ data.vertical_next, data.vertical_prev ]) {
+
+        if(link) {
+
+          named.add(gridPageNumber(link));
+        }
+      }
+    },
+    whole: (): boolean => named.isSubsetOf(filed)
+  };
+}
+
+// What a grid response listener does beside filing the channels each response holds.
+interface GridResponseListenerOptions {
+
+  // Receives each parsed body before it is filed. A discovery walk's page chain reads it, and a tune's listener keeps no chain.
+  readonly onPage?: (data: SlingGridApiResponse) => void;
+
+  // Called once for each grid response that settles, with the request it answers: filed, unparsed or not 200. A tune's listener takes that request out of its page's
+  // record with it, and a discovery walk's keeps no record.
+  readonly settle?: (request: HTTPRequest) => void;
+}
+
 /**
  * Builds the response listener that captures Sling's grid guide API responses into the map it is built for. As the guide page loads, Sling fetches paginated
  * channel data from the grid_guide_a_z API. Each response contains ribbons with channel GUIDs (stitch_id) and channel names (DETAIL_VIEW.adobe.ChannelName). We
  * intercept these to populate the channel cache, enabling the API fast path on subsequent tunes. Also extracts the playback info base URL from the first
  * PLAY_CONTENT tile to avoid hardcoding the CDN hostname.
  * @param target - The map the channels are filed in: the live cache's for a tune's listener, the walk's draft's for a discovery walk's.
- * @param settle - Called once for each grid response that settles, with the request it answers: filed, unparsed or not 200. A tune's listener takes that
- *   request out of its page's record with it, and a discovery walk's keeps no record.
+ * @param options - What the listener does beside filing. See GridResponseListenerOptions.
  * @returns The listener.
  */
-function createGridResponseListener(
-  target: Map<string, SlingChannelEntry>, settle: (request: HTTPRequest) => void = (): void => { /* A discovery walk keeps no record of its requests. */ }
-): (response: HTTPResponse) => void {
+function createGridResponseListener(target: Map<string, SlingChannelEntry>, { onPage, settle }: GridResponseListenerOptions = {}): (response: HTTPResponse) => void {
 
   return (response: HTTPResponse): void => {
 
@@ -653,20 +712,21 @@ function createGridResponseListener(
 
     if(response.status() !== 200) {
 
-      settle(request);
+      settle?.(request);
 
       return;
     }
 
     void response.json().then((data: SlingGridApiResponse) => {
 
+      onPage?.(data);
       processGridApiResponse(data, target);
     }).catch(() => {
 
-      // Response parsing failed - binary search fallback handles it.
+      // Response parsing failed. A tune's binary search fallback handles it, and a discovery walk's page chain reads the page as never filed.
     }).finally(() => {
 
-      settle(request);
+      settle?.(request);
     });
   };
 }
@@ -717,7 +777,7 @@ function setupGridResponseInterception(page: Page): void {
   page.on("requestfailed", end);
   page.on("requestfinished", end);
 
-  page.on("response", createGridResponseListener(slingCache.map, leave));
+  page.on("response", createGridResponseListener(slingCache.map, { settle: leave }));
 }
 
 /**
@@ -1084,13 +1144,16 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
   // The statuses the guide refused this walk's grid pages with, which the walk reads, and which end with this read.
   const refusals = new Set<number>();
 
+  // The page chain this walk's grid bodies fill, which the walk reads, and which ends with this read too.
+  const chain = createGridPageChain();
+
   // The walk's listener is registered BEFORE navigation so it captures all paginated grid API responses during page load, filling the draft discovery reads.
   return walkIntoDraft({
 
     cache: slingCache,
     listeners: (draft) => {
 
-      const fileGridResponse = createGridResponseListener(draft.map);
+      const fileGridResponse = createGridResponseListener(draft.map, { onPage: chain.record });
 
       return { response: (response: HTTPResponse): void => {
 
@@ -1103,7 +1166,7 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
       } };
     },
     page,
-    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft, refusals)
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft, refusals, chain)
   });
 }
 
@@ -1114,10 +1177,12 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
  * @param draft - The draft the walk reads, marks and projects.
  * @param refusals - The statuses the guide has refused this walk's grid pages with.
+ * @param chain - The page chain this walk's grid bodies fill.
  * @returns Array of discovered channels with tier tagging, projected from the draft.
  */
 async function walkSlingGuide(
-  page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">, refusals: ReadonlySet<number>
+  page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">, refusals: ReadonlySet<number>,
+  chain: Pick<GridPageChain, "whole">
 ): Promise<DiscoveredChannel[]> {
 
   await loadSlingPage(page, SLING_GUIDE_URL);
@@ -1211,10 +1276,13 @@ async function walkSlingGuide(
    * recording the complete-lineup claim over a truncated capture would teach every reader of the mark to serve that truncation for the life of the process.
    * An unmarked draft never replaces a complete lineup. A draft at or above the threshold records the claim, and since the draft started empty, the claim is
    * about this walk's own capture rather than an accumulated union. A walk the guide refused a page of leaves the mark unset at any size, because that page's channels
-   * never reached the draft, and the deferred re-attempt loads the guide again once any limit has lifted.
+   * never reached the draft, and the deferred re-attempt loads the guide again once any limit has lifted. A walk whose page chain is not whole leaves the mark unset at
+   * any size for the same reason: the guide's own bodies named a page that never reached the draft, because its body failed to parse or had not arrived when the waits
+   * ended. A read that met a refusal as well is told by its refusal alone.
    *
    * The gate's floor is the retry loop's, so the two stay one rule: the size the loop waits for is the size the mark asks for. A refusal reaches each apart: a rate limit
-   * ends the waits, and any refusal withholds the mark.
+   * ends the waits, and any refusal withholds the mark. A page chain short of whole withholds the mark and earns no wait of its own: a body later than the first wait
+   * leaves the read unmarked, and the deferred re-attempt loads the guide again.
    */
   if(draft.map.size === 0) {
 
@@ -1224,6 +1292,9 @@ async function walkSlingGuide(
   if(refusals.size > 0) {
 
     LOG.warn("The Sling TV guide refused a page of its channels, so this read stays short of the whole lineup.");
+  } else if(!chain.whole()) {
+
+    LOG.warn("The Sling TV guide left a page of its channels unread, so this read stays short of the whole lineup.");
   } else if(draft.map.size >= PRECACHE_MIN_CHANNELS) {
 
     draft.markComplete();
