@@ -566,15 +566,16 @@ function processGridApiResponse(data: SlingGridApiResponse, target: Map<string, 
 
   for(const ribbon of data.ribbons) {
 
-    const tile = ribbon.tiles?.[0];
+    // The first tile with a play action is the show on now. A tile loses its action when its show ends, and the guide's window moves on only at the half hour, so the
+    // ribbon's first tile can stand without one while the channel plays.
+    const tile = ribbon.tiles?.find((candidate) => candidate.actions?.PLAY_CONTENT);
     const channelName = tile?.actions?.DETAIL_VIEW?.adobe?.ChannelName;
     const channelGuid = ribbon.stitch_id;
-    const isLive = !!tile?.actions?.PLAY_CONTENT;
 
     // Only cache ribbons that have a PLAY_CONTENT action. AVOD/VOD variant channels (e.g., "truTV Sneak Peak", Freestream browse entries) share the same
     // ChannelName as the live channel but have a different GUID that doesn't resolve via playback_info. Live channels always have PLAY_CONTENT; variants
     // only have DETAIL_VIEW.
-    if(channelName && channelGuid && isLive) {
+    if(channelName && channelGuid) {
 
       const normalized = normalizeChannelName(channelName);
 

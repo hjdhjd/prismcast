@@ -109,6 +109,21 @@ function gridResponse(names: readonly string[], { parsed, request = gridRequest(
 }
 
 /**
+ * Builds a grid response holding one ribbon with the tiles given, each tile naming the channel by its place and a package of its own, so a row reads which tile the
+ * channel and its tier came from.
+ * @param name - The channel name the tiles open with.
+ * @param tiles - Each tile, in order: the package it names and whether it carries a play action.
+ * @returns The response double.
+ */
+function ribbonResponse(name: string, tiles: readonly { readonly packageName: string; readonly plays: boolean }[]): unknown {
+
+  const built = tiles.map(({ packageName, plays }, index) => ({ actions: { DETAIL_VIEW: { adobe: { ChannelName: name + " " + String(index), PackageName: packageName } },
+    ...(plays ? { PLAY_CONTENT: { "playback_info": { url: "https://cdn.sling.test/cms/api/channels/" + name + "/schedule/now/playback_info.qvt" } } } : {}) } }));
+
+  return { ...(gridResponse([]) as object), json: async (): Promise<unknown> => ({ ribbons: [{ "stitch_id": "guid-" + name, tiles: built }] }) };
+}
+
+/**
  * Builds a page double for a walk: the guide load, the channel-row wait and the scroll read settle at once, the scroll read finding no scroll host. The page's
  * first network-idle wait stays open for the row to deliver the guide's responses and settle it, and every later one, which only a walk short of the
  * completeness threshold makes, settles at once.
@@ -359,6 +374,65 @@ describe("Sling channel discovery", () => {
   test("the provider declares that a short read waits for the deferred re-attempt, because its guide limits requests", () => {
 
     assert.equal(slingProvider.deferShortReadRetry, true, "a second walk straight after a short read would be refused");
+  });
+
+  /**
+   * Runs a walk that receives one response during its first network-idle wait.
+   * @param response - The response.
+   * @returns The walk's result.
+   */
+  async function walkDelivering(response: unknown): Promise<GuideLineup> {
+
+    const fake = makeSlingPage();
+    const walk = slingProvider.discoverChannels(fake.page);
+    const idle = await networkIdleWait(fake);
+
+    fake.emit("response", response);
+
+    await immediate();
+
+    idle.resolve(undefined);
+
+    return walk;
+  }
+
+  test("a ribbon whose first tile lost its play action files its channel from the first tile that has one", async () => {
+
+    const tiles = [ { packageName: "Paid Package", plays: false }, { packageName: "Freestream:1", plays: true }, { packageName: "Paid Package", plays: true } ];
+
+    assert.deepEqual((await walkDelivering(ribbonResponse("Lantern", tiles))).channels.map((channel) => [ channel.name, channel.tier ]),
+      [[ "Lantern 1", "free" ]], "the on-now tile names the channel and its tier");
+  });
+
+  test("a ribbon with no play action on any tile stays out of the lineup", async () => {
+
+    const tiles = [ { packageName: "Freestream:1", plays: false }, { packageName: "Freestream:1", plays: false } ];
+
+    assert.deepEqual((await walkDelivering(ribbonResponse("Preview", tiles))).channels, [], "a preview or on-demand ribbon is no channel");
+  });
+
+  test("a tune's listener files a ribbon whose first tile lost its play action, with the tier and the playback base its play tile gives", async (t) => {
+
+    const requested: string[] = [];
+
+    t.mock.method(globalThis, "fetch", async (input: string | URL): Promise<Response> => {
+
+      requested.push(String(input));
+
+      return Response.json({ "playback_info": { asset: { guid: "asset-lantern" } } });
+    });
+
+    const fake = makeSlingPage();
+
+    assert.equal(await slingProvider.strategy.resolveDirectUrl?.("Lantern 1", fake.page), null, "a cold tune resolves no direct URL");
+
+    fake.emit("response", ribbonResponse("Lantern", [ { packageName: "Freestream:1", plays: false }, { packageName: "Paid Package", plays: true } ]));
+
+    await immediate();
+
+    assert.equal(liveHolds("Lantern 1"), true, "the live cache holds the channel at the tier its play tile names");
+    assert.ok(await slingProvider.strategy.resolveDirectUrl?.("Lantern 1", fake.page), "and the next tune resolves it");
+    assert.deepEqual(requested, ["https://cdn.sling.test/cms/api/channels/guid-Lantern/schedule/now/playback_info.qvt"], "under the base its play tile's address gives");
   });
 
   test("a retry on the same page reads into a draft of its own, which commits", async () => {
