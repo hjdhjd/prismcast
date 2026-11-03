@@ -546,21 +546,33 @@ async function resolvePlayerUrl(normalizedName: string): Promise<Nullable<string
 }
 
 // Partial type for Sling's grid guide API response. Only the fields we need are typed - the response contains many more fields per ribbon and tile.
+interface SlingGridApiTile {
+
+  actions?: {
+
+    DETAIL_VIEW?: { adobe?: { Channel?: string; ChannelName?: string; PackageName?: string } };
+    PLAY_CONTENT?: { playback_info?: { url?: string } };
+  };
+}
+
 interface SlingGridApiRibbon {
 
   stitch_id?: string;
-  tiles?: {
-    actions?: {
-      DETAIL_VIEW?: { adobe?: { ChannelName?: string; PackageName?: string } };
-      PLAY_CONTENT?: { playback_info?: { url?: string } };
-    };
-  }[];
+  tiles?: SlingGridApiTile[];
 }
 
 interface SlingGridApiResponse {
 
   ribbons?: SlingGridApiRibbon[];
 }
+
+/**
+ * Reads whether a tile's label calls its row a live channel. The label reads "<name>|Linear|<call sign>" on a live channel and "<name>|VOD|<call sign>" on an on-demand
+ * catalog (measured 2026-11-03). The kind is read second from the end, because a name can hold the separator.
+ * @param tile - The tile.
+ * @returns True when the tile's label reads Linear.
+ */
+const isLinearTile = (tile: SlingGridApiTile): boolean => tile.actions?.DETAIL_VIEW?.adobe?.Channel?.split("|").at(-2) === "Linear";
 
 /**
  * Processes a single Sling grid guide API response, extracting channel data and the playback info base URL. Called by the response interception listener for
@@ -578,15 +590,17 @@ function processGridApiResponse(data: SlingGridApiResponse, target: Map<string, 
 
   for(const ribbon of data.ribbons) {
 
-    // The first tile with a play action is the show on now. A tile loses its action when its show ends, and the guide's window moves on only at the half hour, so the
-    // ribbon's first tile can stand without one while the channel plays.
-    const tile = ribbon.tiles?.find((candidate) => candidate.actions?.PLAY_CONTENT);
+    /* A row with a play action is a channel, and its first tile with one is the show on now. A tile loses its action when its show ends, and the guide's window moves
+     * on only at the half hour, so the ribbon's first tile can stand without one while the channel plays. Sling can also replace a live channel's whole row with a
+     * browse placeholder that keeps its label, so a row with no play action reads from its first tile labeled Linear. The label sits in undocumented analytics data,
+     * so the play action stays ahead of it and a row that has one files whatever its label reads.
+     */
+    const tile = ribbon.tiles?.find((candidate) => candidate.actions?.PLAY_CONTENT) ?? ribbon.tiles?.find(isLinearTile);
     const channelName = tile?.actions?.DETAIL_VIEW?.adobe?.ChannelName;
     const channelGuid = ribbon.stitch_id;
 
-    // Only cache ribbons that have a PLAY_CONTENT action. AVOD/VOD variant channels (e.g., "truTV Sneak Peak", Freestream browse entries) share the same
-    // ChannelName as the live channel but have a different GUID that doesn't resolve via playback_info. Live channels always have PLAY_CONTENT; variants
-    // only have DETAIL_VIEW.
+    // A row with neither a play action nor that label is an on-demand catalog with no live stream behind it, so it files nothing. Such a catalog (e.g., "truTV Sneak
+    // Peak") can share its ChannelName with the live channel under a GUID that doesn't resolve via playback_info.
     if(channelName && channelGuid) {
 
       const normalized = normalizeChannelName(channelName);

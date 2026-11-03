@@ -112,13 +112,18 @@ function gridResponse(names: readonly string[], { parsed, request = gridRequest(
  * Builds a grid response holding one ribbon with the tiles given, each tile naming the channel by its place and a package of its own, so a row reads which tile the
  * channel and its tier came from.
  * @param name - The channel name the tiles open with.
- * @param tiles - Each tile, in order: the package it names and whether it carries a play action.
+ * @param tiles - Each tile, in order: the label it carries, none by default, the package it names and whether it carries a play action.
  * @returns The response double.
  */
-function ribbonResponse(name: string, tiles: readonly { readonly packageName: string; readonly plays: boolean }[]): unknown {
+function ribbonResponse(name: string, tiles: readonly { readonly label?: string; readonly packageName: string; readonly plays: boolean }[]): unknown {
 
-  const built = tiles.map(({ packageName, plays }, index) => ({ actions: { DETAIL_VIEW: { adobe: { ChannelName: name + " " + String(index), PackageName: packageName } },
-    ...(plays ? { PLAY_CONTENT: { "playback_info": { url: "https://cdn.sling.test/cms/api/channels/" + name + "/schedule/now/playback_info.qvt" } } } : {}) } }));
+  const built = tiles.map(({ label, packageName, plays }, index) => {
+
+    const labeled = (label === undefined) ? {} : { Channel: label };
+
+    return { actions: { DETAIL_VIEW: { adobe: { ...labeled, ChannelName: name + " " + String(index), PackageName: packageName } },
+      ...(plays ? { PLAY_CONTENT: { "playback_info": { url: "https://cdn.sling.test/cms/api/channels/" + name + "/schedule/now/playback_info.qvt" } } } : {}) } };
+  });
 
   return { ...(gridResponse([]) as object), json: async (): Promise<unknown> => ({ ribbons: [{ "stitch_id": "guid-" + name, tiles: built }] }) };
 }
@@ -426,6 +431,68 @@ describe("Sling channel discovery", () => {
     const tiles = [ { packageName: "Freestream:1", plays: false }, { packageName: "Freestream:1", plays: false } ];
 
     assert.deepEqual((await walkDelivering(ribbonResponse("Preview", tiles))).channels, [], "a preview or on-demand ribbon is no channel");
+  });
+
+  /**
+   * Runs a walk over one ribbon and reads the lineup it answers.
+   * @param tiles - The ribbon's tiles, opening with the name Lantern.
+   * @returns Each channel's name and tier.
+   */
+  async function walkedRibbon(tiles: Parameters<typeof ribbonResponse>[1]): Promise<unknown[][]> {
+
+    return (await walkDelivering(ribbonResponse("Lantern", tiles))).channels.map((channel) => [ channel.name, channel.tier ]);
+  }
+
+  test("a row holding only a placeholder labeled Linear files its name and tier with no play action", async () => {
+
+    assert.deepEqual(await walkedRibbon([{ label: "Lantern|Linear|LANT", packageName: "Freestream:1", plays: false }]), [[ "Lantern 0", "free" ]],
+      "the placeholder's label says it is a channel, and the placeholder names it");
+  });
+
+  test("a row labeled VOD with no play action stays out of the lineup", async () => {
+
+    assert.deepEqual(await walkedRibbon([{ label: "Lantern Preview|VOD|LANT-AVOD", packageName: "Freestream:1", plays: false }]), [],
+      "an on-demand catalog has no stream");
+  });
+
+  test("a label's kind reads second from the end, because a name can hold the separator", async () => {
+
+    assert.deepEqual(await walkedRibbon([{ label: "Fort | Lantern|Linear|FL", packageName: "Paid Package", plays: false }]), [[ "Lantern 0", "paid" ]],
+      "a separator in the name leaves a live channel's kind readable");
+    assert.deepEqual(await walkedRibbon([{ label: "Linear | Lantern|VOD|FL", packageName: "Paid Package", plays: false }]), [],
+      "and a name holding the word leaves an on-demand catalog out");
+  });
+
+  test("a tile with a play action and no label still files", async () => {
+
+    assert.deepEqual(await walkedRibbon([{ packageName: "Paid Package", plays: true }]), [[ "Lantern 0", "paid" ]], "the play action alone makes it a channel");
+  });
+
+  test("a play tile labeled VOD files, because the play action stays ahead of the label", async () => {
+
+    assert.deepEqual(await walkedRibbon([{ label: "Lantern|VOD|LANT", packageName: "Paid Package", plays: true }]), [[ "Lantern 0", "paid" ]],
+      "the label never takes a channel out of a row with a play action");
+  });
+
+  test("a placeholder ahead of a play tile files the play tile", async () => {
+
+    const tiles = [ { label: "Lantern|Linear|LANT", packageName: "Paid Package", plays: false },
+      { label: "Lantern|Linear|LANT", packageName: "Freestream:1", plays: true } ];
+
+    assert.deepEqual(await walkedRibbon(tiles), [[ "Lantern 1", "free" ]], "the on-now tile names the channel and its tier, ahead of the placeholder");
+  });
+
+  test("a tune's listener files a row holding only a placeholder labeled Linear", async () => {
+
+    const fake = makeSlingPage();
+
+    assert.equal(await slingProvider.strategy.resolveDirectUrl?.("Lantern 0", fake.page), null, "a cold tune resolves no direct URL");
+
+    fake.emit("response", ribbonResponse("Lantern", [{ label: "Lantern|Linear|LANT", packageName: "Paid Package", plays: false }]));
+
+    await immediate();
+
+    assert.equal(liveHolds("Lantern 0"), true, "the live cache holds the channel");
   });
 
   test("a tune's listener files a ribbon whose first tile lost its play action, with the tier and the playback base its play tile gives", async (t) => {
