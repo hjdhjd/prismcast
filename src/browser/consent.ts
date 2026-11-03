@@ -371,7 +371,8 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
  * global. It is the one in-page check of a shown marker: consentOverlayPresent reads the CMP registry's banner markers through it, and blockedPage.ts's
  * declared-marker read, which the blocked-page classifier, the guide read's login watch and a failed tune's playback-wall read share, reads a provider's
- * declared markers through it. Exported for that module and so unit tests can run it against a synthetic DOM.
+ * declared markers through it. blockedPage.ts's collectSignInContainers writes the same test out for an input, since a page function imports nothing, and a row in
+ * blockedPage.test.ts holds their texts equal. Exported for that module and so unit tests can run it against a synthetic DOM.
  * @param selectors - The CSS selectors whose matches to check.
  * @returns True when an element matching any of the selectors is shown.
  */

@@ -539,7 +539,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
   test("a shown home-network overlay on a Cox tune answers the wall's reason and warns once, marking nothing and classifying nothing", async (t) => {
 
     /* Traced path: the wall read ahead of the classification in classifyBlockedTune, on the Cox provider's own declaration. The classifier is stubbed to answer
-     * the login form the live page's hidden password forms drew, so an answer read after the classification, or a needs-sign-in mark, fails here.
+     * a login form, so an answer read after the classification, or a needs-sign-in mark, fails here.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 

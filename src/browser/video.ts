@@ -2475,7 +2475,7 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  *
  * A playback wall the provider declares is read first, ahead of the blocked-page classification. The wall is the provider's own statement of why a signed-in
  * viewer's channel does not play, so a shown wall answers its reason and marks nothing, while the rest of such a page can carry what the classifier reads as a
- * sign-in form, as the Comcast SPA's hidden password forms are. A wall shows only once a tune has switched to its channel, so it is read here rather than by the
+ * sign-in form, as a shown PIN prompt is. A wall shows only once a tune has switched to its channel, so it is read here rather than by the
  * classifier, which the discovery walks and the session renewal read as well.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.

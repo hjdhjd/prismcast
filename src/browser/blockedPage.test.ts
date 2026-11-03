@@ -12,7 +12,7 @@ import type { BlockedPageClassification, BlockedPageSignals, SignInContainerReco
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { classifyBlockedPage, collectSignInContainers, decideBlockedPage, watchForLoginPage } from "./blockedPage.ts";
 import { describe, test } from "node:test";
-import { firstOf, stubRect, withDocument } from "../testing.helpers.ts";
+import { firstOf, requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
@@ -22,6 +22,7 @@ import { fiosProvider } from "./tuning/fios.ts";
 import { foxProvider } from "./tuning/fox.ts";
 import { hboProvider } from "./tuning/hbo.ts";
 import { huluProvider } from "./tuning/hulu.ts";
+import { isAnySelectorRendered } from "./consent.ts";
 import { spectrumProvider } from "./tuning/spectrum.ts";
 import { xfinityProvider } from "./tuning/xfinity.ts";
 import { yttvProvider } from "./tuning/youtubeTv.ts";
@@ -229,6 +230,55 @@ describe("decideBlockedPage", () => {
 
 describe("collectSignInContainers", () => {
 
+  // The box a row lays an input out with, since happy-dom lays out nothing and an input with no box reads as not shown.
+  const LAID_OUT = { height: 40, width: 120, x: 10, y: 10 };
+
+  // Runs the collector over a fixture whose every input is laid out.
+  const collectLaidOut = (fixture: string): SignInContainerRecord[] => withDocument(fixture, () => {
+
+    for(const input of Array.from(document.querySelectorAll("input"))) {
+
+      stubRect(input, LAID_OUT);
+    }
+
+    return collectSignInContainers(COLLECTOR_ARGS);
+  });
+
+  test("writes out the same shown test the shown-marker check makes, character for character", () => {
+
+    // A page function imports nothing, so each writes the test out, and this row is what keeps them one rule.
+    const shownOf = (fn: unknown): string | undefined => /const shown = [\s\S]*?\n\s*};/.exec(String(fn))?.[0].replace(/\s+/g, " ");
+
+    assert.ok(shownOf(isAnySelectorRendered), "the check writes the test out under its name");
+    assert.equal(shownOf(collectSignInContainers), shownOf(isAnySelectorRendered));
+  });
+
+  test("a signed-in page's unseen inputs seed nothing, each way an input goes unseen", () => {
+
+    const form = "<input id=\"code\" type=\"password\"><button>Go</button>";
+
+    // The shape a signed-in guide keeps has no box at all, and a laid-out input can be hidden each way the rule rules out.
+    assert.deepEqual(withDocument("<section><form>" + form + "</form></section>", () => collectSignInContainers(COLLECTOR_ARGS)), [], "no box");
+
+    for(const style of [ "display: none", "visibility: hidden", "opacity: 0" ]) {
+
+      assert.deepEqual(collectLaidOut("<form style=\"" + style + "\">" + form + "</form>"), [], style);
+    }
+  });
+
+  test("a shown text input beside an unseen password input reads no password", () => {
+
+    const records = withDocument("<form><input id=\"entry\" type=\"text\"><input type=\"password\"><button>Go</button></form>", () => {
+
+      stubRect(requireElement("#entry"), LAID_OUT);
+
+      return collectSignInContainers(COLLECTOR_ARGS);
+    });
+
+    assert.equal(records.length, 1, "the shown input seeds its container");
+    assert.equal(records[0]?.hasPasswordInput, false, "whose own password input is unseen");
+  });
+
   test("reports the container around an email input with a submit affordance and its own text", () => {
 
     /* The Fox auth wall reconstruction (per the captured shape): a card with an "Enter Your Email" heading, an email input, and a Continue button. The collector
@@ -237,7 +287,7 @@ describe("collectSignInContainers", () => {
     const fixture = "<main><div class=\"auth-card\"><h1>Enter Your Email</h1><input id=\"email-input\" type=\"email\" placeholder=\"Enter your email\">" +
       "<button type=\"button\">Continue</button><button type=\"button\">Activate with ESPN</button></div></main>";
 
-    const records = withDocument(fixture, () => collectSignInContainers(COLLECTOR_ARGS));
+    const records = collectLaidOut(fixture);
 
     assert.equal(records.length, 1, "one record for the one qualifying input");
 
@@ -258,7 +308,7 @@ describe("collectSignInContainers", () => {
       "<footer><form class=\"newsletter\"><p>Get our weekly newsletter.</p><input type=\"email\" placeholder=\"you@example.com\">" +
       "<button type=\"submit\">Subscribe</button></form></footer>";
 
-    const records = withDocument(fixture, () => collectSignInContainers(COLLECTOR_ARGS));
+    const records = collectLaidOut(fixture);
 
     assert.equal(records.length, 1, "the newsletter form yields the only record");
     assert.doesNotMatch(records[0]?.text ?? "", /Sign In/, "the header link's text never enters the footer container's record");
@@ -268,7 +318,7 @@ describe("collectSignInContainers", () => {
 
     const fixture = "<div class=\"login-box\"><input type=\"password\"><button>Go</button></div>";
 
-    const records = withDocument(fixture, () => collectSignInContainers(COLLECTOR_ARGS));
+    const records = collectLaidOut(fixture);
 
     assert.equal(records.length, 1);
     assert.equal(records[0]?.hasPasswordInput, true);
@@ -276,9 +326,11 @@ describe("collectSignInContainers", () => {
 
   test("skips hidden inputs and inputs inside hidden subtrees (honeypot guard)", () => {
 
-    const fixture = "<div hidden><input type=\"password\"><button>Go</button></div><div><input type=\"text\" hidden><button>Go</button></div>";
+    // happy-dom omits the rule Chrome's own stylesheet applies to the hidden attribute, so the fixture supplies it.
+    const fixture = "<style>[hidden] { display: none; }</style><div hidden><input type=\"password\"><button>Go</button></div><div><input type=\"text\" hidden>" +
+      "<button>Go</button></div>";
 
-    const records = withDocument(fixture, () => collectSignInContainers(COLLECTOR_ARGS));
+    const records = collectLaidOut(fixture);
 
     assert.deepEqual(records, [], "hidden inputs never seed a record");
   });
@@ -294,7 +346,7 @@ describe("collectSignInContainers", () => {
 
     const fixture = "<form><input type=\"search\"><input type=\"checkbox\"><input type=\"radio\"><button>Filter</button></form>";
 
-    assert.deepEqual(withDocument(fixture, () => collectSignInContainers(COLLECTOR_ARGS)), [], "non-credential inputs never seed a record");
+    assert.deepEqual(collectLaidOut(fixture), [], "non-credential inputs never seed a record");
   });
 });
 
@@ -309,7 +361,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
     const fixture = "<main><div class=\"auth-card\"><h1>Enter Your Email</h1><input id=\"email-input\" type=\"email\" placeholder=\"Enter your email\">" +
       "<button type=\"button\">Continue</button><button type=\"button\">Activate with ESPN</button></div></main>";
 
-    const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth");
+    const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth", ["input"]);
     const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.fox.com/live/channels" });
 
     assert.equal(result.kind, "authWall");
@@ -326,7 +378,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
       "placeholder=\"Enter your email\"><p>By entering your email and clicking &quot;Continue&quot;, you are agreeing to the Terms of Use and Privacy " +
       "Policy.</p><button type=\"submit\">Continue</button></form></div>";
 
-    const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth");
+    const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth", ["input"]);
     const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.fox.com/live/channels" });
 
     assert.equal(result.kind, "authWall");
@@ -351,10 +403,31 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
       "<footer><form class=\"newsletter\"><p>Get our weekly newsletter.</p><input type=\"email\" placeholder=\"you@example.com\">" +
       "<button type=\"submit\">Subscribe</button></form></footer>";
 
+    const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide", ["input"]);
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
+
+    assert.equal(result.kind, "unknown");
+  });
+
+  test("a signed-in guide's unseen purchase PIN form and consent tool search classify unknown, with no declared wall", async () => {
+
+    /* The shape a logged-in guide keeps, measured on one: password inputs in a form and a text input beside a button, none with a box. The generic rule read them as a
+     * login form, so any tune that failed on such a guide marked its service as needing a login.
+     */
+    const fixture = "<section id=\"contentWrapper\"><form><input id=\"createPin\" type=\"password\"><input id=\"verifyPin\" type=\"password\"><button>Save</button>" +
+      "</form></section><div id=\"ot-pc-hdr\"><input id=\"vendor-search\" type=\"text\"><button>Filter</button></div>";
     const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide");
     const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
+  });
+
+  test("a shown password input classifies authWall with no declared wall", async () => {
+
+    const { page } = makeDomBackedPage("<form><input type=\"password\"><button>Go</button></form>", "https://www.example.test/login", ["input"]);
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
+
+    assert.equal(result.kind, "authWall");
   });
 
   test("a Didomi CMP banner classifies consentOverlay (via the composed consentOverlayPresent probe)", async () => {
@@ -628,8 +701,7 @@ describe("classifyBlockedPage - HBO Max's declared indicators", () => {
 /* The login page each of these providers' declared markers stands on, built from what a read of the provider's logged-out page captured: the element chain down
  * to the marker, the address the signed-out guide address landed on, and the element the page lays out. Each page is read shown and hidden. Laid out as the page showed
  * it, the marker classifies the page as the provider's login page, naming the requested guide when the page landed on another host. The same markup under a
- * display: none ancestor shows no marker, so the page classifies as the generic probes read it: a password field still qualifies its form, since the generic
- * rule counts a CSS-hidden input, and a page holding only the captured email field explains nothing.
+ * display: none ancestor shows no marker and no input, so the page explains nothing. A page the table names a form for also classifies through the generic rule alone.
  */
 const DECLARED_LOGIN_PAGES = [
   {
@@ -638,8 +710,7 @@ const DECLARED_LOGIN_PAGES = [
       "<div class=\"o-form-fieldset o-form-label-top margin-btm-30\"><div class=\"o-form-input\"><span class=\"o-form-input-name-password o-form-control " +
       "okta-form-input-field input-fix\"><input id=\"okta-signin-password\" type=\"password\"></span></div></div></div><div class=\"o-form-button-bar\">" +
       "<input id=\"okta-signin-submit\" type=\"submit\" value=\"Sign in\"></div></form></div></div>",
-    hidden: { evidence: "a login form is present at login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize instead of the requested watchtv.cox.com/listings",
-      kind: "authWall" },
+    form: "a login form is present at login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize instead of the requested watchtv.cox.com/listings",
     laidOut: ["#okta-signin-password"],
     landedUrl: "https://login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize?response_type=code",
     provider: coxProvider,
@@ -650,7 +721,7 @@ const DECLARED_LOGIN_PAGES = [
     fixture: "<tv-page-grid-preview class=\"x-scope tv-page-grid-preview-0\"><div class=\"unauth style-scope tv-page-grid-preview\">" +
       "<header class=\"style-scope tv-page-grid-preview\"><tv-anchor class=\"blue sign-in style-scope tv-page-grid-preview x-scope tv-anchor-0 left\">" +
       "<a class=\"style-scope tv-anchor\" href=\"https://www.xfinity.com/stream#\">Sign In</a></tv-anchor></header></div></tv-page-grid-preview>",
-    hidden: { kind: "unknown" },
+    form: null,
     laidOut: ["tv-anchor.sign-in a"],
     landedUrl: "https://www.xfinity.com/stream/listings",
     provider: xfinityProvider,
@@ -662,7 +733,7 @@ const DECLARED_LOGIN_PAGES = [
       "<div class=\"kite-text-input kite-text-input--masked\"><div class=\"kite-text-input__input-group\"><input id=\"kite-label-input-2\" type=\"password\">" +
       "</div></div></kite-input><kite-button id=\"signInBtn\"><button class=\"kite-button kite-button--primary\">Sign in</button></kite-button>" +
       "</kite-validation-gate></form></div>",
-    hidden: { evidence: "a login form is present at id.spectrum.net/login instead of the requested watch.spectrum.net/guide", kind: "authWall" },
+    form: "a login form is present at id.spectrum.net/login instead of the requested watch.spectrum.net/guide",
     laidOut: ["#cc-user-password input"],
     landedUrl: "https://id.spectrum.net/login?client_id=stva-ovp",
     provider: spectrumProvider,
@@ -672,7 +743,7 @@ const DECLARED_LOGIN_PAGES = [
 
     fixture: "<div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\">" +
       "<input class=\"css-11aywtz r-6taxm2\" type=\"email\" autocomplete=\"username\"></div></div></div></div>",
-    hidden: { kind: "unknown" },
+    form: null,
     laidOut: ["input[type=\"email\"]"],
     landedUrl: "https://identity.directv.com/weblogin/authenticate",
     provider: directvProvider,
@@ -682,7 +753,7 @@ const DECLARED_LOGIN_PAGES = [
 
     fixture: "<div class=\"sm:block sm:w-[456px]\"><div><form class=\"flex flex-col items-center justify-center\"><div class=\"mb-[15px] w-full\">" +
       "<input id=\"email-input\" type=\"email\" placeholder=\"Enter your email\"></div></form></div></div>",
-    hidden: { kind: "unknown" },
+    form: null,
     laidOut: ["#email-input"],
     landedUrl: "https://auth.fox.com/foxone/auth",
     provider: foxProvider,
@@ -690,7 +761,7 @@ const DECLARED_LOGIN_PAGES = [
   }
 ] as const;
 
-for(const { fixture, hidden, laidOut, landedUrl, provider, shown } of DECLARED_LOGIN_PAGES) {
+for(const { fixture, form, laidOut, landedUrl, provider, shown } of DECLARED_LOGIN_PAGES) {
 
   describe("classifyBlockedPage - " + provider.label + "'s declared marker", () => {
 
@@ -702,13 +773,25 @@ for(const { fixture, hidden, laidOut, landedUrl, provider, shown } of DECLARED_L
       assert.deepEqual(result, { evidence: shown, kind: "authWall" }, "the declared marker decided, naming the page and the guide the read asked for");
     });
 
-    test("the same marker hidden classifies the page as the generic probes read it", async () => {
+    test("the same markup hidden classifies unknown, a marker and an input the page does not show each deciding nothing", async () => {
 
       const { page } = makeDomBackedPage("<div style=\"display: none\">" + fixture + "</div>", landedUrl, laidOut);
       const result = await classifyBlockedPage(page, { clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
 
-      assert.deepEqual(result, hidden, "a marker the page does not show never decides");
+      assert.deepEqual(result, { kind: "unknown" }, "nothing the page does not show decides");
     });
+
+    // A captured form with a shown password field qualifies through the generic rule alone, with no declared marker to decide ahead of it.
+    if(form !== null) {
+
+      test("the same markup laid out with no indicators classifies as a login form through the generic rule", async () => {
+
+        const { page } = makeDomBackedPage(fixture, landedUrl, laidOut);
+        const result = await classifyBlockedPage(page, { clock, requestedUrl: provider.guideUrl });
+
+        assert.deepEqual(result, { evidence: form, kind: "authWall" }, "the shown password input qualifies its form");
+      });
+    }
   });
 }
 

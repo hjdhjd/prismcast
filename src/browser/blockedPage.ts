@@ -14,8 +14,10 @@ import type { Page } from "puppeteer-core";
  *
  * The module follows the pure-decision-core / thin-impure-adapter split (the browserSupervisor / launchGovernor precedent): decideBlockedPage is a pure function
  * over collected signals, and classifyBlockedPage is the thin adapter that gathers those signals from the live page. The signal gathering itself composes
- * consentOverlayPresent and the shared shown-marker check isAnySelectorRendered, each from consent.ts (never duplicated), the check answering whether a
- * provider's declared wall marker is shown, with this module's own in-page collector, collectSignInContainers, which reports candidate sign-in containers.
+ * consentOverlayPresent and the shared shown-marker check isAnySelectorRendered, each from consent.ts, the check answering whether a provider's declared wall marker
+ * is shown, with this module's own in-page collector, collectSignInContainers, which reports candidate sign-in containers. A page function imports nothing, so the
+ * collector writes the check's shown test out as its own shown closure, and the row "writes out the same shown test the shown-marker check makes" in
+ * blockedPage.test.ts holds the two equal.
  *
  * Decision order: (a) provider-declared indicators, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. Consent is checked before the
  * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs
@@ -28,8 +30,8 @@ import type { Page } from "puppeteer-core";
  * The module also watches a guide walk for the provider's login page while the walk runs (watchForLoginPage), so a read of a logged-out service stops soon after
  * its login page renders rather than waiting out the provider's guide wait. The watch reads the provider's declared marker selectors alone, because a declared
  * marker is an element only the provider's signed-out page shows. A declared host can show on a signed-in read passing through a redirect, and the generic shape
- * counts a CSS-hidden password input and the PIN and profile screens a signed-in walk can meet, so a watch reading them could stop a read that would have found
- * channels. They stay evidence for the classification of a walk that comes back empty.
+ * counts the shown PIN and profile screens a signed-in walk can meet, so a watch reading them could stop a read that would have found channels. They stay evidence
+ * for the classification of a walk that comes back empty.
  */
 
 // Ancestor depth bound for the container search in collectSignInContainers. Mirrors consent.ts's embed-gate ancestor bound - deep enough to find the form-like
@@ -107,12 +109,12 @@ export interface WatchForLoginPageOptions {
 }
 
 /**
- * A candidate sign-in container reported by the in-page collector: one record per password, email, or text input whose surrounding container could plausibly be a
+ * A candidate sign-in container reported by the in-page collector: one record per shown password, email, or text input whose surrounding container could plausibly be a
  * sign-in form. The decision core applies the qualification rules; the collector only reports structure.
  */
 export interface SignInContainerRecord {
 
-  // Whether the container holds a password input.
+  // Whether the container holds a password input a viewer sees.
   hasPasswordInput: boolean;
 
   // Whether the container holds a submit affordance (a button, a submit input, or a button-role element).
@@ -151,7 +153,7 @@ export interface BlockedPageSignals {
 }
 
 /**
- * In-page collector for candidate sign-in containers. For every password, email, or text input on the page, it resolves the input's candidate container - the
+ * In-page collector for candidate sign-in containers. For every password, email, or text input the page shows, it resolves the input's candidate container - the
  * enclosing form when one exists, otherwise the nearest ancestor within a bounded depth that carries a submit affordance - and reports the container's structure.
  * The body and document element are never candidates, which (together with the depth bound) is what makes the shape rule container-scoped: a newsletter form in the
  * footer and a "Sign In" link in the nav can never merge into one record.
@@ -163,6 +165,15 @@ export interface BlockedPageSignals {
  * record qualifies.
  */
 export function collectSignInContainers(args: { maxDepth: number; textLimit: number }): SignInContainerRecord[] {
+
+  // Whether a viewer sees an element: a box of its own and checkVisibility's pass, the test isAnySelectorRendered makes of a marker. A page function imports nothing, so
+  // each writes the test out, and a row in blockedPage.test.ts holds their texts equal.
+  const shown = (element: Element): boolean => {
+
+    const box = element.getBoundingClientRect();
+
+    return (box.width > 0) && (box.height > 0) && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
 
   const records: SignInContainerRecord[] = [];
 
@@ -176,9 +187,9 @@ export function collectSignInContainers(args: { maxDepth: number; textLimit: num
       continue;
     }
 
-    // Skip hidden inputs (and inputs inside hidden subtrees). Autofill honeypots are commonly hidden password or text inputs, and a hidden control is not part of
-    // the wall a viewer would see.
-    if(input.hasAttribute("hidden") || (input.closest("[hidden]") !== null)) {
+    // Only an input a viewer sees can seed one. A signed-in page keeps inputs it does not show, such as a purchase PIN form and a consent tool's search box, and an
+    // autofill honeypot is another, so none of them is a wall.
+    if(!shown(input)) {
 
       continue;
     }
@@ -230,7 +241,7 @@ export function collectSignInContainers(args: { maxDepth: number; textLimit: num
 
     records.push({
 
-      hasPasswordInput: container.querySelector("input[type=\"password\"]") !== null,
+      hasPasswordInput: Array.from(container.querySelectorAll("input[type=\"password\"]")).some(shown),
       hasSubmitAffordance: container.querySelector("button, input[type=\"submit\"], [role=\"button\"]") !== null,
       hasTextEntry: (type === "email") || (type === "text"),
       text
