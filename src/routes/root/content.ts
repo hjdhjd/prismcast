@@ -692,8 +692,9 @@ export function generateApiReferenceContent(): string {
     "A read that would open a second page of a service first shares a background read of it under way, or waits up to 80 seconds for the other page to close. " +
     "Add <code>?refresh=true</code> to ask for a fresh read of the guide rather than the cached lineup; " +
     "the cached lineup is kept until a read succeeds and replaces it. " +
-    "When a refresh's walk finds nothing or fails, the background read it shares fails, the other page of the service stays open past that wait, or PrismCast " +
-    "is shutting down, the refresh answers the cached lineup when there is one, with the response header <code>X-PrismCast-Refresh: incomplete</code>. " +
+    "When a refresh's walk finds nothing, reads short of the whole lineup or fails, the background read it shares fails, the other page of the service stays open " +
+    "past that wait, or PrismCast is shutting down, the refresh answers the cached lineup when there is one, with the response header " +
+    "<code>X-PrismCast-Refresh: incomplete</code>. " +
     "While a service is marked as needing a login, nothing is cached and no read of it is running, a read without <code>refresh=true</code> answers an empty list " +
     "at once without walking the guide, and a read that reaches the service's login page answers the same way; each carries the response header " +
     "<code>X-PrismCast-Login: needed</code>, which a refresh that answers the cached lineup carries beside <code>X-PrismCast-Refresh: incomplete</code>.</td>",

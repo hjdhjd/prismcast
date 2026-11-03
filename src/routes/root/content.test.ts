@@ -316,8 +316,8 @@ describe("generateApiReferenceContent", () => {
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
     const html = generateApiReferenceContent().replace(/\s+/g, " ");
 
-    assert.ok(html.includes("When a refresh's walk finds nothing or fails, the background read it shares fails, the other page of the service stays open past " +
-      "that wait, or PrismCast is shutting down, the refresh answers the cached lineup when there is one, with the response header " +
+    assert.ok(html.includes("When a refresh's walk finds nothing, reads short of the whole lineup or fails, the background read it shares fails, the other page of the " +
+      "service stays open past that wait, or PrismCast is shutting down, the refresh answers the cached lineup when there is one, with the response header " +
       "<code>X-PrismCast-Refresh: incomplete</code>."), "the channels row names the walk, the shared read, the held page's wait and the shutdown");
   });
 

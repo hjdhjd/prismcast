@@ -169,15 +169,18 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
    * @param walk - What the stub guide-page session does with the walk.
    * @param held - The lineup the stub provider's cache holds, or null.
    * @param overrides - The held-page check, the notice and the precaching collaborators a row drives itself, in place of the real ones.
-   * @param complete - Whether a walk that found channels read the whole lineup.
+   * @param options - Whether a walk that found channels read the whole lineup, and the request's query in place of the refresh. A request with a query of its own finds
+   *   nothing at its first cache check, the one that sends it to the walk, and the lineup at any later one.
    * @returns The response's status, its refresh header, and its parsed body.
    */
   async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>,
-    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "precachingDeps">> = {}, complete = true):
-  Promise<{ body: unknown; header: Nullable<string>; status: number }> {
+    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "joinBackgroundRead" | "precachingDeps">> = {},
+    { complete = true, query = "?refresh=true" }: { complete?: boolean; query?: string } = {}): Promise<{ body: unknown; header: Nullable<string>; status: number }> {
 
-    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => held, label: "Stub Refresh", slug: "stub-refresh", strategy: {} } as unknown as
-      ProviderModule;
+    let checks = 0;
+
+    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => (((query === "?refresh=true") || (checks++ > 0)) ? held : null), label: "Stub Refresh",
+      slug: "stub-refresh", strategy: {} } as unknown as ProviderModule;
     const created = await makeServer({
 
       armDeferredRetry: (armedProvider, cause, armedDeps): boolean => {
@@ -206,7 +209,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     try {
 
-      const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-refresh/channels?refresh=true");
+      const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-refresh/channels" + query);
 
       return { body: await res.json(), header: res.headers.get("x-prismcast-refresh"), status: res.status };
     } finally {
@@ -226,8 +229,32 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
   test("a walk of the route's own short of the whole lineup answers what it read with nothing held, and arms the re-attempt", async () => {
 
-    assert.deepEqual(await refreshWith(async () => WALKED, null, {}, false), { body: WALKED, header: null, status: 200 });
+    assert.deepEqual(await refreshWith(async () => WALKED, null, {}, { complete: false }), { body: WALKED, header: null, status: 200 });
     assert.deepEqual(reattempts, [[ "stub-refresh", "incomplete", true ]], "the read short of the whole lineup armed the re-attempt, on the route's collaborators");
+  });
+
+  test("a refresh whose walk falls short of the whole lineup answers the held lineup, marked incomplete, and logs no failure", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Any warning is read from the mock's calls. */ });
+
+    assert.deepEqual(await refreshWith(async () => WALKED, HELD, {}, { complete: false }), { body: HELD, header: "incomplete", status: 200 });
+    assert.equal(warn.mock.callCount(), 0, "a read short of the lineup logs no failure");
+    assert.deepEqual(reattempts, [[ "stub-refresh", "incomplete", true ]], "and arms the re-attempt");
+  });
+
+  test("a refresh that joins a background read short of the whole lineup answers the held lineup, marked incomplete, and arms nothing", async () => {
+
+    const answer = await refreshWith(async () => { throw new Error("The walk ran beside the background read."); }, HELD,
+      { joinBackgroundRead: (): Promise<GuideRead> => Promise.resolve({ channels: WALKED, complete: false, verdict: "confirmed" }) });
+
+    assert.deepEqual(answer, { body: HELD, header: "incomplete", status: 200 }, "the joined read's mark reaches the refresh");
+    assert.deepEqual(reattempts, [], "and the background read applies its own outcome policy");
+  });
+
+  test("a request without refresh=true answers what its walk read, short of the whole lineup or not", async () => {
+
+    assert.deepEqual(await refreshWith(async () => WALKED, HELD, {}, { complete: false, query: "" }), { body: WALKED, header: null, status: 200 },
+      "the held lineup answers a refresh alone");
   });
 
   test("a refresh whose walk throws answers the held lineup, marked incomplete", async (t) => {

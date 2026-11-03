@@ -25,8 +25,8 @@ import { waitWithSignal } from "homebridge-plugin-utils";
  * session renewal's or the route's own aborted walk's, it waits for that page to close, bounded by heldPageWaitMs, joining a background read that starts
  * meanwhile, and a wait that runs out fails the read. During a graceful shutdown, with no background read to join, it opens nothing and fails the read. A
  * refresh aborts any in-flight discovery of the route's own, never a scheduler read, and every request on the aborted entry is answered by the discovery the
- * refresh started in its place. The service's lineup stays in place until a walk's read replaces it, so a refresh whose read finds nothing or fails answers the
- * held lineup, marked as incomplete.
+ * refresh started in its place. The service's lineup stays in place until a walk's read replaces it, so a refresh whose read finds nothing, reads short of the whole
+ * lineup or fails answers the held lineup, marked as incomplete.
  *
  * The login header marks every answer for a service that needs a login. A request without refresh=true for a service marked as needing a login, with no
  * lineup cached and no read of it running, is answered an empty list at once and walks nothing, because the walk would only find the login page again. And
@@ -84,8 +84,8 @@ interface InflightEntry {
 
 const inflight = new Map<string, InflightEntry>();
 
-// The response header that marks a refresh answered from the held lineup because its own read found nothing or failed, and the value it carries. The API
-// reference documents both, so a caller can tell a completed refresh from one that fell back.
+// The response header that marks a refresh answered from the held lineup because its own read fell short of the whole lineup or failed, and the value it carries. The
+// API reference documents both, so a caller can tell a completed refresh from one that fell back.
 const REFRESH_STATUS_HEADER = "X-PrismCast-Refresh";
 const REFRESH_INCOMPLETE = "incomplete";
 
@@ -579,11 +579,11 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
       res.json(lineup ? annotateWithLineupState(channels, slug) : channels);
     };
 
-    // Answers a refresh whose read found nothing or failed other than by an abort with the held lineup, status 200 and the incomplete marker, so the caller still
-    // gets the lineup every tune is using and knows the refresh did not complete. A failed read - a walk's or a joined read's failure, another page of the service
-    // that stayed open, or a shutdown - hands over its error, which is logged as every discovery failure is, before the held lineup answers; an empty read found
-    // nothing rather than failed, so it hands over nothing and logs nothing. Returns false when the cache holds no lineup, and the caller answers as it would
-    // without one, a failure through the error answer that logs it.
+    // Answers a refresh whose read fell short of the whole lineup or failed other than by an abort with the held lineup, status 200 and the incomplete marker, so the
+    // caller still gets the lineup every tune is using and knows the refresh did not complete. A failed read - a walk's or a joined read's failure, another page of the
+    // service that stayed open, or a shutdown - hands over its error, which is logged as every discovery failure is, before the held lineup answers; a read short of
+    // the lineup, an empty one among them, did not fail, so it hands over nothing and logs nothing. Returns false when the cache holds no lineup, and the
+    // caller answers as it would without one, a failure through the error answer that logs it.
     const respondWithHeldLineup = (failure?: { readonly error: unknown }): boolean => {
 
       const held = provider.getCachedChannels();
@@ -692,7 +692,7 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
       try {
 
         // eslint-disable-next-line no-await-in-loop -- Intentional: each iteration awaits a different promise (the replacement after an abort).
-        const { channels, verdict } = await entry.promise;
+        const { channels, complete, verdict } = await entry.promise;
 
         // A read the recorder judged logged out found the login page, so its answer carries the login header, whichever rule below gives that answer.
         if(verdict === "loggedOut") {
@@ -700,8 +700,9 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
           res.setHeader(LOGIN_STATUS_HEADER, LOGIN_NEEDED);
         }
 
-        // A refresh whose read came back empty left the held lineup in place, so it answers that lineup marked as incomplete rather than an empty list.
-        if(refresh && (channels.length === 0) && respondWithHeldLineup()) {
+        // A refresh whose read fell short of the whole lineup, an empty read among them, left a complete lineup in place, so it answers that lineup marked as incomplete
+        // rather than the read. With nothing held it answers what it read.
+        if(refresh && !complete && respondWithHeldLineup()) {
 
           return;
         }

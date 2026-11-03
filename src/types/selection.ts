@@ -246,8 +246,8 @@ export interface ProviderModule {
   /**
    * Returns the cached discovered channels when the provider holds a fully enumerated lineup from a previous tune or discovery call, or null when it holds none.
    * The held lineup stands until a later read replaces it or the browser session ends, so it answers while a discovery walk runs. When non-null, the route
-   * handler can skip browser page creation entirely and return the cached result immediately, and a refresh whose read finds nothing or fails answers it instead,
-   * marked incomplete.
+   * handler can skip browser page creation entirely and return the cached result immediately, and a refresh whose read finds nothing, reads short of the whole
+   * lineup or fails answers it instead, marked incomplete.
    */
   getCachedChannels: () => Nullable<DiscoveredChannel[]>;
 
