@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * index.refresh.test.ts: Unit tests for refreshNativeManifest, the token-refresh path of the native streaming coordinator. The function tries a direct manifest
- * re-fetch first (cheap, no browser navigation), falling back to a full page reload when the master URL itself has expired. The page-reload branch is heavily
- * entangled with real Chrome via Puppeteer (page.goto, installManifestInterceptor's CDP listener wiring) and is deferred to e2e coverage; the unit tests here
- * focus on the direct-fetch branch and the early-exit conditions (proxy stopped, page closed). The companion attemptNativeStreaming tests live in index.test.ts.
+ * re-fetch first (cheap, no browser navigation), falling back to a full page reload when the master URL itself has expired. The page reload re-establishes the
+ * channel through the capability the streaming layer injects, which the rows here stub with a counting double, so they cover the page-reload branch beside the
+ * direct-fetch branch and the early-exit conditions (proxy stopped, page closed). The companion attemptNativeStreaming tests live in index.test.ts.
  */
 import type { PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { afterEach, describe, mock, test } from "node:test";
@@ -21,8 +21,8 @@ import assert from "node:assert/strict";
 import { noop } from "../testing.helpers.ts";
 import { refreshNativeManifest } from "./index.ts";
 
-/* makeFakePage returns a Page stub exposing only the methods refreshNativeManifest exercises on a stopped/closed-page path. The non-reload branches do not call
- * page.goto, so this minimal stub is sufficient.
+/* makeFakePage returns a Page stub exposing only what refreshNativeManifest reads of a page: isClosed(), which the reload path checks before it runs. The reload
+ * itself goes through the injected re-establishment capability, so the stub needs no navigation method.
  */
 function makeFakePage(closed = false): Page {
 
@@ -621,16 +621,13 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.lastRefreshDelayMs, fullDelayMs, "the reschedule carries the boundary's full delay rather than stopping at the timer ceiling");
   });
 
-  test("holds a boundary that has already passed at the floor delay instead of firing back-to-back", async () => {
+  test("schedules no refresh for a variant whose token has already expired", async () => {
 
-    /* A boundary in the past computes a negative distance, and a timer armed with it fires at once: the refresh would re-probe, derive the same past boundary,
-     * and re-arm immediately, spinning as fast as the network answers. The floor is what turns a past-due or imminent boundary into one paced retry instead. Here
-     * the page reload binds a variant whose token expired a minute ago - the reload applies the feed its re-established page hands it, with no lifetime check of
-     * the direct fetch's - so the boundary is behind us and the schedule must sit exactly on the floor.
+    /* A boundary behind the clock is no schedule: a timer held at the floor would reload the page every MIN_REFRESH_DELAY for as long as the CDN kept serving
+     * the stamp, and a stamp the CDN enforces stalls into the monitor's page reload, which renews it. Here the page reload binds a variant whose token expired a
+     * minute ago - the reload applies the feed its re-established page hands it, with no lifetime check of the direct fetch's - so the refresh succeeds, arms
+     * nothing, and says why once.
      */
-
-    // Mirrors MIN_REFRESH_DELAY in index.ts, which is module-private.
-    const MIN_REFRESH_DELAY = 30000;
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) - 60;
     const masterUrl = "https://cdn.test/past-due-master.m3u8";
     const variantUrl = "https://cdn.test/past-due-variant.m3u8";
@@ -649,7 +646,7 @@ describe("refreshNativeManifest", () => {
     clearProbeCache("past-due-channel");
 
     // No master URL is handed in, so the refresh goes straight to the page reload, whose capability returns the master listing the past-due variant.
-    const result = await refreshNativeManifest({
+    const { lines, outcome } = await captureDebugLines("native:token", () => refreshNativeManifest({
 
       channelName: "past-due-channel",
       clock,
@@ -659,12 +656,101 @@ describe("refreshNativeManifest", () => {
       reestablishManifest: capability.reestablishManifest,
       streamIdStr: "past-due-stream",
       url: "https://example.test/channel"
+    }));
+
+    assert.equal(capability.calls, 1, "the refresh reached its apply through the page reload");
+    assert.equal(outcome, true, "and the reload's feed was applied");
+    assert.equal(hooks.setTokenRefreshTimerCalls, 0, "and it arms no timer, because the variant it bound has already expired");
+    assert.equal(lines.filter((line) => line.endsWith("The token in the variant URL for past-due-channel has already expired.")).length, 1,
+      "the expired-token line is written once");
+  });
+
+  test("still schedules a variant expiring one second out at the floor delay", async () => {
+
+    /* A boundary still ahead keeps its schedule however close it sits, and the floor keeps an imminent one from firing back-to-back. Here the page reload binds a
+     * variant whose token expires a second past the clock's reading, so the schedule must sit exactly on the floor rather than at the boundary's one-second distance.
+     */
+
+    // Mirrors MIN_REFRESH_DELAY in index.ts, which is module-private.
+    const MIN_REFRESH_DELAY = 30000;
+    const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 1;
+    const masterUrl = "https://cdn.test/imminent-master.m3u8";
+    const variantUrl = "https://cdn.test/imminent-variant.m3u8";
+
+    makeFetchRouter({
+
+      [masterUrl]: () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nimminent-variant.m3u8?exp=" + String(expirySeconds) + "\n", { status: 200 }),
+      [variantUrl]: () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
+      setTokenRefreshTimerCalls: 0, variantUrl: "" };
+    const capability = makeReestablishStub({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" });
+
+    clearProbeCache("imminent-channel");
+
+    // No master URL is handed in, so the refresh goes straight to the page reload, whose capability returns the master listing the imminent variant.
+    const result = await refreshNativeManifest({
+
+      channelName: "imminent-channel",
+      clock,
+      page: makeFakePage(),
+      probeIdentity: refreshIdentity("imminent-channel"),
+      proxy: makeFakeProxy(hooks, clock),
+      reestablishManifest: capability.reestablishManifest,
+      streamIdStr: "imminent-stream",
+      url: "https://example.test/channel"
     });
 
     assert.equal(capability.calls, 1, "the refresh reached its apply through the page reload");
     assert.equal(result, true, "and the reload's feed was applied");
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh scheduled");
-    assert.equal(hooks.lastRefreshDelayMs, MIN_REFRESH_DELAY, "and it waits the floor delay rather than the past-due boundary's negative distance");
+    assert.equal(hooks.lastRefreshDelayMs, MIN_REFRESH_DELAY, "and it waits the floor delay rather than the boundary's one-second distance");
+  });
+
+  test("schedules no refresh for a variant whose token expires this instant", async () => {
+
+    /* A token whose expiry is the clock's own reading has expired, by the same at-or-before reading the master's check takes, so it schedules nothing, the same
+     * as one behind the clock. The stamp is the clock's seed in the whole seconds a stamp carries, so the distance to the boundary is exactly zero.
+     */
+    const expirySeconds = Math.floor(BASE_TIME_MS / 1000);
+    const masterUrl = "https://cdn.test/at-expiry-master.m3u8";
+    const variantUrl = "https://cdn.test/at-expiry-variant.m3u8";
+
+    makeFetchRouter({
+
+      [masterUrl]: () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nat-expiry-variant.m3u8?exp=" + String(expirySeconds) + "\n",
+        { status: 200 }),
+      [variantUrl]: () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
+      setTokenRefreshTimerCalls: 0, variantUrl: "" };
+    const capability = makeReestablishStub({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" });
+
+    clearProbeCache("at-expiry-channel");
+
+    // No master URL is handed in, so the refresh goes straight to the page reload, whose capability returns the master listing the variant at its expiry.
+    const { lines, outcome } = await captureDebugLines("native:token", () => refreshNativeManifest({
+
+      channelName: "at-expiry-channel",
+      clock,
+      page: makeFakePage(),
+      probeIdentity: refreshIdentity("at-expiry-channel"),
+      proxy: makeFakeProxy(hooks, clock),
+      reestablishManifest: capability.reestablishManifest,
+      streamIdStr: "at-expiry-stream",
+      url: "https://example.test/channel"
+    }));
+
+    assert.equal(expirySeconds * 1000, BASE_TIME_MS, "precondition: the stamp names the clock's own instant");
+    assert.equal(capability.calls, 1, "the refresh reached its apply through the page reload");
+    assert.equal(outcome, true, "and the reload's feed was applied");
+    assert.equal(hooks.setTokenRefreshTimerCalls, 0, "and it arms no timer, because a boundary at the clock's reading has already expired");
+    assert.equal(lines.filter((line) => line.endsWith("The token in the variant URL for at-expiry-channel has already expired.")).length, 1,
+      "the expired-token line is written once");
   });
 
   test("ties the refresh boundary to the variant expiry when the variant token expires before the master token", async () => {

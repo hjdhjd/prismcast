@@ -31,8 +31,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * The variant is the URL that stops answering under the stream, so its expiry alone is the boundary; the master URL's expiry decides only which strategy a refresh
  * runs. The refresh attempts a direct Node.js fetch of the master manifest URL (no browser involvement) while the master's own token is live, and reloads the page
  * once the master URL itself has expired. Each refresh reschedules from the variant it binds, so the schedule never degenerates into a per-cycle re-probe loop in
- * the final minutes before expiry. A variant carrying no expiry PrismCast can read schedules nothing, and one that dies untracked stalls into the monitor's page
- * reload, which renews it. The proxy continues serving cached segments during the refresh.
+ * the final minutes before expiry. A variant carrying no expiry PrismCast can read schedules nothing, and neither does one whose expiry has already passed; a
+ * variant that dies untracked stalls into the monitor's page reload, which renews it. The proxy continues serving cached segments during the refresh.
  *
  * A refresh re-runs the same ranked selection a tune runs, narrowed to the candidates the running proxy can absorb, so a stream heals in both directions as the
  * service's ladder changes underneath it. A refreshed manifest offering nothing that pipeline can serve is declined outright rather than half-applied: the
@@ -47,9 +47,9 @@ import { systemClock } from "homebridge-plugin-utils";
 // Time in milliseconds before token expiry to trigger a refresh. We refresh 5 minutes early to ensure the new manifest is ready before the old one expires.
 const TOKEN_REFRESH_MARGIN = 300000;
 
-// Minimum delay in milliseconds before a token refresh fires. This is the absolute floor for any scheduled refresh: when a boundary lands at or in the past (an
-// already-expired or imminently-expiring token), we still wait at least this long so the timer cannot fire back-to-back and thrash. It is NOT the steady-state
-// cadence - inside the margin window we schedule a single refresh aimed at the actual expiry boundary, not a repeating MIN_REFRESH_DELAY poll (see scheduleTokenRefresh).
+// Minimum delay in milliseconds before a token refresh fires. This is the absolute floor for any scheduled refresh: when a boundary is imminent, we still wait at
+// least this long so the timer cannot fire back-to-back and thrash, and a boundary already past schedules nothing. It is NOT the steady-state cadence - inside the
+// margin window we schedule a single refresh aimed at the actual expiry boundary, not a repeating MIN_REFRESH_DELAY poll (see scheduleTokenRefresh).
 const MIN_REFRESH_DELAY = 30000;
 
 // Minimum remaining token lifetime (in milliseconds) for a direct-fetched variant URL to be considered usable. If the variant URL's token expires sooner than this,
@@ -345,21 +345,23 @@ interface TokenRefreshOptions {
   readonly url: string;
 
   // The variant URL the proxy polls, whose expiry alone sets the refresh boundary, because it is the URL that stops answering under the stream. When it carries no
-  // expiry token PrismCast can read, no refresh is scheduled.
+  // expiry token PrismCast can read, or one that has already expired, no refresh is scheduled.
   readonly variantUrl: string;
 }
 
 /**
  * Schedules a SINGLE token refresh timer aimed at the expiry of the variant URL the proxy polls. The variant is the URL that stops answering when its token dies,
- * so its expiry alone is the boundary; the master URL's expiry decides only which strategy the refresh runs (see runManifestRefresh). A variant carrying no
- * expiry token PrismCast can read schedules nothing, and a variant that dies untracked stalls into the monitor's page reload, which renews it. There are two
- * regimes:
+ * so its expiry alone is the boundary; the master URL's expiry decides only which strategy the refresh runs (see runManifestRefresh).
+ *
+ * A variant carrying no expiry token PrismCast can read schedules nothing, and neither does one whose expiry has already passed. A variant that dies untracked
+ * stalls into the monitor's page reload, which renews it, while one the CDN keeps serving past its stated expiry plays on, which a schedule held at the floor
+ * would interrupt with a page reload every MIN_REFRESH_DELAY for the life of the stream. A boundary still ahead, by any margin, is scheduled by the time left:
  *
  * 1. **Comfortable margin** (more than TOKEN_REFRESH_MARGIN remains): schedule the refresh TOKEN_REFRESH_MARGIN before the boundary, so the fresh manifest is ready
  *    well before the variant expires.
  *
  * 2. **Inside the margin window** (TOKEN_REFRESH_MARGIN or less remains): leading the boundary by the whole margin would land in the past, so we schedule exactly one
- *    refresh aimed at the boundary itself, clamped to MIN_REFRESH_DELAY so an already-expired or imminent boundary cannot fire back-to-back.
+ *    refresh aimed at the boundary itself, clamped to MIN_REFRESH_DELAY so an imminent boundary cannot fire back-to-back.
  *
  * Each refresh reschedules from the variant it binds, so the cadence is a single boundary-targeted timer rather than a per-cycle re-probe.
  *
@@ -380,9 +382,15 @@ function scheduleTokenRefresh(options: TokenRefreshOptions): void {
 
   const timeUntilExpiry = boundary - clock.now();
 
-  // Outside the margin we lead the boundary by TOKEN_REFRESH_MARGIN; inside it we aim straight at the boundary, once. The floor of MIN_REFRESH_DELAY keeps a
-  // past-due or imminent boundary from thrashing. A distant boundary is scheduled as it stands, because the clock carries a delay past the platform timer's
-  // ceiling in full.
+  if(timeUntilExpiry <= 0) {
+
+    LOG.debug("native:token", "The token in the variant URL for %s has already expired.", channelName);
+
+    return;
+  }
+
+  // Outside the margin we lead the boundary by TOKEN_REFRESH_MARGIN; inside it we aim straight at the boundary, once. The floor of MIN_REFRESH_DELAY keeps an
+  // imminent boundary from thrashing. A distant boundary is scheduled as it stands, because the clock carries a delay past the platform timer's ceiling in full.
   const lead = (timeUntilExpiry > TOKEN_REFRESH_MARGIN) ? TOKEN_REFRESH_MARGIN : 0;
   const refreshIn = Math.max(MIN_REFRESH_DELAY, timeUntilExpiry - lead);
 
