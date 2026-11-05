@@ -16,7 +16,7 @@ import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/vide
 import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, registerAbortController,
   retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
-import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
+import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInterceptorOptions } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
@@ -1781,6 +1781,13 @@ export interface ReestablishChannelManifestOptions {
   url: string;
 }
 
+/* The collaborators the re-establishment composes on, each defaulting to production: the playback initializer the shared establishment runs, the playlist
+ * observer its interceptor installs, and the window sync every exit settles through. They are the ports the establishment and the interceptor already take, so a
+ * suite drives the refresh's whole choreography without Chrome.
+ */
+export type ReestablishChannelManifestDeps = Partial<EstablishChannelPlaybackDeps & Pick<CreatePageWithCaptureDeps, "syncWindowVisibility">> &
+  Pick<ManifestInterceptorOptions, "observeFactory">;
+
 /* Re-establishes a stream's channel on its page and returns the fresh manifest interception, for the native token-refresh path. It runs the same establishment
  * composition the tune path runs - navigate under this path's own policy, stamp the observation epoch, initialize playback under the shared bound, then adjudicate
  * what the interception selected - so there is exactly one establishment sequence in this system. The deliberate divergences from the tune path are each owned here.
@@ -1801,14 +1808,22 @@ export interface ReestablishChannelManifestOptions {
  * registered keeps future play() calls muted without re-registration. A fullscreen sequence the initialization can run restores a minimized shared window, so
  * every exit settles the window afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
  *
+ * The refresh needs the channel's manifest rather than its picture, so its tune alone runs with its playable video optional: a player that idles after the
+ * selection loaded the channel still yields the interception. Without a playing video to confirm the click, a guide tune accepts only a playlist that arrived
+ * after its selection began. The epoch is stamped before the selection walk, so a default channel that loads during the walk passes that fence, and a
+ * provider's verifier is what guards that case.
+ *
  * @param options - The stream facts the re-establishment closes over. See ReestablishChannelManifestOptions.
- * @param deps - The window sync the settle runs through; defaults to the production collaborators, so a test observes the settle without a real window.
+ * @param deps - The playback initializer, playlist observer and window sync the refresh composes on, each defaulting to production. See
+ *   ReestablishChannelManifestDeps.
  * @returns The verified manifest interception, or null when the channel could not be re-established.
  */
 export async function reestablishChannelManifest(options: ReestablishChannelManifestOptions,
-  deps: Pick<CreatePageWithCaptureDeps, "syncWindowVisibility"> = defaultCreatePageWithCaptureDeps): Promise<Nullable<ManifestInterceptionResult>> {
+  deps: ReestablishChannelManifestDeps = {}): Promise<Nullable<ManifestInterceptionResult>> {
 
   const { channelName, page, profile, streamIdStr, url } = options;
+  const { initializePlayback: initialize = defaultEstablishChannelPlaybackDeps.initializePlayback, observeFactory,
+    syncWindowVisibility: settleWindow = defaultCreatePageWithCaptureDeps.syncWindowVisibility } = deps;
 
   const establish = async (): Promise<Nullable<ManifestInterceptionResult>> => {
 
@@ -1821,7 +1836,7 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
       const budgetMs = establishmentBudgetMs(navigationAllowanceMs);
 
       // Scope-bind the interceptor with "using" so its CDP observer is disposed on every exit from this function, including the early returns below.
-      using handle = await installManifestInterceptor(page, budgetMs);
+      using handle = await installManifestInterceptor(page, budgetMs, { observeFactory });
 
       if(!handle) {
 
@@ -1834,7 +1849,7 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
       // cannot win adjudication over the channel the selection lands on - then run playback initialization under the same bound the tune path uses.
       const tuneResult = await establishChannelPlayback(page, profile, handle, {
 
-        initOptions: { requestedUrl: url },
+        initOptions: { playableVideoOptional: true, requestedUrl: url },
 
         // Navigate through the profile's own route, single-attempt by design, under the allowance above. A navigation failure throws to the catch below and
         // normalizes to null.
@@ -1849,10 +1864,11 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
 
           void muteExistingVideos(page);
         }
-      });
+      }, { initializePlayback: initialize });
 
       // Adjudicate against this route's facts: the kind formula gets no cached-direct-URL term here, because the route above never takes one.
-      const verifyError = await adjudicateChannelSelection(handle, profile, computeDirectTuneKind({ profile, strategyDirectTune: tuneResult.directTune ?? false }));
+      const directTune = computeDirectTuneKind({ profile, strategyDirectTune: tuneResult.directTune ?? false });
+      const verifyError = await adjudicateChannelSelection(handle, profile, directTune);
 
       // On a verifier-bearing master path the adjudication has already awaited this promise; on the vacuous path this await is the one that waits out the
       // finalize settle. Reading it before the verification result is contract rather than preference: an establishment that intercepted nothing has to report
@@ -1863,6 +1879,16 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
       if(!interception) {
 
         LOG.warn("The channel for %s could not be re-established: no manifest was intercepted.", channelName ?? url);
+
+        return null;
+      }
+
+      // A guide tune whose video never became playable has no picture confirming its click, so only a playlist from after its selection began answers it; one
+      // from before is the page's own auto-played default.
+      if(tuneResult.playableLapsed && !directTune && !interception.afterSelectionStart) {
+
+        LOG.warn("The channel for %s could not be re-established: no playlist arrived after its selection began, and its video never became playable.",
+          channelName ?? url);
 
         return null;
       }
@@ -1883,7 +1909,7 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
     } finally {
 
       // Not awaited, so the refresh's answer is not held behind the minimize's settle; the executor runs the pass outside this stream's context.
-      void deps.syncWindowVisibility();
+      void settleWindow();
     }
   };
 

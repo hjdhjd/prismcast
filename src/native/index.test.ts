@@ -153,7 +153,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "drm-channel-test",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("drm-channel-test");
@@ -184,7 +184,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "clear-channel-test",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("clear-channel-test");
@@ -233,7 +233,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "aes-prefetch-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("aes-prefetch-channel");
@@ -266,7 +266,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "dai-channel-test",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" }),
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" }),
       mpegTsClient: true
     });
 
@@ -300,7 +300,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "dai-hls-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("dai-hls-channel");
@@ -326,7 +326,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "probe-fail-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("probe-fail-channel");
@@ -355,7 +355,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "onerror-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" }),
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" }),
       onError: (): void => {
 
         onErrorCalls++;
@@ -451,7 +451,7 @@ describe("attemptNativeStreaming", () => {
 
       channelName: "exp-channel",
       clock,
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("exp-channel");
@@ -487,7 +487,7 @@ describe("attemptNativeStreaming", () => {
 
       channelName: "relay-channel",
       clock,
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("relay-channel");
@@ -539,7 +539,7 @@ describe("attemptNativeStreaming", () => {
     const options = makeAttemptOptions({
 
       channelName: "aes-ok-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     });
 
     clearProbeCache("aes-ok-channel");
@@ -580,7 +580,7 @@ describe("attemptNativeStreaming: container hop (T21)", () => {
     const result = await attemptNativeStreaming(makeAttemptOptions({
 
       channelName: "hop-fmp4-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     }));
 
     assert.ok(result, "native attempt succeeded");
@@ -608,7 +608,7 @@ describe("attemptNativeStreaming: container hop (T21)", () => {
     const result = await attemptNativeStreaming(makeAttemptOptions({
 
       channelName: "hop-ts-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     }));
 
     assert.ok(result, "native attempt succeeded");
@@ -646,7 +646,7 @@ describe("attemptNativeStreaming: static-playlist tune admission", () => {
     const result = await attemptNativeStreaming(makeAttemptOptions({
 
       channelName: "bumper-channel",
-      interceptionPromise: Promise.resolve({ manifestUrl: masterUrl, selectedKind: "master" })
+      interceptionPromise: Promise.resolve({ afterSelectionStart: true, manifestUrl: masterUrl, selectedKind: "master" })
     }));
 
     assert.equal(result, null, "a bumper-shaped variant declines the native attempt so capture serves the channel");

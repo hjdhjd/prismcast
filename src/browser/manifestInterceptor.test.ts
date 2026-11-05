@@ -828,6 +828,44 @@ describe("installManifestInterceptor epoch and membership orchestration", () => 
     // Settlement retires the registry, so neither the guard nor the finalize delay is left armed against an interception that is already resolved.
     assert.equal(clock.pending, 0, "settlement drained every timer off the clock");
   });
+
+  test("reports whether the selected playlist arrived after the channel-selection epoch", async () => {
+
+    // A guide tune's selected master arrived after the mark when the click fetched a fresh one, and before it when the page's load default is all that arrived.
+    // The result says which, so a consumer with no playing video to confirm the click can refuse the second.
+    const resolveAfter = async (fireAfterMark: boolean): Promise<Nullable<ManifestInterceptionResult>> => {
+
+      const clock = new TestClock();
+      const interceptor = await install(TEST_INTERCEPTION_WINDOW, clock);
+
+      assert.ok(interceptor, "interceptor installed");
+
+      const observer = mockPendingObserver;
+
+      assert.ok(observer, "controlled observer captured");
+
+      observer.fire({ childUrls: PAGE_MASTER_CHILDREN, kind: "master", url: PAGE_MASTER });
+      interceptor.markChannelSelectionStart();
+
+      if(fireAfterMark) {
+
+        observer.fire({ kind: "master", url: "https://cdn.test/clicked-chan/master.m3u8" });
+      }
+
+      interceptor.finalize(false);
+      clock.advance(1600);
+      await settle();
+
+      return interceptor.promise;
+    };
+
+    const clicked = await resolveAfter(true);
+    const pageLoad = await resolveAfter(false);
+
+    assert.equal(clicked?.afterSelectionStart, true, "a master that arrived after the mark answers the selection");
+    assert.equal(pageLoad?.manifestUrl, PAGE_MASTER, "precondition: with nothing after the mark, the page-load master is selected");
+    assert.equal(pageLoad.afterSelectionStart, false, "and it is reported as arriving before the selection began");
+  });
 });
 
 describe("awaitMatchingManifest", () => {

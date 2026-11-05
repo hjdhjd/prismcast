@@ -19,15 +19,17 @@
 import type { Browser, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../testing.helpers.ts";
+import type { HlsPlaylistObserver, HlsPlaylistObserverOptions } from "../browser/hlsPlaylistObserver.ts";
 import { LOG, TimeLimitError, formatProseDuration } from "../utils/index.ts";
+import type { PixelSize, TuneResult } from "../types/index.ts";
 import { createPageWithCapture, reestablishChannelManifest, setupStream } from "./setup.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
+import { FINALIZE_SETTLE_DELAY } from "../browser/manifestInterceptor.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../browser/navigation.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
-import type { PixelSize } from "../types/index.ts";
 import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
 import type { VideoClock } from "../capture/index.ts";
@@ -910,5 +912,44 @@ describe("reestablishChannelManifest - the refresh's load", () => {
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The channel for %s could not be re-established: the manifest interceptor did not install."],
       "precondition: at its interceptor's install");
     assert.equal(passes, 1, "and one pass ran");
+  });
+
+  test("refuses a not-playable guide refresh whose playlist arrived before its selection began", async (t) => {
+
+    /* The refresh's tune ends at its channel with no playable video, so nothing but the interception's timing says the click landed. The observer reports only
+     * the page's own master, which arrived before the selection began, so the guide refresh answers nothing rather than the page's default channel.
+     */
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fenceLine = "The channel for %s could not be re-established: no playlist arrived after its selection began, and its video never became playable.";
+    const warn = t.mock.method(LOG, "warn", () => { /* Read below. */ });
+    const page = tunePage(makeTuneDouble({ documentReadyState: "complete", onGoto: (call) => { call.resolve(makeDocumentResponse(200)); } }));
+
+    // An observer double that reports the page's own master as it installs, ahead of the navigation and the epoch the establishment stamps after it.
+    const observeFactory = async (_page: Page, observerOptions: HlsPlaylistObserverOptions): Promise<HlsPlaylistObserver> => {
+
+      observerOptions.onPlaylist({ childUrls: [], kind: "master", sequence: 1, url: "https://navigate.test/default/master.m3u8" });
+
+      const dispose = (): void => { /* A double holds nothing to release. */ };
+
+      return { currentSequence: (): number => 1, dispose, [Symbol.dispose]: dispose };
+    };
+
+    // A tune double that ends at its channel the way a lapse the refresh tolerates does: on the guide route, with no playable video.
+    const tolerantTune = async (): Promise<TuneResult> => ({ context: page, directTune: false, playableLapsed: true });
+    const pending = reestablishChannelManifest({ channelName: "Refresh Test", page, profile: makeProfile({ channelSelection: { strategy: "spectrumGrid" },
+      channelSelector: "ESPN" }), streamIdStr: "refresh-fence", url: TUNE_URL }, { initializePlayback: tolerantTune, observeFactory,
+      syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this row measures. */ } });
+    const outcome = track(pending);
+
+    // The interception settles its guide tune a settle delay after the establishment finalizes it, so the clock moves in those steps until the refresh answers.
+    for(let step = 0; (step < 10) && (outcome() === "pending"); step++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each step lets the refresh run up to its next timer before the clock moves again.
+      await tick(t, FINALIZE_SETTLE_DELAY);
+    }
+
+    assert.equal(await pending, null, "the refresh answers nothing");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === fenceLine).length, 1, "and says why once");
   });
 });

@@ -242,6 +242,11 @@ export function selectInterceptedManifest(state: InterceptedManifestState): Null
  */
 export interface ManifestInterceptionResult {
 
+  // True when the channel-selection epoch was stamped and the selected playlist's own slot - the first of its kind for a direct tune, the latest for a guide
+  // tune - arrived on the wire after it, so the playlist answers the selection rather than the page's load. A consumer with no playing video to confirm the click
+  // reads it to refuse a playlist the page fetched before its selection began.
+  readonly afterSelectionStart: boolean;
+
   // The HLS playlist URL selected from the browser's network requests. For direct tunes, the first qualifying URL captured; for guide tunes, the playlist chosen
   // by the epoch, membership, and liveness rule (see selectInterceptedManifest).
   readonly manifestUrl: string;
@@ -444,10 +449,16 @@ export async function installManifestInterceptor(page: Page, timeout: number,
 
     if(selection) {
 
+      // The selected playlist's slot carries its wire ordinal, read against the epoch as stamped, which the epoch-free timeout leaves out of selection alone.
+      const firstSlot = (selection.kind === "master") ? firstMaster : firstMedia;
+      const latestSlot = (selection.kind === "master") ? latestMaster : latestMedia;
+      const slot = directTune ? firstSlot : latestSlot;
+
       LOG.debug("native:intercept", "Interception %s in %sms with %s capture(s). Using %s %s: %s.", reason, elapsed(), manifestCount,
         directTune ? "first" : "latest", selection.kind, selection.url.slice(0, 120));
       observer.dispose();
-      resolve({ manifestUrl: selection.url, selectedKind: selection.kind });
+      resolve({ afterSelectionStart: (markOrdinal !== null) && (slot !== null) && (slot.ordinal > markOrdinal), manifestUrl: selection.url,
+        selectedKind: selection.kind });
     } else {
 
       LOG.debug("native:intercept", "Interception %s in %sms but no HLS playlist was captured.", reason, elapsed());

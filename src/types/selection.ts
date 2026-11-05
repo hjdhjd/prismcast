@@ -425,4 +425,8 @@ export interface TuneResult {
 
   // Propagated from ChannelSelectorResult - true when the tune succeeded via API interception rather than DOM interaction.
   directTune?: boolean;
+
+  // True when the tune ended at the channel its selection reached without its video becoming playable, which only a tune whose playable video is optional
+  // accepts. Absent on every tune whose video played.
+  playableLapsed?: boolean;
 }

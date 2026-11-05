@@ -2677,6 +2677,14 @@ export interface InitializePlaybackOptions {
   persistResolution?: (resolvedSelector: string) => Promise<void>;
 
   /**
+   * Set by the native refresh's re-establishment alone, which needs the channel's manifest rather than its picture and whose player can idle with the channel's
+   * playlist already loaded. When true, a first readiness wait that lapses on a page the classification does not recognize ends the tune at the channel its
+   * selection reached, with playableLapsed set, no reload and no playback step; the player-path check still applies, and a page the classification recognizes
+   * still fails the tune.
+   */
+  playableVideoOptional?: boolean;
+
+  /**
    * The URL this tune navigated to. When present, a failed tune diagnoses the still-open blocked page: a confirmed sign-in wall or consent overlay replaces the
    * generic failure with an actionable error, and an unrecognized page rethrows the original failure unchanged. A profile selection screen its site declares is
    * watched for during the video wait and passed after a failed channel selection. When absent, every failure propagates exactly as it occurred with no
@@ -2742,11 +2750,15 @@ async function withOverlayGuard<T>(page: Page, profile: ResolvedSiteProfile, pha
  *
  * Once the video is ready, a channel's tune whose provider declares its player page fails ahead of the playback step when the page stands on any other path.
  *
+ * A tune whose playable video is optional keeps the channel its selection reached when its first wait lapses on a page the classification does not recognize: it
+ * takes no reload and no playback step, still meets the player-path check, and answers that its video lapsed.
+ *
  * @param page - The Puppeteer page object.
  * @param profile - The site profile containing all behavior flags.
  * @param options - Optional behaviors. See InitializePlaybackOptions.
  * @param deps - Injected tune collaborators for testing; defaults to defaultVideoTuneDeps in production.
- * @returns The video context (frame or page) for subsequent monitoring, and a directTune flag when the channel was tuned via API interception.
+ * @returns The video context (frame or page) for subsequent monitoring, a directTune flag when the channel was tuned via API interception, and playableLapsed
+ *   when a tune whose playable video is optional ended without a playable video.
  */
 export async function initializePlayback(page: Page, profile: ResolvedSiteProfile, options: InitializePlaybackOptions = {},
   deps: VideoTuneDeps = defaultVideoTuneDeps): Promise<TuneResult> {
@@ -2756,7 +2768,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // The tune's stream signal, read once as the tune starts. Termination aborts the signal and then unregisters it, so a check looking it up after the stream
   // ended would find nothing registered and go on as though the stream were live; the signal held from here still reads as aborted for the rest of the tune.
   const streamSignal = getStreamSignal();
-  const { firstTune, persistResolution, requestedUrl, skipChannelSelection = false } = options;
+  const { firstTune, persistResolution, playableVideoOptional = false, requestedUrl, skipChannelSelection = false } = options;
 
   // A first tune may reload only when it ran no channel selection, because a reload after a guide walk lands on whatever the page then shows, a different channel
   // included, while a direct URL or a single-channel page reloads onto the channel it asked for.
@@ -2944,6 +2956,9 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
   // Holds the tune to one second pass across every trigger: the embed gate, the profile selection screen, the refused first manifest and the lapsed first load.
   let reloaded = false;
+
+  // Set when a tune whose playable video is optional keeps the channel its selection reached after its first wait lapsed, which skips the playback step.
+  let playableLapsed = false;
 
   /* The first wait's lapse, which the wait hands here in place of its readiness warning, so the catch below writes the one line the lapse's answer calls for:
    * the merged line when the reload goes ahead, and the readiness warning on every other exit. The lapse is a field rather than a bare local because a closure
@@ -3160,36 +3175,45 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       throw blocked;
     }
 
-    // An unrecognized page whose first wait lapsed, rather than closed under it, on a first tune that has not reloaded is the player's own first load failing,
-    // which one reload may cure. The lapse the wait handed over is that timeout, so no lapse means no reload. Any other failure on an unrecognized page rethrows
-    // this same rejection unchanged.
-    if((lapse === null) || !reloadPermitted()) {
+    // A tune whose playable video is optional answers a first wait that lapsed on an unrecognized page by keeping the channel its selection reached, because its
+    // caller reads the channel's manifest rather than its picture. The lapse is written at debug in place of the readiness warning, and the tune leaves the catch
+    // for the player-path check without the reload the lapse would otherwise earn. An unrecognized page whose first wait lapsed, rather than closed under it, on a
+    // first tune that has not reloaded is the player's own first load failing, which one reload may cure. The lapse the wait handed over is that timeout, so no
+    // lapse means no reload. Any other failure on an unrecognized page rethrows this same rejection unchanged.
+    if(playableVideoOptional && (lapse !== null)) {
+
+      LOG.debug("browser:video", "The video did not become playable within %s (%s), and the tune keeps the channel its selection reached.",
+        formatProseDuration(lapse.timeoutMs), lapse.phrase);
+
+      playableLapsed = true;
+    } else if((lapse === null) || !reloadPermitted()) {
 
       warnLapse();
 
       throw videoError;
-    }
+    } else {
 
-    LOG.warn("The video did not become playable within %s on this tune's first load (%s), so the page is reloaded once.", formatProseDuration(lapse.timeoutMs),
-      lapse.phrase);
+      LOG.warn("The video did not become playable within %s on this tune's first load (%s), so the page is reloaded once.", formatProseDuration(lapse.timeoutMs),
+        lapse.phrase);
 
-    // The second wait's own failure is diagnosed and thrown, with no third wait; a second wait that resolves falls through to the playback step below, as every
-    // other route through the wait does.
-    try {
+      // The second wait's own failure is diagnosed and thrown, with no third wait; a second wait that resolves falls through to the playback step below, as
+      // every other route through the wait does.
+      try {
 
-      context = await reloadOnce(reload);
-    } catch(reloadError) {
+        context = await reloadOnce(reload);
+      } catch(reloadError) {
 
-      // The reload re-enters the strategy's navigator, which can meet a profile screen (Hulu's hub). A pass that could not answer it is the tune's answer as it
-      // stands, because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
-      if(reloadError instanceof ProfilePickerError) {
+        // The reload re-enters the strategy's navigator, which can meet a profile screen (Hulu's hub). A pass that could not answer it is the tune's answer as it
+        // stands, because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
+        if(reloadError instanceof ProfilePickerError) {
+
+          throw reloadError;
+        }
+
+        await diagnoseBlockedTune(page, requestedUrl, reloadError, deps);
 
         throw reloadError;
       }
-
-      await diagnoseBlockedTune(page, requestedUrl, reloadError, deps);
-
-      throw reloadError;
     }
   } finally {
 
@@ -3197,7 +3221,10 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     waitController.abort();
   }
 
-  LOG.debug("timing:tune", "Video ready. (+%sms)", elapsed());
+  if(!playableLapsed) {
+
+    LOG.debug("timing:tune", "Video ready. (+%sms)", elapsed());
+  }
 
   /* A channel's tune has reached its channel only on the page its provider's channels play on, so a ready video read on any other path fails the tune, whichever route
    * it took. The failure counts against a direct URL, which earns the tune its one retry through the guide. A tune with no channel selector asked for the page it is
@@ -3213,6 +3240,12 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       throw new Error("Tune failed: " + provider.label + " did not open its player page.");
     }
+  }
+
+  // A tune that kept its channel without a playable video has no playback to start, so it answers here.
+  if(playableLapsed) {
+
+    return { context, directTune, playableLapsed: true };
   }
 
   // Ensure playback is started, unmuted, and fullscreen. This triggers native fullscreen, applies the CSS styling that raises the video above the page, and

@@ -18,7 +18,8 @@
  * tile reads while the page is there, a pointer click on it lands the page where the row says, and a document load moves the page or pends forever.
  *
  * The check that closes the video wait is held here as well: a channel's tune must read its ready video on the page its provider's channels play on. Those rows hand the
- * deps a provider of the row's own and sit the page double on the address the row names.
+ * deps a provider of the row's own and sit the page double on the address the row names. So is a tune whose playable video is optional, whose lapse on a page
+ * the classification does not recognize keeps the channel its selection reached while the classification and the player-path check still apply.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
 import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
@@ -66,6 +67,14 @@ function readinessLines(calls: readonly { readonly arguments: readonly unknown[]
 
 // The address every row's page sits on unless the row plays a profile selection screen.
 const STUB_URL = "https://www.stub-first-tune.test/watch";
+
+// The format string of the warning a tune off its player page writes, the failure it answers, and a provider that declares its player page.
+const PLAYER_LINE = "The tune failed because %s did not open its player page.";
+const PLAYER_FAILURE = "Tune failed: Stub TV did not open its player page.";
+const PATTERNED = { label: "Stub TV", playerPathPattern: /\/watch$/ } as ProviderModule;
+
+// A selector tune, which a provider's channel always is.
+const SELECTOR: Partial<ResolvedSiteProfile> = { channelSelection: { strategy: "spectrumGrid" }, channelSelector: "ESPN" };
 
 // The Paramount+ addresses the profile selection screen rows run on: the live guide the tune loaded, the screen the site routes to, a locked profile's PIN
 // prompt and the home page a pick lands on.
@@ -950,14 +959,6 @@ describe("initializePlayback - a profile selection screen during the video wait"
 
 describe("initializePlayback - a channel tune's player page", () => {
 
-  // The format string of the warning a tune off its player page writes, the failure it answers, and a provider that declares its player page.
-  const PLAYER_LINE = "The tune failed because %s did not open its player page.";
-  const PLAYER_FAILURE = "Tune failed: Stub TV did not open its player page.";
-  const PATTERNED = { label: "Stub TV", playerPathPattern: /\/watch$/ } as ProviderModule;
-
-  // A selector tune, which a provider's channel always is.
-  const SELECTOR: Partial<ResolvedSiteProfile> = { channelSelection: { strategy: "spectrumGrid" }, channelSelector: "ESPN" };
-
   beforeEach(async () => {
 
     classifyResult = { kind: "unknown" };
@@ -1079,6 +1080,81 @@ describe("initializePlayback - a channel tune's player page", () => {
   test("leaves a selector tune alone when its provider declares no player page", async (t) => {
 
     await assertTunePasses(t, "/dashboard/home", { label: "Stub TV" } as ProviderModule);
+  });
+});
+
+describe("initializePlayback - a tune whose playable video is optional", () => {
+
+  // The format string of the debug line a lapse the tune keeps its channel through writes, in place of the readiness warning.
+  const OPTIONAL_LAPSE_LINE = "The video did not become playable within %s (%s), and the tune keeps the channel its selection reached.";
+
+  beforeEach(async () => {
+
+    classifyResult = { kind: "unknown" };
+    events = [];
+    phases = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("ends at the channel its selection reached when the wait lapses on a page nothing blocks", async (t) => {
+
+    // The native refresh needs the channel's manifest rather than its picture, and a player can idle with the channel's playlist already loaded. A lapse on a page
+    // the classification does not recognize therefore keeps the selection's channel: no readiness warning, no reload, no playback step, the lapse at debug.
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const clock = new TestClock();
+    const { page } = makeTunePage([lapseAfterTimeout(clock)]);
+    const deps = { ...makeDeps(clock), selectChannel: async (): Promise<ChannelSelectorResult> => ({ directTune: true, success: true }) };
+    const debugLines = (prefix: string): number => debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith(prefix)).length;
+
+    const result = await initializePlayback(page, makeTuneProfile(), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps);
+
+    assert.deepEqual(result, { context: page, directTune: true, playableLapsed: true }, "the tune resolves with the selection's direct-tune flag and the lapse");
+    assert.deepEqual(readinessLines(warn.mock.calls), [], "no readiness warning is written");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === OPTIONAL_LAPSE_LINE).map((call) => call.arguments.slice(2)),
+      [[ formatProseDuration(VIDEO_TIMEOUT), ELEMENT_PHRASE ]], "the lapse is written once at debug, naming the timeout and the phase");
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+    assert.equal(debugLines("Video ready"), 0, "no video is reported ready");
+    assert.equal(debugLines("Playback ensured"), 0, "and playback is not ensured");
+  });
+
+  test("still fails a lapse on a sign-in wall when its playable video is optional", async (t) => {
+
+    // The classification runs ahead of the option, so a page that shows why the video did not play still fails the tune with that page's actionable error.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    classifyResult = { evidence: "a login form is present at stub-first-tune.test/signin", kind: "authWall" };
+
+    const clock = new TestClock();
+    const { page } = makeTunePage([lapseAfterTimeout(clock)]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { playableVideoOptional: true, requestedUrl: STUB_URL }, makeDeps(clock)),
+      { constructor: Error, message: /needs you to log in/ }, "the wall's actionable error is thrown");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+  });
+
+  test("applies the player-path check to a tolerated lapse", async (t) => {
+
+    // A lapse the tune keeps its channel through still answers for the page it stands on: a selector tune whose page sits off its provider's player path fails
+    // exactly as a tune whose video played there would.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const address = "https://www.stub-first-tune.test/dashboard/home";
+    const { page } = makeTunePage([lapseAfterTimeout(clock)], { address, landing: address, loadSettles: true, screen: "" });
+    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [PATTERNED] };
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(SELECTOR), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps),
+      { message: PLAYER_FAILURE }, "the tune fails on the player page's own error");
   });
 });
 
