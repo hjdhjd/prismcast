@@ -218,10 +218,11 @@ export interface NativeProxy {
   // open fetches, and releases exactly those.
   [Symbol.dispose]: () => void;
 
-  // Updates the audio variant URL after a token refresh. Only applicable for streams with separate audio renditions.
+  // Updates the audio variant URL after a token refresh. Only applicable for streams with separate audio renditions. The URL the track already polls is no swap
+  // and changes nothing.
   updateAudioVariantUrl: (newUrl: string) => void;
 
-  // Updates the variant URL after a token refresh.
+  // Updates the variant URL after a token refresh. The URL the track already polls is no swap and changes nothing.
   updateVariantUrl: (newUrl: string) => void;
 }
 
@@ -236,7 +237,7 @@ export interface NativeProxyStats {
   // Total number of segments successfully fetched and stored.
   segmentsFetched: number;
 
-  // Total number of token refresh cycles completed.
+  // Total number of variant URL swaps the token refreshes applied. A refresh that hands back the URL already polled swaps nothing and is not counted.
   tokenRefreshes: number;
 }
 
@@ -2344,6 +2345,12 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     updateAudioVariantUrl: (newUrl: string): void => {
 
+      // As on the video track, the URL this track already polls is no swap, so the track's state stands as it is.
+      if(newUrl === audio.variantUrl) {
+
+        return;
+      }
+
       audio.variantUrl = newUrl;
       audio.fetchedSequences.clear();
       audio.tokenRefreshPending = true;
@@ -2352,6 +2359,13 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     },
 
     updateVariantUrl: (newUrl: string): void => {
+
+      // A refresh that hands back the URL this track already polls has nothing to swap, so it returns before any write: the track's tracking state and the refresh
+      // count stand as they are, and the timeline check a swap arms is never armed against the manifest the track already reads.
+      if(newUrl === video.variantUrl) {
+
+        return;
+      }
 
       video.variantUrl = newUrl;
       stats.totalTokenRefreshes++;

@@ -11,6 +11,7 @@
  */
 import { createNativeProxy, manifestFailureThreshold, pruneKeyCache, resolveSegmentIv } from "./proxy.ts";
 import { describe, test } from "node:test";
+import { LOG } from "../utils/index.ts";
 import type { NativeProxyOptions } from "./proxy.ts";
 import assert from "node:assert/strict";
 import { deriveIvFromSequence } from "./decrypt.ts";
@@ -298,6 +299,31 @@ describe("NativeProxy.updateVariantUrl", () => {
     }
 
     assert.equal(proxy.getStats().tokenRefreshes, 5, "five refreshes accumulate to 5");
+    proxy.stop();
+  });
+
+  test("makes no swap for the URL it already polls, on each track", (t) => {
+
+    // A refresh can hand back the very URL a track polls, and that is no swap: nothing is counted and nothing is logged, while a different URL still swaps on
+    // each track as it always has.
+    const debug = t.mock.method(LOG, "debug", () => { /* Read below. */ });
+    const swapLines = (message: string): number => debug.mock.calls.filter((call) => call.arguments[1] === message).length;
+    const proxy = createNativeProxy(makeProxyOptions({ audioVariantUrl: "https://cdn.test/audio.m3u8" }));
+
+    proxy.updateVariantUrl("https://cdn.test/variant.m3u8");
+    proxy.updateAudioVariantUrl("https://cdn.test/audio.m3u8");
+
+    assert.equal(proxy.getStats().tokenRefreshes, 0, "the URL a track already polls counts no refresh");
+    assert.equal(swapLines("Variant URL updated for %s. Segment tracking reset."), 0, "and the video track logs no swap");
+    assert.equal(swapLines("Audio variant URL updated for %s."), 0, "nor does the audio track");
+
+    proxy.updateVariantUrl("https://cdn.test/variant-2.m3u8");
+    proxy.updateAudioVariantUrl("https://cdn.test/audio-2.m3u8");
+
+    assert.equal(proxy.getStats().tokenRefreshes, 1, "a different URL swaps and counts once");
+    assert.equal(swapLines("Variant URL updated for %s. Segment tracking reset."), 1, "the video swap is logged once");
+    assert.equal(swapLines("Audio variant URL updated for %s."), 1, "and the audio swap once");
+
     proxy.stop();
   });
 });

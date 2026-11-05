@@ -166,7 +166,7 @@ describe("attemptNativeStreaming", () => {
   test("returns a NativeStreamResult on the clear-encryption happy path", async () => {
 
     // The probe classifies the variant as clear (no key tags), so the orchestrator constructs the proxy and returns the result. We stop the proxy immediately to
-    // cancel the token refresh timer that scheduleTokenRefresh may have created (it does not, since the master URL has no expiry token, but stop() is harmless).
+    // cancel the token refresh timer that scheduleTokenRefresh may have created (it does not, since the variant URL has no expiry token, but stop() is harmless).
     const masterUrl = "https://cdn.test/clear-master.m3u8";
     const variantUrl = "https://cdn.test/clear-variant.m3u8";
 
@@ -431,18 +431,19 @@ describe("attemptNativeStreaming", () => {
     assert.equal(clock.pending, 0, "and the bound was cancelled rather than left armed");
   });
 
-  test("schedules a token refresh when the master URL contains an expiry token", async () => {
+  test("schedules a token refresh when the polled variant URL carries an expiry token", async () => {
 
-    // Boundary: when the master URL embeds an exp= token, the orchestrator schedules a refresh timer on the proxy. The minimum-refresh-delay floor of 30s keeps
-    // the refresh from firing during the test. We verify by ensuring proxy.stop() is safe to call and cancels the scheduled timer.
+    // Boundary: when the variant URL the proxy will poll embeds an exp= token, the orchestrator schedules a refresh timer on the proxy, on the attempt's clock.
+    // The master carries no token, so the timer can come only from the variant's expiry. The clock holds that timer alone once the interception's bound is
+    // cancelled, so its pending count reads the schedule directly, and the stop retires it.
     const clock = new TestClock(BASE_TIME_MS);
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 600;
-    const masterUrl = "https://cdn.test/exp-master.m3u8?exp=" + String(expirySeconds);
+    const masterUrl = "https://cdn.test/exp-master.m3u8";
     const variantUrl = "https://cdn.test/exp-variant.m3u8";
 
     makeFetchRouter({
 
-      [masterUrl]: () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nexp-variant.m3u8\n", { status: 200 }),
+      [masterUrl]: () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nexp-variant.m3u8?exp=" + String(expirySeconds) + "\n", { status: 200 }),
       [variantUrl]: () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n#EXTINF:2,\nseg1.ts\n", { status: 200 })
     });
 
@@ -458,13 +459,11 @@ describe("attemptNativeStreaming", () => {
     const result = await attemptNativeStreaming(options);
 
     assert.ok(result, "exp-token URL still produces a result");
+    assert.equal(clock.pending, 1, "the clock holds the refresh timer the variant's expiry scheduled");
 
-    // proxy.stop() cancels the token refresh timer; if it had not been scheduled correctly, stop() would not crash but the timer would leak onto the row's virtual clock,
-    // which holds no handle open.
-    assert.doesNotThrow(() => {
+    result.proxy.stop();
 
-      result.proxy.stop();
-    });
+    assert.equal(clock.pending, 0, "and the stop retires it");
   });
 
   test("builds the relay on the chain's clock, so its poll cadence runs on the timeline the attempt was handed", async () => {

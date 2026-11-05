@@ -8,6 +8,8 @@
 import type { PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { afterEach, describe, mock, test } from "node:test";
 import { buildProbeCacheStamp, clearProbeCache, getCachedEncryption, probeManifest } from "./probe.ts";
+import { initDebugFilter, subscribeToLogs } from "../utils/index.ts";
+import type { LogEntry } from "../utils/index.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { NativeProxy } from "./proxy.ts";
 import type { Nullable } from "../types/index.ts";
@@ -18,7 +20,6 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { noop } from "../testing.helpers.ts";
 import { refreshNativeManifest } from "./index.ts";
-import { subscribeToLogs } from "../utils/index.ts";
 
 /* makeFakePage returns a Page stub exposing only the methods refreshNativeManifest exercises on a stopped/closed-page path. The non-reload branches do not call
  * page.goto, so this minimal stub is sufficient.
@@ -205,30 +206,63 @@ function refreshIdentity(key: string, url = "https://example.test/channel"): Pro
   return { key, stamp: buildProbeCacheStamp({ channelSelector: undefined, profile: undefined, url }) };
 }
 
-/* Runs an operation while collecting the warn-level lines the logger emits. A refresh failure's warning is deliberately the operator's message rather than the
- * caller's - nothing is returned to assert on - so the log emitter every subscriber reads is where a test observes whether it was written.
+/* Runs an operation while collecting the lines the logger emits at one level. The lines a refresh writes are the operator's rather than the caller's - nothing is
+ * returned to assert on - so the log emitter every subscriber reads is where a test observes whether one was written.
+ *
+ * @param level - The level whose lines are collected.
+ * @param operation - The refresh call to run.
+ * @returns The operation's outcome alongside the lines emitted at that level while it ran.
+ */
+async function collectLogLines(level: LogEntry["level"], operation: () => Promise<boolean>): Promise<{ lines: string[]; outcome: boolean }> {
+
+  const lines: string[] = [];
+
+  const unsubscribe = subscribeToLogs((entry) => {
+
+    if(entry.level === level) {
+
+      lines.push(entry.message);
+    }
+  });
+
+  try {
+
+    return { lines, outcome: await operation() };
+  } finally {
+
+    unsubscribe();
+  }
+}
+
+/* Runs an operation while collecting the warn-level lines the logger emits, which is where a refresh failure's warning is observed.
  *
  * @param operation - The refresh call to run.
  * @returns The operation's outcome alongside the warnings emitted while it ran.
  */
 async function captureWarnings(operation: () => Promise<boolean>): Promise<{ outcome: boolean; warnings: string[] }> {
 
-  const warnings: string[] = [];
+  const { lines, outcome } = await collectLogLines("warn", operation);
 
-  const unsubscribe = subscribeToLogs((entry) => {
+  return { outcome, warnings: lines };
+}
 
-    if(entry.level === "warn") {
+/* Runs an operation with one debug category on, collecting the debug lines it emits. Debug output is written only while its category is on, so the row turns the
+ * category on for the operation and off again whatever the operation does.
+ *
+ * @param category - The debug category the row reads.
+ * @param operation - The refresh call to run.
+ * @returns The operation's outcome alongside the debug lines emitted while it ran.
+ */
+async function captureDebugLines(category: string, operation: () => Promise<boolean>): Promise<{ lines: string[]; outcome: boolean }> {
 
-      warnings.push(entry.message);
-    }
-  });
+  initDebugFilter(category);
 
   try {
 
-    return { outcome: await operation(), warnings };
+    return await collectLogLines("debug", operation);
   } finally {
 
-    unsubscribe();
+    initDebugFilter("");
   }
 }
 
@@ -459,19 +493,19 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.audioVariantUrl, audioUrl, "audio variant URL updated");
   });
 
-  test("schedules a single boundary-targeted refresh, not a MIN_REFRESH_DELAY busy-loop, when the master token is inside the refresh margin", async () => {
+  test("schedules a single boundary-targeted refresh, not a MIN_REFRESH_DELAY busy-loop, when the variant token is inside the refresh margin", async () => {
 
-    /* A master URL whose token expires inside the 5-minute refresh margin must resolve to a single reschedule aimed at the actual expiry boundary, not the
-     * MIN_REFRESH_DELAY floor (30s), so the schedule never degenerates into a per-cycle re-probe of the still-valid master. With a master expiring in ~90s and a
-     * variant carrying no token, the boundary is the master's 90s, so the reschedule must fire at ~90s and not at the 30s floor.
+    /* A variant URL whose token expires inside the 5-minute refresh margin must resolve to a single reschedule aimed at the actual expiry boundary, not the
+     * MIN_REFRESH_DELAY floor (30s), so the schedule never degenerates into a per-cycle re-probe. With a variant expiring in ~90s and a master carrying no token,
+     * the boundary is the variant's 90s, so the reschedule must fire at 90s and not at the 30s floor.
      */
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 90;
-    const masterUrl = "https://cdn.test/inside-margin-master.m3u8?exp=" + String(expirySeconds);
+    const masterUrl = "https://cdn.test/inside-margin-master.m3u8";
 
     makeFetchRouter({
 
       "https://cdn.test/inside-margin-master.m3u8":
-        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\ninside-margin-variant.m3u8\n", { status: 200 }),
+        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\ninside-margin-variant.m3u8?exp=" + String(expirySeconds) + "\n", { status: 200 }),
       "https://cdn.test/inside-margin-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
     });
 
@@ -498,25 +532,25 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh is scheduled - a single boundary timer, not a poll");
     assert.notEqual(hooks.lastRefreshDelayMs, null, "the reschedule recorded a delay");
 
-    // The boundary is the master's ~90s expiry. Assert the reschedule fires near that boundary and well above the 30s MIN_REFRESH_DELAY floor that the old
-    // busy-loop produced. A 2-second tolerance absorbs the wall-clock read inside scheduleTokenRefresh.
+    // The boundary is the variant's 90s expiry. Assert the reschedule fires at that boundary, well above the 30s MIN_REFRESH_DELAY floor a busy-loop would
+    // produce. The row's clock makes the delay exact.
     assert.ok((hooks.lastRefreshDelayMs!) > 30000, "reschedule does NOT collapse to the MIN_REFRESH_DELAY busy-loop floor");
     assert.equal(hooks.lastRefreshDelayMs, 90000, "reschedule is aimed at the 90s expiry boundary");
   });
 
-  test("leads the boundary by TOKEN_REFRESH_MARGIN when the master token has comfortable margin", async () => {
+  test("leads the boundary by TOKEN_REFRESH_MARGIN when the variant token has comfortable margin", async () => {
 
     /* The comfortable-margin regime: when far more than the 5-minute margin remains, the single reschedule fires TOKEN_REFRESH_MARGIN (300s) before the boundary so
-     * the fresh manifest is ready well ahead of expiry. With a master expiring in ~900s, the reschedule must fire at ~600s (900 - 300), confirming the margin lead
+     * the fresh manifest is ready well ahead of expiry. With a variant expiring in ~900s, the reschedule must fire at 600s (900 - 300), confirming the margin lead
      * is still applied outside the busy-loop window.
      */
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 900;
-    const masterUrl = "https://cdn.test/comfortable-master.m3u8?exp=" + String(expirySeconds);
+    const masterUrl = "https://cdn.test/comfortable-master.m3u8";
 
     makeFetchRouter({
 
       "https://cdn.test/comfortable-master.m3u8":
-        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\ncomfortable-variant.m3u8\n", { status: 200 }),
+        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\ncomfortable-variant.m3u8?exp=" + String(expirySeconds) + "\n", { status: 200 }),
       "https://cdn.test/comfortable-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
     });
 
@@ -542,7 +576,7 @@ describe("refreshNativeManifest", () => {
     assert.equal(result, true, "direct refresh succeeds");
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh scheduled");
 
-    // 900s boundary minus the 300s margin lead -> ~600s. A 2-second tolerance absorbs the wall-clock read.
+    // 900s boundary minus the 300s margin lead -> 600s.
     assert.equal(hooks.lastRefreshDelayMs, 600000, "reschedule leads the boundary by TOKEN_REFRESH_MARGIN");
   });
 
@@ -591,50 +625,52 @@ describe("refreshNativeManifest", () => {
 
     /* A boundary in the past computes a negative distance, and a timer armed with it fires at once: the refresh would re-probe, derive the same past boundary,
      * and re-arm immediately, spinning as fast as the network answers. The floor is what turns a past-due or imminent boundary into one paced retry instead. Here
-     * the master's token expired a minute ago and the variant carries none, so the boundary is behind us and the schedule must sit exactly on the floor.
+     * the page reload binds a variant whose token expired a minute ago - the reload applies the feed its re-established page hands it, with no lifetime check of
+     * the direct fetch's - so the boundary is behind us and the schedule must sit exactly on the floor.
      */
 
     // Mirrors MIN_REFRESH_DELAY in index.ts, which is module-private.
     const MIN_REFRESH_DELAY = 30000;
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) - 60;
-    const masterUrl = "https://cdn.test/past-due-master.m3u8?exp=" + String(expirySeconds);
+    const masterUrl = "https://cdn.test/past-due-master.m3u8";
+    const variantUrl = "https://cdn.test/past-due-variant.m3u8";
 
     makeFetchRouter({
 
-      "https://cdn.test/past-due-master.m3u8":
-        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\npast-due-variant.m3u8\n", { status: 200 }),
-      "https://cdn.test/past-due-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+      [masterUrl]: () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\npast-due-variant.m3u8?exp=" + String(expirySeconds) + "\n", { status: 200 }),
+      [variantUrl]: () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
     });
 
     const clock = new TestClock(BASE_TIME_MS);
     const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
       setTokenRefreshTimerCalls: 0, variantUrl: "" };
+    const capability = makeReestablishStub({ manifestUrl: masterUrl, selectedKind: "master" });
 
     clearProbeCache("past-due-channel");
 
+    // No master URL is handed in, so the refresh goes straight to the page reload, whose capability returns the master listing the past-due variant.
     const result = await refreshNativeManifest({
 
       channelName: "past-due-channel",
       clock,
-      masterUrl,
       page: makeFakePage(),
       probeIdentity: refreshIdentity("past-due-channel"),
       proxy: makeFakeProxy(hooks, clock),
-      reestablishManifest: declineReestablishment,
+      reestablishManifest: capability.reestablishManifest,
       streamIdStr: "past-due-stream",
       url: "https://example.test/channel"
     });
 
-    assert.equal(result, true, "the refresh itself succeeds - a spent master token does not stop a direct fetch from answering");
+    assert.equal(capability.calls, 1, "the refresh reached its apply through the page reload");
+    assert.equal(result, true, "and the reload's feed was applied");
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh scheduled");
     assert.equal(hooks.lastRefreshDelayMs, MIN_REFRESH_DELAY, "and it waits the floor delay rather than the past-due boundary's negative distance");
   });
 
   test("ties the refresh boundary to the variant expiry when the variant token expires before the master token", async () => {
 
-    /* The variant URL the proxy polls rotates independently of the master and can expire first. The boundary must be the earlier of the two so the proxy never holds
-     * a dead variant. With a master valid for ~900s but a variant expiring in ~120s, the boundary is the variant's 120s; the single reschedule must fire near 120s,
-     * not near the master's 900s (or its 600s margin lead).
+    /* The variant URL the proxy polls rotates independently of the master, and its expiry alone is the boundary, so the proxy never holds a dead variant. With a
+     * master valid for ~900s but a variant expiring in ~120s, the single reschedule must fire at 120s, not near the master's 900s (or its 600s margin lead).
      */
     const masterExpirySeconds = Math.floor(BASE_TIME_MS / 1000) + 900;
     const variantExpirySeconds = Math.floor(BASE_TIME_MS / 1000) + 120;
@@ -672,8 +708,138 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.variantUrl, variantUrl, "proxy variant URL updated to the short-lived variant");
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh scheduled");
 
-    // The 120s variant boundary is inside the margin, so no lead is applied and the reschedule fires at ~120s. A 2-second tolerance absorbs the wall-clock read.
-    assert.equal(hooks.lastRefreshDelayMs, 120000, "reschedule is tied to the earlier variant expiry, not the master expiry");
+    // The 120s variant boundary is inside the margin, so no lead is applied and the reschedule fires at 120s.
+    assert.equal(hooks.lastRefreshDelayMs, 120000, "reschedule is tied to the variant expiry, not the master expiry");
+  });
+
+  test("schedules the next refresh from the variant's expiry when the master's expires first", async () => {
+
+    /* A master's token can live far shorter than the variant it lists. The boundary is the variant's alone, so a master good for 58 more seconds - live, so this
+     * refresh fetches it directly - and a variant good for an hour schedule the next refresh an hour out less the margin, rather than a page reload a minute in.
+     */
+    const masterExpirySeconds = Math.floor(BASE_TIME_MS / 1000) + 58;
+    const variantExpirySeconds = Math.floor(BASE_TIME_MS / 1000) + 3600;
+    const masterUrl = "https://cdn.test/lead-master.m3u8?exp=" + String(masterExpirySeconds);
+
+    makeFetchRouter({
+
+      "https://cdn.test/lead-master.m3u8":
+        () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nlead-variant.m3u8?exp=" + String(variantExpirySeconds) + "\n", { status: 200 }),
+      "https://cdn.test/lead-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
+      setTokenRefreshTimerCalls: 0, variantUrl: "" };
+
+    clearProbeCache("lead-channel");
+
+    const result = await refreshNativeManifest({
+
+      channelName: "lead-channel",
+      clock,
+      masterUrl,
+      page: makeFakePage(),
+      probeIdentity: refreshIdentity("lead-channel"),
+      proxy: makeFakeProxy(hooks, clock),
+      reestablishManifest: declineReestablishment,
+      streamIdStr: "lead-stream",
+      url: "https://example.test/channel"
+    });
+
+    assert.equal(result, true, "the direct refresh succeeds against the live master");
+    assert.equal(hooks.lastRefreshDelayMs, 3300000, "the next refresh leads the variant's hour by the margin, not the master's 58 seconds");
+  });
+
+  test("skips the direct fetch once the master's token has expired and refreshes through the page reload", async () => {
+
+    /* A master whose token has expired cannot answer a direct fetch, so the refresh spends none on it and goes straight to the page reload, which mints a fresh
+     * master. The expired master's route counts its fetches, and the re-established master lists a variant with an expiry of its own, so the refresh succeeds
+     * on what the reload produced.
+     */
+    const expiredSeconds = Math.floor(BASE_TIME_MS / 1000) - 60;
+    const variantExpirySeconds = Math.floor(BASE_TIME_MS / 1000) + 3600;
+    const expiredMasterUrl = "https://cdn.test/expired-master.m3u8?exp=" + String(expiredSeconds);
+    const freshMasterUrl = "https://cdn.test/reloaded-master.m3u8";
+    let expiredMasterFetches = 0;
+
+    makeFetchRouter({
+
+      "https://cdn.test/expired-master.m3u8": () => {
+
+        expiredMasterFetches++;
+
+        return new Response("forbidden", { status: 403 });
+      },
+      "https://cdn.test/reloaded-master.m3u8": () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nreloaded-variant.m3u8?exp=" +
+        String(variantExpirySeconds) + "\n", { status: 200 }),
+      "https://cdn.test/reloaded-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
+      setTokenRefreshTimerCalls: 0, variantUrl: "" };
+    const capability = makeReestablishStub({ manifestUrl: freshMasterUrl, selectedKind: "master" });
+
+    clearProbeCache("expired-master-channel");
+
+    const { lines, outcome } = await captureDebugLines("native:token", () => refreshNativeManifest({
+
+      channelName: "expired-master-channel",
+      clock,
+      masterUrl: expiredMasterUrl,
+      page: makeFakePage(),
+      probeIdentity: refreshIdentity("expired-master-channel"),
+      proxy: makeFakeProxy(hooks, clock),
+      reestablishManifest: capability.reestablishManifest,
+      streamIdStr: "expired-master-stream",
+      url: "https://example.test/channel"
+    }));
+
+    assert.equal(outcome, true, "the refresh succeeds through the page reload");
+    assert.equal(expiredMasterFetches, 0, "the expired master is never fetched");
+    assert.equal(capability.calls, 1, "the page reload runs once");
+    assert.equal(lines.filter((line) => line.endsWith("The master manifest token for expired-master-channel has expired, so the refresh reloads the page.")).length,
+      1, "and the refresh says once why it skipped the direct fetch");
+  });
+
+  test("schedules nothing when only the master carries an expiry", async () => {
+
+    /* The variant is what the boundary reads, so a tokenless variant schedules no proactive refresh even under a master that carries one, and a variant that
+     * dies untracked stalls into the monitor's page reload instead. The no-expiry line says so once.
+     */
+    const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 900;
+    const masterUrl = "https://cdn.test/only-master.m3u8?exp=" + String(expirySeconds);
+
+    makeFetchRouter({
+
+      "https://cdn.test/only-master.m3u8": () => new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\ntokenless-variant.m3u8\n", { status: 200 }),
+      "https://cdn.test/tokenless-variant.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const hooks: ProxyStubHooks = { audioVariantUrl: "", isStopped: false, lastRefreshDelayMs: null, pipelineShape: MUXED_TS_PIPELINE,
+      setTokenRefreshTimerCalls: 0, variantUrl: "" };
+
+    clearProbeCache("only-master-channel");
+
+    const { lines, outcome } = await captureDebugLines("native:token", () => refreshNativeManifest({
+
+      channelName: "only-master-channel",
+      clock,
+      masterUrl,
+      page: makeFakePage(),
+      probeIdentity: refreshIdentity("only-master-channel"),
+      proxy: makeFakeProxy(hooks, clock),
+      reestablishManifest: declineReestablishment,
+      streamIdStr: "only-master-stream",
+      url: "https://example.test/channel"
+    }));
+
+    assert.equal(outcome, true, "the direct refresh succeeds");
+    assert.equal(hooks.setTokenRefreshTimerCalls, 0, "and arms no timer, because the variant it bound carries no expiry");
+    assert.equal(lines.filter((line) => line.endsWith("No token expiry found in the variant URL for only-master-channel.")).length, 1,
+      "the no-expiry line is written once");
   });
 
   test("discards a direct-fetched variant whose token expires within MIN_USABLE_TOKEN_LIFETIME and falls through to page reload", async () => {

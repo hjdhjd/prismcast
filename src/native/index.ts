@@ -27,11 +27,12 @@ import { systemClock } from "homebridge-plugin-utils";
  * 6. If AES-128: pre-fetch the decryption key, returning null if it is inaccessible
  * 7. If clear or AES-128 (with key in hand): create and return the native proxy
  *
- * Token refresh: When the intercepted URL contains expiration tokens, we schedule a SINGLE timer aimed at the next expiry boundary - the earlier of the master URL's
- * and the polled variant URL's expirations, minus a comfortable margin. The refresh first attempts a direct Node.js fetch of the master manifest URL (no browser
- * involvement), falling back to a browser page reload when the master URL itself has expired. Each refresh reschedules from the boundary it is aiming at, not from a
- * shrinking-but-unchanging master expiry, so the schedule never degenerates into a per-cycle re-probe loop in the final minutes before expiry. The proxy
- * continues serving cached segments during the refresh.
+ * Token refresh: When the variant URL the proxy polls carries an expiration token, we schedule a SINGLE timer aimed at that expiry, minus a comfortable margin.
+ * The variant is the URL that stops answering under the stream, so its expiry alone is the boundary; the master URL's expiry decides only which strategy a refresh
+ * runs. The refresh attempts a direct Node.js fetch of the master manifest URL (no browser involvement) while the master's own token is live, and reloads the page
+ * once the master URL itself has expired. Each refresh reschedules from the variant it binds, so the schedule never degenerates into a per-cycle re-probe loop in
+ * the final minutes before expiry. A variant carrying no expiry PrismCast can read schedules nothing, and one that dies untracked stalls into the monitor's page
+ * reload, which renews it. The proxy continues serving cached segments during the refresh.
  *
  * A refresh re-runs the same ranked selection a tune runs, narrowed to the candidates the running proxy can absorb, so a stream heals in both directions as the
  * service's ladder changes underneath it. A refreshed manifest offering nothing that pipeline can serve is declined outright rather than half-applied: the
@@ -53,9 +54,8 @@ const MIN_REFRESH_DELAY = 30000;
 
 // Minimum remaining token lifetime (in milliseconds) for a direct-fetched variant URL to be considered usable. If the variant URL's token expires sooner than this,
 // the direct fetch result is discarded and we fall back to a page reload to get a genuinely fresh token. This prevents handing the proxy a variant URL that expires
-// almost immediately. Set low (5s) because the proxy only needs the variant URL to survive one poll cycle (~3s). A higher threshold (e.g., 30s) would cause Fox.com
-// channels to reject perfectly usable variant URLs - Fox.com variant tokens live ~57s in total, so a 30s threshold would discard a direct-fetched variant URL that
-// can still serve several poll cycles.
+// almost immediately. Set low (5s) because the proxy only needs the variant URL to survive one poll cycle (~3s), so a higher threshold would discard a
+// direct-fetched variant URL that can still serve several poll cycles.
 const MIN_USABLE_TOKEN_LIFETIME = 5000;
 
 // Timeout for awaiting the manifest interception promise after playback init.
@@ -287,8 +287,7 @@ export async function attemptNativeStreaming(options: AttemptNativeStreamingOpti
     variantUrl: mediaFeed.bestVariantUrl
   });
 
-  // Schedule token refresh if either URL contains expiration tokens. We pass the variant URL the proxy will poll so the refresh boundary is the earlier of the
-  // master and variant expirations.
+  // Schedule a token refresh from the expiry of the variant URL the proxy will poll. The master URL is carried for the refresh's direct fetch.
   scheduleTokenRefresh({
 
     channelName,
@@ -322,6 +321,7 @@ interface TokenRefreshOptions {
   // The clock the refresh arms on and reads its boundary against, carried from the attempt that opened the chain.
   readonly clock: Clock;
 
+  // The master URL the scheduled refresh carries for its direct fetch. Its expiry decides which strategy that refresh runs, never when it runs.
   readonly masterUrl: string;
 
   // Callback the refresh invokes when it binds a fresh feed, carried through every reschedule so a stream's quality reporting survives the whole chain of
@@ -344,50 +344,24 @@ interface TokenRefreshOptions {
   readonly streamIdStr: string;
   readonly url: string;
 
-  // The variant URL the proxy is actually polling. Its token rotates independently of the master URL and may expire first, so the refresh boundary is the earlier
-  // of the two. When the master URL carries no expiry token, the variant URL still sets the boundary; when neither does, no refresh is scheduled.
+  // The variant URL the proxy polls, whose expiry alone sets the refresh boundary, because it is the URL that stops answering under the stream. When it carries no
+  // expiry token PrismCast can read, no refresh is scheduled.
   readonly variantUrl: string;
 }
 
 /**
- * Computes the absolute moment (milliseconds since the Unix epoch) at which the next token refresh must occur, or null when neither URL carries an expiry token.
- *
- * The boundary is the earlier of the master URL's and the variant URL's expirations. The master URL governs which refresh strategy can run (a direct re-fetch is
- * possible only while the master token is alive; once it expires only a page reload mints a new master), while the variant URL is what the proxy polls for segments.
- * Taking the minimum guarantees the proxy never holds a dead variant URL and the refresh never tries a direct fetch against an expired master.
- *
- * @param masterUrl - The master manifest URL whose token gates the direct-fetch strategy.
- * @param variantUrl - The variant URL the proxy polls for segments.
- * @returns The earliest expiry in milliseconds since the epoch, or null when neither URL carries an expiry token.
- */
-function computeRefreshBoundary(masterUrl: string, variantUrl: string): Nullable<number> {
-
-  const masterExpiry = parseTokenExpiry(masterUrl);
-  const variantExpiry = parseTokenExpiry(variantUrl);
-
-  if((masterExpiry === null) && (variantExpiry === null)) {
-
-    return null;
-  }
-
-  // At least one expiry exists. Default the missing one to positive infinity so Math.min selects the URL that actually constrains the boundary.
-  return Math.min(masterExpiry ?? Number.POSITIVE_INFINITY, variantExpiry ?? Number.POSITIVE_INFINITY);
-}
-
-/**
- * Schedules a SINGLE token refresh timer aimed at the next expiry boundary - the earlier of the master URL's and the polled variant URL's expirations. There are two
+ * Schedules a SINGLE token refresh timer aimed at the expiry of the variant URL the proxy polls. The variant is the URL that stops answering when its token dies,
+ * so its expiry alone is the boundary; the master URL's expiry decides only which strategy the refresh runs (see runManifestRefresh). A variant carrying no
+ * expiry token PrismCast can read schedules nothing, and a variant that dies untracked stalls into the monitor's page reload, which renews it. There are two
  * regimes:
  *
  * 1. **Comfortable margin** (more than TOKEN_REFRESH_MARGIN remains): schedule the refresh TOKEN_REFRESH_MARGIN before the boundary, so the fresh manifest is ready
- *    well before the old one expires.
+ *    well before the variant expires.
  *
- * 2. **Inside the margin window** (TOKEN_REFRESH_MARGIN or less remains): re-fetching the same master URL does not extend its lifetime, so re-probing it on a fixed
- *    cadence is wasted work. We schedule exactly one refresh aimed at the boundary itself (clamped to MIN_REFRESH_DELAY so an already-expired or imminent boundary
- *    cannot fire back-to-back). When that refresh fires the master token is spent, the direct fetch fails, and the page-reload path mints a genuinely new master URL
- *    - once, at the boundary, not every MIN_REFRESH_DELAY for the final minutes before expiry.
+ * 2. **Inside the margin window** (TOKEN_REFRESH_MARGIN or less remains): leading the boundary by the whole margin would land in the past, so we schedule exactly one
+ *    refresh aimed at the boundary itself, clamped to MIN_REFRESH_DELAY so an already-expired or imminent boundary cannot fire back-to-back.
  *
- * Each refresh reschedules from the boundary it aims at, never from a shrinking-but-unchanging master expiry, so the cadence is a single boundary-targeted timer
- * rather than a per-cycle re-probe.
+ * Each refresh reschedules from the variant it binds, so the cadence is a single boundary-targeted timer rather than a per-cycle re-probe.
  *
  * @param options - Token refresh options.
  */
@@ -395,20 +369,20 @@ function scheduleTokenRefresh(options: TokenRefreshOptions): void {
 
   const { channelName, clock, masterUrl, onFeedApplied, page, probeIdentity, proxy, reestablishManifest, streamIdStr, url, variantUrl } = options;
 
-  const boundary = computeRefreshBoundary(masterUrl, variantUrl);
+  const boundary = parseTokenExpiry(variantUrl);
 
   if(boundary === null) {
 
-    LOG.debug("native:token", "No token expiry found in manifest URLs for %s.", channelName);
+    LOG.debug("native:token", "No token expiry found in the variant URL for %s.", channelName);
 
     return;
   }
 
   const timeUntilExpiry = boundary - clock.now();
 
-  // Outside the margin we lead the boundary by TOKEN_REFRESH_MARGIN; inside it we aim straight at the boundary so the direct fetch fails into a page reload exactly
-  // once. The floor of MIN_REFRESH_DELAY keeps a past-due or imminent boundary from thrashing. A distant boundary is scheduled as it stands, because the clock
-  // carries a delay past the platform timer's ceiling in full.
+  // Outside the margin we lead the boundary by TOKEN_REFRESH_MARGIN; inside it we aim straight at the boundary, once. The floor of MIN_REFRESH_DELAY keeps a
+  // past-due or imminent boundary from thrashing. A distant boundary is scheduled as it stands, because the clock carries a delay past the platform timer's
+  // ceiling in full.
   const lead = (timeUntilExpiry > TOKEN_REFRESH_MARGIN) ? TOKEN_REFRESH_MARGIN : 0;
   const refreshIn = Math.max(MIN_REFRESH_DELAY, timeUntilExpiry - lead);
 
@@ -551,9 +525,9 @@ export async function refreshNativeManifest(options: ManifestRefreshOptions): Pr
 /**
  * Runs one manifest refresh attempt. Two strategies are tried in order:
  *
- * 1. **Direct fetch** (if masterUrl is provided): Re-fetches the master manifest URL from Node.js without involving the browser. This avoids the visible page reload
- *    that disrupts the browser tab. The CDN returns the manifest with current token values as long as the URL's own auth token hasn't expired. When the master URL
- *    expires, the direct fetch returns 403 and we fall through to strategy 2.
+ * 1. **Direct fetch** (if masterUrl is provided and its token has not expired): Re-fetches the master manifest URL from Node.js without involving the browser. This
+ *    avoids the visible page reload that disrupts the browser tab. The CDN returns the manifest with current token values as long as the URL's own auth token
+ *    hasn't expired, so a master whose parsed expiry has passed goes straight to strategy 2, and a direct fetch that fails for any other reason falls through to it.
  *
  * 2. **Channel re-establishment**: Runs the stream's own tune again on the page through the capability the streaming layer supplied, so fresh authentication and a
  *    fresh master manifest arrive by exactly the semantics that established the stream - which is what keeps a guide-tuned stream on its own channel across the
@@ -581,39 +555,46 @@ async function runManifestRefresh(options: ManifestRefreshOptions, streamLog: Re
 
   streamLog.debug("native:token", "Starting manifest refresh for %s.", channelName);
 
-  // Strategy 1: Direct fetch. Re-fetch the master manifest URL from Node.js to get fresh variant URLs without reloading the browser page. This works as long as the
-  // master URL's own CDN auth token hasn't expired. When it does expire, probeManifest returns null (403) and we fall through to the page reload strategy.
+  // Strategy 1: Direct fetch. Re-fetch the master manifest URL from Node.js to get fresh variant URLs without reloading the browser page. This works only while the
+  // master URL's own CDN auth token is alive, so a master whose parsed expiry has passed goes straight to the page reload rather than spending a fetch the CDN
+  // refuses, while a master carrying no expiry PrismCast can read is tried and falls through on a refusal.
   if(masterUrl) {
 
-    const directResult = await tryDirectManifestRefresh(masterUrl, proxy.getPipelineShape(), probeIdentity, clock, streamLog);
+    const masterExpiry = parseTokenExpiry(masterUrl);
 
-    if(directResult) {
+    if((masterExpiry !== null) && (masterExpiry <= clock.now())) {
 
-      // Check if the proxy was stopped during the async probe (e.g., stream terminated while probing).
-      if(proxy.isStopped()) {
+      streamLog.debug("native:token", "The master manifest token for %s has expired, so the refresh reloads the page.", channelName);
+    } else {
 
-        return false;
+      const directResult = await tryDirectManifestRefresh(masterUrl, proxy.getPipelineShape(), probeIdentity, clock, streamLog);
+
+      if(directResult) {
+
+        // Check if the proxy was stopped during the async probe (e.g., stream terminated while probing).
+        if(proxy.isStopped()) {
+
+          return false;
+        }
+
+        // Apply the fresh feed, carrying the master URL forward: a direct fetch does not mint a new master, and the one in hand may serve further direct fetches
+        // until its own token expires. The next schedule aims at the freshly-fetched variant's expiry.
+        const applied = applyRefreshedFeed(directResult, masterUrl, options, streamLog);
+
+        if(applied) {
+
+          streamLog.debug("native:token", "Manifest refresh completed for %s via direct fetch in %sms.", channelName, refreshElapsed());
+        }
+
+        return applied;
       }
 
-      /* Apply the fresh feed, carrying the master URL forward: a direct fetch does not mint a new master, and the one in hand may still serve further direct
-       * fetches. The boundary the next schedule aims at therefore comes from the earlier of that unchanging master expiry and the freshly-fetched variant's,
-       * which is what keeps a still-valid master from being re-probed on a cadence of its own.
+      /* The direct fetch produced nothing usable - the CDN refused the master, the fetch failed, or the manifest offered nothing this pipeline can absorb - so the
+       * page reload gets the second opinion. A fresh session can mint a ladder the running pipeline fits again, and a decline that persists through the reload
+       * leaves through the failure path below.
        */
-      const applied = applyRefreshedFeed(directResult, masterUrl, options, streamLog);
-
-      if(applied) {
-
-        streamLog.debug("native:token", "Manifest refresh completed for %s via direct fetch in %sms.", channelName, refreshElapsed());
-      }
-
-      return applied;
+      streamLog.debug("native:token", "Direct manifest fetch failed for %s. Falling back to page reload.", channelName);
     }
-
-    /* The direct fetch produced nothing usable - the master's token has expired, the fetch failed, or the manifest offered nothing this pipeline can absorb -
-     * so the page reload gets the second opinion. A fresh session can mint a ladder the running pipeline fits again, and a decline that persists through the
-     * reload leaves through the failure path below.
-     */
-    streamLog.debug("native:token", "Direct manifest fetch failed for %s. Falling back to page reload.", channelName);
   }
 
   // Strategy 2: Channel re-establishment. Reload the page through the stream's own tune to trigger fresh authentication and intercept a new master manifest.
@@ -663,7 +644,7 @@ async function runManifestRefresh(options: ManifestRefreshOptions, streamLog: Re
     }
 
     // Apply the fresh feed, carrying the NEW master URL from this interception forward: subsequent direct fetches use it until it expires, and the next boundary
-    // is the earlier of its expiry and the freshly-probed variant's.
+    // is the freshly-probed variant's expiry.
     const applied = applyRefreshedFeed(refreshedFeed, newInterception.manifestUrl, options, streamLog);
 
     if(applied) {

@@ -9,7 +9,7 @@ import type { Nullable } from "../types/index.ts";
  *
  * Each token format gets its own pure strategy so the registry stays additive: adding support for a new CDN's token shape is a single TokenExpiryStrategy entry,
  * not a fork in the dispatcher. Strategies are tried in registration order and the first non-null result wins, so the order encodes precedence: cheap regex
- * matchers for well-known query/path patterns run before the structural JWT walker, which would otherwise incur a JSON parse on every URL.
+ * matchers for well-known query/path patterns run before the structural walkers, which would otherwise decode every URL's query values and path segments.
  *
  * The dispatcher returns expiry in milliseconds since the Unix epoch, normalized from whichever unit the underlying token format declares (HLS CDN tokens
  * commonly emit seconds; JWTs are seconds-since-epoch per RFC 7519 section 4.1.4).
@@ -161,6 +161,12 @@ const AKAMAI_PATH_TOKEN = regexStrategy("akamai-path-token", /\/exp=(\d{10,13})~
 const URL_ENCODED_HDNTS = regexStrategy("url-encoded-hdnts", /exp%3D(\d{10,13})/);
 
 /**
+ * Strategy for Akamai `hdntl` tokens (e.g., `hdntl=exp=N~acl=...~hmac=...`), in a query parameter or a path segment. A CDN that scopes a master's child playlists
+ * with a token of their own writes this form, its expiry the token's first field and closed by a tilde, which the strategies above read past.
+ */
+const AKAMAI_HDNTL_TOKEN = regexStrategy("akamai-hdntl-token", /hdntl=exp=(\d{10,13})~/);
+
+/**
  * Strategy for JWTs carried in any query parameter. Iterates the URL's search parameters and tries to parse each value as a JWT; the first value with a valid
  * `exp` claim wins. Used by services that pack a signed JWT into an opaque parameter (e.g., Angelcam's `?token=<jwt>`), where neither the regex strategies above
  * nor the parameter name (which varies between services) is reliable.
@@ -196,8 +202,43 @@ const JWT_IN_QUERY: TokenExpiryStrategy = {
 };
 
 /**
- * Ordered registry of token-expiry strategies. Cheaper, more specific patterns run first; the structural JWT walker is last because it parses every query value
- * and falls back through to JSON parsing on near-miss segments. Adding a new token format is a single entry here.
+ * Strategy for a token base64url-encoded into one segment of the URL path, whose decoded text leads with its expiry (e.g., a segment decoding to
+ * `exp=N;acl=/*;hmac=...`), the form some CDNs give a variant playlist's token. Each segment is decoded and only a leading `exp=` of ten to thirteen digits, closed
+ * by a field separator or the segment's end, is read, so a segment that merely decodes to text holding `exp=` further in is never mistaken for a token.
+ */
+const BASE64_PATH_TOKEN: TokenExpiryStrategy = {
+
+  name: "base64-path-token",
+  parse: (url: string): Nullable<number> => {
+
+    let parsed: URL;
+
+    try {
+
+      parsed = new URL(url);
+    } catch(_error) {
+
+      return null;
+    }
+
+    for(const segment of parsed.pathname.split("/")) {
+
+      const match = /^exp=(\d{10,13})(?:[;~&]|$)/.exec(decodeBase64UrlSegment(segment) ?? "");
+
+      if(match) {
+
+        return normalizeExpiryToMs(Number(match[1]));
+      }
+    }
+
+    return null;
+  }
+};
+
+/**
+ * Ordered registry of token-expiry strategies. Cheaper, more specific patterns run first, and the structural walkers run last because each decodes on every
+ * URL: the JWT walker parses every query value and falls back through to JSON parsing on near-miss segments, and the base64 path walker decodes every path segment,
+ * registered after the JWT walker so a JWT query token keeps precedence over a path token. Adding a new token format is a single entry here.
  */
 export const TOKEN_EXPIRY_STRATEGIES: readonly TokenExpiryStrategy[] = [
 
@@ -205,7 +246,9 @@ export const TOKEN_EXPIRY_STRATEGIES: readonly TokenExpiryStrategy[] = [
   AKAMAI_QUERY_TOKEN,
   AKAMAI_PATH_TOKEN,
   URL_ENCODED_HDNTS,
-  JWT_IN_QUERY
+  AKAMAI_HDNTL_TOKEN,
+  JWT_IN_QUERY,
+  BASE64_PATH_TOKEN
 ];
 
 /**

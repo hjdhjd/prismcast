@@ -116,6 +116,44 @@ describe("parseTokenExpiry: URL-encoded hdnts (exp%3DN)", () => {
   });
 });
 
+describe("parseTokenExpiry: Akamai hdntl token", () => {
+
+  test("reads an hdntl token's leading exp in a query parameter", () => {
+
+    // A CDN that scopes a master's child playlists with a token of its own writes it as hdntl, its expiry the first field. No other strategy reads this form.
+    const url = "https://cdn.test/live/variant.m3u8?hdntl=exp=1730000000~acl=%2f*~data=hdntl~hmac=ab";
+
+    assert.equal(parseTokenExpiry(url), EXPIRY_SECONDS * 1000);
+  });
+
+  test("reads an hdntl token carried in a path segment", () => {
+
+    const url = "https://cdn.test/hdntl=exp=1730000000~acl=%2f*~hmac=ab/live/variant.m3u8";
+
+    assert.equal(parseTokenExpiry(url), EXPIRY_SECONDS * 1000);
+  });
+
+  test("reads a 13-digit milliseconds hdntl exp verbatim", () => {
+
+    const url = "https://cdn.test/live/variant.m3u8?hdntl=exp=1730000000000~acl=%2f*~hmac=ab";
+
+    assert.equal(parseTokenExpiry(url), EXPIRY_SECONDS * 1000);
+  });
+
+  // The shapes the strategy must leave alone: an exp below ten digits, an exp the token's tilde never closes, and a URL carrying no hdntl token at all.
+  for(const [ shape, url ] of [
+    [ "an exp of fewer than ten digits", "https://cdn.test/live/variant.m3u8?hdntl=exp=173000000~acl=%2f*~hmac=ab" ],
+    [ "an exp no tilde closes", "https://cdn.test/live/variant.m3u8?hdntl=exp=1730000000" ],
+    [ "a URL with no hdntl token", "https://cdn.test/live/variant.m3u8?session=xyz" ]
+  ] as const) {
+
+    test("returns null for " + shape, () => {
+
+      assert.equal(parseTokenExpiry(url), null);
+    });
+  }
+});
+
 describe("parseTokenExpiry: JWT in query parameter (Angelcam-style)", () => {
 
   test("extracts the exp claim from a JWT carried in a ?token= parameter", () => {
@@ -236,6 +274,51 @@ describe("parseTokenExpiry: JWT payload structural guards", () => {
     const url = "https://cdn.test/master.m3u8?token=" + encodeURIComponent(jwt);
 
     assert.equal(parseTokenExpiry(url), null);
+  });
+});
+
+describe("parseTokenExpiry: base64 path token", () => {
+
+  // Encodes a token's text as the base64url path segment a CDN writes it into.
+  const encodePathToken = (text: string): string => Buffer.from(text).toString("base64url");
+
+  test("reads the leading exp of a path segment that decodes to a token, in seconds", () => {
+
+    // Some CDNs encode a variant playlist's token into one path segment, which no query or plain-path strategy can read until the segment is decoded.
+    const url = "https://cdn.test/" + encodePathToken("exp=1730000000;acl=/*;hmac=abc") + "/live/channel/6.m3u8";
+
+    assert.equal(parseTokenExpiry(url), EXPIRY_SECONDS * 1000);
+  });
+
+  test("reads a 13-digit milliseconds exp verbatim", () => {
+
+    const url = "https://cdn.test/" + encodePathToken("exp=1730000000000;acl=/*") + "/6.m3u8";
+
+    assert.equal(parseTokenExpiry(url), EXPIRY_SECONDS * 1000);
+  });
+
+  // The segments the strategy must leave alone: a decoded token with no exp field, an exp below ten digits, an exp that does not lead the decoded token, and a
+  // path of plain words.
+  for(const [ shape, url ] of [
+    [ "a decoded token with no exp field", "https://cdn.test/" + encodePathToken("acl=/*;hmac=abc") + "/live/6.m3u8" ],
+    [ "an exp of fewer than ten digits", "https://cdn.test/" + encodePathToken("exp=12345;acl=/*") + "/6.m3u8" ],
+    [ "an exp that does not lead the decoded token", "https://cdn.test/" + encodePathToken("acl=/*;exp=1730000000") + "/6.m3u8" ],
+    [ "a path of plain words", "https://cdn.test/live/channel/master.m3u8" ]
+  ] as const) {
+
+    test("returns null for " + shape, () => {
+
+      assert.equal(parseTokenExpiry(url), null);
+    });
+  }
+
+  test("leaves a JWT query token ahead of a base64 path token, as the registry orders them", () => {
+
+    // The path walker is registered after the JWT walker, so a URL carrying a JWT query token and a path token reads the JWT's expiry, as a JWT query token always has.
+    const jwt = buildJwt({ exp: 1730000058 });
+    const url = "https://cdn.test/" + encodePathToken("exp=1730086400;acl=/*") + "/6.m3u8?token=" + encodeURIComponent(jwt);
+
+    assert.equal(parseTokenExpiry(url), 1730000058000, "the JWT's expiry wins because it is registered first");
   });
 });
 
