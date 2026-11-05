@@ -20,7 +20,10 @@ import { getNamedInitSegment, getSegment } from "./../streaming/hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./../streaming/registry.ts";
 import type { NativeProxyOptions } from "./proxy.ts";
 import type { PrerollVariantKey } from "./../streaming/preroll.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createCipheriv } from "node:crypto";
+import { deriveIvFromSequence } from "./decrypt.ts";
 import { makeRegistryEntry } from "./../streaming/registry.helpers.ts";
 import { presetVariantKey } from "./../streaming/preroll.helpers.ts";
 
@@ -1714,5 +1717,369 @@ describe("segment pipeline: bounded-parallel fetching, in-order commit, and canc
     assert.equal(router.countMatching("s100.ts"), 1, "the fetch under test did reach the network, so the discard is of real bytes");
 
     unregisterStream(harness.streamId);
+  });
+});
+
+describe("token refresh: the sequence timeline across a variant swap", () => {
+
+  // The URLs a refresh swaps each track onto, beside the harness's own.
+  const NEW_VARIANT_URL = "https://cdn.test/swapped-variant.m3u8";
+  const NEW_AUDIO_URL = "https://cdn.test/swapped-audio.m3u8";
+
+  // The path every segment a row's manifests name sits under, served by the fragment route so the bytes a row reads back name the segment they came from.
+  const SEGMENTS = "https://cdn.test/seg/";
+
+  // The relay's healthy poll cadence, mirrored from proxy.ts so a row can tell its next poll parked on the clock from a fetch's own bound.
+  const MANIFEST_BACKOFF_BASE = 3000;
+
+  // The format strings of the debug lines the rows read: the video track's timeline reset, a discarded manifest, and a key prune.
+  const RESET_LINE = "Sequence timeline reset detected for %s after token refresh. Resetting high-water mark from %s.";
+  const DISCARD_LINE = "Discarded the %s manifest for %s because a refresh swapped its variant URL during the fetch.";
+  const PRUNE_LINE = "Pruned %s stale decryption key(s) for %s (%s active).";
+
+  afterEach(() => {
+
+    unregisterStream(0);
+  });
+
+  /**
+   * Builds a manifest route that answers each request with the next body of its script, so a row decides what each poll reads on each URL.
+   * @param bodies - The bodies, in the order the polls ask for them.
+   * @returns The route.
+   */
+  function scripted(bodies: string[]): RouteHandler {
+
+    return (): Response => new Response(bodies.shift() ?? "", { status: 200 });
+  }
+
+  /**
+   * Lets the relay's current poll cycle run to its end, the moment it parks its next cadence on the clock with no fetch's bound left beside it, so a row acts
+   * between one cycle and the next.
+   * @param clock - The relay's clock.
+   */
+  async function untilParked(clock: TestClock): Promise<void> {
+
+    await waitUntil(() => (clock.pending === 1) && (clock.nextDeadline === (clock.now() + MANIFEST_BACKOFF_BASE)),
+      { description: "the relay to finish its poll cycle and park its next cadence" });
+  }
+
+  /**
+   * Releases the parked cadence and runs the poll cycle it starts to its end.
+   * @param clock - The relay's clock.
+   */
+  async function nextCycle(clock: TestClock): Promise<void> {
+
+    clock.advanceToNext();
+
+    await untilParked(clock);
+  }
+
+  /**
+   * Builds an MPEG-TS window whose segments sit under the row's segment path, so the shared fragment route serves each one.
+   * @param sequence - The window's media sequence.
+   * @param names - The segments' names under the segment path.
+   * @returns The manifest body.
+   */
+  function segmentWindow(sequence: number, names: string[]): string {
+
+    return tsManifest(sequence, names.map((name) => "seg/" + name));
+  }
+
+  /**
+   * Answers the bytes the fragment route serves for a segment under the row's segment path, so a row reads a stored segment back to the upstream one.
+   * @param name - The segment's name under the row's segment path.
+   * @returns The bytes the fragment route serves for it.
+   */
+  function bytesOf(name: string): Buffer {
+
+    return Buffer.from("fragment:" + SEGMENTS + name);
+  }
+
+  // A started relay: its harness, and a count of the recorded debug lines with a given format string and, when named, a given first argument after it.
+  interface SwapRelay {
+
+    harness: Harness;
+    lines: (message: string, first?: unknown) => number;
+  }
+
+  /**
+   * Starts a relay over the row's routes, beside the segment route every row shares, with every debug line recorded and the relay stopped when the row ends. The
+   * first poll cycle is left running, so a row that holds one of its fetches can act inside it.
+   * @param t - The row's test context.
+   * @param routes - The row's own routes, which take precedence over the shared segment route for any URL they name.
+   * @param overrides - What else the row's proxy is built with.
+   * @returns The started relay.
+   */
+  function startRelay(t: TestContext, routes: Record<string, RouteHandler>, overrides: Partial<NativeProxyOptions> = {}): SwapRelay {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Read through the count below. */ });
+
+    installFetchRouter({ [SEGMENTS]: fragmentRoute, ...routes });
+
+    const harness = makeHarness(overrides);
+
+    t.after(() => {
+
+      harness.proxy.stop();
+      unregisterStream(harness.streamId);
+    });
+
+    harness.proxy.start();
+
+    return { harness, lines: (message: string, first?: unknown): number => debug.mock.calls.filter((call) => (call.arguments[1] === message) &&
+      ((first === undefined) || (call.arguments[2] === first))).length };
+  }
+
+  test("keeps the high-water mark when the first poll after a swap carries no new segment", async (t) => {
+
+    // A swap can land the relay on a new URL whose first window is the one the swapped-out URL last served. Nothing in it is new, and nothing about it says the timeline
+    // restarted, so nothing is stored or re-served, and the next window's one new segment is stored as itself.
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([ segmentWindow(100, [ "a.ts", "b.ts", "c.ts" ]), segmentWindow(101, [ "b.ts", "c.ts", "d.ts" ]) ]),
+      [VARIANT_URL]: scripted([segmentWindow(100, [ "a.ts", "b.ts", "c.ts" ])])
+    });
+
+    await untilParked(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 3, "precondition: the first cycle stored the window");
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 3, "the first poll after the swap, with nothing new, stores nothing");
+
+    await nextCycle(harness.clock);
+
+    assert.deepEqual(harness.segmentNames(), [ "segment0.ts", "segment1.ts", "segment2.ts", "segment3.ts" ], "the next window stores its one new segment");
+    assert.deepEqual(getSegment(harness.streamId, "segment3.ts"), bytesOf("d.ts"), "whose bytes are d's");
+    assert.equal(lines(RESET_LINE), 0, "and no reset was detected");
+  });
+
+  test("recovers a timeline that restarts its numbering after a swap", async (t) => {
+
+    // A refresh can land the relay on a CDN session that numbers its segments from zero again. Its whole window lies below where the last take's window began,
+    // which only a restart produces, so the mark resets and the new session's window is stored.
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([segmentWindow(0, [ "x.ts", "y.ts" ])]),
+      [VARIANT_URL]: scripted([segmentWindow(5000, [ "p.ts", "q.ts", "r.ts" ])])
+    });
+
+    await untilParked(harness.clock);
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 5, "the restarted window's segments are stored");
+    assert.deepEqual(getSegment(harness.streamId, "segment4.ts"), bytesOf("y.ts"), "as the new session's own");
+    assert.equal(lines(RESET_LINE), 1, "and the reset is written once");
+  });
+
+  test("holds a lagging edge one segment behind without a reset", async (t) => {
+
+    // An edge one segment behind serves a window whose media sequence and tail each sit one below the previous window's. Its window still reaches past where the
+    // last take's window began, which a restart's never does, so it is held: nothing is stored or re-served, and the edge catching up stores its new segment.
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([ segmentWindow(99, [ "z.ts", "a.ts", "b.ts" ]), segmentWindow(101, [ "b.ts", "c.ts", "d.ts" ]) ]),
+      [VARIANT_URL]: scripted([segmentWindow(100, [ "a.ts", "b.ts", "c.ts" ])])
+    });
+
+    await untilParked(harness.clock);
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 3, "the lagging window stores nothing");
+    assert.equal(lines(RESET_LINE), 0, "and is not read as a restart");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 4, "the caught-up window stores its one new segment");
+    assert.deepEqual(getSegment(harness.streamId, "segment3.ts"), bytesOf("d.ts"), "whose bytes are d's");
+  });
+
+  test("discards a manifest fetched before a refresh swapped its variant URL", async (t) => {
+
+    /* The poll and the swap interleave: the swapped-out URL's manifest is in flight when the refresh swaps the URL, and it answers with a window that has a new segment.
+     * Read against the swapped track, that old-session take would settle the swap and leave the new session's restart unrecognized - a frozen relay. The body is
+     * discarded instead, so the new session's restart is recovered on the next poll.
+     */
+    const heldOldManifest = makeHeldRoute(() => new Response(segmentWindow(101, [ "b.ts", "c.ts", "d.ts" ]), { status: 200 }));
+    let oldPolls = 0;
+
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([segmentWindow(0, [ "x.ts", "y.ts" ])]),
+      [VARIANT_URL]: (url: string): Response | Promise<Response> => {
+
+        oldPolls++;
+
+        return (oldPolls === 1) ? new Response(segmentWindow(100, [ "a.ts", "b.ts", "c.ts" ]), { status: 200 }) : heldOldManifest.handler(url);
+      }
+    });
+
+    await untilParked(harness.clock);
+
+    harness.clock.advanceToNext();
+    await heldOldManifest.requested;
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    heldOldManifest.release();
+    await untilParked(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 3, "the swapped-out URL's answer stores nothing");
+    assert.equal(lines(DISCARD_LINE, "video"), 1, "and is discarded once, on the video track");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 5, "the new session's restarted window is stored on the next poll");
+    assert.equal(lines(RESET_LINE), 1, "through the reset its baseline still holds");
+  });
+
+  test("the audio track discards a manifest fetched before a refresh swapped its URL", async (t) => {
+
+    // The audio track's first poll is held while its URL is swapped. Its mark is still unset there, so any segment the stale body names would store, and none
+    // does; the next cycle's poll of the swapped URL stores the new session's window.
+    const heldOldAudio = makeHeldRoute(() => new Response(segmentWindow(300, [ "oa.ts", "ob.ts" ]), { status: 200 }));
+    const videoBody = segmentWindow(100, ["v.ts"]);
+
+    const { harness, lines } = startRelay(t, {
+
+      [AUDIO_VARIANT_URL]: heldOldAudio.handler,
+      [NEW_AUDIO_URL]: scripted([segmentWindow(400, [ "na.ts", "nb.ts" ])]),
+      [VARIANT_URL]: scripted([ videoBody, videoBody ])
+    }, { audioVariantUrl: AUDIO_VARIANT_URL });
+
+    const audioStored = (): number => getStream(harness.streamId)?.hls.audioSegments.size ?? 0;
+
+    await heldOldAudio.requested;
+
+    harness.proxy.updateAudioVariantUrl(NEW_AUDIO_URL);
+    heldOldAudio.release();
+    await untilParked(harness.clock);
+
+    assert.equal(audioStored(), 0, "the swapped-out URL's answer stores no audio segment");
+    assert.equal(lines(DISCARD_LINE, "audio"), 1, "and is discarded once, on the audio track");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(audioStored(), 2, "the swapped URL's window is stored on the next poll");
+  });
+
+  test("clears a track's segment failures on a poll that selects nothing to fetch", async (t) => {
+
+    // A relay frozen on a window it has already served must read zero errors, so the monitor reads it as stale rather than as a relay still retrying a fetch.
+    // The failed segment leaves a count of one, and the next poll, with nothing to fetch, clears it.
+    const { harness } = startRelay(t, {
+
+      [SEGMENTS + "s103.ts"]: (): Response => new Response("not found", { status: 404 }),
+      [VARIANT_URL]: scripted([ segmentWindow(100, [ "s100.ts", "s101.ts", "s102.ts" ]), segmentWindow(101, [ "s101.ts", "s102.ts", "s103.ts" ]),
+        segmentWindow(101, [ "s101.ts", "s102.ts" ]) ])
+    });
+
+    await untilParked(harness.clock);
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.proxy.getConsecutiveErrors(), 1, "precondition: the refused segment's failure is counted");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.proxy.getConsecutiveErrors(), 0, "a poll with nothing to fetch clears it");
+  });
+
+  test("prunes a key the manifests stopped referencing on the next poll", async (t) => {
+
+    // A key can rotate out under the URL the track already polls, with no swap at all. The cycle that reads the rotated manifest prunes the key its windows
+    // stopped referencing, so the cache never holds a dead key waiting for a refresh.
+    const keys = { k1: Buffer.alloc(16, 1), k2: Buffer.alloc(16, 2) };
+    const encrypted = (key: Buffer, sequence: number): Buffer<ArrayBuffer> => {
+
+      const cipher = createCipheriv("aes-128-cbc", key, deriveIvFromSequence(sequence));
+
+      return Buffer.concat([ cipher.update(Buffer.from("plain-" + String(sequence))), cipher.final() ]);
+    };
+    const keyedManifest = (keyName: string, sequence: number): string => manifest([
+
+      "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:" + String(sequence),
+      "#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.test/" + keyName + ".bin\"", "#EXTINF:6.000,", "seg/e" + String(sequence) + ".ts"
+    ]);
+
+    const { harness, lines } = startRelay(t, {
+
+      [VARIANT_URL]: scripted([ keyedManifest("k1", 100), keyedManifest("k2", 101) ]),
+      "https://cdn.test/k1.bin": (): Response => new Response(keys.k1, { status: 200 }),
+      "https://cdn.test/k2.bin": (): Response => new Response(keys.k2, { status: 200 }),
+      [SEGMENTS + "e100.ts"]: (): Response => new Response(encrypted(keys.k1, 100), { status: 200 }),
+      [SEGMENTS + "e101.ts"]: (): Response => new Response(encrypted(keys.k2, 101), { status: 200 })
+    }, { encryption: "aes128" });
+
+    await untilParked(harness.clock);
+
+    assert.equal(lines(PRUNE_LINE), 0, "precondition: the first cycle's one key is the one its manifest references");
+
+    await nextCycle(harness.clock);
+
+    assert.deepEqual(getSegment(harness.streamId, "segment1.ts"), Buffer.from("plain-101"), "precondition: the rotated key decrypted the second cycle's segment");
+    assert.equal(lines(PRUNE_LINE, 1), 1, "and that cycle pruned the key its manifest stopped referencing, with no swap");
+  });
+
+  test("recovers an old session's renumbering through the swap that follows the freeze", async (t) => {
+
+    /* The first session restarts its numbering under the URL the track already polls, so the relay freezes: nothing in the renumbered windows is above its mark.
+     * The monitor's reload then swaps the URL, and the swap's baseline is the window from before the freeze, which the renumbered session lies wholly below, so
+     * the swap recovers it. A baseline read from the frozen polls' own media sequence would sit inside the renumbered window and miss the restart.
+     */
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([segmentWindow(2, [ "z.ts", "w.ts" ])]),
+      [VARIANT_URL]: scripted([ segmentWindow(5000, [ "a.ts", "b.ts", "c.ts" ]), segmentWindow(0, [ "x.ts", "y.ts" ]), segmentWindow(1, [ "y.ts", "z.ts" ]) ])
+    });
+
+    await untilParked(harness.clock);
+    await nextCycle(harness.clock);
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 3, "precondition: the renumbered windows froze the relay");
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    await nextCycle(harness.clock);
+
+    assert.equal(lines(RESET_LINE), 1, "the swap's first poll reads the restart once");
+    assert.equal(harness.segmentNames().length, 5, "and stores the new window");
+  });
+
+  test("clears the fetched set on a reset", async (t) => {
+
+    /* A segment can commit after a swap cleared the fetched set, leaving its old-session sequence there. The reset that follows clears the set again, so a later
+     * new-session segment that happens to carry that sequence is fetched rather than filtered as already served.
+     */
+    const heldLast = makeHeldRoute();
+
+    const { harness, lines } = startRelay(t, {
+
+      [NEW_VARIANT_URL]: scripted([ segmentWindow(0, [ "x.ts", "y.ts" ]), segmentWindow(5001, ["q.ts"]) ]),
+      [SEGMENTS + "b.ts"]: heldLast.handler,
+      [VARIANT_URL]: scripted([segmentWindow(5000, [ "a.ts", "b.ts" ])])
+    });
+
+    await heldLast.requested;
+    await drain();
+
+    harness.proxy.updateVariantUrl(NEW_VARIANT_URL);
+    heldLast.release();
+    await untilParked(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 2, "precondition: the held segment committed after the swap");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(lines(RESET_LINE), 1, "precondition: the new session's window reset the timeline");
+
+    await nextCycle(harness.clock);
+
+    assert.equal(harness.segmentNames().length, 5, "the new-session segment numbered as the first session's last one was is stored");
+    assert.deepEqual(getSegment(harness.streamId, "segment4.ts"), bytesOf("q.ts"), "as itself");
   });
 });

@@ -385,14 +385,18 @@ interface VideoTrackingState {
   fetchedSequences: Set<number>;
   highWaterSequence: number;
   initCounter: number;
+
+  // The media sequence of the last poll, which feeds the no-new-segment line alone; a swap's baseline reads takenMediaSequence instead.
   lastMediaSequence: number;
+
   lastUpstreamMapUri: Nullable<string>;
   lastSegmentTime: number;
   lastTargetDuration: number;
   metadata: SegmentMetadata;
   segmentIndex: number;
   segmentTracker: SegmentFetchTracker;
-  tokenRefreshPending: boolean;
+  swapBaseline: Nullable<number>;
+  takenMediaSequence: Nullable<number>;
   variantUrl: string;
 }
 
@@ -412,7 +416,8 @@ interface AudioTrackingState {
   metadata: SegmentMetadata;
   segmentIndex: number;
   segmentTracker: SegmentFetchTracker;
-  tokenRefreshPending: boolean;
+  swapBaseline: Nullable<number>;
+  takenMediaSequence: Nullable<number>;
   variantUrl: Nullable<string>;
 }
 
@@ -500,6 +505,31 @@ interface PipelineTrackingState extends InitTrackingState {
   highWaterSequence: number;
   metadata: SegmentMetadata;
   segmentIndex: number;
+}
+
+/**
+ * The per-track state segment selection reads and advances - the structural subset the video and audio tracking states share, beside the pipeline's. Naming it
+ * separately lets one selection serve every track's loop, so no track drifts from another on how a poll reads its window across a variant swap.
+ */
+interface SelectionTrackingState extends Pick<PipelineTrackingState, "fetchedSequences" | "highWaterSequence" | "segmentTracker"> {
+
+  // The media sequence of the track's last non-empty take at the moment its variant URL was swapped, or null when no swap awaits its first non-empty take. It is
+  // the window a swap's timeline check tests the new session against.
+  swapBaseline: Nullable<number>;
+
+  // The media sequence of the track's last non-empty take, or null before its first. No empty take moves it, so a swap that follows a frozen stretch still
+  // records the window from before the freeze.
+  takenMediaSequence: Nullable<number>;
+}
+
+/**
+ * What one poll's selection decided: the segments to fetch, and the high-water mark a timeline reset discarded, or null when the take kept the timeline. The
+ * discarded mark is reported rather than logged so each track's caller keeps its own reset line.
+ */
+interface SegmentSelection {
+
+  readonly resetFrom: Nullable<number>;
+  readonly segments: ParsedSegment[];
 }
 
 /**
@@ -936,7 +966,7 @@ function annotateMapTransitions(entries: PlaylistSegmentEntry[], metadata: Segme
 /**
  * Replaces the contents of a key-URL Set with the distinct AES-128 key URLs referenced by the segments of a freshly-parsed manifest. The Set is rebuilt from
  * scratch on each poll so it always reflects exactly the keys the current manifest window references - never a stale accumulation. The video and audio paths each
- * own one such Set; their union is the live working set the per-URL key cache prunes against at token-refresh boundaries, which bounds the cache to the keys the
+ * own one such Set; their union is the live working set the per-URL key cache prunes against at the end of each poll cycle, which bounds the cache to the keys the
  * stream is actually using rather than every key it has ever rotated through.
  *
  * @param target - The Set to rebuild in place.
@@ -1187,6 +1217,83 @@ async function captureFetchOutcome(options: { fetchSegment: () => Promise<Nullab
 }
 
 /**
+ * Reports whether a track's manifest body answers a URL the track no longer polls, writing the discard line when it does. A refresh can swap the track's variant
+ * URL while a poll's fetch is in flight, and the body that arrives then belongs to the session the swap retired: read against the swapped track, a window the
+ * retired edge kept serving would settle the swap's timeline check with a take from the wrong session. So such a body is discarded untouched, and the next poll
+ * reads the URL the refresh bound.
+ *
+ * @param options - The channel name for the line, the URL the poll fetched, the URL the track polls, and the track the line names.
+ * @returns True when the body must be discarded.
+ */
+function isManifestRetired(options: { channelName: string; current: Nullable<string>; polled: string; track: InitSegmentTrack }): boolean {
+
+  const { channelName, current, polled, track } = options;
+
+  if(current === polled) {
+
+    return false;
+  }
+
+  LOG.debug("native:proxy", "Discarded the %s manifest for %s because a refresh swapped its variant URL during the fetch.", track, channelName);
+
+  return true;
+}
+
+/**
+ * Selects the segments one poll fetches for a track. The first take, with no high-water mark yet, fills the playlist window from the manifest's tail. Every
+ * later take is the segments above the mark that have not been fetched, which filters out backfill from interleaved ad-insertion windows - segments new to the
+ * fetched set but numbered below what was already served, whose replay would put a timestamp discontinuity in front of the client.
+ *
+ * A swap of the track's variant URL records its baseline, the media sequence of the track's last non-empty take, and the first non-empty take afterwards settles
+ * it. A refresh can land the relay on a new CDN session that numbers its segments from zero again, and only that is reset: an empty take whose whole window
+ * lies below the baseline clears the mark and the fetched set and takes the tail. A window that merely trails the previous one - an edge one segment behind,
+ * whose media sequence and tail each sit one below the previous window's - is held instead, because no live edge lags below where the last take's window began. Since no
+ * empty take moves the baseline's source, a swap after a frozen stretch tests the new window against the window from before the freeze, and recovers an old
+ * session's renumbering. A restart inside a session younger than its upstream window is not reset, and the monitor's ladder answers it.
+ *
+ * An empty take also clears the track's segment-failure count: a poll with nothing to fetch has nothing failing, and a count left standing would hold the
+ * monitor on its fetch-errors reading of a relay that has frozen, where its staleness reading sends the stream to a page reload.
+ *
+ * @param tracking - The track's selection state, advanced in place.
+ * @param parsed - The poll's parsed manifest.
+ * @returns The segments to fetch, with the high-water mark a reset discarded.
+ */
+function selectNewSegments(tracking: SelectionTrackingState, parsed: ManifestParseResult): SegmentSelection {
+
+  const { mediaSequence, segments } = parsed;
+  const firstTake = tracking.highWaterSequence === -1;
+  let resetFrom: Nullable<number> = null;
+  let taken = firstTake ? segments.slice(-CONFIG.hls.maxSegments) :
+    segments.filter((segment) => (segment.sequence > tracking.highWaterSequence) && !tracking.fetchedSequences.has(segment.sequence));
+
+  if(taken.length === 0) {
+
+    tracking.segmentTracker.consecutiveFailures = 0;
+  }
+
+  const lastSequence = segments.at(-1)?.sequence;
+
+  if(firstTake || (taken.length > 0)) {
+
+    tracking.swapBaseline = null;
+  } else if((tracking.swapBaseline !== null) && (lastSequence !== undefined) && (tracking.swapBaseline > lastSequence)) {
+
+    resetFrom = tracking.highWaterSequence;
+    tracking.highWaterSequence = -1;
+    tracking.swapBaseline = null;
+    tracking.fetchedSequences.clear();
+    taken = segments.slice(-CONFIG.hls.maxSegments);
+  }
+
+  if(taken.length > 0) {
+
+    tracking.takenMediaSequence = mediaSequence;
+  }
+
+  return { resetFrom, segments: taken };
+}
+
+/**
  * Fetches a poll cycle's new segments and commits them in broadcast order. The walk over the batch is the ordered one the relay performs for every track: the
  * initialization attempt at its transition, the unadopted skip, the container-true naming, the metadata, and the accounting all happen at the same points
  * against the same state. What the scheduler adds is where the bytes come from - it runs ahead of the walk and keeps up to PARALLEL_SEGMENT_FETCHES byte-fetches
@@ -1341,6 +1448,10 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
     return false;
   }
 
+  // The URL this poll fetches and parses against, held so a body that answers it after a refresh swapped the track's URL is discarded rather than read as the
+  // new session's.
+  const variantUrl = audio.variantUrl;
+
   try {
 
     const bound = timeoutSignal(SEGMENT_FETCH_TIMEOUT, { clock: ctx.clock });
@@ -1349,7 +1460,7 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
 
     try {
 
-      const response = await chromeFetch(audio.variantUrl, { signal: bound.signal });
+      const response = await chromeFetch(variantUrl, { signal: bound.signal });
 
       if(!response.ok) {
 
@@ -1381,7 +1492,12 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
       bound.cancel();
     }
 
-    return await processAudioStream(ctx, audio, body, audio.variantUrl, pipeline);
+    if(isManifestRetired({ channelName: ctx.channelName, current: audio.variantUrl, polled: variantUrl, track: "audio" })) {
+
+      return false;
+    }
+
+    return await processAudioStream(ctx, audio, body, variantUrl, pipeline);
   } catch(error) {
 
     // Network errors (timeouts, DNS failures, connection resets) are transient - the threshold helper returns the doubled value for a missing status, matching the
@@ -1404,7 +1520,7 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
 }
 
 /**
- * Parses an audio variant manifest and fetches new audio segments. Handles sequence tracking, high-water mark filtering, token refresh detection, and metadata storage.
+ * Parses an audio variant manifest and fetches new audio segments. Handles sequence pruning, the segment selection every track shares, and metadata storage.
  * Playlist generation is handled by the caller after both video and audio segments are stored.
  *
  * @param ctx - Shared proxy context.
@@ -1417,12 +1533,13 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
 async function processAudioStream(ctx: ProxyContext, audio: AudioTrackingState, body: string, baseUrl: string,
   pipeline: SegmentPipelineTrack): Promise<boolean> {
 
-  const { mediaSequence, segments, targetDuration } = parseVariantManifest(body, baseUrl);
+  const parsed = parseVariantManifest(body, baseUrl);
+  const { mediaSequence, segments, targetDuration } = parsed;
 
   audio.lastTargetDuration = targetDuration;
 
-  // Record the AES-128 key URLs the current audio manifest references so the per-URL key cache can prune against the live video+audio working set on the next
-  // token refresh, rather than retaining a key per rotation indefinitely.
+  // Record the AES-128 key URLs the current audio manifest references so the per-URL key cache can prune against the live video+audio working set at the end of
+  // this poll cycle, rather than retaining a key per rotation indefinitely.
   refreshActiveKeyUrls(audio.activeKeyUrls, segments);
 
   // Prune old entries from audio fetchedSequences and audio metadata on each poll cycle.
@@ -1439,40 +1556,22 @@ async function processAudioStream(ctx: ProxyContext, audio: AudioTrackingState, 
 
   pruneMetadata(audio.metadata, activeAudioSegments);
 
-  // Filter audio segments using the same high-water mark and token refresh detection as the video path.
-  let newSegments: ParsedSegment[];
+  const selection = selectNewSegments(audio, parsed);
 
-  if(audio.highWaterSequence === -1) {
+  if(selection.resetFrom !== null) {
 
-    newSegments = segments.slice(-CONFIG.hls.maxSegments);
-  } else {
-
-    newSegments = segments.filter((s) => (s.sequence > audio.highWaterSequence) && !audio.fetchedSequences.has(s.sequence));
-
-    if((newSegments.length === 0) && audio.tokenRefreshPending && (segments.length > 0)) {
-
-      LOG.debug("native:proxy", "Audio sequence timeline reset detected for %s after token refresh. Resetting high-water mark from %s.",
-        ctx.channelName, audio.highWaterSequence);
-
-      audio.highWaterSequence = -1;
-      audio.tokenRefreshPending = false;
-      newSegments = segments.slice(-CONFIG.hls.maxSegments);
-    }
+    LOG.debug("native:proxy", "Audio sequence timeline reset detected for %s after token refresh. Resetting high-water mark from %s.",
+      ctx.channelName, selection.resetFrom);
   }
 
-  if((newSegments.length > 0) && audio.tokenRefreshPending) {
-
-    audio.tokenRefreshPending = false;
-  }
-
-  if(newSegments.length === 0) {
+  if(selection.segments.length === 0) {
 
     return false;
   }
 
-  LOG.debug("native:proxy", "Fetching %s new audio segment(s) for %s (sequence %s).", newSegments.length, ctx.channelName, mediaSequence);
+  LOG.debug("native:proxy", "Fetching %s new audio segment(s) for %s (sequence %s).", selection.segments.length, ctx.channelName, mediaSequence);
 
-  return await runSegmentPipeline({ ctx, segments: newSegments, track: pipeline });
+  return await runSegmentPipeline({ ctx, segments: selection.segments, track: pipeline });
 }
 
 // Composite Playlist Builder.
@@ -1646,7 +1745,8 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     metadata: createSegmentMetadata(),
     segmentIndex: prerollSegmentCount,
     segmentTracker: { consecutiveFailures: 0, debugLabel: "Segment", label: "segment" },
-    tokenRefreshPending: false,
+    swapBaseline: null,
+    takenMediaSequence: null,
     variantUrl: options.variantUrl
   };
 
@@ -1663,7 +1763,8 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     metadata: createSegmentMetadata(),
     segmentIndex: 0,
     segmentTracker: { consecutiveFailures: 0, debugLabel: "Audio segment", label: "audio segment" },
-    tokenRefreshPending: false,
+    swapBaseline: null,
+    takenMediaSequence: null,
     variantUrl: options.audioVariantUrl
   };
 
@@ -1745,9 +1846,9 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
   /**
    * Prunes the per-URL decryption key cache against this stream's live working set - the union of the key URLs the most recently polled video and audio manifests
-   * reference - and logs the eviction count. Called at each token-refresh boundary, this bounds the cache to the keys the stream is actually using (typically one or
-   * two) rather than retaining one dead entry per rotation. Refresh is the natural point at which the prior CDN session's keys become unreachable, so it runs here
-   * rather than on every poll. The eviction itself lives in the pure module-level pruneKeyCache so the rule is unit-testable.
+   * reference - and logs the eviction count. Called at the end of each poll cycle that processed a manifest, this bounds the cache to the keys the stream is
+   * actually using (typically one or two) rather than retaining one dead entry per rotation, whether a key rotated out under the URL a track already polls or
+   * through a refresh's swap, which the next processed cycle follows. The eviction itself lives in the pure module-level pruneKeyCache so the rule is unit-testable.
    */
   function pruneStreamKeyCache(): void {
 
@@ -1786,6 +1887,10 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     const pollElapsed = startTimer(clock);
 
+    // The URL this poll fetches and parses against, held so a body that answers it after a refresh swapped the track's URL is discarded rather than read as the
+    // new session's.
+    const variantUrl = video.variantUrl;
+
     try {
 
       const bound = timeoutSignal(SEGMENT_FETCH_TIMEOUT, { clock });
@@ -1794,7 +1899,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
       try {
 
-        const response = await chromeFetch(video.variantUrl, { signal: bound.signal });
+        const response = await chromeFetch(variantUrl, { signal: bound.signal });
 
         if(!response.ok) {
 
@@ -1836,6 +1941,15 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
       LOG.debug("native:proxy", "Manifest poll for %s completed in %sms.", channelName, pollElapsed());
       LOG.debug("native:manifest", "Variant manifest for %s:\n%s", channelName, body);
 
+      // A video body that answers a URL a refresh has retired ends the cycle with nothing touched, the audio poll and the playlists included, and the next poll
+      // reads the URL the refresh bound.
+      if(isManifestRetired({ channelName, current: video.variantUrl, polled: variantUrl, track: "video" })) {
+
+        schedulePoll(MANIFEST_BACKOFF_BASE);
+
+        return;
+      }
+
       // Fetch and store video and audio segments in parallel so neither delays the other, and generate playlists after both stores are updated. This ensures video
       // and audio playlists are published atomically - no window where a client sees a master playlist referencing audio.m3u8 before audio segments exist.
       let hasNewVideoSegments: boolean;
@@ -1843,10 +1957,10 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
       if(hasAudio) {
 
-        [ hasNewVideoSegments, hasNewAudioSegments ] = await Promise.all([ processManifest(body), pollAudioStream(ctx, audio, audioPipeline) ]);
+        [ hasNewVideoSegments, hasNewAudioSegments ] = await Promise.all([ processManifest(body, variantUrl), pollAudioStream(ctx, audio, audioPipeline) ]);
       } else {
 
-        hasNewVideoSegments = await processManifest(body);
+        hasNewVideoSegments = await processManifest(body, variantUrl);
       }
 
       if(hasNewVideoSegments || hasNewAudioSegments) {
@@ -1882,6 +1996,9 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
         LOG.debug("native:proxy", "First poll cycle complete for %s. Segment index: %s.", channelName, video.segmentIndex);
       }
+
+      // The cycle processed its manifests, so the key cache is held to the keys they reference, once every track's segment walk is done with this cycle's keys.
+      pruneStreamKeyCache();
     } catch(error) {
 
       // Network errors (timeouts, DNS failures, connection resets) are transient - use the extended threshold and backoff. The threshold helper returns the doubled
@@ -1916,16 +2033,18 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
    * Parses a variant manifest and fetches new segments. Playlist generation is handled by the caller after both video and audio segments are stored.
    *
    * @param body - The variant manifest text content.
+   * @param baseUrl - The variant URL the poll fetched, for resolving relative segment URLs.
    * @returns True if new segments were stored, false if the media sequence hadn't advanced.
    */
-  async function processManifest(body: string): Promise<boolean> {
+  async function processManifest(body: string, baseUrl: string): Promise<boolean> {
 
-    const { mediaSequence, segments, targetDuration } = parseVariantManifest(body, video.variantUrl);
+    const parsed = parseVariantManifest(body, baseUrl);
+    const { mediaSequence, segments, targetDuration } = parsed;
 
     video.lastTargetDuration = targetDuration;
 
-    // Record the AES-128 key URLs the current video manifest references so the per-URL key cache can prune against the live video+audio working set on the next
-    // token refresh, rather than retaining a key per rotation indefinitely.
+    // Record the AES-128 key URLs the current video manifest references so the per-URL key cache can prune against the live video+audio working set at the end of
+    // this poll cycle, rather than retaining a key per rotation indefinitely.
     refreshActiveKeyUrls(video.activeKeyUrls, segments);
 
     // Prune old entries from the fetchedSequences Set and segment metadata on each poll cycle. The service's media sequence window slides forward, so entries below
@@ -1943,42 +2062,15 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     pruneMetadata(video.metadata, activeVideoSegments);
 
-    // Filter segments to only those that advance the live edge. On the first poll (highWaterSequence === -1), we have no baseline yet, so we take the last
-    // maxSegments entries to fill the initial playlist window. On subsequent polls, we only fetch segments with sequence numbers above the high-water mark. This
-    // filters out DAI backfill segments from interleaved session windows - segments that are "new" (not in fetchedSequences) but have lower sequence numbers than
-    // what we've already served, causing PTS discontinuities and visible playback glitches.
-    let newSegments: ParsedSegment[];
+    const selection = selectNewSegments(video, parsed);
 
-    if(video.highWaterSequence === -1) {
+    if(selection.resetFrom !== null) {
 
-      // First poll - no baseline. Take the tail of the manifest to fill the playlist window.
-      newSegments = segments.slice(-CONFIG.hls.maxSegments);
-    } else {
-
-      // Subsequent polls - only fetch segments that advance past the high-water mark.
-      newSegments = segments.filter((s) => (s.sequence > video.highWaterSequence) && !video.fetchedSequences.has(s.sequence));
-
-      // Detect CDN sequence timeline reset after a token refresh. Some CDNs (e.g., Fox Sports) create a new session with sequence numbers starting at 0 when
-      // tokens are refreshed. If the first poll after a refresh produces zero segments above the high-water mark, the timeline has genuinely reset - clear the
-      // high-water mark and re-process the same manifest with the tail-fill strategy.
-      if((newSegments.length === 0) && video.tokenRefreshPending && (segments.length > 0)) {
-
-        LOG.debug("native:proxy", "Sequence timeline reset detected for %s after token refresh. Resetting high-water mark from %s.",
-          channelName, video.highWaterSequence);
-
-        video.highWaterSequence = -1;
-        video.tokenRefreshPending = false;
-        newSegments = segments.slice(-CONFIG.hls.maxSegments);
-      }
+      LOG.debug("native:proxy", "Sequence timeline reset detected for %s after token refresh. Resetting high-water mark from %s.", channelName,
+        selection.resetFrom);
     }
 
-    // Clear the token refresh flag on the first poll that produces segments, whether via normal filtering or after a reset detection.
-    if((newSegments.length > 0) && video.tokenRefreshPending) {
-
-      video.tokenRefreshPending = false;
-    }
-
-    if(newSegments.length === 0) {
+    if(selection.segments.length === 0) {
 
       // No new segments - the media sequence hasn't advanced.
       if(video.lastMediaSequence === mediaSequence) {
@@ -1991,11 +2083,11 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
       return false;
     }
 
-    LOG.debug("native:proxy", "Fetching %s new segment(s) for %s (sequence %s).", newSegments.length, channelName, mediaSequence);
+    LOG.debug("native:proxy", "Fetching %s new segment(s) for %s (sequence %s).", selection.segments.length, channelName, mediaSequence);
 
     video.lastMediaSequence = mediaSequence;
 
-    return await runSegmentPipeline({ ctx, segments: newSegments, track: videoPipeline });
+    return await runSegmentPipeline({ ctx, segments: selection.segments, track: videoPipeline });
   }
 
   /**
@@ -2351,9 +2443,10 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
         return;
       }
 
+      // The swap clears the fetched set and records its baseline exactly as the video track's does.
       audio.variantUrl = newUrl;
       audio.fetchedSequences.clear();
-      audio.tokenRefreshPending = true;
+      audio.swapBaseline = audio.takenMediaSequence;
 
       LOG.debug("native:proxy", "Audio variant URL updated for %s.", channelName);
     },
@@ -2372,15 +2465,12 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
       // Clear the fetched set so sequence numbers from the old CDN session don't cause segments in the new session to be incorrectly filtered as "already fetched."
       // The high-water mark is intentionally preserved - it's the same live stream with the same sequence timeline, just with fresh auth tokens. Resetting it would
-      // allow the proxy to re-fetch segments the client already consumed, causing PTS discontinuities and visible playback glitches. The tokenRefreshPending flag
-      // enables processManifest to detect genuine sequence timeline resets (e.g., Fox Sports) on the first poll after refresh.
+      // allow the proxy to re-fetch segments the client already consumed, causing PTS discontinuities and visible playback glitches. The swap baseline records
+      // where the last non-empty take's window began, so the selection can tell a new session that restarted its numbering (e.g., Fox Sports) from an edge
+      // that merely trails the previous one. A swap before any take records none, and the first take's own rule covers that poll.
       video.fetchedSequences.clear();
       video.lastMediaSequence = -1;
-      video.tokenRefreshPending = true;
-
-      // Evict decryption keys the prior CDN session referenced but the live manifests no longer do. A token rotation typically retires the old session's key URL,
-      // so without this the per-URL key cache would grow by one dead entry per refresh over the stream's lifetime.
-      pruneStreamKeyCache();
+      video.swapBaseline = video.takenMediaSequence;
 
       LOG.debug("native:proxy", "Variant URL updated for %s. Segment tracking reset.", channelName);
     },
