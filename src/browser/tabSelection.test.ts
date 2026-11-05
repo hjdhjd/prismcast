@@ -5,26 +5,27 @@
  * what it announces to its activation subscribers, and what it hands back.
  *
  * Nothing is mocked at the loader. The browser's target wait is the testing layer's target-wait double, and everything else is faked in this file, in the shape
- * tabCapture.test.ts established: a capture extension whose worker evaluate dispatches on the source text of the callback it is handed, a page double that
- * records the title token it is given and answers with the title it replaced, and a shared timeline every call appends to. A two-window fixture backs the rows
- * that care which window a read was scoped to.
+ * tabCapture.test.ts established: a capture extension whose worker evaluate dispatches on the source text of the callback it is handed and runs the create's own function
+ * against a chrome double, a page double that records the title token it is given and answers with the title it replaced, and a shared timeline every call appends to. A
+ * two-window fixture backs the rows that care which window a read was scoped to.
  */
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
-import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { LoginOnScreenError, OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, defaultTabSelectionDeps, getCachedTabId, identifyTab,
   installStrayOpenTabReaper, onTabActivation, openSharedWindowTab, withTabSelected } from "./tabSelection.ts";
 import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { beforeEach, describe, test } from "node:test";
-import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
+import { formatProseDuration, getStreamId, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { EventEmitter } from "node:events";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
+import { isLoginOnScreen } from "./login.ts";
 import { makeTargetWait } from "../testing.helpers.ts";
+import { runInNewContext } from "node:vm";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 // A tab in the fake browser: what the extension would report for it, plus the mutable selected flag the fake's own updates move.
@@ -32,6 +33,7 @@ interface FakeTab {
 
   active: boolean;
   id: number;
+  pendingUrl?: string;
   title?: string;
   url: string;
   windowId: number;
@@ -53,11 +55,18 @@ interface Fixture {
 
   extension: CaptureExtension;
 
-  // Lands the tab a create asks for. The open world sets it, and a fixture without one lands nothing.
-  onCreate: Nullable<(properties: CreateProperties) => void>;
+  // How many of the identifications to come find no tab wearing their token.
+  misses: number;
+
+  // Lands the tab a create asks for and answers with its id. The open world sets it, and a fixture without one lands nothing.
+  onCreate: Nullable<(properties: CreateProperties) => { id?: number }>;
 
   page: Page;
   pageEvaluates: string[];
+
+  // Whether the create's worker function runs a second time, as the launcher runs an evaluate again when the worker's session detaches on a connected browser.
+  rerunsCreate: boolean;
+
   tabs: FakeTab[];
   timeline: string[];
 }
@@ -102,9 +111,11 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
 
     creates: [],
     extension: null as unknown as CaptureExtension,
+    misses: 0,
     onCreate: null,
     page: null as unknown as Page,
     pageEvaluates,
+    rerunsCreate: false,
 
     tabs: options.tabs ?? [
 
@@ -145,6 +156,27 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
     }
   } as unknown as Page;
 
+  // The chrome namespace the create's worker function reads: its look through a window's tabs and the create that follows.
+  const chrome = {
+
+    tabs: {
+
+      create: async (properties: CreateProperties): Promise<{ id?: number }> => {
+
+        timeline.push("create:" + String(properties.windowId));
+        fixture.creates.push(properties);
+
+        return fixture.onCreate?.(properties) ?? {};
+      },
+      query: async (query: { windowId: number }): Promise<FakeTab[]> => {
+
+        timeline.push("look:" + String(query.windowId));
+
+        return fixture.tabs.filter((tab) => tab.windowId === query.windowId);
+      }
+    }
+  };
+
   fixture.extension = {
 
     evaluate: async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
@@ -154,9 +186,27 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
 
       const source = String(target);
 
+      // The create's worker function runs for real, in a context whose one global is the namespace above, which is all the real worker gives it. A function that
+      // reached for anything of this module's would fail here as it fails there. This branch comes ahead of the query branches, because the function's source carries
+      // a query of its own.
+      if(source.includes("chrome.tabs.create")) {
+
+        const run = runInNewContext("(" + source + ")", { chrome }) as (properties: CreateProperties) => Promise<{ id?: number }>;
+        const answer = await run(arg as CreateProperties);
+
+        return fixture.rerunsCreate ? run(arg as CreateProperties) : answer;
+      }
+
       if(source.includes("chrome.tabs.query({})")) {
 
         timeline.push("query:all");
+
+        if(fixture.misses > 0) {
+
+          fixture.misses--;
+
+          return [];
+        }
 
         return fixture.tabs.map((tab) => ({ active: tab.active, id: tab.id, title: tab.title, url: tab.url, windowId: tab.windowId }));
       }
@@ -198,17 +248,6 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
         return {};
       }
 
-      if(source.includes("chrome.tabs.create")) {
-
-        const properties = arg as CreateProperties;
-
-        timeline.push("create:" + String(properties.windowId));
-        fixture.creates.push(properties);
-        fixture.onCreate?.(properties);
-
-        return {};
-      }
-
       throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
     },
 
@@ -241,21 +280,23 @@ function makeDeps(fixture: Fixture, isLoginOnScreen = (): boolean => false): Tab
   return { getCaptureExtension: (): CaptureBrowser => asCaptureBrowser(fixture.extension), isLoginOnScreen };
 }
 
-// A tab an open produced: the page behind it, the URL it wears, the tab that was selected before it arrived, and whether it has been closed.
+// A tab an open produced: the page behind it, the URL it wears, its id, and whether it has been closed.
 interface OpenedTab {
 
   closed: boolean;
   id: number;
   page: Page;
-  previousActiveId?: number;
   url: string;
 }
 
-/* The world an open runs in. The extension double and the tab table are the hold rows' own, so a tab arriving selected and a selection handed back are the same
- * reads those rows make; what is new is a carrier page for the open to be evaluated on, a browser that reports its pages and resolves the target an open
- * produced, and the dials a row turns to make each degradation happen.
+/* The world an open runs in. The extension double and the tab table are the hold rows' own, so a selection left where it was is the same read those rows make; what
+ * is new is a carrier page whose tab names the window, a browser that reports its pages and resolves the target an open produced, and the dials a row turns to make
+ * each degradation happen.
  */
 interface OpenWorld {
+
+  // Whether the create answers with no id, which every field of Chrome's own answer allows.
+  answersNoId: boolean;
 
   browser: Browser;
 
@@ -278,6 +319,9 @@ interface OpenWorld {
 
   fixture: Fixture;
 
+  // Whether a tab reports the URL it was asked for as pending, the way a tab yet to commit does, rather than as its committed URL.
+  landsPending: boolean;
+
   // Called by pages() once it has built its list, which is where a row places a tab that lands after the scan has looked.
   onPagesScan: Nullable<() => void>;
 
@@ -293,9 +337,6 @@ interface OpenWorld {
   // The tabs the opens produced, in order.
   opened: OpenedTab[];
 
-  // Whether the carrier's window.open reports a window at all. False is Chrome refusing the open.
-  opens: boolean;
-
   // The answers the placement confirmation gives, taken in order. An exhausted list confirms.
   placements: boolean[];
 
@@ -303,14 +344,14 @@ interface OpenWorld {
   // passes.
   targetAppears: boolean;
 
-  // Whether the target wait hangs, matching no target listed or announced and arming no timeout of its own, so the turn's own ceiling is the one thing that
+  // Whether the target wait hangs, matching no target listed or announced and arming no timeout of its own, so the open's own ceiling is the one thing that
   // cancels it.
   targetHangs: boolean;
 }
 
 /**
  * Builds the page behind a tab an open produced: it answers the identification against its own tab, reports the nonce URL a scan looks for, and takes its tab out
- * of the table when it is closed - handing the selection back to whatever had it before the tab arrived, the way Chrome does.
+ * of the table when it is closed.
  * @param world - The world the tab belongs to.
  * @param id - The tab id the identification should name.
  * @param url - The URL the tab wears.
@@ -339,13 +380,6 @@ function makeOpenedPage(world: OpenWorld, id: number, url: string): Page {
       if(entry) {
 
         entry.closed = true;
-      }
-
-      const restored = fixture.tabs.find((tab) => tab.id === entry?.previousActiveId);
-
-      if(restored) {
-
-        restored.active = true;
       }
     },
 
@@ -408,7 +442,7 @@ function makeRecordingPage(world: OpenWorld, url: string, rejectClose = false): 
 }
 
 /**
- * Lands a tab in the world the way the carrier's own open does, for the rows that place one after the pass that asked for it has moved on.
+ * Lands an opened tab's page in the world, leaving the extension's tab table as it is, for the rows that place one after the pass that asked for it has moved on.
  * @param world - The world to land the tab in.
  * @param url - The URL the tab wears.
  * @returns The tab that landed.
@@ -442,7 +476,7 @@ function emitTarget(world: OpenWorld, event: string, target: { page?: Nullable<P
 }
 
 /**
- * Counts the closes a page was asked for, which is what tells a tab nobody closed from one the turn closed and from one two parties raced to close.
+ * Counts the closes a page was asked for, which is what tells a tab nobody closed from one the open closed and from one two parties raced to close.
  * @param world - The world the page belongs to.
  * @param page - The page to count.
  * @returns How many times that page was asked to close.
@@ -463,9 +497,8 @@ async function settleReaper(): Promise<void> {
 }
 
 /**
- * Builds the world an open runs in: the extension double from makeFixture, its create landing a tab the way the carrier's open does, a carrier page whose
- * identification names tab 42 of window 1, and a browser that reports its pages, resolves the target an open produced, and records the pages the fallback
- * creates. Every dial starts at its healthy setting.
+ * Builds the world an open runs in: the extension double from makeFixture, its create landing a tab, a carrier page whose identification names tab 42 of window 1,
+ * and a browser that reports its pages, resolves the target an open produced, and records the pages the fallback creates. Every dial starts at its healthy setting.
  * @returns The world.
  */
 function makeOpenWorld(): OpenWorld {
@@ -474,6 +507,7 @@ function makeOpenWorld(): OpenWorld {
 
   const world: OpenWorld = {
 
+    answersNoId: false,
     browser: null as unknown as Browser,
     carrier: null,
     carrierResolves: 0,
@@ -483,12 +517,12 @@ function makeOpenWorld(): OpenWorld {
     createdPages: [],
     emitter: new EventEmitter(),
     fixture,
+    landsPending: false,
     onPagesScan: null,
     onTargetWait: null,
     openRejects: [],
     openUrls: [],
     opened: [],
-    opens: true,
     placements: [],
     targetAppears: true,
     targetHangs: false
@@ -497,66 +531,41 @@ function makeOpenWorld(): OpenWorld {
   let nextOpenedTabId = 100;
   let carrierClosed = false;
 
-  /* Delivers a tab the way Chrome does: in the window named, and selected only when asked to be, which is what leaves the window's previous selection needing to
-   * be handed back. The carrier's open asks for a selected tab in its own window, and the extension's create for whatever its caller named.
-   */
-  const deliverTab = (properties: CreateProperties): void => {
+  // Lands a tab the way the extension's create does: in the window named, selected only when asked to be, answering with its id, or rejecting when a row's dial
+  // says so.
+  fixture.onCreate = (properties: CreateProperties): { id: number } => {
+
+    world.openUrls.push(properties.url);
+
+    if(world.openRejects.shift() ?? false) {
+
+      throw new Error("No window with id: " + String(properties.windowId) + ".");
+    }
 
     const id = nextOpenedTabId++;
-    const previousActiveId = properties.active ? fixture.tabs.find((tab) => tab.active && (tab.windowId === properties.windowId))?.id : undefined;
 
+    // A tab created selected takes its window's selection, as Chrome's own create does, so a row's read of the tab that had the selection can fail for such a create.
     if(properties.active) {
 
-      for(const tab of fixture.tabs) {
+      for(const tab of fixture.tabs.filter((candidate) => candidate.windowId === properties.windowId)) {
 
-        if(tab.windowId === properties.windowId) {
-
-          tab.active = false;
-        }
+        tab.active = false;
       }
     }
 
-    fixture.tabs.push({ active: properties.active, id, url: properties.url, windowId: properties.windowId });
-    world.opened.push({ closed: false, id, page: makeOpenedPage(world, id, properties.url), previousActiveId, url: properties.url });
+    fixture.tabs.push({ active: properties.active, id, ...(world.landsPending ? { pendingUrl: properties.url, url: "" } : { url: properties.url }),
+      windowId: properties.windowId });
+    world.opened.push({ closed: false, id, page: makeOpenedPage(world, id, properties.url), url: properties.url });
+
+    return { id: world.answersNoId ? undefined : id } as { id: number };
   };
 
-  fixture.onCreate = deliverTab;
-
-  /* The carrier. Its identification is the fixture page's own - the token it writes names tab 42, the tab the window's other tab is selected beside - and the one
-   * call it serves beyond that is the open, which delivers the tab the way Chrome does: in the carrier's window, and selected.
-   */
+  // The carrier names the window: its identification is the fixture page's own, whose token names tab 42 of window 1.
   world.carrier = {
 
     browser: (): Browser => world.browser,
     close: async (): Promise<void> => { carrierClosed = true; },
-
-    evaluate: async (target: unknown, arg?: unknown): Promise<unknown> => {
-
-      if(!String(target).includes("window.open")) {
-
-        return fixture.page.evaluate(target as never, arg as never);
-      }
-
-      const url = String(arg);
-
-      fixture.timeline.push("open");
-      world.openUrls.push(url);
-
-      // Chrome can run an open after the evaluate that asked for it has already failed, so a throw here says nothing about whether a tab is on its way.
-      if(world.openRejects.shift() ?? false) {
-
-        throw new Error("Attempted to use detached Frame.");
-      }
-
-      if(!world.opens) {
-
-        return false;
-      }
-
-      deliverTab({ active: true, url, windowId: 1 });
-
-      return true;
-    },
+    evaluate: async (target: unknown, arg?: unknown): Promise<unknown> => fixture.page.evaluate(target as never, arg as never),
     isClosed: (): boolean => carrierClosed,
     url: (): string => "https://example.test/carrier"
   } as unknown as Page;
@@ -615,12 +624,11 @@ function makeOpenWorld(): OpenWorld {
 }
 
 /**
- * Composes the deps an open runs against: the extension lookup the hold rows use, the topology answers the module cannot resolve for itself, and a login read.
+ * Composes the deps an open runs against: the extension lookup the hold rows use and the topology answers the module cannot resolve for itself.
  * @param world - The world the open runs in.
- * @param isLoginOnScreen - What the login read answers at each pass's open. Defaults to none, so the open reads login.ts's own, which these rows leave idle.
  * @returns The deps.
  */
-function makeOpenDeps(world: OpenWorld, isLoginOnScreen?: () => boolean): SharedWindowTabDeps {
+function makeOpenDeps(world: OpenWorld): SharedWindowTabDeps {
 
   return {
 
@@ -632,7 +640,6 @@ function makeOpenDeps(world: OpenWorld, isLoginOnScreen?: () => boolean): Shared
       return world.placements.shift() ?? true;
     },
     getCaptureExtension: (): CaptureBrowser => asCaptureBrowser(world.fixture.extension),
-    isLoginOnScreen,
 
     resolveCarrier: async (): Promise<Nullable<Page>> => {
 
@@ -1375,40 +1382,287 @@ describe("withTabSelected", () => {
   });
 });
 
-/* The open rows share the module-level chain with the hold rows above, so each one settles its turn before it finishes. Every degradation ends at the same plain
- * create, which is what makes the recorded creation options the evidence that an anchor was given up rather than never attempted.
- */
+describe("identifyTab", () => {
+
+  test("ends a second caller at its own lapse while the first caller's identification hangs", async () => {
+
+    const fixture = makeFixture();
+    const firstBound = new AbortController();
+    const secondBound = new AbortController();
+    const lapse = new Error("The second caller's bound passed.");
+
+    (fixture.page as unknown as { evaluate: () => Promise<unknown> }).evaluate = async (): Promise<unknown> => new Promise<unknown>(() => undefined);
+
+    const first = identifyTab(fixture.page, fixture.extension, firstBound.signal);
+    const second = identifyTab(fixture.page, fixture.extension, secondBound.signal);
+
+    let firstSettled = false;
+
+    void first.catch(() => undefined).finally(() => { firstSettled = true; });
+
+    secondBound.abort(lapse);
+
+    await assert.rejects(second, (error: unknown) => error === lapse, "the second caller ends with its own bound's reason");
+    await settle();
+
+    assert.equal(firstSettled, false, "and the first caller is still waiting");
+
+    firstBound.abort(new Error("The first caller's bound passed."));
+
+    await assert.rejects(first, /The first caller's bound passed\./, "which ends at its own bound");
+  });
+
+  test("leaves a second caller to identify the page under its own signal when the first caller lapses", async () => {
+
+    const fixture = makeFixture();
+    const firstBound = new AbortController();
+    const lapse = new Error("The first caller's bound passed.");
+    const evaluate = fixture.page.evaluate.bind(fixture.page);
+
+    let writes = 0;
+
+    (fixture.page as unknown as { evaluate: (target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
+      async (target: unknown, arg?: unknown): Promise<unknown> => {
+
+        if(String(target).includes("document.title = marker") && (++writes === 1)) {
+
+          return new Promise<unknown>(() => undefined);
+        }
+
+        return evaluate(target as never, arg as never);
+      };
+
+    const first = identifyTab(fixture.page, fixture.extension, firstBound.signal);
+    const second = identifyTab(fixture.page, fixture.extension, new AbortController().signal);
+
+    firstBound.abort(lapse);
+
+    await assert.rejects(first, (error: unknown) => error === lapse, "the first caller ends at its own lapse");
+
+    assert.equal(await second, 42, "and the second, handed none of it, names the tab itself");
+    assert.equal(writes, 2, "through a token of its own");
+    assert.equal(getCachedTabId(fixture.page), 42, "which fills the cache");
+  });
+
+  test("writes no token under a signal already aborted", async () => {
+
+    // A caller whose bound has already passed has nobody to identify the page for, so nothing goes into the page's title.
+    const fixture = makeFixture();
+    const reason = new Error("The caller's bound passed.");
+
+    await assert.rejects(identifyTab(fixture.page, fixture.extension, AbortSignal.abort(reason)), (error: unknown) => error === reason,
+      "it ends with the signal's reason");
+
+    assert.deepEqual(fixture.pageEvaluates, [], "and the page's title was never touched");
+  });
+
+  test("puts back the title of a page that answers after its caller's lapse, once, and never over a later caller's token", async () => {
+
+    /* A page answers its evaluates in the order they were sent, and one that hangs answers them all when it wakes, so the row's page runs each evaluate's own
+     * function against a document of its own and holds them while it hangs. The first caller lapses on its title write and the second writes behind it, so the page
+     * wakes wearing the second token over the first. Whether the second caller lapses too or names the tab, the page ends on its own title, with one restore for
+     * each write.
+     */
+    for(const secondLapses of [ true, false ]) {
+
+      const fixture = makeFixture();
+      const document = { title: "Example Live" };
+      const firstBound = new AbortController();
+      const secondBound = new AbortController();
+      const lapse = new Error("The first caller's bound passed.");
+      const held: { answer: (value: unknown) => void; run: () => unknown }[] = [];
+
+      let asleep = true;
+      let restores = 0;
+
+      (fixture.page as unknown as { evaluate: (target: unknown, ...args: unknown[]) => Promise<unknown> }).evaluate =
+        async (target: unknown, ...args: unknown[]): Promise<unknown> => {
+
+          const run = (): unknown => {
+
+            const answer = (runInNewContext("(" + String(target) + ")", { document }) as (...values: unknown[]) => unknown)(...args);
+            const tab = fixture.tabs.find((candidate) => candidate.id === 42);
+
+            if(tab) {
+
+              tab.title = document.title;
+            }
+
+            return answer;
+          };
+
+          if(!String(target).includes("document.title = marker")) {
+
+            restores++;
+          }
+
+          if(!asleep) {
+
+            return run();
+          }
+
+          const { promise, resolve } = Promise.withResolvers<unknown>();
+
+          held.push({ answer: resolve, run });
+
+          return promise;
+        };
+
+      const first = identifyTab(fixture.page, fixture.extension, firstBound.signal);
+      const second = identifyTab(fixture.page, fixture.extension, secondBound.signal);
+
+      firstBound.abort(lapse);
+
+      // eslint-disable-next-line no-await-in-loop -- Each shape runs its own pair of callers in turn.
+      await assert.rejects(first, (error: unknown) => error === lapse, "the first caller ends at its own lapse");
+      // eslint-disable-next-line no-await-in-loop -- The second caller has to write behind the first before its own bound is read.
+      await settle();
+
+      if(secondLapses) {
+
+        secondBound.abort(new Error("The second caller's bound passed."));
+
+        // eslint-disable-next-line no-await-in-loop -- Same shape.
+        await assert.rejects(second, /The second caller's bound passed\./, "the second caller ends at its own lapse too");
+      }
+
+      // The page wakes: it runs what it was sent in order, and each answer reaches Node on a turn of its own, as each arrives in a message of its own.
+      asleep = false;
+
+      for(const { answer, value } of held.splice(0).map((step) => ({ answer: step.answer, value: step.run() }))) {
+
+        answer(value);
+
+        // eslint-disable-next-line no-await-in-loop -- Each answer is delivered before the next.
+        await immediate();
+      }
+
+      if(!secondLapses) {
+
+        // eslint-disable-next-line no-await-in-loop -- Same shape.
+        assert.equal(await second, 42, "the second caller names the tab through its own token, which the first caller's restore left in place");
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- Same shape.
+      await settle();
+
+      const shape = secondLapses ? "after the second caller lapsed as well" : "after the second caller named the tab";
+
+      assert.equal(document.title, "Example Live", "the page wears its own title again " + shape);
+      assert.equal(restores, 2, "with one restore for each write " + shape);
+    }
+  });
+
+  test("leaves the title a site set while the identification ran", async () => {
+
+    // The site retitles the page while the restore that follows the identification is held in the page, and the restore, finding the site's title where its token
+    // was, leaves that title alone.
+    const fixture = makeFixture();
+    const document = { title: "Show One" };
+    const heldRestores: (() => void)[] = [];
+
+    (fixture.page as unknown as { evaluate: (target: unknown, ...args: unknown[]) => Promise<unknown> }).evaluate =
+      async (target: unknown, ...args: unknown[]): Promise<unknown> => {
+
+        const run = (): unknown => (runInNewContext("(" + String(target) + ")", { document }) as (...values: unknown[]) => unknown)(...args);
+
+        if(!String(target).includes("document.title = marker")) {
+
+          const { promise, resolve } = Promise.withResolvers<unknown>();
+
+          heldRestores.push(() => { resolve(run()); });
+
+          return promise;
+        }
+
+        const answer = run();
+        const tab = fixture.tabs.find((candidate) => candidate.id === 42);
+
+        if(tab) {
+
+          tab.title = document.title;
+        }
+
+        return answer;
+      };
+
+    const identified = identifyTab(fixture.page, fixture.extension, new AbortController().signal);
+
+    await settle();
+
+    assert.equal(heldRestores.length, 1, "precondition: the restore is held");
+
+    document.title = "Show One - Live";
+
+    for(const release of heldRestores) {
+
+      release();
+    }
+
+    assert.equal(await identified, 42, "the page is named through its token");
+    assert.equal(document.title, "Show One - Live", "and the title the site set stands");
+  });
+
+  test("identifies a page as no stream's work, whichever stream started it", async () => {
+
+    /* Later callers join the identification, so the stream that starts it is only the first of them, and nothing it does is that stream's. The doubles read the
+     * stream context at each step, which is where a stream's prefix on a log line and a stream's end on a bound read it.
+     */
+    const fixture = makeFixture();
+    const evaluate = fixture.page.evaluate.bind(fixture.page);
+    const extensionEvaluate = fixture.extension.evaluate.bind(fixture.extension);
+    const seen: (string | undefined)[] = [];
+
+    (fixture.page as unknown as { evaluate: (target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
+      async (target: unknown, arg?: unknown): Promise<unknown> => {
+
+        seen.push(getStreamId());
+
+        return evaluate(target as never, arg as never);
+      };
+    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
+      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
+
+        seen.push(getStreamId());
+
+        return extensionEvaluate(signal, target as never, arg as never);
+      };
+
+    await runWithStreamContext({ streamId: "stream-identifying" }, async () => identifyTab(fixture.page, fixture.extension, new AbortController().signal));
+
+    assert.deepEqual(seen, [ undefined, undefined, undefined ], "the title write, the query and the title's return each run outside the stream");
+  });
+});
+
+// Every degradation ends in the plain create, which is what makes the recorded creation options the evidence that the shared window was given up.
 describe("openSharedWindowTab", () => {
 
-  test("opens the tab on a page of the shared window, hands the selection straight back, and returns the tab it opened", async () => {
+  test("opens its tab unselected in the carrier's window through the extension, seeds its id, and leaves the selection where it is", async () => {
 
-    /* The whole turn as one ordered log. The carrier is identified and its window read first, because the window a page sits in is the only route to the tab that
-     * will want the selection back; the open follows; the tab is waited for by its nonce, confirmed where it landed, identified, and only then does the selection
-     * go back. An implementation that opened before reading the previous selection, or handed the tab over before giving it back, reorders or shortens this log.
-     */
     const world = makeOpenWorld();
+
+    installStrayOpenTabReaper(world.browser);
 
     const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
 
-    assert.deepEqual(world.fixture.timeline,
+    emitTarget(world, "targetchanged", { page, url: world.opened[0]?.url ?? "" });
+    await settleReaper();
 
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "open", "waitForTarget", "confirm", "opened:title", "query:all", "opened:restore",
-        "get:100", "update:7" ],
-      "identify the carrier, read its window, read that window's selected tab, open, wait for the tab, confirm where it landed, identify it, give the selection " +
-      "back");
+    assert.deepEqual(world.fixture.timeline, [ "page:title", "query:all", "page:restore", "get:42", "look:1", "create:1", "waitForTarget", "confirm" ],
+      "identify the carrier, read its window, look there for its tab, create the tab there, wait for the tab and confirm where it landed");
+    assert.deepEqual(world.fixture.creates, [{ active: false, url: world.opened[0]?.url, windowId: 1 }], "one create, unselected, in the carrier's window");
+    assert.match(world.opened[0]?.url ?? "", /^about:blank#prismcast-open-\d+$/, "the tab wears the pass's nonce, which the target wait matched on");
+    assert.equal(page, world.opened[0]?.page, "the tab the create produced is what comes back");
+    assert.equal(world.confirmedPages[0], page, "its placement was confirmed");
+    assert.equal(closesOf(world, page), 0, "the claim kept the reaper from closing it");
+    assert.equal(getCachedTabId(page), 100, "the create's answer named its tab, so the capture start that follows reads the id without touching the page");
+    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "the tab that had the selection has it still");
+    assert.equal(world.fixture.tabs.find((tab) => tab.id === 100)?.active, false, "and the new tab was never selected");
     assert.equal(world.createdOptions.length, 0, "nothing was created the plain way");
-    assert.equal(page, world.opened[0]?.page, "the tab the open produced is what comes back");
-    assert.match(world.openUrls[0] ?? "", /^about:blank#prismcast-open-\d+$/, "the open carries a nonce fragment, which is what the target wait matches on");
-    assert.equal(world.confirmedPages[0], page, "the placement confirmation is asked about the tab that arrived, not about the carrier it came from");
-    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and the tab that had the selection has it again");
-    assert.equal(getCachedTabId(page), 100, "the opened tab is identified here, so the capture start that follows finds the answer already cached");
   });
 
-  test("queues behind a hold, beginning only once the hold has given the selection back", async () => {
+  test("opens beside a hold that holds the selection, leaving the hold's selection alone", async () => {
 
-    /* An open takes the selection too - the tab arrives selected - so an open running beside a hold would be two holders alternating under each other, and a
-     * fullscreen request whose tab was deselected mid-sequence is refused. The chain is what makes that unrepresentable rather than unlikely.
-     */
     const held = makeFixture();
     const world = makeOpenWorld();
 
@@ -1416,36 +1670,204 @@ describe("openSharedWindowTab", () => {
     const { promise, resolve } = Promise.withResolvers<void>();
 
     const holding = withTabSelected(held.page, async (): Promise<void> => { await promise; }, { clock: new TestClock(), deps: makeDeps(held) });
-    const opening = openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
 
-    await Promise.resolve();
+    await settle();
 
-    assert.equal(world.fixture.timeline.length, 0, "the open has not touched the extension while the hold is holding");
-    assert.equal(world.carrierResolves, 0, "and it has not so much as resolved a carrier");
+    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
+
+    assert.equal(page, world.opened[0]?.page, "the open finished while the hold still held");
+    assert.equal(held.timeline.includes("update:7"), false, "the hold had not given its tab back");
 
     resolve();
 
     await holding;
-    await opening;
 
-    assert.equal(held.timeline.at(-1), "update:7", "the hold gave its tab back before the open began");
-    assert.equal(world.fixture.timeline.at(-1), "update:7", "and the open then ran its own turn through to its own give-back");
+    assert.equal(held.timeline.at(-1), "update:7", "and it gave the tab back as it would have");
   });
 
-  test("falls back to a plain background page when the carrier refuses the open", async () => {
+  test("leaves a hold free to run while an open waits for its tab", async () => {
 
-    // Chrome answers a blocked open with a null window rather than an error, so the return value is the whole of the evidence. Nothing was opened, so nothing is
-    // closed and nothing is reported above debug: a page created the plain way is a working page, just not an anchored one.
+    const queuedFixture = makeFixture();
+    const world = makeOpenWorld();
+    const ceiling = new TestClock();
+
+    world.targetHangs = true;
+
+    const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
+
+    await settle();
+
+    await withTabSelected(queuedFixture.page, async (): Promise<void> => undefined, { clock: new TestClock(), deps: makeDeps(queuedFixture) });
+
+    assert.equal(queuedFixture.timeline.at(-1), "update:7", "the hold ran its whole course with the open still waiting");
+
+    ceiling.advance(150);
+
+    await opening;
+  });
+
+  test("runs opens side by side, identifying a shared carrier once and landing a tab for each", async () => {
+
+    const world = makeOpenWorld();
+    const deps = makeOpenDeps(world);
+    const pages = await Promise.all([ openSharedWindowTab(world.browser, { deps }), openSharedWindowTab(world.browser, { deps }) ]);
+
+    assert.equal(world.fixture.pageEvaluates.filter((step) => step === "title:set").length, 1, "the carrier's title was written once");
+    assert.deepEqual(pages, [ world.opened.find((tab) => tab.url === world.openUrls[0])?.page, world.opened.find((tab) => tab.url === world.openUrls[1])?.page ],
+      "each open got the tab its own nonce names");
+    assert.notEqual(world.openUrls[0], world.openUrls[1], "under a marker of its own");
+    assert.equal(world.createdPages.length, 0, "nothing was created the plain way");
+  });
+
+  test("loses no page and warns nothing when a burst of eight meets two failed identifications", async () => {
+
+    /* A failed identification is its first caller's alone, so it spends that caller's pass and no other's. Sharing it would hand every waiter the failure, and a second
+     * miss would then spend every open's last pass, leaving the whole burst on plain pages and warnings, where opens one after another lose at most one page to it.
+     */
+    const world = makeOpenWorld();
+    const deps = makeOpenDeps(world);
+
+    world.fixture.misses = 2;
+
+    const warnings = await captureWarnings(async () => {
+
+      await Promise.all(Array.from({ length: 8 }, async () => openSharedWindowTab(world.browser, { deps })));
+    });
+
+    assert.equal(world.fixture.pageEvaluates.filter((step) => step === "title:set").length, 3, "each miss was followed by one more identification");
+    assert.equal(world.opened.length, 8, "every open landed its tab");
+    assert.equal(world.createdPages.length, 0, "none took a plain page");
+    assert.equal(warnings.length, 0, "and none warned");
+  });
+
+  test("leaves a second open to identify a carrier again without spending a pass when the first open's identification lapses", async () => {
+
+    const world = makeOpenWorld();
+    const ceiling = new TestClock();
+    const carrier = world.carrier!;
+    const carrierEvaluate = carrier.evaluate.bind(carrier);
+
+    let writes = 0;
+
+    // The carrier hangs through the first open's title write and answers the writes after it.
+    (carrier as unknown as { evaluate: (target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
+      async (target: unknown, arg?: unknown): Promise<unknown> => {
+
+        if(String(target).includes("document.title = marker") && (++writes === 1)) {
+
+          return new Promise<unknown>(() => undefined);
+        }
+
+        return carrierEvaluate(target as never, arg as never);
+      };
+
+    const warnings = await captureWarnings(async () => {
+
+      const first = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
+
+      await settle();
+
+      const second = openSharedWindowTab(world.browser, { ceilingMs: 300, clock: ceiling, deps: makeOpenDeps(world) });
+
+      await settle();
+
+      ceiling.advance(150);
+
+      assert.equal(await first, world.createdPages[0], "the first open ended at its own ceiling on a plain page");
+      assert.equal(await second, world.opened[0]?.page, "and the second identified the carrier itself and landed its tab");
+    });
+
+    assert.equal(writes, 2, "the second open wrote the token the first never saw answered");
+    assert.equal(world.carrierResolves, 2, "on its first pass, which the first open's lapse did not spend");
+    assert.equal(warnings.length, 0, "and nothing warned");
+  });
+
+  test("ends each open on a hung carrier at its own ceiling, at debug", async () => {
+
+    /* An unidentified carrier that never answers holds every open, and each ends at the ceiling it was given. An open that shared another's lapse would spend a pass
+     * on it, and a later one would spend its last pass the same way, taking its plain page and the warning ahead of its own ceiling.
+     */
+    const world = makeOpenWorld();
+    const ceiling = new TestClock();
+    const carrier = world.carrier!;
+    const ended: string[] = [];
+
+    let writes = 0;
+
+    (carrier as unknown as { evaluate: () => Promise<unknown> }).evaluate = async (): Promise<unknown> => {
+
+      writes++;
+
+      return new Promise<unknown>(() => undefined);
+    };
+
+    const warnings = await captureWarnings(async () => {
+
+      const opens = [ [ "first", 150 ], [ "second", 250 ], [ "third", 350 ] ] as const;
+      const running = opens.map(async ([ name, ceilingMs ]) => {
+
+        const page = await openSharedWindowTab(world.browser, { ceilingMs, clock: ceiling, deps: makeOpenDeps(world) });
+
+        ended.push(name);
+
+        return page;
+      });
+
+      await settle();
+
+      for(const [ elapsed, reading ] of [ [ 150, ["first"] ], [ 100, [ "first", "second" ] ], [ 100, [ "first", "second", "third" ] ] ] as const) {
+
+        ceiling.advance(elapsed);
+
+        // eslint-disable-next-line no-await-in-loop -- Each ceiling's open has to settle before the next ceiling is read.
+        await settle();
+
+        assert.deepEqual(ended, reading, "the opens end one at a time, each at its own ceiling");
+      }
+
+      await Promise.all(running);
+    });
+
+    assert.equal(writes, 3, "each open wrote a token of its own");
+    assert.equal(world.createdPages.length, 3, "each ended on a plain page");
+    assert.equal(warnings.length, 0, "and a lapse on a hung carrier spends no pass, so nothing warned");
+  });
+
+  test("answers a create that runs twice with the one tab the first run landed, whichever way the tab reports its URL", async () => {
+
+    /* The launcher runs an evaluate again when the worker's session detaches on a connected browser, so a create whose first answer was lost runs a second time. A
+     * second tab under one nonce could seed the page of one with the id of the other, and the row's input is the one that tells them apart: a tab already in the
+     * named window wearing the URL, committed or still pending.
+     */
+    for(const landsPending of [ true, false ]) {
+
+      const world = makeOpenWorld();
+
+      world.fixture.rerunsCreate = true;
+      world.landsPending = landsPending;
+
+      // eslint-disable-next-line no-await-in-loop -- Each way of reporting the URL is its own open.
+      const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
+      const form = landsPending ? "a pending URL" : "a committed URL";
+
+      assert.equal(world.fixture.creates.length, 1, "one create ran, for a tab reporting " + form);
+      assert.equal(world.opened.length, 1, "so one tab landed");
+      assert.equal(getCachedTabId(page), world.opened[0]?.id, "and the page is seeded with that tab's own id");
+    }
+  });
+
+  test("falls back to a plain background page at debug when no page can name the shared window", async () => {
+
     const world = makeOpenWorld();
 
-    world.opens = false;
+    world.carrier = null;
 
     const warnings = await captureWarnings(async () => {
 
       assert.equal(await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) }), world.createdPages[0], "the plainly created page comes back");
     });
 
-    assert.deepEqual(world.createdOptions, [{ background: true }], "created behind whatever the window is showing, exactly as an unanchored create always was");
+    assert.deepEqual(world.createdOptions, [{ background: true }], "created behind whatever the window is showing");
     assert.equal(world.opened.length, 0, "no tab was produced to close");
     assert.equal(world.fixture.timeline.includes("waitForTarget"), false, "and no target was waited for");
     assert.equal(warnings.length, 0, "a degradation with nothing left to try is a debug matter");
@@ -1456,11 +1878,11 @@ describe("openSharedWindowTab", () => {
     /* The one failure path holding no page at all: the target never arrived, so the tab is looked up among the browser's pages by its nonce. A tab left behind
      * here is one nothing registered, which means the staleness sweep never judges it and it sits in the window for the life of the browser.
      *
-     * The wait ends at the bound the subject hands it and not a millisecond before, and the row proves that bound by spending it on the mock clock: the turn
-     * still holds a millisecond short of the bound and has ended once it passes. The turn's ceiling and every bounded step run on the row's own TestClock, which
-     * the row never advances, so the target wait's timer is the one the ticks can fire, and a turn that ended at the last tick ended on that timer. The drain
-     * after each tick lets a rejection the timer caused travel the turn's abandon and fallback before the row reads it. A turn the ticks did not end would hold
-     * the module-level selection chain for every row after this one, so the finally spends the ceiling on the way out.
+     * The wait ends at the bound the subject hands it and not a millisecond before, and the row proves that bound by spending it on the mock clock: the open
+     * still holds a millisecond short of the bound and has ended once it passes. The open's ceiling and every bounded step run on the row's own TestClock, which
+     * the row never advances, so the target wait's timer is the one the ticks can fire, and an open that ended at the last tick ended on that timer. The drain
+     * after each tick lets a rejection the timer caused travel the open's abandon and fallback before the row reads it. An open the ticks did not end would outlive
+     * this row, so the finally spends the ceiling on the way out.
      */
     t.mock.timers.enable({ apis: ["setTimeout"] });
 
@@ -1486,12 +1908,12 @@ describe("openSharedWindowTab", () => {
       t.mock.timers.tick(OPEN_TARGET_WAIT_MS - 1);
       await immediate();
 
-      assert.equal(ended, false, "the turn holds a millisecond short of the target wait's own bound");
+      assert.equal(ended, false, "the open holds a millisecond short of the target wait's own bound");
 
       t.mock.timers.tick(1);
       await immediate();
 
-      assert.equal(ended, true, "the turn ended at the target wait's own bound, with the ceiling's clock never advanced");
+      assert.equal(ended, true, "the open ended at the target wait's own bound, with the ceiling's clock never advanced");
 
       const page = await opening;
 
@@ -1507,9 +1929,9 @@ describe("openSharedWindowTab", () => {
     }
   });
 
-  test("resolves a carrier again when the one it had could not carry the open, and opens on the second pass", async () => {
+  test("resolves a carrier again when the one it had could not name its window, and opens on the second pass", async () => {
 
-    /* A carrier can close between the moment it is resolved and the moment the open is evaluated on it. That is evidence about the carrier rather than about the
+    /* A carrier can close between the moment it is resolved and the moment its window is read. That is evidence about the carrier rather than about the
      * open, so the answer is to ask for another one - and the resolve count is what tells a second resolve from a bare retry against the same page.
      */
     const world = makeOpenWorld();
@@ -1538,7 +1960,7 @@ describe("openSharedWindowTab", () => {
     assert.equal(world.createdOptions.length, 0, "nothing was created the plain way");
   });
 
-  test("closes a tab that landed in the wrong window, retries once, and abandons the anchor with a warning when the second lands wrong too", async () => {
+  test("closes a tab that landed in the wrong window, retries once, and gives the shared window up with a warning when the second lands wrong too", async () => {
 
     /* The placement confirmation is the whole of what stands between an opened tab and a window other than the shared one, so a tab it rejects is closed rather
      * than handed over. A wrong window is evidence the carrier was wrong, which earns exactly one more resolve; giving the guarantee up after that is the one
@@ -1562,8 +1984,8 @@ describe("openSharedWindowTab", () => {
 
   test("keeps the tab the second pass placed correctly, and reports nothing", async () => {
 
-    // The other half of the retry: one wrong window is no reason to give the guarantee up, and a pass that lands right hands its tab over with the selection
-    // returned exactly as an uncontested open would.
+    // The other half of the retry: one wrong window is no reason to give the guarantee up, and a pass that lands right hands its tab over exactly as an uncontested
+    // open would.
     const world = makeOpenWorld();
 
     world.placements = [ false, true ];
@@ -1575,14 +1997,14 @@ describe("openSharedWindowTab", () => {
 
     assert.equal(world.opened[0]?.closed, true, "the tab that landed in the wrong window was closed");
     assert.equal(world.opened[1]?.closed, false, "the one that landed right was kept");
-    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and the tab that had the selection has it back");
+    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and the tab that had the selection has it still");
     assert.equal(warnings.length, 0, "nothing was abandoned, so nothing is reported");
   });
 
   test("falls back at debug when the capture extension cannot be reached at all", async () => {
 
     // Extension trouble must not become a new way for an establishment to fail: the caller needs a page, and a page created the plain way is still a page. The
-    // turn never begins, so nothing is resolved, opened, or reported.
+    // lookup fails first, so nothing is resolved, opened, or reported.
     const world = makeOpenWorld();
 
     const warnings = await captureWarnings(async () => {
@@ -1601,15 +2023,9 @@ describe("openSharedWindowTab", () => {
     assert.equal(warnings.length, 0, "an unreachable extension degrades quietly");
   });
 
-  test("stops at its ceiling, closes the tab it opened, and lets the next holder begin", async () => {
+  test("stops at its ceiling and closes the tab it opened", async () => {
 
-    /* A turn that lapsed and carried on could still land its tab, give the selection back, or close a tab after the queue had moved on to the next holder, which
-     * is the alternating-holders race the executor exists to prevent - so this ceiling CANCELS the turn rather than detaching it the way a hold's does. The
-     * target wait here hangs, matching nothing and arming no timeout of its own, so the ceiling's signal is the one thing that can end it, which is what makes
-     * this row a test of that signal reaching the wait at all.
-     */
     const world = makeOpenWorld();
-    const queuedFixture = makeFixture();
     const ceiling = new TestClock();
 
     world.targetHangs = true;
@@ -1617,124 +2033,80 @@ describe("openSharedWindowTab", () => {
     const warnings = await captureWarnings(async () => {
 
       const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
-      const queued = withTabSelected(queuedFixture.page, async (): Promise<void> => undefined, { clock: new TestClock(), deps: makeDeps(queuedFixture) });
 
       await settle();
-      assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the turn's ceiling is armed at the ceiling the caller named");
+      assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the ceiling is armed at the ceiling the caller named");
 
       ceiling.advance(150);
 
       assert.equal(await opening, world.createdPages[0], "the caller receives a plainly created page");
-
-      await queued;
     });
 
-    assert.equal(world.opened[0]?.closed, true, "the tab the lapsed turn opened was closed rather than left in the window");
-    assert.equal(queuedFixture.timeline.at(-1), "update:7", "and the hold behind it ran its own turn to completion");
+    assert.equal(world.opened[0]?.closed, true, "the tab the lapsed open produced was closed rather than left in the window");
     assert.equal(warnings.length, 0, "a lapse degrades at debug like every other path with nothing left to try");
   });
 
-  test("cancels the open when its ceiling passes during the give-back, closing the tab it opened and falling back", async (t) => {
+  test("ends a create that never answers at the ceiling and falls back, and the reaper closes the tab that lands after", async () => {
 
-    /* The give-back absorbs a ceiling that passes while it runs, as every give-back does, so the turn reads its ceiling once more after it: a ceiling that passed
-     * during the give-back cancels the open as a lapse at any other step does, closing the tab the turn opened and creating a page the plain way rather than
-     * handing that tab over. The opened tab's read inside the give-back never answers and honors its signal the way the real handle does, so the ceiling is the
-     * one thing that ends it, and the give-back it cut short is reported once.
-     */
     const world = makeOpenWorld();
     const ceiling = new TestClock();
-    const debug = t.mock.method(LOG, "debug", () => undefined);
     const evaluate = world.fixture.extension.evaluate.bind(world.fixture.extension);
+
+    installStrayOpenTabReaper(world.browser);
 
     (world.fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
       async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
 
-        if(String(target).includes("chrome.tabs.get") && (arg === 100)) {
+        if(!String(target).includes("chrome.tabs.create")) {
 
-          world.fixture.timeline.push("get:wedged");
-
-          const wedged = Promise.withResolvers<unknown>();
-
-          signal.addEventListener("abort", () => { wedged.reject(signal.reason); }, { once: true });
-
-          return wedged.promise;
+          return evaluate(signal, target as never, arg as never);
         }
 
-        return evaluate(signal, target as never, arg as never);
+        world.openUrls.push((arg as CreateProperties).url);
+
+        const wedged = Promise.withResolvers<unknown>();
+
+        signal.addEventListener("abort", () => { wedged.reject(signal.reason); }, { once: true });
+
+        return wedged.promise;
       };
 
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal(world.fixture.timeline.at(-1), "get:wedged", "precondition: the turn is in its give-back, waiting on the opened tab's read");
 
     ceiling.advance(150);
 
-    assert.equal(await opening, world.createdPages[0], "the caller receives a plainly created page rather than the tab the turn opened");
+    assert.equal(await opening, world.createdPages[0], "the caller receives a plainly created page");
 
-    const giveBackLines = debug.mock.calls.filter((call) => [ "The capture extension could not re-read the tab", "The selection was not handed back" ]
-      .some((prefix) => String(call.arguments[1]).startsWith(prefix)));
+    const stray = makeRecordingPage(world, world.openUrls[0] ?? "");
 
-    assert.equal(world.opened[0]?.closed, true, "the tab the turn opened was closed on the way to the fallback");
-    assert.equal(world.fixture.timeline.includes("update:7"), false, "the give-back the ceiling cut short issued no update");
-    assert.equal(giveBackLines.length, 1, "and is reported once");
+    emitTarget(world, "targetcreated", { page: stray, url: stray.url() });
+    await settleReaper();
+
+    assert.equal(closesOf(world, stray), 1, "the tab Chrome landed after the wait ended was closed by the listener");
   });
 
-  test("creates nothing for an open aborted before its turn, rejecting its caller at the abort and releasing the chain to the hold after it", async () => {
+  test("cancels the open when its ceiling passes during the placement check, closing the tab it opened and falling back", async () => {
 
-    /* A caller that stopped waiting before the open's turn began is answered at once with its signal's reason. The turn still comes, keeping the chain's order,
-     * and reads the same abort at its start, so it resolves no carrier, opens no tab and creates no page the plain way, and the hold behind it runs.
-     */
-    const held = makeFixture();
     const world = makeOpenWorld();
-    const later = makeFixture();
-    const controller = new AbortController();
-    const reason = new Error("The caller stopped waiting.");
-    const gate = Promise.withResolvers<undefined>();
+    const ceiling = new TestClock();
+    const base = makeOpenDeps(world);
+    const deps: SharedWindowTabDeps = { ...base, confirmPlacement: async (): Promise<boolean> => new Promise<boolean>(() => undefined) };
+    const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps });
 
-    const holding = withTabSelected(held.page, async (): Promise<void> => { await gate.promise; }, { clock: new TestClock(), deps: makeDeps(held) });
-    const opening = openSharedWindowTab(world.browser, { deps: makeOpenDeps(world), signal: controller.signal });
-    const queued = withTabSelected(later.page, async (): Promise<void> => undefined, { clock: new TestClock(), deps: makeDeps(later) });
+    await settle();
 
-    controller.abort(reason);
+    ceiling.advance(150);
 
-    await assert.rejects(opening, (error: unknown) => error === reason, "the caller is rejected with the signal's reason");
-    assert.equal(held.timeline.includes("update:7"), false, "at once, while the hold ahead of it still holds");
-
-    gate.resolve(undefined);
-
-    await holding;
-    await queued;
-
-    assert.deepEqual(world.fixture.timeline, [], "the open's turn spoke to the extension not at all");
-    assert.deepEqual(world.openUrls, [], "opened no tab");
-    assert.equal(world.carrierResolves, 0, "resolved no carrier");
-    assert.deepEqual(world.createdPages, [], "and created no page the plain way");
-    assert.equal(later.timeline.at(-1), "update:7", "while the hold after it ran its whole turn");
+    assert.equal(await opening, world.createdPages[0], "the caller receives a plainly created page rather than the tab the open produced");
+    assert.equal(world.opened[0]?.closed, true, "the tab was closed on the way to the fallback");
   });
 
-  test("hands its caller the page of an open aborted after its turn began, the turn running to its end", async () => {
+  test("still closes a tab that landed in the wrong window when the stream that asked for it ends between the open and the placement", async (t) => {
 
-    // Once the turn has begun it may already have asked Chrome for the tab, and only its own end knows what it holds, so a caller that stops waiting then still
-    // receives the page, which its own cleanup closes.
-    const world = makeOpenWorld();
-    const controller = new AbortController();
-
-    // The caller stops waiting while the turn waits for the tab it asked Chrome for.
-    world.onTargetWait = (): void => { controller.abort(new Error("The caller stopped waiting.")); };
-
-    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world), signal: controller.signal });
-
-    assert.equal(controller.signal.aborted, true, "precondition: the caller stopped waiting during the turn");
-    assert.equal(page, world.opened[0]?.page, "the caller receives the tab the turn opened");
-    assert.equal(world.fixture.timeline.at(-1), "update:7", "once the turn has given the selection back");
-    assert.deepEqual(world.createdPages, [], "and nothing was created the plain way");
-  });
-
-  test("still closes a tab that landed in the wrong window when its opener's stream ends between the open and the placement", async (t) => {
-
-    // The turn runs as no stream's work once past its start check, so the opener's stream ending while the placement is read aborts none of the turn's
-    // bounded calls: the close of the tab that landed wrong goes out, and the turn runs on to its next pass.
+    // The open runs as no stream's work, so the stream that asked for the tab ending while the placement is read aborts none of the open's bounded calls: the close of
+    // the tab that landed wrong goes out, and the open runs on to its next pass.
     const world = makeOpenWorld();
     const controller = new AbortController();
     const base = makeOpenDeps(world);
@@ -1759,12 +2131,12 @@ describe("openSharedWindowTab", () => {
 
     const page = await runWithStreamContext({ streamId: "opening-stream" }, async () => openSharedWindowTab(world.browser, { deps }));
 
-    assert.equal(controller.signal.aborted, true, "precondition: the opener's stream ended as the first placement was read");
+    assert.equal(controller.signal.aborted, true, "precondition: the stream that asked for the tab ended as the first placement was read");
     assert.equal(world.opened[0]?.closed, true, "the tab that landed in the wrong window was closed all the same");
-    assert.equal(page, world.opened[1]?.page, "and the turn ran on to its second pass and handed that tab over");
+    assert.equal(page, world.opened[1]?.page, "and the open ran on to its second pass and handed that tab over");
   });
 
-  test("gives up a fallback create that never answers at its bound on the turn's clock, and closes the page it hands back later", async () => {
+  test("gives up a fallback create that never answers at its bound on the open's clock, and closes the page it hands back later", async () => {
 
     // A page the fallback creates after its bound gave up carries no open marker for the reaper and no registration for stale page cleanup, so the create's own
     // late cleanup is the one thing that closes it.
@@ -1773,7 +2145,7 @@ describe("openSharedWindowTab", () => {
     const world = makeOpenWorld();
     const creates: PromiseWithResolvers<Page>[] = [];
 
-    world.opens = false;
+    world.carrier = null;
     (world.browser as unknown as { newPage: () => Promise<Page> }).newPage = async (): Promise<Page> => {
 
       const create = Promise.withResolvers<Page>();
@@ -1787,7 +2159,7 @@ describe("openSharedWindowTab", () => {
 
     void opening.catch(() => { /* Read by the assertion below. */ });
 
-    // The refused open falls back, and the fallback that gives up at its bound is caught by the turn, which falls back once more.
+    // An open with no carrier falls back, and the fallback that gives up at its bound is caught by the open, which falls back once more.
     for(let attempt = 0; attempt < 2; attempt++) {
 
       // eslint-disable-next-line no-await-in-loop -- Each fallback has to be waiting on its create before its bound is spent.
@@ -1801,7 +2173,7 @@ describe("openSharedWindowTab", () => {
       assert.equal(error.message, "Evaluate timed out after " + formatProseDuration(BOUND_MS) + ".");
 
       return true;
-    }, "the turn gives up the create at its bound");
+    }, "the open gives up the create at its bound");
 
     const late = creates.map((create) => {
 
@@ -1818,121 +2190,113 @@ describe("openSharedWindowTab", () => {
     assert.deepEqual(late.map((page) => closesOf(world, page)), [ 1, 1 ], "and each page that landed afterward was closed once");
   });
 
-  test("opens its tab unselected in the carrier's window through the extension while a login is on screen, leaving the login's tab selected", async () => {
+  test("keeps the tab whose target event arrives while its create is still in flight", async () => {
 
-    /* The login holds the shared window for the user, so the pass asks the extension for a tab that never takes the selection rather than evaluating the
-     * carrier's window.open, which selects the tab it opens. Everything after the open runs as for any pass - the target wait, the claim, the placement check -
-     * and the give-back, reading the new tab unselected, hands nothing back because nothing was taken. A target event for the page after the turn shows the
-     * claim exempting it from the reaper, as it exempts any pass's page.
-     */
+    // Chrome can announce the tab before the create answers, so a pass is waiting for its tab from before it asks, and the reaper leaves a tab somebody waits for.
     const world = makeOpenWorld();
-
-    let loginReads = 0;
-
-    const readLogin = (): boolean => {
-
-      loginReads++;
-
-      return true;
-    };
+    const land = world.fixture.onCreate!;
 
     installStrayOpenTabReaper(world.browser);
 
-    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world, readLogin) });
+    world.fixture.onCreate = (properties: CreateProperties): { id?: number } => {
 
-    emitTarget(world, "targetchanged", { page, url: world.opened[0]?.url ?? "" });
+      const answer = land(properties);
+      const tab = world.opened.at(-1)!;
+
+      emitTarget(world, "targetcreated", { page: tab.page, url: tab.url });
+
+      return answer;
+    };
+
+    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
+
     await settleReaper();
 
-    assert.deepEqual(world.fixture.timeline,
-
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "create:1", "waitForTarget", "confirm", "opened:title", "query:all",
-        "opened:restore", "get:100" ],
-      "identify the carrier, read its window and that window's selected tab, create the tab in it, wait for the tab, confirm where it landed, identify it, and " +
-      "read it unselected, so nothing is handed back");
-    assert.deepEqual(world.fixture.creates, [{ active: false, url: world.opened[0]?.url, windowId: 1 }],
-      "one create, asking for an unselected tab in the carrier's window");
-    assert.match(world.opened[0]?.url ?? "", /^about:blank#prismcast-open-\d+$/, "the tab wears the pass's nonce, which the target wait matched on");
-    assert.deepEqual(world.openUrls, [], "the carrier's window.open was never evaluated");
-    assert.equal(page, world.opened[0]?.page, "the tab the create produced is what comes back");
-    assert.equal(world.confirmedPages[0], page, "its placement was confirmed");
-    assert.equal(closesOf(world, page), 0, "and the claim kept the reaper from closing it");
-    assert.equal(getCachedTabId(page), 100, "it was identified, so the capture start that follows finds its id cached");
-    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "the login's tab kept the selection throughout");
-    assert.equal(world.fixture.tabs.find((tab) => tab.id === 100)?.active, false, "and the new tab was never selected");
-    assert.equal(world.createdOptions.length, 0, "nothing was created the plain way");
-    assert.equal(loginReads, 1, "the login was read once, for the turn's one pass");
+    assert.equal(page, world.opened[0]?.page, "the tab comes back");
+    assert.equal(closesOf(world, page), 0, "and the reaper left it alone");
   });
 
-  test("reads the login right before each pass's open, so a login claimed after the turn began still opens the tab unselected", async () => {
+  test("opens on a carrier an earlier open landed without a call into the page, however hung the page is", async () => {
 
-    // A login can be claimed while the pass's reads are in flight, so the login is read after them, right before the open.
+    // A later open taking an opened page as its carrier reads the tab's id from the create that landed it, so it never calls into the page. The row's page double
+    // records any call it receives and then stops answering, so a call would show in the timeline and hold the open.
     const world = makeOpenWorld();
-    const evaluate = world.fixture.extension.evaluate.bind(world.fixture.extension);
+    const deps = makeOpenDeps(world);
+    const first = await openSharedWindowTab(world.browser, { deps });
+    const answer = first.evaluate.bind(first);
 
-    let login = false;
+    (first as unknown as { evaluate: (target: unknown, arg?: unknown) => Promise<unknown> }).evaluate = async (target: unknown, arg?: unknown): Promise<unknown> => {
+
+      await answer(target as never, arg as never);
+
+      return new Promise<unknown>(() => undefined);
+    };
+    world.carrier = first;
+
+    const second = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: new TestClock(), deps });
+
+    await settle();
+
+    assert.equal(world.fixture.timeline.includes("opened:title"), false, "nothing was written into the carrier's title");
+    assert.equal(await second, world.opened[1]?.page, "the second open landed its own tab");
+    assert.equal(world.createdPages.length, 0, "with no plain page");
+  });
+
+  test("ends an open whose read of the carrier's tab never answers at its ceiling, and falls back at debug", async () => {
+
+    // On a carrier already named, the read of the carrier's tab is an open's first call into the worker, so a wedged worker holds the open there, and that read
+    // waits under the open's ceiling as every other call does. The row wedges that read alone.
+    const world = makeOpenWorld();
+    const ceiling = new TestClock();
+    const evaluate = world.fixture.extension.evaluate.bind(world.fixture.extension);
 
     (world.fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
       async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
 
-        const answer = await evaluate(signal, target as never, arg as never);
+        if(!String(target).includes("chrome.tabs.get")) {
 
-        // The login is claimed as the previous-tab read answers, the last read before the open.
-        if(world.fixture.timeline.at(-1)?.startsWith("query:window:")) {
-
-          login = true;
+          return evaluate(signal, target as never, arg as never);
         }
 
-        return answer;
+        const wedged = Promise.withResolvers<unknown>();
+
+        signal.addEventListener("abort", () => { wedged.reject(signal.reason); }, { once: true });
+
+        return wedged.promise;
       };
 
-    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world, (): boolean => login) });
+    let ended = false;
 
-    assert.deepEqual(world.fixture.creates.map((properties) => properties.active), [false], "the pass created its tab unselected");
-    assert.deepEqual(world.openUrls, [], "rather than evaluating the carrier's window.open");
-    assert.equal(page, world.opened[0]?.page, "the tab it created comes back");
-    assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and the login's tab is still selected");
-  });
+    const warnings = await captureWarnings(async () => {
 
-  test("reads login.ts's own login check when its collaborators carry none", async () => {
+      const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
-    /* The open's login read defaults to login.ts's own, as its extension lookup defaults to the capture module's. The row puts a login on screen through
-     * login.ts itself - a start holds its claim while it waits for its tab - and opens with collaborators that carry no login read, so the create is what tells
-     * login.ts's read apart from any default that answers no login. A clear then withdraws the start, which closes the tab it is handed afterwards.
-     */
-    const world = makeOpenWorld();
-    const loginTab = Promise.withResolvers<Page>();
+      void opening.then(() => { ended = true; });
 
-    let loginTabClosed = false;
+      await settle();
 
-    setLoginDeps({
+      ceiling.advance(150);
 
-      getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => loginTab.promise } as unknown as Browser),
-      prepareLoginPage: async (): Promise<void> => undefined,
-      restartBrowserIfImpairedAndIdle: async (): Promise<void> => undefined,
-      syncWindowVisibility: async (): Promise<void> => undefined
+      await settle();
+
+      assert.equal(ended, true, "the open ended at its ceiling");
+      assert.equal(await opening, world.createdPages[0], "on a plain page");
     });
 
-    const starting = startLoginMode("https://example.test/login");
+    assert.equal(world.opened.length, 0, "no tab was asked for");
+    assert.equal(warnings.length, 0, "and a lapse degrades at debug");
+  });
 
-    try {
+  test("leaves the id to the capture start when the create answers with none", async () => {
 
-      assert.equal(isLoginOnScreen(), true, "precondition: login.ts reads a login on screen while the start waits for its tab");
+    const world = makeOpenWorld();
 
-      const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
+    world.answersNoId = true;
 
-      assert.deepEqual(world.fixture.creates.map((properties) => properties.active), [false], "the open created its tab unselected, on login.ts's own read");
-      assert.deepEqual(world.openUrls, [], "rather than evaluating the carrier's window.open");
-      assert.equal(page, world.opened[0]?.page, "and the tab it created comes back");
-    } finally {
+    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
 
-      clearLoginState();
-      loginTab.resolve({ close: async (): Promise<void> => { loginTabClosed = true; }, isClosed: (): boolean => loginTabClosed } as unknown as Page);
-
-      await starting;
-    }
-
-    assert.equal(loginTabClosed, true, "the withdrawn start closed its tab");
-    assert.equal(isLoginOnScreen(), false, "and login.ts is idle again for the rows after this one");
+    assert.equal(page, world.opened[0]?.page, "the tab still comes back");
+    assert.equal(getCachedTabId(page), undefined, "with nothing cached for it");
   });
 });
 
@@ -1941,15 +2305,15 @@ describe("openSharedWindowTab", () => {
  */
 const UNCLAIMED_NONCE_URL = "about:blank#prismcast-open-0";
 
-/* The reaper's rows. The turn's own scan is one net and this listener is another, so what is asserted here is the boundary between them: which tabs the
- * listener takes, which it leaves for the turn, and which it must never touch at all.
+/* The reaper's rows. The open's own scan is one net and this listener is another, so what is asserted here is the boundary between them: which tabs the
+ * listener takes, which it leaves for the open, and which it must never touch at all.
  */
 describe("installStrayOpenTabReaper", () => {
 
-  test("closes a tab that lands after the turn lapsed and fell back, and leaves the page the fallback created alone", async () => {
+  test("closes a tab that lands after the open lapsed and fell back, and leaves the page the fallback created alone", async () => {
 
-    /* The residue this listener exists for. The evaluate that asked Chrome for the tab keeps running after the turn's own wait has ended, so the tab can arrive
-     * after the turn scanned for one and handed its caller a page created the plain way. Nothing registered it, which is why nothing else would ever close it.
+    /* The residue this listener exists for. The evaluate that asked Chrome for the tab keeps running after the open's own wait has ended, so the tab can arrive
+     * after the open scanned for one and handed its caller a page created the plain way. Nothing registered it, which is why nothing else would ever close it.
      */
     const world = makeOpenWorld();
 
@@ -1961,7 +2325,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the turn's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -1969,14 +2333,14 @@ describe("installStrayOpenTabReaper", () => {
 
     assert.equal(page, world.createdPages[0], "the caller received the page the fallback created");
 
-    // The tab the carrier's open finally landed, which the turn's own scan looked for and never saw.
+    // The tab the create finally landed, which the open's own scan looked for and never saw.
     const stray = makeRecordingPage(world, world.openUrls[0] ?? "");
 
     emitTarget(world, "targetcreated", { page: stray, url: stray.url() });
     await settleReaper();
 
-    assert.equal(closesOf(world, stray), 1, "the tab that landed after the turn had given up was closed by the listener");
-    assert.equal(closesOf(world, world.createdPages[0]!), 0, "and the page the turn handed its caller was left alone");
+    assert.equal(closesOf(world, stray), 1, "the tab that landed after the open had given up was closed by the listener");
+    assert.equal(closesOf(world, world.createdPages[0]!), 0, "and the page the open handed its caller was left alone");
   });
 
   test("leaves the tab a pass is still waiting for alone, and it is the abandon scan that closes it once the pass gives up", async () => {
@@ -2007,7 +2371,7 @@ describe("installStrayOpenTabReaper", () => {
     assert.equal(closesOf(world, tab.page), 0, "the tab the parked pass is waiting for was left where that pass could claim it");
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the turn's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -2046,7 +2410,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the turn's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -2060,7 +2424,7 @@ describe("installStrayOpenTabReaper", () => {
   test("never closes the page a pass claimed, whatever its URL still says while its caller holds it", async () => {
 
     /* A claimed page keeps the marked URL until its caller navigates it, so the URL alone reads exactly like residue. The claim is what tells them apart, and
-     * it has to hold through the give-back the turn still owes and for as long as the caller holds the page afterwards.
+     * it has to hold through the placement check and for as long as the caller holds the page afterwards.
      */
     const world = makeOpenWorld();
     const deps = makeOpenDeps(world);
@@ -2068,7 +2432,7 @@ describe("installStrayOpenTabReaper", () => {
 
     installStrayOpenTabReaper(world.browser);
 
-    // The confirmation runs after the claim and before the give-back, which is the narrowest window the exemption has to cover.
+    // The confirmation runs right after the claim, which is the narrowest window the exemption has to cover.
     const watched: SharedWindowTabDeps = {
 
       ...deps,
@@ -2087,7 +2451,7 @@ describe("installStrayOpenTabReaper", () => {
     await settleReaper();
 
     assert.equal(page, world.opened[0]?.page, "the pass claimed its tab and handed it over");
-    assert.equal(closesOf(world, page), 0, "and neither the event inside the turn nor the one after it closed the page its caller is holding");
+    assert.equal(closesOf(world, page), 0, "and neither the event inside the open nor the one after it closed the page its caller is holding");
   });
 
   test("ignores targets that are not pages and pages that carry no marker, and registers one listener per event", async () => {
@@ -2137,7 +2501,7 @@ describe("installStrayOpenTabReaper", () => {
   test("keeps the tab the second pass is waiting for when its target event arrives mid-wait", async () => {
 
     /* Each pass waits under a marker of its own, so the retry's tab is protected exactly as the first pass's was. A listener that only ever knew about the pass
-     * that opened first would close the very tab the turn is about to hand its caller.
+     * that opened first would close the very tab the open is about to hand its caller.
      */
     const world = makeOpenWorld();
 
@@ -2167,13 +2531,13 @@ describe("installStrayOpenTabReaper", () => {
 
     assert.equal(page, world.opened[1]?.page, "the second pass's tab is what comes back");
     assert.equal(closesOf(world, world.opened[1]!.page), 0, "the tab that pass was waiting for was left alone");
-    assert.equal(world.opened[0]?.closed, true, "and the one that landed in the wrong window was closed by the turn itself");
+    assert.equal(world.opened[0]?.closed, true, "and the one that landed in the wrong window was closed by the open itself");
   });
 
   test("closes a tab created at about:blank once the change that gives it the marker arrives", async () => {
 
-    /* A window.open target is created at about:blank and takes its opener's URL on the change that follows, so a listener reading only the creation would never
-     * see the marker at all and the tab it names would sit there for the life of the browser.
+    /* A target can take its URL on a change after its creation, so a listener reading only the creation might never see the marker at all, and the tab it names
+     * would sit there for the life of the browser.
      */
     const world = makeOpenWorld();
 
@@ -2185,7 +2549,7 @@ describe("installStrayOpenTabReaper", () => {
     const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
 
     await settle();
-    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the turn's ceiling is armed at the ceiling the caller named");
+    assert.equal((ceiling.nextDeadline ?? -1) - ceiling.now(), 150, "the open's ceiling is armed at the ceiling the caller named");
 
     ceiling.advance(150);
 
@@ -2217,7 +2581,7 @@ describe("installStrayOpenTabReaper", () => {
 
     let waits = 0;
 
-    // The first pass's evaluate threw without landing a tab, so the only target wait in this turn is the second pass's.
+    // The first pass's evaluate threw without landing a tab, so the only target wait in this open is the second pass's.
     world.onTargetWait = (): void => {
 
       waits++;

@@ -873,8 +873,8 @@ describe("reestablishChannelManifest - the refresh's load", () => {
 
   test("settles the window once, on the refresh's page, when the refresh answers", async (t) => {
 
-    // The load gives up at the navigation timeout as above, which fails the refresh after its page has loaded part of the way, the exit a page load restores
-    // a minimized window on.
+    // The load gives up at the navigation timeout as above, which fails the refresh after its page has loaded part of the way, and every exit of the refresh
+    // settles the window, a failed one among them.
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
     t.mock.method(LOG, "warn", () => { /* The refresh's failure line is not what this row measures. */ });
 

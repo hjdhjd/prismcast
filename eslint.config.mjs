@@ -47,6 +47,12 @@ import path from "node:path";
  *   and the call's own text states the convention exactly. It reads LOG and the names a logger is held under (streamLog, log and logger), and never a debug
  *   call, because debug lines are fragments by convention.
  *
+ * - no-window-open: a page opens through openSharedWindowTab, which creates its tab through the capture extension and so gives it no opener. A page that
+ *   window.open creates holds a reference to its opener that lets each script the other, so Chrome runs a page and its same-site opener in one renderer, and a
+ *   hang or a crash in one reaches the other. The rule refuses window.open, globalThis.open and self.open, called or read, dotted or bracketed, each object read
+ *   by its name; an open property destructured from any of them; and a bare open that no declaration in the source binds, which is the global one. It reads the
+ *   parsed source alone, so a string of code a page evaluates is not read.
+ *
  * Every project-local rule is exported (named) so unit tests under src/ can import it and exercise the rule logic via ESLint's RuleTester. The default
  * export of this file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for
  * testability.
@@ -74,6 +80,14 @@ const importSourceListeners = (onSource) => ({
 
 // A source the boundary rules can read: a string literal, which is every static import's form and the form a dynamic import takes when its target is fixed.
 const literalSource = (source) => ((source?.type === "Literal") && (typeof source.value === "string")) ? source.value : null;
+
+// The references to the given names that no declaration in the linted source binds: each one the scope manager leaves unresolved, and each one resolving to a
+// global-scope variable with no definition in the source, which is the form a library global takes. A reference resolving to a declaration of the same name
+// is a shadow and is never returned. Each rule refusing a platform global reads its references through this one walk.
+const undeclaredGlobalReferences = (globalScope, names) => [
+  ...globalScope.variables.filter((variable) => names.has(variable.name) && (variable.defs.length === 0)).flatMap((variable) => variable.references),
+  ...globalScope.through.filter((reference) => names.has(reference.identifier.name))
+];
 
 export const rules = {
 
@@ -315,23 +329,9 @@ export const rules = {
             report(identifier, (parent?.type === "TSTypeQuery") ? "timerHandleType" : "globalTimer", { name: identifier.name });
           };
 
-          for(const variable of globalScope.variables) {
+          for(const reference of undeclaredGlobalReferences(globalScope, timerGlobals)) {
 
-            if(timerGlobals.has(variable.name) && (variable.defs.length === 0)) {
-
-              for(const reference of variable.references) {
-
-                flag(reference);
-              }
-            }
-          }
-
-          for(const reference of globalScope.through) {
-
-            if(timerGlobals.has(reference.identifier.name)) {
-
-              flag(reference);
-            }
+            flag(reference);
           }
         }
       };
@@ -598,6 +598,85 @@ export const rules = {
       type: "problem"
     }
   },
+  "no-window-open": {
+
+    create(context) {
+
+      const globalObjects = new Set([ "globalThis", "self", "window" ]);
+      const openNames = new Set(["open"]);
+
+      // A global object is read by its name alone, so a local declared under one of those names is refused with it.
+      const isGlobalObject = (node) => (node?.type === "Identifier") && globalObjects.has(node.name);
+
+      // A key names open when it is the string "open", bracketed or quoted, or the identifier open written without brackets. A bracketed identifier is a variable
+      // whose value the rule cannot read.
+      const namesOpen = (key, computed) => (key.type === "Literal") ? (key.value === "open") : (!computed && (key.type === "Identifier") && (key.name === "open"));
+
+      // An object pattern destructured from a global object reports each property it takes by the name open, in a declaration and an assignment alike.
+      const reportPattern = (pattern, source) => {
+
+        if((pattern.type !== "ObjectPattern") || !isGlobalObject(source)) {
+
+          return;
+        }
+
+        for(const property of pattern.properties) {
+
+          if((property.type === "Property") && namesOpen(property.key, property.computed)) {
+
+            context.report({ messageId: "windowOpen", node: property });
+          }
+        }
+      };
+
+      return {
+
+        AssignmentExpression(node) {
+
+          reportPattern(node.left, node.right);
+        },
+
+        // The member itself is matched rather than a call of it, so a call and a read handed elsewhere each report once.
+        MemberExpression(node) {
+
+          if(isGlobalObject(node.object) && namesOpen(node.property, node.computed)) {
+
+            context.report({ messageId: "windowOpen", node });
+          }
+        },
+
+        // A bare open that no declaration binds is the window's own, which a page callback reaches without naming the window. An open the source imports or
+        // declares is a shadow and stays out of the report.
+        "Program:exit"(node) {
+
+          for(const reference of undeclaredGlobalReferences(context.sourceCode.getScope(node), openNames)) {
+
+            context.report({ messageId: "windowOpen", node: reference.identifier });
+          }
+        },
+
+        VariableDeclarator(node) {
+
+          reportPattern(node.id, node.init);
+        }
+      };
+    },
+    meta: {
+
+      docs: {
+
+        description: "PrismCast opens every page with no opener, so no code names window.open, globalThis.open or self.open: a page with an opener " +
+          "shares its renderer with its same-site opener, and a hang or a crash in one reaches the other."
+      },
+      messages: {
+
+        windowOpen: "A page opens with no opener, through openSharedWindowTab or the capture extension's chrome.tabs.create: a page window.open creates shares " +
+          "its opener's renderer, so a hang or crash in one reaches the other."
+      },
+      schema: [],
+      type: "problem"
+    }
+  },
   "testing-helpers-barrel-only": {
 
     create(context) {
@@ -643,11 +722,15 @@ export const rules = {
 
 const prismcastPlugin = { rules };
 
-// The files the Node-runtime rules skip: the test suites and their helpers, the testing infrastructure, the landing page's content and client scripts, which
-// carry code the browser runs, and the capture extension's sources, which Chrome runs. The clock-port, config-write-entry and log-format-arguments blocks read
-// this one list.
-const nodeRuntimeIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/capture/extension/**", "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts",
-  "src/testing/**/*.ts", "src/testing.helpers.ts" ];
+// The files only tests run: the test suites and their helpers and the testing infrastructure.
+const testOnlyIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/testing/**/*.ts", "src/testing.helpers.ts" ];
+
+// The landing page's content and client scripts, whose code the user's own browser runs, so a page that code opens is never one of PrismCast's streams.
+const landingPageIgnores = [ "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts" ];
+
+// The files the Node-runtime rules skip: the test-only files, the landing page's content and client scripts, which carry code the browser runs, and the capture
+// extension's sources, which Chrome runs. The clock-port, config-write-entry and log-format-arguments blocks read this one list.
+const nodeRuntimeIgnores = [ ...testOnlyIgnores, ...landingPageIgnores, "src/capture/extension/**" ];
 
 export default hbPluginUtils({
 
@@ -665,7 +748,8 @@ export default hbPluginUtils({
    * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
    * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
    * config/index.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in server code
-   * carries its values in its sentence.
+   * carries its values in its sentence. The block with the same scope less the test-only and landing-page lists enforces the no-window-open rule, so no code
+   * that runs in Node or in PrismCast's Chrome opens a page through window.open, which would give the page an opener.
    */
   extraConfigs: [
     {
@@ -743,6 +827,16 @@ export default hbPluginUtils({
       rules: {
 
         "prismcast/log-format-arguments": "error"
+      }
+    },
+    {
+
+      files: ["src/**/*.ts"],
+      ignores: [ ...testOnlyIgnores, ...landingPageIgnores ],
+      plugins: { prismcast: prismcastPlugin },
+      rules: {
+
+        "prismcast/no-window-open": "error"
       }
     }
   ],

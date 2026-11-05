@@ -166,8 +166,8 @@ export async function minimizeWindow(page: Page, clock: Clock = systemClock): Pr
   await withCDPSession(page, async (session, windowId) => {
 
     /* Let the window manager settle before asking for the state change. On macOS, NSWindow state transitions run asynchronously relative to Chrome's
-     * acknowledgement of a CDP command, and the page this call arrives on has usually just been created or navigated, which activates the window. A minimize
-     * issued into that unfinished transition can be dropped, leaving the window on screen.
+     * acknowledgement of a CDP command, and the page this call arrives on may have just entered fullscreen, which activates the window. A minimize issued into
+     * that unfinished transition can be dropped, leaving the window on screen.
      */
     await clock.delay(100);
 
@@ -192,9 +192,8 @@ export async function minimizeWindow(page: Page, clock: Clock = systemClock): Pr
 }
 
 /**
- * Un-minimizes the browser window, restoring it to normal state. The window belongs on screen while a user is completing TV provider authentication in it. The
- * GPU capability probe (detectBrowserCapabilities in browser/index.ts) calls this directly to make its environment representative of the one capture runs in;
- * every other caller goes through the window-visibility executor, which owns the policy.
+ * Un-minimizes the browser window, restoring it to normal state. The window belongs on screen while a user is completing TV provider authentication in it, and
+ * every caller goes through the window-visibility executor, which owns the policy.
  *
  * The contract is a confirmed state, not a fired command: this resolves once Chrome reports the window restored, or once the ceiling lapses with a warning and the
  * window left in whatever state it does report. On macOS a restore runs asynchronously against the acknowledgement of the command that asked for it, and a capture

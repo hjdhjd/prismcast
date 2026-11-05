@@ -137,7 +137,7 @@ function startStream(): void {
  * launcher, substituted at precaching's PrecachingDeps boundary so login checks and discovery run against stubs with no real Chrome. Each field reads the mutable
  * module state above at call time, so a test shapes the registry and browser behavior by reassigning those lets. createDiscoveryPage records the browser it was
  * handed and then delegates to that browser's own newPage, so every per-row browser double keeps handing back the page double its row wrote, and what the
- * creator itself asks the tab opener for is asserted where the creator lives, in index.test.ts. startOverlayHandling stands in for the real poll, recording each
+ * creator itself asks the injected open for is asserted where the creator lives, in index.test.ts. startOverlayHandling stands in for the real poll, recording each
  * call's options (phase and abort signal) into overlayHandlingCalls and logging its launch into pageEvents so the guide-page tests can assert the discovery phase
  * and its abort timing; emulateLayoutSurface logs itself into the same record and answers with a fixed surface, so the walk's declaration is observable in the
  * page-operation order. getCurrentBrowser counts each acquisition and isBrowserConnected answers what the row set, so a row reads whether a walk reached for a
@@ -5609,9 +5609,10 @@ describe("withProviderGuidePage", () => {
 
   test("settles the window after the discovery page opens and before the walk takes the page on, then again at cleanup", async () => {
 
-    /* The open restores a minimized shared window, so the pass that returns it follows the creation - a pass begun before the open resolved would settle the
-     * window ahead of the restore - and comes before anything the walk does to the page, so the window is on screen for the open and nothing after it. The row
-     * reads every step into one record, so the order is observed rather than inferred from counts, and the cleanup pass closes that record.
+    /* The acquisition can launch Chrome, which on macOS brings its window up on screen whatever state it was last left in, and a plain page can come up in a window
+     * of its own, so the pass that returns the window follows the creation - a pass begun before the open resolved would settle the window ahead of that page - and
+     * comes before anything the walk does to the page, so the window is on screen for none of the work. The row reads every step into one record, so the order is
+     * observed rather than inferred from counts, and the cleanup pass closes that record.
      */
     const steps: string[] = [];
     const orderedDeps: PrecachingDeps = {

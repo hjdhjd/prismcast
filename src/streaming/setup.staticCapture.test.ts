@@ -1,17 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture profiles
- * and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires capture, with the
- * fullscreen watch after the heal on a profile that requests the video's fullscreen and the stream page's event logging after them, re-affirming that surface once the
- * capture is acquired; that its open carries the stream's signal, so a stream ended while the open waits for its turn adopts no page and a replacement whose stream
- * ends mid-turn has the page closed by its own unwind; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate
- * on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds. createPageWithCapture composes on the browser boundary through
- * its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough
- * capture stream (no capture extension), a recording overlay poll, a recording window sync, a recording surface emulation, and recording surface re-affirmation steps,
- * while the real pipeline runs everything else. The stub page is shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op
- * here), createCaptureSession merely wraps the injected PassThrough, and skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then
- * the staticCapture poll) as the only pipeline the call exercises. The remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an
- * in-process page set, so they are inert against the stub.
+ * and only for those; that it emulates the capture surface and installs the activation heal before it acquires capture, with the fullscreen watch after the heal on a
+ * profile that requests the video's fullscreen and the stream page's event logging after them, re-affirming that surface once the capture is acquired; that it reads the
+ * stream's signal ahead of its open, so a stream ended before the open begins opens no tab and a replacement whose stream ends during the open has the page closed by its
+ * own unwind; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate on both bounds, its keyframe interval and its
+ * shed bound, whatever the running configuration holds. createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so
+ * the test drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording
+ * overlay poll, a recording window sync, a recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The
+ * stub page is shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected
+ * PassThrough, and skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then the staticCapture poll) as the only pipeline the call
+ * exercises. The remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against the stub.
  */
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
@@ -31,7 +30,6 @@ import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { settle } from "homebridge-plugin-utils/testing";
-import { waitWithSignal } from "homebridge-plugin-utils";
 
 // The overlay-handling options recorded by the injected startOverlayHandling, in call order, so the test can assert the phase and the absence of an abort signal for
 // the static poll.
@@ -68,8 +66,8 @@ let watchPages: Page[] = [];
 // The page each event-logging install received, in call order, so a row can check the logging landed on the establishment's own page.
 let loggedPages: Page[] = [];
 
-// The context each routed open was asked for, so a row can read that the capture page is opened through the tab-selection executor with the window-topology
-// answers that executor cannot resolve for itself, rather than created wherever Chrome would place it.
+// The context each routed open was asked for, so a row can read that the capture page is opened through the tab-selection module with the window-topology
+// answers that module cannot resolve for itself, rather than created wherever Chrome would place it.
 let openContexts: OpenSharedWindowTabContext[] = [];
 
 // The options each capture acquisition was asked for, in call order, so the constraint row reads the bounds the track is held to exactly as acquisition received
@@ -140,7 +138,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     newPage: async (): Promise<Page> => {
 
-      throw new Error("The capture page is opened through the tab-selection executor, never created directly on the browser.");
+      throw new Error("The capture page is opened through the tab-selection module, never created directly on the browser.");
     }
   } as unknown as Browser),
   installActivationHeal: async (page: Page): Promise<void> => {
@@ -294,18 +292,16 @@ describe("createPageWithCapture - the static capture's load", () => {
 
 describe("createPageWithCapture - window visibility ordering", () => {
 
-  test("brings the window on screen before acquiring capture, and hands the established page to the closing pass", async () => {
+  test("emulates the surface before acquiring capture, and hands the established page to the closing pass", async () => {
 
-    /* Tab capture consumes the compositor's output for the shared window, and that output is only composed for capture to read while the window is presented - so
-     * the sync has to land before the acquisition, never alongside or after it. The capture surface is emulated in the same window, between the two: the page has to
-     * carry the stream's surface and the display's density before capture acquires it, or the track is acquired against a surface nobody declared. The recorded
-     * call order is the assertion: moving either step below capture acquisition reorders these entries and fails here. The closing entry is the pass that ends the
-     * establishment, which carries the page it just built so the executor can use that tab's CDP session rather than hunting for an open page.
+    /* The page has to carry the stream's surface and the display's density before capture acquires it, or the track is acquired against a surface nobody declared. The
+     * recorded call order is the assertion: moving either step below capture acquisition reorders these entries and fails here. The closing entry is the pass that ends
+     * the establishment, which carries the page it just built so the executor can use that tab's CDP session rather than hunting for an open page.
      *
-     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Whatever the establishment did with the selection - the open's
-     * give-back, a fullscreen sequence on the tune path - the re-issue that follows acquisition is what leaves the capture composing the emulated surface rather
-     * than the window's fitted view of the page. The activation heal is installed before all of that, so the page carries its focus listener from its first
-     * document onward. The static branch this test drives reaches both, which is what makes the assertion valid here.
+     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Whatever the establishment did with the selection - a fullscreen sequence
+     * on the tune path - the re-issue that follows acquisition is what leaves the capture composing the emulated surface rather than the window's fitted view of the
+     * page. The activation heal is installed before all of that, so the page carries its focus listener from its first document onward. The static branch this test
+     * drives reaches both, which is what makes the assertion valid here.
      */
     const profile = makeProfile({ staticCapture: true });
 
@@ -319,7 +315,7 @@ describe("createPageWithCapture - window visibility ordering", () => {
 
       [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installStreamPageLogging", "acquireCaptureStream", "reaffirmCaptureSurface",
         "syncWindowVisibility" ],
-      "the page is opened through the selection executor, the surface emulated, the activation heal and the page's event logging installed, capture acquired, " +
+      "the page is opened through the tab-selection module, the surface emulated, the activation heal and the page's event logging installed, capture acquired, " +
       "the surface re-affirmed, and the window sync closes the establishment");
     assert.equal(syncPages.length, 1, "the window is settled once, after the establishment, never ahead of the capture page's existence");
     assert.equal(syncPages[0], result.page, "the closing pass receives the page the establishment built");
@@ -327,8 +323,8 @@ describe("createPageWithCapture - window visibility ordering", () => {
     assert.equal(healPages[0], result.page, "the activation heal is installed on that same page");
     assert.deepEqual(loggedPages, [result.page], "and the page's event logging once, on that same page");
     assert.equal(reaffirmPages[0], result.page, "the closing re-affirmation is issued against that same page");
-    assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection executor rather than created on the browser");
-    assert.equal(typeof openContexts[0]?.deps.resolveCarrier, "function", "the call site supplies the carrier resolver the executor cannot reach for itself");
+    assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection module rather than created on the browser");
+    assert.equal(typeof openContexts[0]?.deps.resolveCarrier, "function", "the call site supplies the carrier resolver the module cannot reach for itself");
     assert.equal(typeof openContexts[0]?.deps.confirmPlacement, "function", "and the placement confirmation beside it");
   });
 
@@ -352,64 +348,32 @@ describe("createPageWithCapture - window visibility ordering", () => {
   });
 });
 
-describe("createPageWithCapture - the open's cancellation", () => {
+describe("createPageWithCapture - a stream that ends around its open", () => {
 
-  test("hands its open the stream's own signal, on a first tune and on a tab replacement alike", async () => {
+  test("fails with the stream's reason, having opened no tab, when the stream ends while the browser is acquired", async () => {
 
-    // The open is the one step that waits on the tab-selection executor's turn, so it carries the stream's signal whichever establishment it serves.
-    for(const tabReplacement of [ false, true ]) {
-
-      const { signal } = new AbortController();
-
-      openContexts = [];
-
-      // eslint-disable-next-line no-await-in-loop -- Each establishment is its own and has to settle before the next one opens.
-      const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
-        settings: makeStreamSettings(), signal, skipManifestInterception: true, surface: SURFACE, tabReplacement, url: "https://static.example/page" }, deps);
-
-      // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
-      result.captureSession.dispose();
-
-      assert.equal(openContexts[0]?.signal, signal, "the open carries the stream's signal on " + (tabReplacement ? "a tab replacement" : "a first tune"));
-    }
-  });
-
-  test("fails with the stream's reason, having adopted no page, when the stream ends while its open waits for its turn", async () => {
-
-    // The open stands for the executor's answer to a caller that aborts before its turn: it settles at the abort with the signal's reason and hands over no
-    // page, so nothing after the open in the establishment runs.
     const controller = new AbortController();
     const reason = new Error("The stream was terminated.");
-    const waitingDeps: CreatePageWithCaptureDeps = {
+    const acquiringDeps: CreatePageWithCaptureDeps = {
 
       ...deps,
-      openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+      getCurrentBrowser: async (): Promise<Browser> => {
 
-        depsCalls.push("openSharedWindowTab");
-        openContexts.push(context);
+        controller.abort(reason);
 
-        if(!context.signal) {
-
-          throw new Error("The open was handed no signal.");
-        }
-
-        return waitWithSignal(Promise.withResolvers<Page>().promise, context.signal);
+        return deps.getCurrentBrowser("capture");
       }
     };
 
-    const establishing = createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
-      settings: makeStreamSettings(), signal: controller.signal, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, waitingDeps);
-
-    await settle();
-    controller.abort(reason);
-
-    await assert.rejects(establishing, (error: unknown) => error === reason, "the establishment fails with the stream's own reason");
-    assert.deepEqual(depsCalls, ["openSharedWindowTab"], "and nothing after the open ran: no page was emulated, healed or captured");
+    await assert.rejects(createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
+      settings: makeStreamSettings(), signal: controller.signal, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, acquiringDeps),
+    (error: unknown) => error === reason, "the establishment fails with the stream's own reason");
+    assert.deepEqual(depsCalls, [], "and no tab was opened");
   });
 
-  test("closes the page an open hands over after the stream ended mid-turn, through the replacement's own unwind", async () => {
+  test("closes the page an open hands over after the stream ended during it, through the replacement's own unwind", async () => {
 
-    /* An open whose turn began before the abort runs to its end and hands its page over, so the establishment adopts that page, and a replacement's tune, which
+    /* An open that began before the abort runs to its end and hands its page over, so the establishment adopts that page, and a replacement's tune, which
      * ends on its stream's termination, unwinds the establishment and closes the page with it.
      */
     const controller = new AbortController();
@@ -427,7 +391,7 @@ describe("createPageWithCapture - the open's cancellation", () => {
 
         openContexts.push(context);
 
-        // The stream ends while the turn runs, so the turn still hands over the page it opened.
+        // The stream ends while the open runs, so the open still hands over the page it produced.
         controller.abort(reason);
 
         return page;
@@ -438,7 +402,6 @@ describe("createPageWithCapture - the open's cancellation", () => {
       settings: makeStreamSettings(), signal: controller.signal, skipManifestInterception: true, surface: SURFACE, tabReplacement: true,
       url: "https://static.example/page" }, lateDeps), (error: unknown) => error === reason, "the replacement's tune ends with the stream's reason");
 
-    assert.equal(openContexts[0]?.signal, controller.signal, "precondition: the open carried the stream's signal");
     assert.equal(closes, 1, "and the establishment's unwind closed the page the open handed over, once");
   });
 });

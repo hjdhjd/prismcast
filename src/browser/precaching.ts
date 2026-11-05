@@ -1287,8 +1287,8 @@ export interface ProviderPageOptions<T> {
   // The provider whose page the session opens, recorded as holding a page from the helper's first statement until that page has closed, its opening included.
   readonly provider: ProviderModule;
 
-  // Aborts the session. An abort that lands before the page exists, during the browser's acquisition or while the open waits its turn on the tab-selection
-  // executor, ends the session with no page to close; one after it closes the page, which throws any in-progress Puppeteer operation through the work.
+  // Aborts the session. An abort that lands before the page exists, during the browser's acquisition, ends the session with no page to close; one after it closes
+  // the page, which throws any in-progress Puppeteer operation through the work.
   readonly signal?: AbortSignal;
 
   // The URL the page is for. It resolves the site profile the page is prepared for, and the helper loads it unless waitUntil is null.
@@ -1463,21 +1463,20 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
 
     const browser = await deps.getCurrentBrowser("page");
 
-    // An abort during the acquisition, a browser launch among them, gives the hold back here, before the open is queued on the tab-selection executor.
+    // An abort during the acquisition, a browser launch among them, gives the hold back here, before the tab is opened.
     bailIfAborted();
 
-    /* The page is a background tab of the shared browser window, opened through the tab-selection executor and presented by the creator for the page's whole life.
-     * A provider's site renders only while Chrome presents its document, and a background page is never captured, so the executor hands the user's selection back
-     * inside the open's own turn, or never takes it while a login is on screen - the tab is never the window's selected tab - and the presentation comes from focus
-     * emulation rather than from the window being shown. The tab closes with the page. The open carries the caller's signal, so an abort while the open still waits
-     * for its turn leaves this session with no page, and one after the turn began hands over a page the abort check and the finally below close.
+    /* The page is a background tab of the shared browser window, opened unselected and presented by the creator for the page's whole life. A provider's site renders
+     * only while Chrome presents its document, and a background page is never captured, so the presentation comes from focus emulation rather than from the window
+     * being shown or the tab being selected. The tab closes with the page. An abort during the open hands over a page the abort check and the finally below close.
      */
-    page = await deps.createDiscoveryPage(browser, { signal });
+    page = await deps.createDiscoveryPage(browser);
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    // The open restores a minimized shared window on the way in, so the window-visibility policy returns it before the work begins rather than leaving it on screen
-    // for as long as the work runs.
+    // The acquisition can launch Chrome, which on macOS brings its window up on screen whatever state it was last left in, and a plain page can come up in a window
+    // of its own when the shared window is gone, so the window-visibility policy returns the window before the work begins rather than leaving it on screen for as
+    // long as the work runs.
     await deps.syncWindowVisibility();
 
     // An abort between the check above and the page's creation fired while the page did not yet exist, so its listener never closed the just-created page.

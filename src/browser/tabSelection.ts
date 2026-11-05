@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabSelection.ts: PrismCast's conversation with the capture extension about which tab its window has selected.
+ * tabSelection.ts: PrismCast's conversation with the capture extension about tabs: naming a page's tab, holding a tab selected, and opening tabs in the shared window.
  *
  * A site's Fullscreen API request needs a page's tab to be the selected tab of its window for a while, because Chrome grants the request only to its window's
  * selected tab, whether or not that window holds the focus (measured 2026-10-15). The need is momentary, and it ends with the user entitled to the tab they had.
@@ -20,21 +20,21 @@
  * A window has exactly one selected tab, so this module is also the one place that decides who holds it. Every selection runs through one executor, the shape
  * windowSync.ts gives the window's presentation: holds run one after another, each that goes ahead takes the selection, runs its caller's work, and hands the
  * previous tab back before the next hold begins, so two holders can never alternate the selection under each other. A hold whose caller has stopped waiting
- * takes nothing at its turn, and while a login is on screen, by login.ts's isLoginOnScreen read at every turn, no hold takes the selection at all and an open
- * lands its tab without selecting it, so the user keeps the tab they are logging in through. A hold whose ceiling lapses hands nothing back: the selection
- * stays on its tab until the next holder's own select takes the window. Every hold carries a ceiling, because the work a hold wraps is not this module's: an
- * extension evaluate has no timeout of its own, and one wedged body would otherwise block every later open and fullscreen request for the life of the process, a
- * condition no browser relaunch could clear. The ceiling bounds the hold's own calls to the extension as well as its caller's work.
+ * takes nothing at its turn, and while a login is on screen, by login.ts's isLoginOnScreen read at every turn, no hold takes the selection at all, so the user
+ * keeps the tab they are logging in through. A hold whose ceiling lapses hands nothing back: the selection stays on its tab until the next holder's own select
+ * takes the window. Every hold carries a ceiling, because the work a hold wraps is not this module's: an extension evaluate has no timeout of its own, and one
+ * wedged body would otherwise block every later fullscreen request for the life of the process, a condition no browser relaunch could clear. The ceiling bounds
+ * the hold's own calls to the extension as well as its caller's work.
  *
- * A ceiling that lapses leaves more behind than the tab the turn can see. The evaluate that asked Chrome for the tab keeps running inside the browser after
- * the local wait has ended, so a carrier that was merely slow can land its tab after the turn has already scanned for one and created its page the plain way.
+ * This module also opens tabs in the shared window, because the extension's chrome.tabs.create is what lands a tab in a named window without selecting it. An
+ * open's ceiling that lapses leaves more behind than the tab the open can see. The evaluate that asked Chrome for the tab keeps running inside the browser after
+ * the local wait has ended, so a worker that was merely slow can land its tab after the open has already scanned for one and created its page the plain way.
  * A tab that arrives then is registered nowhere: the staleness sweep never judges it, and it holds a renderer for as long as the browser lives. A timer would
  * have to guess how long to keep watching for one, so the browser's own target events do the watching instead - every open marks the URL of the tab it asks
  * for, and a marked tab no pass is waiting for belongs to nobody, which is the whole of what installStrayOpenTabReaper closes.
  */
 import type { Browser, Page, Target } from "puppeteer-core";
-import { LOG, evaluateWithAbort, formatError, formatProseDuration, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound,
-  withEvaluateBound } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureExtension } from "../capture/index.ts";
@@ -88,11 +88,11 @@ export class LoginOnScreenError extends Error {
 // any work: an open with no target by now is one that produced none.
 export const OPEN_TARGET_WAIT_MS = 3000;
 
-// The ceiling on a whole open turn, its one retry included. It sits under the deadline a capture start already runs under, so a turn that lapses still leaves the
+// The ceiling on a whole open, its one retry included. It sits under the deadline a capture start already runs under, so an open that lapses still leaves the
 // caller that is waiting on it time to get a page the plain way.
-const OPEN_TURN_CEILING_MS = 8000;
+const OPEN_CEILING_MS = 8000;
 
-// How many times a turn resolves a carrier and opens against it. The second pass is the retry a wrong-window tab and a carrier that closed under the evaluate
+// How many times an open resolves a carrier and asks for its tab. The second pass is the retry a wrong-window tab and a carrier that closed under the pass's reads
 // both earn: each is evidence about the carrier rather than about the open, so resolving again is the only thing worth doing differently.
 const OPEN_ATTEMPTS = 2;
 
@@ -103,6 +103,9 @@ const OPEN_NONCE_PREFIX = "prismcast-open-";
 // The whole of the URL prefix a marked tab carries. The reaper tests a target's URL against it and reads the pass's nonce out of what follows.
 const OPEN_NONCE_URL_PREFIX = "about:blank#" + OPEN_NONCE_PREFIX;
 
+// The marker every identification's title token wears ahead of its serial, so a write that finds one in a page's title knows a token of ours from the page's own title.
+const TITLE_TOKEN_PREFIX = "prismcast-tab-";
+
 // Types.
 
 // A tab as the extension reports it. Every field is optional in Chrome's own API, so a read is narrowed before anything depends on it.
@@ -110,6 +113,7 @@ interface ExtensionTab {
 
   readonly active?: boolean;
   readonly id?: number;
+  readonly pendingUrl?: string;
   readonly title?: string;
   readonly url?: string;
   readonly windowId?: number;
@@ -126,8 +130,7 @@ export interface TabSelectionDeps {
 }
 
 /**
- * The collaborators an open runs through: the window topology, the capture module's lookup this module already talks to, and login's read of whether a login is
- * on screen.
+ * The collaborators an open runs through: the window topology and the capture module's lookup this module already talks to.
  *
  * A sibling of TabSelectionDeps rather than an extension of it, because TabSelectionDeps has to stay satisfiable by its own default for every consumer that takes
  * it that way. The topology functions answer questions about CDP's window table, which this module structurally cannot ask - it speaks to the capture
@@ -141,31 +144,23 @@ export interface SharedWindowTabDeps {
   // The capture module's lookup for the browser's capture extension. Defaults to the real one.
   readonly getCaptureExtension?: typeof getCaptureExtension;
 
-  // Login's read of whether a login is on screen, which decides how each pass opens its tab. Defaults to the real one.
-  readonly isLoginOnScreen?: typeof isLoginOnScreen;
-
-  // Picks the page the open is evaluated on, or null when the browser has none that qualifies.
+  // Picks the page whose tab names the window to open in, or null when the browser has none that qualifies.
   readonly resolveCarrier: (browser: Browser) => Promise<Nullable<Page>>;
 }
 
 /**
- * Per-call context for an open: how long the whole turn may take, the clock that ceiling runs on, the collaborators it runs through, and the signal its caller
- * stops waiting by.
+ * Per-call context for an open: how long it may take, the clock that ceiling runs on, and the collaborators it runs through.
  */
 export interface OpenSharedWindowTabContext {
 
-  // The ceiling on the whole turn. Defaults to this module's own, which sits under the deadline a capture start runs under.
+  // The ceiling on the whole open. Defaults to this module's own, which sits under the deadline a capture start runs under.
   readonly ceilingMs?: number;
 
   // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The topology collaborators, the capture module's lookup, and the login read.
+  // The topology collaborators and the capture module's lookup.
   readonly deps: SharedWindowTabDeps;
-
-  // The caller's signal. An abort before the turn begins settles the caller with its reason and leaves the turn to create no tab; once the turn has begun it
-  // runs to its end. Defaults to none, so the open runs whatever its caller does.
-  readonly signal?: AbortSignal;
 }
 
 /**
@@ -191,11 +186,20 @@ export interface WithTabSelectedContext {
 // The production collaborators.
 export const defaultTabSelectionDeps: TabSelectionDeps = { getCaptureExtension, isLoginOnScreen };
 
-/* The tab id each page was identified as, cached for the page's life. A tab id survives navigation, so one identification per page is enough - while the window
- * that tab sits in can change under us at any time (a user can drag a tab into another window), which is why the window is read fresh at every hold and never
- * cached beside the id.
+/* The tab id each page is known by, cached for the page's life from the create that opened it or from an identification. A tab id survives navigation, so one answer
+ * per page is enough - while the window that tab sits in can change under us at any time (a user can drag a tab into another window), which is why the window is
+ * read fresh at every hold and never cached beside the id.
  */
 const tabIds = new WeakMap<Page, number>();
+
+// The identification under way on each page. One writes a token into the page's title and puts the title back, so two on one page would overwrite each other's
+// token, and opens running side by side can share a carrier nothing has identified yet.
+const identifications = new WeakMap<Page, Promise<number>>();
+
+/* Each page's own title, as the latest identification's write learned it. A write whose caller stopped waiting leaves its token in the title until its late restore
+ * lands, so a later write can find that token where the page's own title belongs, and takes the page's own title from here instead.
+ */
+const ownTitles = new WeakMap<Page, string>();
 
 // The counter behind each identification's title token. It only moves forward, so no two identifications in this process can match one another's marker.
 let nextTitleToken = 0;
@@ -211,7 +215,7 @@ let nextOpenNonce = 0;
 const waitingOpens = new Set<string>();
 
 /* The pages passes have claimed. A claimed page keeps its marked URL until its caller navigates it, so the URL alone would read as residue for as long as it
- * sits there, which is why the reaper consults this before it closes anything. A tab that landed in the wrong window is claimed too and closed by the turn
+ * sits there, which is why the reaper consults this before it closes anything. A tab that landed in the wrong window is claimed too and closed by the open
  * itself, so nothing here ever needs taking out again.
  */
 const claimedOpens = new WeakSet<Page>();
@@ -266,12 +270,12 @@ function reportActivation(tabId: number): void {
 }
 
 /**
- * The tab id a page was identified as, when it has one.
+ * The tab id a page is known by, when it has one.
  *
- * The report names a tab and a subscriber holds pages, so this is the bridge between them. The answer is only ever an id a completed identification cached, which
- * means a page this module has never identified reads undefined - the right answer for it, because no activation of ours can have named it.
+ * The report names a tab and a subscriber holds pages, so this is the bridge between them. The answer is only ever an id a create or a completed identification
+ * cached, which means a page this module holds no id for reads undefined - the right answer for it, because no activation of ours can have named it.
  * @param page - The page to look up.
- * @returns The cached tab id, or undefined when this page has not been identified.
+ * @returns The cached tab id, or undefined when this page has none.
  */
 export function getCachedTabId(page: Page): number | undefined {
 
@@ -284,7 +288,7 @@ export function getCachedTabId(page: Page): number | undefined {
  * Reads a tab's current state from the extension.
  * @param extension - The browser's capture extension, whose worker the calls run in.
  * @param tabId - The tab to read.
- * @param signal - The bound of the turn the read belongs to.
+ * @param signal - The bound the read runs under.
  * @returns The tab as the extension reports it.
  */
 async function readTab(extension: CaptureExtension, tabId: number, signal: AbortSignal): Promise<ExtensionTab> {
@@ -295,19 +299,25 @@ async function readTab(extension: CaptureExtension, tabId: number, signal: Abort
 /**
  * Names the tab a page is showing in, caching the answer for the page's life.
  *
- * The id is what every exchange with the extension about a page runs on: a capture start names its tab by it, a hold selects by it, an open's give-back reads the
- * selection through it, and the activation heal resolves a reported tab to its page through the cache this fills. Identifying selects nothing, so it can run
- * outside any hold.
+ * The id is what every exchange with the extension about a page runs on: a capture start names its tab by it, a hold selects by it, and the activation heal
+ * resolves a reported tab to its page through the cache this fills. Identifying selects nothing, so it can run outside any hold. A tab an open landed is cached
+ * from the create's answer, so only a page no create named is ever read here.
  *
  * The extension cannot see CDP target ids, and a capture page is a fresh about:blank when its capture starts - the start precedes its navigation - so there is
  * nothing on the page to match against. A unique token written into the page's own title is something both sides can see: the page sets it, the extension
- * finds the tab wearing it, and the title it replaced goes back in a finally so a navigated page is never left carrying the marker.
+ * finds the tab wearing it, and the page's own title goes back in a finally so a navigated page is never left carrying the marker. A write that outlives its
+ * caller's bound puts the title back itself once the page answers it, so a page that wakes after its caller has gone is not left carrying the marker.
  *
- * Every wait the identification makes runs under its caller's signal, the page's evaluates as well as the extension's query, so an identification inside a turn
- * ends with that turn's bound rather than outliving it on a page or a worker that stopped answering.
+ * Every wait the identification makes runs under its caller's signal, the page's evaluates as well as the extension's query, so an identification ends with its
+ * caller's bound rather than outliving it on a page or a worker that stopped answering.
+ *
+ * One identification runs on a page at a time. A second caller waits for the one under way under its own signal and then starts over: a success answers from the
+ * cache, and a failure, which is its first caller's own, leaves the second to identify the page under its own signal rather than share a lapse it had no part in.
+ * The slot holds the promise past its finally, so a caller that starts over never finds the identification it just waited for. The identification runs as no
+ * stream's work, because the stream that starts it is only the first of the callers that join it.
  * @param page - The page to identify.
  * @param extension - The browser's capture extension, whose worker the calls run in.
- * @param signal - The bound of the caller's turn.
+ * @param signal - The caller's bound.
  * @returns The page's tab id.
  * @throws When no tab wears the token, or the tab that does carries no id, or the signal's reason when it aborts first.
  */
@@ -320,16 +330,88 @@ export async function identifyTab(page: Page, extension: CaptureExtension, signa
     return cached;
   }
 
-  const token = "prismcast-tab-" + String(++nextTitleToken);
+  const running = identifications.get(page);
 
-  const replaced = await waitWithSignal(page.evaluate((marker: string): string => {
+  if(running) {
+
+    await waitWithSignal(running.catch(() => undefined), signal);
+
+    return identifyTab(page, extension, signal);
+  }
+
+  const identification = runOutsideStreamContext(async () => readTabIdentity(page, extension, signal)).finally(() => { identifications.delete(page); });
+
+  identifications.set(page, identification);
+
+  return identification;
+}
+
+/**
+ * Finds the tab wearing a token written into the page's title.
+ * @param page - The page to identify.
+ * @param extension - The browser's capture extension.
+ * @param signal - The bound of the caller that started this identification.
+ * @returns The page's tab id.
+ */
+async function readTabIdentity(page: Page, extension: CaptureExtension, signal: AbortSignal): Promise<number> {
+
+  // A caller's bound can already have passed when it arrives here, as an open's next pass can after a slow abandon, and such a caller writes nothing, because a
+  // token written for nobody would go into the page's title only to come out again.
+  signal.throwIfAborted();
+
+  const token = TITLE_TOKEN_PREFIX + String(++nextTitleToken);
+
+  /* The write answers with the title the page wore before the token went in. A token of ours there belongs to an earlier write that landed after its caller
+   * stopped waiting and before its late restore did, so the page's own title is the one that earlier write took and kept once that write's answer arrived. A page
+   * answers its evaluates in the order they were sent, so that answer, when it arrives at all, arrives ahead of this one.
+   */
+  const write = page.evaluate((marker: string): string => {
 
     const previousTitle = document.title;
 
     document.title = marker;
 
     return previousTitle;
-  }, token), signal);
+  }, token).then((previous) => {
+
+    const own = previous.startsWith(TITLE_TOKEN_PREFIX) ? (ownTitles.get(page) ?? previous) : previous;
+
+    ownTitles.set(page, own);
+
+    return own;
+  });
+
+  // Puts the page's own title back only while the page still wears this identification's token, so a restore never takes away a later identification's token,
+  // the title that identification put back, or a title the site set in the meantime.
+  const restore = async (title: string): Promise<void> => page.evaluate((own: string, marker: string): void => {
+
+    if(document.title === marker) {
+
+      document.title = own;
+    }
+  }, title, token);
+
+  // Restoring the title is housekeeping, and a page that has gone away mid-identification has taken its title with it, so a failed restore is noted at debug and
+  // goes no further. Reaching the caller from the finally, it would replace the identification's own verdict with a note about the cleanup, and a late restore has
+  // no caller left to reach.
+  const noteRestoreFailure = (error: unknown): void => {
+
+    LOG.debug("browser:lifecycle", "The restore of the page's title could not be confirmed: %s.", formatError(error));
+  };
+
+  let replaced: string;
+
+  try {
+
+    replaced = await waitWithSignal(write, signal);
+  } catch(error) {
+
+    // The caller's bound ends the wait and not the write, which lands whenever the page answers, with nothing else left to take its token out, so the write's own
+    // answer puts the title back, once. A write that fails gives back no title to restore, and a page that closed or navigated under it kept no token.
+    void write.then(async (own) => restore(own).catch(noteRestoreFailure), () => undefined);
+
+    throw error;
+  }
 
   try {
 
@@ -348,12 +430,10 @@ export async function identifyTab(page: Page, extension: CaptureExtension, signa
 
     try {
 
-      await waitWithSignal(page.evaluate((title: string): void => { document.title = title; }, replaced), signal);
+      await waitWithSignal(restore(replaced), signal);
     } catch(error) {
 
-      // Restoring the title is housekeeping, and a page that has gone away mid-identification has taken its title with it. Letting this reach the caller would
-      // replace the identification's own verdict with a note about the cleanup.
-      LOG.debug("browser:lifecycle", "The page's title could not be restored after identifying its tab: %s.", formatError(error));
+      noteRestoreFailure(error);
     }
   }
 }
@@ -363,8 +443,7 @@ export async function identifyTab(page: Page, extension: CaptureExtension, signa
  *
  * Three readings, three answers: the tab this module selected is still the selected one, so the tab that was selected before gets it back; something else is
  * selected, so whoever moved it since - a user clicking a tab, login mode opening its page - chose more recently and their choice stands; or the tab cannot be
- * read at all, which means it has gone and nothing of ours is holding the selection either way. Every path a selection is taken on comes back through here, so
- * the hold and the open give the tab back on identical terms.
+ * read at all, which means it has gone and nothing of ours is holding the selection either way.
  *
  * The give-back runs under the bound of the turn that took the selection, so a turn whose ceiling has already passed issues it no evaluate that could wait: each
  * rejects at once, and the catches below absorb them as they absorb every give-back failure, leaving the selection on the tab that holds it for the next
@@ -548,8 +627,8 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
         LOG.warn("A tab selection was held past its %s limit, so the held tab stays selected and the next tab request goes ahead while the slow operation " +
           "continues.", formatProseDuration(ceilingMs, { beforeNoun: true }));
 
-        /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next open or fullscreen request is not
-         * queued behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
+        /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next fullscreen request is not queued
+         * behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
          * so the finally and the release would sit behind the very body the ceiling just gave up on, and the chain would be held for exactly as long as if
          * there were no ceiling at all.
          */
@@ -573,99 +652,48 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
 // Opening.
 
 /**
- * Opens a page as a tab of the shared browser window, leaving the window's selection with the tab that had it.
+ * Opens a page as a tab of the shared browser window, leaving the window's selection and its state as they are.
  *
- * The open belongs here because the open IS a selection change. Chrome picks the window for a plain background page itself and skips a minimized one, so a page
- * created that way while the shared window rests minimized takes root wherever Chrome's own rule sends it rather than in the window the visibility policy
- * manages. The one anchor Chrome honors in every window state is the opener relationship: a window.open evaluated on a page of the shared window opens its tab in
- * that window, minimized or not, and restores the window on the way in (measured 2026-08-31, both window states). That anchor selects the tab it opens, and only
- * the executor that owns the selection can hand it straight back to the tab the user had.
+ * Chrome picks the window for a plain background page itself and skips a minimized one, so a page created that way while the shared window rests minimized takes
+ * root wherever Chrome's own rule sends it rather than in the window the visibility policy manages. So the open asks the capture extension: chrome.tabs.create,
+ * named the carrier's window and asked for an unselected tab, lands the tab there and never selects it (measured 2026-10-23 with the window on screen), and leaves
+ * a minimized window minimized (measured 2026-11-03). The tab has no opener, which gives it a renderer of its own: tabs that share an opener share a renderer per
+ * site, so a hang or a crash in one reaches the other (measured 2026-11-03).
  *
- * While a login is on screen even that momentary switch would land under the user's clicks, so a pass opens its tab through the extension instead:
- * chrome.tabs.create, asked for an unselected tab in the carrier's window, lands the tab there and never selects it (measured 2026-10-23 with the window on
- * screen, where a login holds it). The open is never refused for a login, because its page has to exist all the same, and a refusal would also fail the
- * mid-life capture probe's open and mark a healthy browser impaired.
+ * The launcher runs an evaluate a second time when the worker's session detaches on a connected browser, so the worker function looks in the named window for a tab
+ * already wearing its URL before it creates one, reading pendingUrl ahead of url because a tab yet to commit reports an empty url. A second tab under one nonce could
+ * seed the page of one with the id of the other, and a capture would then record the wrong tab.
  *
- * Running it as a turn on this module's executor closes the races an open is exposed to. Overlapping opens on one carrier silently lose all but the first,
- * because a page carries a single transient activation; and the give-back reads which tab is selected before it hands the selection back, a reading a hold or
- * another open running beside it would falsify. Serialized turns make each unrepresentable rather than unlikely.
+ * An open takes no selection, so it needs no place on the executor and reads no login: its page has to exist whatever the user is doing, and a refusal would also
+ * fail the mid-life capture probe's open and mark a healthy browser impaired. Opens run side by side, and each pass marks its tab with a nonce of its own.
  *
  * Two id spaces meet at this call and are never compared. The window identity a placement is confirmed against belongs to CDP's table, and this module never sees
- * it - it arrives as an injected answer of true or false. Every id this module reads or writes itself, the tab that was selected and the tab that gets it back,
- * is the capture extension's.
+ * it - it arrives as an injected answer of true or false. Every id this module reads or writes itself is the capture extension's.
  *
- * The open's side effects belong to somebody else. A tab the anchor opens arrives selected, which is why the selection goes back inside this same turn, while
- * one opened during a login arrives unselected and the give-back finds nothing to hand back. The anchored open restores a minimized window, which the
- * window-visibility policy settles afterwards. And the give-back's activation report re-affirms whichever tab regains the selection, so when that is another
- * stream's capture page its composition wobbles for about a second until the re-affirm ladder lands, the same self-healing wobble a fullscreen hold's give-back
- * causes.
+ * The open runs as no stream's work: the stream that asked for it can end while it is in flight, and in that stream's context its end would abort the open's bounded
+ * calls, leaving a tab it produced unclosed and the fallback's page uncreated, so the caller would never receive a page to close.
  * @param browser - The browser to open the tab in.
- * @param context - The turn's ceiling, the clock it runs on, the collaborators it runs through, and the signal its caller stops waiting by.
+ * @param context - The ceiling, the clock it runs on, and the collaborators the open runs through.
  * @returns The opened page, or a page created the plain way when the open could not place its tab in the shared window.
- * @throws The signal's reason when the caller's signal aborts before the turn begins, the turn then creating no tab; otherwise only what the plain creation, or
- *   the browser's page listing on the way to it, rejects with.
+ * @throws Only what the plain creation, or the browser's page listing on the way to it, rejects with.
  */
 export async function openSharedWindowTab(browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> {
 
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-  const released = Promise.withResolvers<void>();
-
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-  const begun = Promise.withResolvers<void>();
-
-  // The open queues onto the same chain a hold does, and the chain advances on the release signal for the same reason: the next holder begins when this turn has
-  // genuinely finished with the selection. The turn marks its own start, which is the one moment an abort's meaning changes.
-  const run = selectionQueue.then(async () => {
-
-    begun.resolve();
-
-    return runOutsideStreamContext(async () => openTurn(browser, context, released));
-  });
-
-  selectionQueue = released.promise;
-
-  if(!context.signal) {
-
-    return run;
-  }
-
-  /* A caller that aborts while the open still waits for its turn is settled at once with the signal's reason, and the turn, reading the same abort at its start,
-   * creates nothing. One that aborts after the turn began waits for the turn's page, because the turn may already have asked Chrome for the tab and only its
-   * own end knows what it holds; the caller's own cleanup closes the page it receives.
-   */
-  try {
-
-    await waitWithSignal(begun.promise, context.signal);
-  } catch(error) {
-
-    // The turn this caller stopped waiting for rejects with the same reason at its start, which this caller has already been handed.
-    void run.catch(() => undefined);
-
-    throw error;
-  }
-
-  return run;
+  return runOutsideStreamContext(async () => openTab(browser, context));
 }
 
 /**
- * Opens the tab, through the carrier's anchor or, while a login is on screen, unselected through the extension, gives back any selection the open took, and
- * settles - degrading to a plain background page whenever the tab cannot be placed in the shared window.
- *
- * The turn runs as no stream's work, openSharedWindowTab starting it through runOutsideStreamContext. Its start check reads the caller's own signal, which is
- * handed in rather than read from the stream context, and once past that check the turn runs to its end and hands its page over: the opener's stream can end
- * while the turn is in flight, and in that stream's context its end would abort the turn's bounded calls, leaving a tab the open produced unclosed and the
- * fallback's page uncreated, so the caller would never receive a page to close. The cleanup's and the fallback's calls each wait under the evaluate bound on
- * the turn's clock, and a fallback page that lands after its bound gave up is closed as it arrives, because it carries no open marker for the reaper to find
- * and no registration for stale page cleanup to judge.
+ * Asks the extension for the tab and settles, degrading to a plain background page whenever the tab cannot be placed in the shared window. The cleanup's and the
+ * fallback's calls each wait under the evaluate bound on the open's clock, and a fallback page that lands after its bound gave up is closed as it arrives, because
+ * it carries no open marker for the reaper to find and no registration for stale page cleanup to judge.
  * @param browser - The browser to open the tab in.
- * @param context - The turn's ceiling, clock, collaborators, and signal.
- * @param released - The signal the executor chains the next turn on, settled once this turn has genuinely finished.
+ * @param context - The ceiling, clock and collaborators.
  * @returns The page, opened as a tab of the shared window or created plainly.
  */
-async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, released: PromiseWithResolvers<void>): Promise<Page> {
+async function openTab(browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> {
 
-  const { ceilingMs = OPEN_TURN_CEILING_MS, clock = systemClock, deps, signal } = context;
-  const { confirmPlacement, getCaptureExtension: lookup = getCaptureExtension, isLoginOnScreen: loginOnScreen = isLoginOnScreen, resolveCarrier } = deps;
+  const { ceilingMs = OPEN_CEILING_MS, clock = systemClock, deps } = context;
+  const { confirmPlacement, getCaptureExtension: lookup = getCaptureExtension, resolveCarrier } = deps;
 
   /* The fragment the opened tab wears, and the whole of what tells it from any other tab. Chrome reports a fragment on the target verbatim, so the target that
    * turns up wearing this one is this pass's and nobody else's. Each pass takes a fresh pair, which is what stops a later pass from claiming the tab an earlier
@@ -674,17 +702,16 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
   let nonce = "";
   let nonceUrl = "";
 
-  /* The turn's one ceiling. It is expressed as a signal because that is the form the target wait and every call to the extension take, and it reaches every
+  /* The open's one ceiling. It is expressed as a signal because that is the form the target wait and every call to the extension take, and it reaches every
    * other await through the bound below. It CANCELS rather than detaching, which is the opposite of what a hold's ceiling does and deliberately so: a hold's body
-   * belongs to its caller and is left to finish, while a detached open could still land its tab, give the selection back, or close a tab after the queue had
-   * already moved on to the next holder - the alternating-holders race this executor exists to make unrepresentable.
+   * belongs to its caller and is left to finish, while a detached open could still close a tab or land a page after its caller had a fallback's.
    */
   const lapse = new Error("The capture extension's window did not take a new tab within " + formatProseDuration(ceilingMs) + ".");
   const deadline = clock.now() + ceilingMs;
   const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
   const bounded = async <T>(work: Promise<T>): Promise<T> => waitWithTimeout(work, Math.max(1, deadline - clock.now()), { clock, reason: lapse });
 
-  // The tab this turn opened, for as long as there is one that might still need closing.
+  // The tab this open produced, for as long as there is one that might still need closing.
   let opened: Nullable<Page> = null;
 
   /* Closes the tab an abandoned open produced. The target-timeout path holds no page at all, so the tab is looked up among the browser's pages by the marked
@@ -693,7 +720,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
    */
   const closeOpenedTab = async (): Promise<void> => {
 
-    // A turn that failed before its first pass took a marker has nothing to look for, and a page that has yet to navigate reports an empty URL of its own.
+    // An open that failed before its first pass took a marker has nothing to look for, and a page that has yet to navigate reports an empty URL of its own.
     if(!opened && (nonceUrl === "")) {
 
       return;
@@ -727,10 +754,10 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
     await closeOpenedTab();
   };
 
-  /* Creates the page the plain way, which is where every degradation ends: no carrier, an open Chrome refused, a spent retry, a lapsed turn, or an extension this
-   * module could not reach at all. That last one is why the fallback exists rather than a throw - extension trouble must not become a new way for an
-   * establishment to fail, because the page still has to exist either way. Giving the guarantee up after the retry was spent is the one case an operator wants to
-   * see, so it is the one case reported above debug.
+  /* Creates the page the plain way, which is where every degradation ends: no carrier, a spent retry, a lapsed open, or an extension this module could not reach at
+   * all. That last one is why the fallback exists rather than a throw - extension trouble must not become a new way for an establishment to fail, because the page
+   * still has to exist either way. Giving the guarantee up after the retry was spent is the one case an operator wants to see, so it is the one case reported above
+   * debug.
    */
   const fallback = async (reason: string, retriesSpent: boolean): Promise<Page> => {
 
@@ -739,7 +766,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.");
     } else {
 
-      LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", formatError(reason));
+      LOG.debug("browser:lifecycle", "A tab was created the plain way: %s.", formatError(reason));
     }
 
     return withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
@@ -747,15 +774,11 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
   try {
 
-    // A caller that stopped waiting before this turn began gets no tab, the plain way included: its reason is thrown here and passes the fallback below by, while
-    // the finally still releases the turn. Once past this check the turn runs to its end and hands its page over.
-    signal?.throwIfAborted();
-
     const { extension } = lookup(browser);
 
-    /* Why the anchor was given up, when it was given up before both passes were spent. A reason set inside the loop is a degradation with nothing left to try, so
-     * it reports at debug; falling out of the loop with none set means the carrier was resolved twice and the tab still did not land in the shared window, which
-     * is the one abandonment an operator wants to see.
+    /* Why the shared window was given up, when it was given up before every pass was spent. A reason set inside the loop is a degradation with nothing left to try,
+     * so it reports at debug; falling out of the loop with none set means each pass resolved a carrier and the tab still did not land in the shared window, which is
+     * the one abandonment an operator wants to see.
      */
     let declined: Nullable<string> = null;
 
@@ -767,7 +790,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       nonce = OPEN_NONCE_PREFIX + serial;
       nonceUrl = OPEN_NONCE_URL_PREFIX + serial;
 
-      // eslint-disable-next-line no-await-in-loop -- Each pass is a fresh resolve and open, and the second only runs because the first told us the carrier was wrong.
+      // eslint-disable-next-line no-await-in-loop -- Each pass is a fresh resolve and create, and the second only runs because the first told us the carrier was wrong.
       const carrier = await bounded(resolveCarrier(browser));
 
       if(!carrier) {
@@ -777,12 +800,12 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
         break;
       }
 
-      let previousId: number | undefined;
+      let createdId: number | undefined;
 
       try {
 
-        /* The window's own selected tab, read exactly the way a hold reads it: the carrier names its tab, the tab names its window, and the window names the tab
-         * that will want the selection back. Every id in this block is the capture extension's, which is the only table this module is ever allowed to reason in.
+        /* The window to open in, read the way a hold reads one: the carrier names its tab and the tab names its window. Every id in this block is the capture
+         * extension's, which is the only table this module is ever allowed to reason in.
          */
         // eslint-disable-next-line no-await-in-loop -- The carrier read belongs to the pass that resolved it.
         const carrierTab = await readTab(extension, await identifyTab(carrier, extension, ceiling.signal), ceiling.signal);
@@ -792,36 +815,16 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
           throw new Error(TAB_NOT_FOUND_MESSAGE);
         }
 
-        // eslint-disable-next-line no-await-in-loop -- The previous selection has to be read before this pass's open, not before the loop.
-        const [previous] = await extension.evaluate(ceiling.signal, (target: number) => chrome.tabs.query({ active: true, windowId: target }), carrierTab.windowId);
-
-        previousId = previous?.id;
-
         // The pass is waiting from the moment Chrome is asked until it has a tab of its own, and a tab somebody is waiting for is one the reaper leaves alone.
         waitingOpens.add(nonce);
 
-        /* The login is read once per pass, right before its open, so a login claimed while the pass's reads were in flight is one this open still leaves the
-         * selection to. With a login on screen the marked tab is created unselected in the carrier's window, through the extension and under the turn's ceiling,
-         * and everything after the open runs as for any pass: the target wait, the claim, the placement check, and a give-back that finds the login's tab still
-         * selected.
-         */
-        if(loginOnScreen()) {
+        // eslint-disable-next-line no-await-in-loop -- The open is the pass.
+        createdId = (await extension.evaluate(ceiling.signal, async (properties: { active: boolean; url: string; windowId: number }): Promise<ExtensionTab> => {
 
-          // eslint-disable-next-line no-await-in-loop -- The open is the pass.
-          await extension.evaluate(ceiling.signal, (properties: { active: boolean; url: string; windowId: number }) => chrome.tabs.create(properties),
-            { active: false, url: nonceUrl, windowId: carrierTab.windowId });
-        } else {
+          const tabs = await chrome.tabs.query({ windowId: properties.windowId });
 
-          // A blocked open answers with a null window rather than throwing, so the return value is read rather than assumed. Chrome runs with popup blocking off,
-          // which leaves a null answer as evidence about the carrier's own state.
-          // eslint-disable-next-line no-await-in-loop -- The open is the pass.
-          if(!(await bounded(evaluateWithAbort(carrier, (target: string): boolean => window.open(target, "_blank") !== null, [nonceUrl])))) {
-
-            declined = "the page the open was evaluated on refused it";
-
-            break;
-          }
-        }
+          return tabs.find((tab) => (tab.pendingUrl ?? tab.url) === properties.url) ?? chrome.tabs.create(properties);
+        }, { active: false, url: nonceUrl, windowId: carrierTab.windowId })).id;
       } catch(error) {
 
         if(error === lapse) {
@@ -829,10 +832,10 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
           throw error;
         }
 
-        // A carrier can close between the moment it was resolved and the moment the open is evaluated on it, which is the one failure another resolve can answer.
-        LOG.debug("browser:lifecycle", "The page an open was to be evaluated on could not carry it: %s.", formatError(error));
+        // A carrier or its window can close between the moment it was resolved and the moment the create lands, which is the one failure another resolve can answer.
+        LOG.debug("browser:lifecycle", "An open could not place its tab in the carrier's window: %s.", formatError(error));
 
-        /* Chrome can have run the open before the failure reached us, so this pass gives its own marker up and looks for a tab before the next pass opens under
+        /* Chrome can have run the create before the failure reached us, so this pass gives its own marker up and looks for a tab before the next pass opens under
          * a new one. A tab already in the window is closed here, and one still on its way is the reaper's.
          */
         // eslint-disable-next-line no-await-in-loop -- The pass that failed clears up before the pass that follows opens.
@@ -859,6 +862,13 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       waitingOpens.delete(nonce);
       claimedOpens.add(page);
 
+      // The create's answer names the tab, so the open evaluates nothing on its new page: the capture start reads the id from this cache, and a later open taking this
+      // page as its carrier reads it here as well, however hung the page is. A create that answers with no id leaves the naming to the capture start.
+      if(createdId !== undefined) {
+
+        tabIds.set(page, createdId);
+      }
+
       // eslint-disable-next-line no-await-in-loop -- The confirmation is what decides whether this pass was the last one.
       if(!(await bounded(confirmPlacement(page)))) {
 
@@ -867,17 +877,6 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
         continue;
       }
-
-      /* A tab the anchor opened arrived selected, and nothing that follows the open would hand the selection back to the tab that had it, so it goes back inside
-       * this same turn, while a tab created during a login reads unselected here and the give-back leaves the selection where it is. Identifying the tab first is
-       * what makes the give-back's readings exact, and it fills the cache the capture start reads this page's tab id from moments later.
-       */
-      // eslint-disable-next-line no-await-in-loop -- The give-back closes the pass that took the selection.
-      await returnSelection(extension, await identifyTab(page, extension, ceiling.signal), previousId, ceiling.signal);
-
-      // The give-back absorbs a ceiling that passed while it ran, as every give-back does, so the lapse is read here: the turn's ceiling cancels the open at
-      // this step as at every other, and the tab it opened is closed on the way to the fallback.
-      ceiling.signal.throwIfAborted();
 
       opened = null;
 
@@ -889,29 +888,23 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
     return await fallback(declined ?? "the tab did not open in PrismCast's own browser window", declined === null);
   } catch(error) {
 
-    if(signal?.aborted && (error === signal.reason)) {
-
-      throw error;
-    }
-
     await abandonOpen();
 
     return await fallback((error === lapse) ? lapse.message : formatError(error), false);
   } finally {
 
     ceiling.cancel();
-    released.resolve();
   }
 }
 
 /**
  * Installs the listener that closes the tabs abandoned opens leave behind, for the life of the browser it is given.
  *
- * A turn's evaluate keeps running inside Chrome after the turn's own wait has ended, so a carrier that was merely slow can land its tab long after the turn
+ * An open's evaluate keeps running inside Chrome after the open's own wait has ended, so a worker that was merely slow can land its tab long after the open
  * scanned for one and created its page the plain way. Nothing registered that tab, so nothing judges it and nothing closes it. The browser's own target events
  * are what make it findable: a page target whose URL carries the open marker, and whose nonce no pass is waiting for, is one nobody asked for. Both target
- * events are read because a window.open target is created at about:blank and takes its URL on the change that follows, which leaves the judgment a function of
- * the target's URL and this module's own state and nothing else.
+ * events are read so the tab is judged whichever of them first shows its URL, which leaves the judgment a function of the target's URL and this module's own state
+ * and nothing else.
  * @param browser - The browser whose targets to watch.
  */
 export function installStrayOpenTabReaper(browser: Browser): void {

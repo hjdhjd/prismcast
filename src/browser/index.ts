@@ -385,12 +385,12 @@ export async function noteSharedWindow(browser: Browser, page: Page): Promise<vo
 }
 
 /**
- * Picks the page an opener-anchored tab should be opened from: one the browser has open and confirmed to sit in the window this process recorded.
+ * Picks the page whose tab names the window a new tab opens in: one the browser has open and confirmed to sit in the window this process recorded.
  *
  * The candidates are taken in the order the browser reports them. When no identity was ever recorded the confirmation has nothing to test against, and the
- * first qualifying page is the answer: an anchor to some window of the browser's is still better than letting Chrome choose one.
+ * first qualifying page is the answer: some window of the browser's is still better than letting Chrome choose one.
  * @param browser - The browser to resolve a carrier in.
- * @returns The page to evaluate the open on, or null when none of the browser's pages qualifies.
+ * @returns The page that names the window, or null when none of the browser's pages qualifies.
  */
 export async function resolveSharedWindowCarrier(browser: Browser): Promise<Nullable<Page>> {
 
@@ -434,9 +434,8 @@ export async function confirmSharedWindowPlacement(page: Page): Promise<boolean>
   return (await readPageWindow(page)) === sharedWindowId;
 }
 
-/* The window-topology answers the tab-selection executor needs and cannot reach for itself: tabSelection.ts speaks to the capture extension alone, so the
- * CDP-side carrier resolution and placement confirmation arrive from this module, which defines them. One record, referenced by every call site, because every
- * call site wants the identical pair.
+/* The window-topology answers an open needs and cannot reach for itself: tabSelection.ts speaks to the capture extension alone, so the CDP-side carrier resolution and
+ * placement confirmation arrive from this module, which defines them. One record, referenced by every call site, because every call site wants the identical pair.
  */
 export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
 
@@ -1422,40 +1421,27 @@ export async function reaffirmCaptureSurface(page: Page): Promise<void> {
 }
 
 /**
- * Options for createDiscoveryPage().
- */
-export interface DiscoveryPageOptions {
-
-  // The caller's signal, carried by the open: an abort while the open still waits for its turn settles the creation with its reason, and no tab is opened.
-  readonly signal?: AbortSignal;
-}
-
-/**
  * Opens a page for a channel guide discovery walk as a background tab of the shared browser window, and presents it for the page's whole life.
  *
  * A document renders only while Chrome presents it: the active tab of a window the desktop is showing, or a page Chrome counts as captured. The shared window
- * rests minimized whenever nothing is capturing and no sign-in holds it on screen, with its selected tab belonging to the user. A guide walk needs its page to
- * render - an observer-driven channel rail fills its tiles from rendering updates, a virtualized grid re-renders as the walk scrolls it, and every wait the walk
- * makes polls on the page's animation frames - yet it is never captured, so it has no claim on the shared window's presentation and no business moving the
- * user's selection. Focus emulation resolves the presentation: Chrome counts a focus-emulated page as captured and presents it whatever its window's state, and
- * Puppeteer's own emulateFocusedPage carries the mechanism, on the page's own session. A focus-emulated background tab of the minimized shared window delivered
- * 91 animation frames per two seconds against 106 for the same tab with the window restored, while the same tab left as the minimized window's selected tab
- * delivered 2 to 3 (measured 2026-10-10 on production).
+ * rests minimized whenever no sign-in holds it on screen, with its selected tab belonging to the user. A guide walk needs its page to render - an observer-driven
+ * channel rail fills its tiles from rendering updates, a virtualized grid re-renders as the walk scrolls it, and every wait the walk makes polls on the page's
+ * animation frames - yet it is never captured, so it has no claim on the shared window's presentation and no business moving the user's selection. Focus
+ * emulation resolves the presentation: Chrome counts a focus-emulated page as captured and presents it whatever its window's state, and Puppeteer's own
+ * emulateFocusedPage carries the mechanism, on the page's own session. A focus-emulated background tab of the minimized shared window delivered 91 animation
+ * frames per two seconds against 106 for the same tab with the window restored, while the same tab left as the minimized window's selected tab delivered 2 to 3
+ * (measured 2026-10-10 on production).
  *
- * The tab-selection executor opens the tab, anchored to the shared window whatever that window's state, and hands the user's selection back inside the same
- * turn, or opens it unselected while a login is on screen, which is what keeps the discovery tab from ever being the window's selected tab. The open restores a
- * minimized window on the way in, and the walk's own window-visibility pass right after the open is what returns it. The caller declares the layout surface on
- * the page and owns its registration, and closing the page closes the tab. The caller's signal travels with the open, so a caller that stops waiting while the
- * open still waits for its turn gets no page.
+ * The tab-selection module opens the tab unselected in the shared window, whatever that window's state, which is what keeps the discovery tab from ever being the
+ * window's selected tab. The caller declares the layout surface on the page and owns its registration, and closing the page closes the tab.
  * @param browser - The browser to open the tab in.
- * @param options - The signal the open carries. Defaults to none.
- * @param open - The tab opener. Defaults to the tab-selection executor's own; a test injects a recording one.
- * @returns The page, as a background tab of the shared window, or a page created the plain way when the executor could not anchor the tab.
- * @throws The signal's reason when the caller's signal aborts before the open's turn begins, a refused focus emulation, or what the open itself rejects with.
+ * @param open - The injected open that places the tab. Defaults to the tab-selection module's own; a test injects a recording one.
+ * @returns The page, as a background tab of the shared window, or a page created the plain way when the open could not place the tab there.
+ * @throws A refused focus emulation, or what the injected open itself rejects with.
  */
-export async function createDiscoveryPage(browser: Browser, options: DiscoveryPageOptions = {}, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
+export async function createDiscoveryPage(browser: Browser, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
 
-  const page = await open(browser, { ...options, deps: SHARED_WINDOW_TOPOLOGY });
+  const page = await open(browser, { deps: SHARED_WINDOW_TOPOLOGY });
 
   /* The page is presented from before its first load, so every wait a walk makes - a visible selector, a condition polled from inside the page - runs as it
    * would in a window the desktop is showing. Chrome counts a focus-emulated page as captured, which is what presents its document, and Puppeteer keeps the
@@ -1618,7 +1604,7 @@ export async function installActivationHeal(page: Page, deps: ActivationHealDeps
 /**
  * Heals the capture page showing in a tab the selection primitive has just activated.
  *
- * The report names a tab and what needs healing is a page, so the match walks the registry for a capture-mode stream whose page was identified as that tab. A
+ * The report names a tab and what needs healing is a page, so the match walks the registry for a capture-mode stream whose page is known as that tab. A
  * report matching nothing is the ordinary case rather than a failure - a give-back returning the selection to the user's own tab, a native stream that composes
  * no capture at all, a page registered before its setup reached the install point - and every one of them is a quiet no-op.
  * @param tabId - The tab the selection primitive activated.
@@ -1858,8 +1844,9 @@ export function describeConstantModeWithoutHold({ codec, mode, platform = getPla
  * hardwareSupportQueries(), decideHardwareEncoding(), describeAllowlistWithoutHardware() and describeConstantModeWithoutHold(), which the unit suite drives
  * without Chrome.
  *
- * The probe runs against an existing page where one is open, and a temporary page otherwise. Every call it makes into Chrome is bounded, so a stalled call ends
- * the detection rather than holding the launch, which goes on without this launch's answer.
+ * The probe runs against an existing page where one is open, and a temporary page otherwise, and leaves the window as it finds it: on macOS the GPU, renderer and
+ * encoder answers read the same with the window minimized as restored, and a capture starts and runs in a minimized window (measured 2026-11-03). Every call it
+ * makes into Chrome is bounded, so a stalled call ends the detection rather than holding the launch, which goes on without this launch's answer.
  * @param browser - The browser instance to use for detection.
  */
 async function detectBrowserCapabilities(browser: Browser): Promise<void> {
@@ -1868,8 +1855,8 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
   try {
 
-    // Try to use an existing page first to avoid window activation issues on macOS. The pick goes through the shared carrier rule, because the restore below
-    // acts on the window of whichever page carries it and a page that has closed would carry it nowhere.
+    // Try to use an existing page first to avoid window activation issues on macOS. The pick goes through the shared carrier rule, so the WebGL read below runs in
+    // a page that is still open.
     let targetPage: Nullable<Page> = pickCarrierPage(await withEvaluateBound(() => browser.pages()));
 
     if(!targetPage) {
@@ -1878,11 +1865,6 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
       tempPage = await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
       targetPage = tempPage;
     }
-
-    /* Restore the window to its normal state before probing. Chrome restores window state from the persistent user data directory, so after a scheduled browser
-     * restart the window can come up minimized, and the GPU probe wants an environment representative of the one capture runs in.
-     */
-    await unminimizeWindow(targetPage);
 
     // Detect GPU capabilities via CDP SystemInfo.getInfo. This is the authoritative source for GPU identity and hardware encoding capabilities - it runs at the
     // browser level (no page context or secure context required) and returns the actual list of hardware-accelerated video encoding profiles.
@@ -2417,7 +2399,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       observeCaptureExtensionClosed(browser, extension, { markImpaired: noteCaptureImpaired });
 
       /* The tab the shared window's identity is read from. It is created once, so it sits in that window by construction, and reading it here - before the capture
-       * probe, the capability detection, or any stream - is what lets every later capture tab be anchored to the window rather than placed by Chrome. It is left
+       * probe, the capability detection, or any stream - is what lets every later capture tab be opened in that window rather than placed by Chrome. It is left
        * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
        * re-validation, and a user closing it costs nothing.
        */

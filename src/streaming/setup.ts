@@ -584,18 +584,17 @@ function disposePage(page: Page): void {
 /* CreatePageWithCaptureDeps is the cross-module collaborator set createPageWithCapture composes on at the browser boundary: the shared-browser accessor, the capture
  * acquisition, and the overlay-handling poll the static-capture branch fires. It is injected as a default parameter, mirroring VideoTuneDeps in browser/video.ts and
  * PrecachingDeps in browser/precaching.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real
- * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the page open and the
- * navigation restore the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe that ordering
- * without a real window. emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it, and the
- * ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that
- * closes the establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as
- * the pipeline it drives. So is the fullscreen watch, installed beside the activation heal on a page whose profile requests the video's fullscreen, which is how the
- * stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the stream page's event logging installed beside them, whose listeners a
- * hand-built page double then need not carry. So is the page creation itself, which is a queued turn on the tab-selection executor
- * rather than a bare browser call, so a test observes that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The
- * managed-page registration (registerManagedPage, unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the
- * remaining direct calls are reached through the page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the
- * library's Clock port.
+ * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: a player's
+ * fullscreen sequence restores the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe that
+ * ordering without a real window. emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it,
+ * and the ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue
+ * that closes the establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as
+ * small as the pipeline it drives. So is the fullscreen watch, installed beside the activation heal on a page whose profile requests the video's fullscreen, which is how
+ * the stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the stream page's event logging installed beside them, whose listeners a
+ * hand-built page double then need not carry. So is the page creation itself, which runs through the tab-selection module rather than a bare browser call, so a test
+ * observes that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The managed-page registration (registerManagedPage,
+ * unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the remaining direct calls are reached through the
+ * page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the library's Clock port.
  */
 export interface CreatePageWithCaptureDeps {
 
@@ -719,12 +718,14 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
   /* Create browser page. The establishment goes on to start a capture, so a browser that can no longer start one refuses here, before a page exists. The page is
    * opened as a tab of the shared window rather than wherever Chrome would place it, because the shared window is the one window of this process and the one the
    * visibility policy manages: a capture tab Chrome placed in any other window would keep that window alive and leave the policy managing a window the capture is
-   * not in. The tab is selected for the moment it arrives and the selection goes straight back, or it arrives unselected while a login is on screen, so a user
-   * working in another tab is never moved out of it. The open carries the stream's signal, so a stream terminated while its open still waits for its turn opens
-   * no tab.
+   * not in. The tab arrives unselected, so a user working in another tab is never moved out of it, and with no opener, so its renderer is its own. A stream terminated
+   * while the browser was being acquired opens no tab.
    */
   const browser = await deps.getCurrentBrowser("capture");
-  const page = await deps.openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY, signal: options.signal });
+
+  options.signal.throwIfAborted();
+
+  const page = await deps.openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY });
 
   // Register the page as held in flight: the registry does not record it against the stream until setup finishes, so the mark is what keeps stale page cleanup
   // from closing it mid-tune.
@@ -1067,8 +1068,8 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
    */
   await deps.reaffirmCaptureSurface(page);
 
-  // Re-settle the window now that the page is established, handing the sync the page it should use for the CDP session. The open and the navigation restore the
-  // shared window, so a pass here returns it to where the policy puts it after the tune, as every other transition does.
+  // Re-settle the window now that the page is established, handing the sync the page it should use for the CDP session. A fullscreen sequence in the tune restores
+  // the shared window, so a pass here returns it to where the policy puts it after the tune, as every other transition does.
   await deps.syncWindowVisibility(page);
 
   LOG.debug("timing:startup", "Page with capture ready. Total: %sms.", captureElapsed());
@@ -1798,8 +1799,8 @@ export interface ReestablishChannelManifestOptions {
  * only on the proactive timer's path, which has none. The page's audio is re-muted on the initialization's own settlement rather than at any fixed step: playback
  * establishment unmutes by direct property write, so an already-playing element stays audible until re-muted, and attaching the re-mute to the initialization
  * promise covers every outcome - success, failure, and a timed-out attempt whose establishment completes late - while the play-override the native upgrade
- * registered keeps future play() calls muted without re-registration. The page's load restores a minimized shared window, so every exit settles the window
- * afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
+ * registered keeps future play() calls muted without re-registration. A fullscreen sequence the initialization can run restores a minimized shared window, so
+ * every exit settles the window afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
  *
  * @param options - The stream facts the re-establishment closes over. See ReestablishChannelManifestOptions.
  * @param deps - The window sync the settle runs through; defaults to the production collaborators, so a test observes the settle without a real window.
@@ -2033,9 +2034,8 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
 
     /* The mid-life probe runs against a browser that is serving streams, so its page is opened as a tab of the shared window for the reason a stream's page is: a
      * probe tab Chrome placed in any other window would hold that window open for as long as the probe took. The launch gate keeps the plain create: it runs
-     * pre-publish, when the shared window is the browser's only window, so its tab has no wrong window to land in - and a gate that has to stay bounded gains
-     * nothing from queuing behind the selection executor to prove it. Its create runs under the evaluate bound, and a page that lands after the bound gave up is
-     * closed as it arrives, because the gate's attempt has failed by then and nothing else would ever close it.
+     * pre-publish, when the shared window is the browser's only window, so a plain create lands there with no carrier to name it. Its create runs under the evaluate
+     * bound, and a page that lands after the bound gave up is closed as it arrives, because the gate's attempt has failed by then and nothing else would ever close it.
      */
     const page = (mode.kind === "midlife") ? await openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY }) :
       await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
@@ -2125,17 +2125,6 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
     }
 
     return errorMessage;
-  } finally {
-
-    /* The mid-life open restores the shared window on its way in, so the presentation is settled back here, on every exit this arm has: the success return, the
-     * self-timed bound return, and the catch. It settles inside the probe rather than in the detector above it because the capture lock's outer deadline can
-     * abandon this task while it runs on detached - a settle placed in the detector would fire before a detached probe's open had restored anything. The launch
-     * gate opens no such tab and touches no window, so the settle is the mid-life arm's alone.
-     */
-    if(mode.kind === "midlife") {
-
-      await syncWindowVisibility();
-    }
   }
 }
 

@@ -235,11 +235,10 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
     }
   }
 
-  /* Every path that reaches here is a walk a refresh aborted: one aborted before its page existed, during the browser's acquisition or while the open waited
-   * its turn, whose session ended with no page; one that failed because the abort closed its page; one that resolved after the abort, as a provider whose poll
-   * ends on a closed page does; or one whose read was recorded before the abort overtook its page's close. Whichever way it ended, its settlement is an aborted
-   * walk's, so it settles as a DiscoveryAbortError and its requesters follow the discovery the refresh started in its place. signal.aborted is the single
-   * source of truth for whether an abort occurred.
+  /* Every path that reaches here is a walk a refresh aborted: one aborted before its page existed, during the browser's acquisition, whose session ended with no page;
+   * one that failed because the abort closed its page; one that resolved after the abort, as a provider whose poll ends on a closed page does; or one whose read was
+   * recorded before the abort overtook its page's close. Whichever way it ended, its settlement is an aborted walk's, so it settles as a DiscoveryAbortError and its
+   * requesters follow the discovery the refresh started in its place. signal.aborted is the single source of truth for whether an abort occurred.
    */
   throw new DiscoveryAbortError();
 }

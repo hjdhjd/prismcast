@@ -157,8 +157,7 @@ const FULLSCREEN_LANDING_BOUND_MS = 300;
  * room and still bounds a slow page: past the ceiling the selection goes back and the sequence's remaining steps run deselected into its own escalation and
  * warning. A correction holds the selection under the same ceiling. Its longest body is a frame's: an ancestor's exit and its settle, then the request and its
  * settle, each settle reading for at most FULLSCREEN_CHAIN_SETTLE_MS, which with their round trips come to about 2.5 s on a responsive page and fit inside the
- * ceiling with room to spare. What queues behind the hold on the selection executor is an open turn, which carries a ceiling of its own and waits at most this
- * long for its turn to begin.
+ * ceiling with room to spare.
  */
 const FULLSCREEN_SELECTION_CEILING_MS = 6000;
 

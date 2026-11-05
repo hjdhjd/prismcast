@@ -1095,7 +1095,7 @@ export function monitorPlaybackHealth(
 
         /* The replacement did not take, but the stream continues un-terminated - and because nothing was disposed before the swap, what it continues on is the
          * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy. The replacement's exhaustion already
-         * settled the presentation the attempt's page open may have restored.
+         * settled the presentation the attempt's fullscreen sequence may have restored.
          *
          * The restore is correct in both entry conditions. A proxy that is still healthy simply resumes. A proxy that had already stopped itself on its error
          * threshold re-triggers this fallback on a later tick - deliberately: the grace window throttles each cycle and the circuit breaker bounds the count, so a
@@ -1555,10 +1555,10 @@ export function monitorPlaybackHealth(
       return { outcome: "terminated" };
     }
 
-    /* A replacement that failed still opened a tab in the shared window and loaded its page there, each of which restores a minimized window, and its stream
-     * continues, so no termination pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place
-     * that settles the window after a failed replacement. A terminated stream is settled by its termination instead. The warning that the stream continues lives
-     * here too, because this is the one outcome that leaves it continuing: the breaker's trip and the net above each end it.
+    /* A replacement that failed can still have run a fullscreen sequence in the shared window, which restores a minimized window, and its stream continues, so no
+     * termination pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place that settles the window
+     * after a failed replacement. A terminated stream is settled by its termination instead. The warning that the stream continues lives here too, because this is
+     * the one outcome that leaves it continuing: the breaker's trip and the net above each end it.
      */
     if(failureOutcome.outcome === "failed") {
 
@@ -1766,7 +1766,8 @@ export function monitorPlaybackHealth(
    * 4. Validates the video element exists and is accessible
    * 5. Only returns success if all validations pass
    *
-   * Every exit settles the shared window afterwards, because a page load restores a minimized window and a navigation that failed may have loaded a page too.
+   * Every exit settles the shared window afterwards, because the tune after the navigation can run a fullscreen sequence, which restores a minimized window, and a
+   * recovery that failed may have run one too.
    * @returns Recovery result with the new context if successful.
    */
   async function performPageNavigationRecovery(): Promise<PageNavigationRecoveryResult> {

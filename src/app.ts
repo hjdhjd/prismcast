@@ -875,10 +875,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // capability probe caches.
   await generatePreroll(snapshotStreamSettings(CONFIG));
 
-  // Settle the window against the visibility policy. Nothing is streaming yet, so this leaves it minimized: the desktop stays clear and the GPU stays idle until a
-  // capture stream needs the window on screen. We defer the sync until after the browser capability probe and the launch-gate capture probe complete, because the
-  // GPU probe wants an environment representative of the one capture runs in and the capture probe acquires a real capture, both of which want the window as the
-  // launch left it.
+  // Settle the window against the visibility policy, which leaves it minimized: the desktop stays clear and the GPU stays idle, and only a login brings the window on
+  // screen. On macOS, Chrome brings its window up on screen at a launch, whatever state it was last left in. We defer the sync until after the launch-gate capture
+  // probe completes, because the gate's page is created the plain way, which lands in the shared window only while that window is on screen.
   await syncWindowVisibility();
 
   // The boot's tail arms what runs for the life of the process - the background services, the HTTP server and HDHomeRun emulation - and asks for the learned

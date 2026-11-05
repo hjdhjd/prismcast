@@ -20,9 +20,9 @@
  *   - reaffirmCaptureSurface (the re-issue of a capture page's standing surface declaration, driven through a recording double that reports the standing record)
  *   - pickCarrierPage / isCarrierPage (the one rule for a page whose session may carry a command aimed at the shared window)
  *   - noteSharedWindow / resolveSharedWindowCarrier / confirmSharedWindowPlacement (the shared window's recorded identity, and the two topology answers the
- *     tab-selection executor is given so an opener-anchored tab can be placed and confirmed)
+ *     tab-selection module is given so a tab can be placed and confirmed)
  *   - CaptureLaunchError (the launch failure whose message composes its cause chain, so the launch failure's log line names the cause)
- *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording opener)
+ *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording stand-in for the injected open)
  *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
@@ -1150,23 +1150,23 @@ interface CreatorWorld {
 
   browser: Browser;
 
-  // Every call the opener received, in order: the browser it was handed and the context it was asked to open with.
+  // Every call the injected open received, in order: the browser it was handed and the context it was asked to open with.
   calls: { browser: Browser; context: OpenSharedWindowTabContext }[];
 
-  // The options of every page created on the browser directly, which a creator opening through the opener never does.
+  // The options of every page created on the browser directly, which a creator opening through the injected open never does.
   directCreations: unknown[];
 
   open: (browser: Browser, context: OpenSharedWindowTabContext) => Promise<Page>;
 
-  // The doubles behind the pages the opener handed back, in order.
+  // The doubles behind the pages the injected open handed back, in order.
   opened: WindowPageStub[];
 }
 
 /**
- * Builds the creator's collaborators: a stand-in for the tab opener that hands back a fresh page double on every call and records what the call was given, and
+ * Builds the creator's collaborators: a stand-in for the injected open that hands back a fresh page double on every call and records what the call was given, and
  * a browser double that records any page created on it directly.
- * @param pageOptions - What every page the opener hands back is built with, for a row that needs the page to behave a particular way.
- * @returns The browser double, the opener, and what each of them recorded.
+ * @param pageOptions - What every page the injected open hands back is built with, for a row that needs the page to behave a particular way.
+ * @returns The browser double, the injected open, and what each of them recorded.
  */
 function makeCreatorWorld(pageOptions?: Parameters<typeof makeWindowPage>[0]): CreatorWorld {
 
@@ -1242,8 +1242,8 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
   test("takes the first open page of the recorded window, passing over closed and other-window pages", async () => {
 
-    /* The resolver's whole rule in one row. The open is evaluated on whichever page this answers with, so a page that has since moved to another window would
-     * anchor the tab to that window - the exact placement the identity exists to prevent.
+    /* The resolver's whole rule in one row. The open reads its window from whichever page this answers with, so a page that has since moved to another window would
+     * land the tab in that window - the exact placement the identity exists to prevent.
      */
     const closed = makeWindowPage({ closed: true });
     const elsewhere = makeWindowPage({ windowId: 11 });
@@ -1289,8 +1289,8 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
   test("takes the first qualifying page when no window was ever recorded, and confirms any placement", async () => {
 
-    /* With nothing recorded there is nothing to contradict a placement with, so both answers go advisory: an anchor to some window of the browser's is still
-     * better than letting Chrome choose one, and a confirmation that could only ever answer "unknown" would refuse every tab there is.
+    /* With nothing recorded there is nothing to contradict a placement with, so both answers go advisory: some window of the browser's is still better than letting
+     * Chrome choose one, and a confirmation that could only ever answer "unknown" would refuse every tab there is.
      */
     const elsewhere = makeWindowPage({ windowId: 11 });
     const browser = makeTopologyBrowser([elsewhere]);
@@ -1378,41 +1378,27 @@ describe("CaptureLaunchError", () => {
 
 describe("createDiscoveryPage", () => {
 
-  test("opens the page through the tab opener with the shared-window topology, and creates no page on the browser itself", async () => {
+  test("opens the page through the tab-selection module's open with the shared-window topology, and creates no page on the browser itself", async () => {
 
-    /* The creation contract in one row. The opener is what anchors the tab in the shared window and hands the user's selection back, and it can do neither
-     * without the topology answers this module owns, so the row reads the very record the capture page opens with rather than a pair that merely behaves alike.
-     * A page created on the browser directly would land wherever Chrome placed it, which is why the browser double records its own creations.
+    /* The creation contract in one row. The injected open is what places the tab in the shared window, and it cannot do that without the topology answers this
+     * module owns, so the row reads the very record the capture page opens with rather than a pair that merely behaves alike. A page created on the browser
+     * directly would land wherever Chrome placed it, which is why the browser double records its own creations.
      */
     const { browser, calls, directCreations, open, opened } = makeCreatorWorld();
 
-    const page = await createDiscoveryPage(browser, {}, open);
+    const page = await createDiscoveryPage(browser, open);
 
-    assert.equal(calls.length, 1, "the opener is asked exactly once");
+    assert.equal(calls.length, 1, "the injected open is asked exactly once");
 
-    const call = firstOf(calls, "opener call");
+    const call = firstOf(calls, "open call");
 
     assert.equal(call.browser, browser, "for the browser the creator was handed");
-    assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY }, "with the topology alone, so the turn runs on the opener's own ceiling and clock");
+    assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY }, "with the topology alone, so the open runs on its own ceiling and clock");
     assert.equal(call.context.deps, SHARED_WINDOW_TOPOLOGY, "and the topology is the one shared record rather than a copy of it");
     assert.equal(SHARED_WINDOW_TOPOLOGY.confirmPlacement, confirmSharedWindowPlacement, "whose placement answer is this module's confirmation");
     assert.equal(SHARED_WINDOW_TOPOLOGY.resolveCarrier, resolveSharedWindowCarrier, "and whose carrier answer is this module's resolver");
     assert.deepEqual(directCreations, [], "no page is created on the browser directly");
     assert.equal(page, firstOf(opened, "opened page").page, "the opened page is what comes back");
-  });
-
-  test("hands the caller's signal to the opener beside the topology", async () => {
-
-    // The signal is the open's own cancellation: the executor settles a caller that aborts while its open still waits for its turn, and opens no tab for it.
-    const { browser, calls, open } = makeCreatorWorld();
-    const { signal } = new AbortController();
-
-    await createDiscoveryPage(browser, { signal }, open);
-
-    const call = firstOf(calls, "opener call");
-
-    assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY, signal }, "the open carries the topology and the caller's signal");
-    assert.equal(call.context.signal, signal, "and the signal is the caller's own");
   });
 
   test("presents the page it opens as visible and focused", async () => {
@@ -1423,7 +1409,7 @@ describe("createDiscoveryPage", () => {
      */
     const { browser, open, opened } = makeCreatorWorld();
 
-    await createDiscoveryPage(browser, {}, open);
+    await createDiscoveryPage(browser, open);
 
     const discovery = firstOf(opened, "opened page");
 
@@ -1439,7 +1425,7 @@ describe("createDiscoveryPage", () => {
     const focusEmulationError = new Error("Focus emulation refused.");
     const { browser, open, opened } = makeCreatorWorld({ focusEmulationError });
 
-    await assert.rejects(createDiscoveryPage(browser, {}, open), (error: unknown) => error === focusEmulationError,
+    await assert.rejects(createDiscoveryPage(browser, open), (error: unknown) => error === focusEmulationError,
       "the creation fails with the refusal itself rather than a wrapping of it");
 
     const discovery = firstOf(opened, "opened page");
@@ -2713,12 +2699,21 @@ describe("capability detection's late results", () => {
 
     let attached = false;
     let detaches = 0;
+    let pageSessions = 0;
 
     t.mock.timers.enable({ apis: ["setTimeout"] });
 
-    // The open page carries the window restore, whose session reports no window, so the restore has nothing to do and the detection reaches its GPU session.
-    const page = { createCDPSession: async (): Promise<unknown> => ({ detach: async (): Promise<void> => undefined, send: async (): Promise<unknown> => ({}) }),
-      isClosed: (): boolean => false } as unknown as Page;
+    // The probe reads the open page by evaluate alone, so a session opened on it would carry a window command the probe has no business sending.
+    const page = {
+
+      createCDPSession: async (): Promise<unknown> => {
+
+        pageSessions++;
+
+        return { detach: async (): Promise<void> => undefined, send: async (): Promise<unknown> => ({}) };
+      },
+      isClosed: (): boolean => false
+    } as unknown as Page;
     const browser = {
 
       pages: async (): Promise<Page[]> => [page],
@@ -2744,6 +2739,8 @@ describe("capability detection's late results", () => {
     attaching.resolve({ detach: async (): Promise<void> => { detaches++; } });
 
     await until(() => detaches === 1, "the GPU session that attached late to be detached");
+
+    assert.equal(pageSessions, 0, "and the probe sent its page no window command, leaving the window as it found it");
   });
 });
 

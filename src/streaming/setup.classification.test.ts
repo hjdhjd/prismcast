@@ -37,7 +37,6 @@ import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
-import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import type { VideoClock } from "../capture/index.ts";
@@ -83,9 +82,9 @@ let navigationFailure: Error | null = null;
 // The failures the capture acquisition raises in turn ahead of the standing one, for the rows whose establishment acquires twice: a refusal and its retry.
 let acquisitionQueue: Error[] = [];
 
-// What the stub page's CSP bypass raises, and what the tab open raises given the stream's signal, for the rows whose failure lands ahead of the capture lock.
+// What the stub page's CSP bypass raises, and what the tab open raises, for the rows whose failure lands ahead of the capture lock.
 let bypassFailure: Nullable<Error> = null;
-let openFailure: Nullable<(signal: AbortSignal | undefined) => Error> = null;
+let openFailure: Nullable<() => Error> = null;
 
 // How many of the case's pages report themselves closed when their capture turn is granted, the shape a browser crash during the turn wait leaves.
 let closedPages = 0;
@@ -209,11 +208,11 @@ const deps: CreatePageWithCaptureDeps = {
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
   installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
-  openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+  openSharedWindowTab: async (): Promise<Page> => {
 
     if(openFailure) {
 
-      throw openFailure(context.signal);
+      throw openFailure();
     }
 
     return makeStubPage();
@@ -365,18 +364,20 @@ describe("setupStream - capture-infrastructure classification across each establ
 
   test("a failure on a stream that was stopped while it tuned logs no error line, whatever its wording", async (t) => {
 
-    // The stream is stopped while its open waits, and the open then fails with a cancellation, a closed target or a detached frame. Nobody is waiting on a
-    // stopped stream's failure, so the stream's own state keeps the line quiet whichever words the failure carries.
+    // The stream is stopped as its page is set up, and the step under way then fails with a cancellation, a closed target or a detached frame, the open's double
+    // standing in for that step. Nobody is waiting on a stopped stream's failure, so the stream's own state keeps the line quiet whichever words the failure carries.
     const error = t.mock.method(LOG, "error", () => { /* Read below. */ });
     const failures: Nullable<Error>[] = [ null, new Error("Protocol error (Target.createTarget): Target closed."), new Error("Navigating frame was detached") ];
 
     for(const failure of failures) {
 
-      openFailure = (signal: AbortSignal | undefined): Error => {
+      openFailure = (): Error => {
 
-        getAbortController(STREAM_ID)?.abort();
+        const controller = getAbortController(STREAM_ID);
 
-        return failure ?? (signal?.reason as Error);
+        controller?.abort();
+
+        return failure ?? (controller?.signal.reason as Error);
       };
 
       // eslint-disable-next-line no-await-in-loop -- Each failure runs its own tune in turn.
@@ -504,13 +505,16 @@ describe("createPageWithCapture - the one hand-off to the capture verdict", () =
 
   test("a failure that is the stream's own termination is handed off by no one", async () => {
 
-    // The stream is terminated while its open waits, and the open rejects with the termination's reason, which is no evidence about the browser.
+    // The stream is terminated as its page is set up, and the failure carries the termination's reason, as the establishment's own read of its signal throws it, the
+    // open's double standing in for that read. The reason is no evidence about the browser.
     let reason: unknown;
 
-    openFailure = (signal: AbortSignal | undefined): Error => {
+    openFailure = (): Error => {
 
-      getAbortController(STREAM_ID)?.abort();
-      reason = signal?.reason;
+      const controller = getAbortController(STREAM_ID);
+
+      controller?.abort();
+      reason = controller?.signal.reason;
 
       return reason as Error;
     };
