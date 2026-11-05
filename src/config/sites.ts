@@ -328,7 +328,7 @@ export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = {
   "hbomax.com": { profile: "hboMax", profilePicker: { kind: "route", lock: [ "/confirm-pin", "/kids-proof-exit-intercept" ], path: "/profile-picker",
     tile: "[data-test-default-profile]" }, service: "HBO Max", serviceTag: "hbomax" },
   "history.com": { profile: "fullscreenApi", service: "History.com" },
-  "hulu.com": { iconUrl: "https://www.hulu.com/static/icons/apple-touch-icon.png", profile: "huluLive",
+  "hulu.com": { iconUrl: "https://www.hulu.com/static/icons/apple-touch-icon.png", loginUrl: "https://www.hulu.com/hub/home", profile: "huluLive",
     profilePicker: { kind: "overlay", selector: "[data-testid=\"ProfileSelectorModal\"]",
       tile: "[data-testid=\"ProfileSelectorModal\"] a.ProfileList__profile-item--modal" }, service: "Hulu", serviceTag: "hulu" },
   "lakeshorepbs.org": { profile: "embeddedPlayer", service: "Lakeshore PBS" },

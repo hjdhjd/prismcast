@@ -1591,7 +1591,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
         availableChannels,
         channelName,
-        guideUrl: "https://www.hulu.com/live-tv",
+        guideUrl: HULU_LIVE_URL,
         presetSuffix: "-hulu",
         providerName: "Hulu"
       });
