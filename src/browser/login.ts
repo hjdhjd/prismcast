@@ -69,8 +69,8 @@ const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
 const LOGIN_CLOSE_BOUND_MS = 5000;
 
 // Login's injected dependency set, supplied by browser/index.ts via setLoginDeps(). This avoids a circular dependency - login.ts needs getBrowserInstance, the
-// page preparer, the window-visibility sync and the idle relaunch of a marked browser from index.ts, which imports login functions. The setter/getter pattern
-// matches setChromeUserAgent in chromeFetch.ts and registerProviderModuleProfile in sites.ts.
+// login tab's open, the page preparer, the window-visibility sync and the idle relaunch of a marked browser from index.ts, which imports login functions. The
+// setter/getter pattern matches setChromeUserAgent in chromeFetch.ts and registerProviderModuleProfile in sites.ts.
 interface LoginDeps {
 
   // The clock the login start instant and the fifteen-minute timeout read. Defaults to the system clock, so a caller that holds no clock supplies nothing; a test
@@ -78,6 +78,10 @@ interface LoginDeps {
   readonly clock?: Clock;
 
   readonly getBrowserInstance: () => Nullable<Browser>;
+
+  // Opens the login's tab as the selected tab of PrismCast's shared window, the window the window sync brings on screen. Required rather than optional, so a
+  // composition that leaves the open out fails to compile instead of opening the login wherever Chrome's rule puts a page.
+  readonly openLoginPage: (browser: Browser) => Promise<Page>;
 
   // Prepares the login tab for the site its URL names before the tab loads it, the way a tune's page is prepared for its strategy. Required rather than optional,
   // so a composition that leaves the preparer out fails to compile instead of opening an unprepared tab.
@@ -87,7 +91,7 @@ interface LoginDeps {
   // run, and endLoginMode asks for it there.
   readonly restartBrowserIfImpairedAndIdle: () => Promise<void>;
 
-  readonly syncWindowVisibility: (page?: Page) => Promise<void>;
+  readonly syncWindowVisibility: () => Promise<void>;
 }
 
 let loginDeps: Nullable<LoginDeps> = null;
@@ -218,8 +222,8 @@ async function withdrawnStart(page: Nullable<Page>): Promise<{ error: string; su
 // Functions.
 
 /**
- * Starts login mode by opening a new browser tab with the specified URL and bringing the browser window on screen. The user can then authenticate with their TV
- * provider in the visible browser.
+ * Starts login mode by opening the login's tab, selected, in PrismCast's browser window with the specified URL, and bringing that window on screen. The user can
+ * then authenticate with their TV provider in the visible browser.
  *
  * The start claims login mode before its first await and reads that claim after each one, so a second start is refused while this one opens, and an end or a
  * browser-loss clear that lands meanwhile withdraws this start, which closes its tab and fails. Once the tab has loaded, login mode is active and blocks new
@@ -240,7 +244,7 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
   // Ensure browser is available.
   const browser = loginDeps?.getBrowserInstance() ?? null;
 
-  if(!browser?.connected) {
+  if(!loginDeps || !browser?.connected) {
 
     return { error: "Browser is not connected.", success: false };
   }
@@ -253,11 +257,12 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
 
   try {
 
-    /* Create a new page for login. We intentionally do NOT register it as a managed page so stale page cleanup ignores it. Nothing declares a surface on this
-     * page, so it renders at the window's own dimensions - which is what a human working inside the real window needs, in contrast to the automated pages that
-     * carry a declared surface for capture or for layout.
+    /* Open the login's tab as the selected tab of PrismCast's shared window, so the window sync below, which brings that window on screen, shows the login, and a
+     * login started with the window gone lands in the window its renewal opens. We intentionally do NOT register it as a managed page so stale page cleanup
+     * ignores it. Nothing declares a surface on this page, so it renders at the window's own dimensions - which is what a human working inside the real window
+     * needs, in contrast to the automated pages that carry a declared surface for capture or for layout.
      */
-    page = await browser.newPage();
+    page = await loginDeps.openLoginPage(browser);
 
     if(!holdsClaim(claim)) {
 
@@ -288,7 +293,7 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
 
     // Prepare the tab for the site, then navigate to the login URL, reading the claim after each. The state is still opening here, so the close listener stays inert
     // and a failure in this stretch unwinds through the catch below rather than through login teardown.
-    await loginDeps?.prepareLoginPage(page, url);
+    await loginDeps.prepareLoginPage(page, url);
 
     if(!holdsClaim(claim)) {
 
@@ -338,12 +343,12 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
 
   LOG.info("Login mode started for %s.", url);
 
-  /* Bring the window on screen through the policy rather than by issuing the CDP command here, and do it after the session is active so the policy reads it as
+  /* Bring the window on screen through the policy rather than by issuing the window command here, and do it after the session is active so the policy reads it as
    * active. Routing through the one executor is what keeps a concurrent pass from deciding "minimize" and landing after this one: a pass already in flight lands
    * first and is corrected by this one, or re-reads login mode inside its own loop and decides visible. The sync sits outside the failure path, and the start
    * answers success even when an end or a clear lands during it, because the session did begin.
    */
-  await loginDeps?.syncWindowVisibility(page);
+  await loginDeps.syncWindowVisibility();
 
   return { success: true };
 }

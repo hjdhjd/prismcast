@@ -12,8 +12,8 @@ import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, get
 import { applyServiceFilterPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getBrowserInstance, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown,
-  isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
-  syncWindowVisibility } from "./browser/index.ts";
+  isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
+  stopStalePageCleanup } from "./browser/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
@@ -874,11 +874,6 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // after browser launch because the preroll has to be encoded in the codec capture will actually produce, and that choice reads the GPU capabilities the launch-time
   // capability probe caches.
   await generatePreroll(snapshotStreamSettings(CONFIG));
-
-  // Settle the window against the visibility policy, which leaves it minimized: the desktop stays clear and the GPU stays idle, and only a login brings the window on
-  // screen. On macOS, Chrome brings its window up on screen at a launch, whatever state it was last left in. We defer the sync until after the launch-gate capture
-  // probe completes, because the gate's page is created the plain way, which lands in the shared window only while that window is on screen.
-  await syncWindowVisibility();
 
   // The boot's tail arms what runs for the life of the process - the background services, the HTTP server and HDHomeRun emulation - and asks for the learned
   // channels' fitted preroll variants.

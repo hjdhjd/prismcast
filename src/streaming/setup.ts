@@ -14,8 +14,7 @@ import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
 import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, registerAbortController,
-  retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
-  withEvaluateBound } from "../utils/index.ts";
+  retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
@@ -1068,9 +1067,9 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
    */
   await deps.reaffirmCaptureSurface(page);
 
-  // Re-settle the window now that the page is established, handing the sync the page it should use for the CDP session. A fullscreen sequence in the tune restores
-  // the shared window, so a pass here returns it to where the policy puts it after the tune, as every other transition does.
-  await deps.syncWindowVisibility(page);
+  // Re-settle the window now that the page is established. A fullscreen sequence in the tune restores the shared window, so a pass here returns it to where the
+  // policy puts it after the tune, as every other transition does.
+  await deps.syncWindowVisibility();
 
   LOG.debug("timing:startup", "Page with capture ready. Total: %sms.", captureElapsed());
 
@@ -1884,7 +1883,7 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
     } finally {
 
       // Not awaited, so the refresh's answer is not held behind the minimize's settle; the executor runs the pass outside this stream's context.
-      void deps.syncWindowVisibility(page);
+      void deps.syncWindowVisibility();
     }
   };
 
@@ -1915,9 +1914,10 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
  * relaunches PrismCast repeatedly, each attempt orphaning a Chrome process; at relaunch it provides in-launch settling before the supervisor counts a launch failure.
  * @param browser - The Chrome instance to verify (the local instance being launched, passed in rather than re-acquired to avoid re-entering the launch in flight).
  * @param clock - The clock the wait between attempts and each attempt's own timing run on. Defaults to the system clock.
+ * @param open - The open each attempt's page goes through. Defaults to the tab-selection module's own; a test injects a recording one.
  * @throws CaptureLaunchError when every attempt failed.
  */
-export async function verifyCaptureSystem(browser: Browser, clock: Clock = systemClock): Promise<void> {
+export async function verifyCaptureSystem(browser: Browser, clock: Clock = systemClock, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<void> {
 
   const PROBE_MAX_ATTEMPTS = 3;
   const PROBE_RETRY_DELAY = 5000;
@@ -1927,7 +1927,7 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
     // The launch gate runs its capture probe OFF the capture lock, deliberately: it fires before the supervisor publishes the browser, while the adapter has no
     // current browser, so a wedged gate task would have no recovery target and would jam the shared lock. GATE mode keeps the acquisition bounded internally instead.
     // eslint-disable-next-line no-await-in-loop -- Sequential retries are intentional; each probe must complete before deciding whether to retry.
-    const result = await attemptCaptureProbe(browser, { boundMs: CAPTURE_PROBE_TIMEOUT_MS, kind: "gate" }, clock);
+    const result = await attemptCaptureProbe(browser, { boundMs: CAPTURE_PROBE_TIMEOUT_MS, kind: "gate" }, clock, open);
 
     // Probe succeeded.
     if(result === null) {
@@ -2021,10 +2021,12 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
  * was opened, and the gate's retry loop goes on to its next attempt. The modes differ only in how the acquisition is bounded - see CaptureProbeMode.
  * @param browser - The Chrome instance to probe.
  * @param mode - The operating mode: gate (an acquisition bounded by a signal of its own) or midlife (self-timed acquisition on the lock).
- * @param clock - Clock used for the mid-life self-timing and the teardown confirmation. Defaults to the system clock.
+ * @param clock - Clock used for the open, the mid-life self-timing and the teardown confirmation. Defaults to the system clock.
+ * @param open - The open the attempt's page goes through. Defaults to the tab-selection module's own.
  * @returns Null on success, or an error message string on a failed attempt.
  */
-async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clock: Clock = systemClock): Promise<Nullable<string>> {
+async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clock: Clock = systemClock,
+  open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Nullable<string>> {
 
   // The page the attempt opened, held outside the try so the catch can release it. It stays null until the open resolves, so an open that rejects leaves the catch
   // no page to close.
@@ -2032,13 +2034,11 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
 
   try {
 
-    /* The mid-life probe runs against a browser that is serving streams, so its page is opened as a tab of the shared window for the reason a stream's page is: a
-     * probe tab Chrome placed in any other window would hold that window open for as long as the probe took. The launch gate keeps the plain create: it runs
-     * pre-publish, when the shared window is the browser's only window, so a plain create lands there with no carrier to name it. Its create runs under the evaluate
-     * bound, and a page that lands after the bound gave up is closed as it arrives, because the gate's attempt has failed by then and nothing else would ever close it.
+    /* The probe's page opens as a tab of the shared window in every mode, for the reason a stream's page does. A page created the plain way lands wherever
+     * Chrome's own rule sends it, and at the launch gate the shared window has just been opened minimized, which the open leaves as it is. Mid-life the browser
+     * is serving streams, and a probe tab Chrome placed in any other window would hold that window open for as long as the probe took.
      */
-    const page = (mode.kind === "midlife") ? await openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY }) :
-      await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
+    const page = await open(browser, { clock, deps: SHARED_WINDOW_TOPOLOGY });
 
     openedPage = page;
     registerManagedPage(page);

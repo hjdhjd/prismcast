@@ -878,37 +878,37 @@ describe("reestablishChannelManifest - the refresh's load", () => {
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
     t.mock.method(LOG, "warn", () => { /* The refresh's failure line is not what this row measures. */ });
 
-    const passes: (Page | undefined)[] = [];
+    let passes = 0;
     const fake = makeTuneDouble();
     const page = tunePage(fake);
     const outcome = track(reestablishChannelManifest({ channelName: "Refresh Test", page, profile: makeProfile(), streamIdStr: "refresh-window", url: TUNE_URL },
-      { syncWindowVisibility: async (passed?: Page): Promise<void> => { passes.push(passed); } }));
+      { syncWindowVisibility: async (): Promise<void> => { passes++; } }));
 
     await untilNavigations(fake, 1);
     emitNavigation(fake);
     await tick(t, CONFIG.streaming.navigationTimeout - 1);
 
-    assert.deepEqual(passes, [], "no pass runs while the refresh is still loading");
+    assert.equal(passes, 0, "no pass runs while the refresh is still loading");
 
     await tick(t, 1);
 
     assert.equal(outcome(), "resolved", "precondition: the refresh answered once its load gave up");
-    assert.deepEqual(passes, [page], "and one pass ran, carried by the page the refresh loaded");
+    assert.equal(passes, 1, "and one pass ran once the refresh loaded");
   });
 
-  test("settles the window once, on the refresh's page, when the refresh returns at its interceptor's install", async (t) => {
+  test("settles the window once when the refresh returns at its interceptor's install", async (t) => {
 
     // A page that cannot open a CDP session installs no interceptor, the refresh's earliest exit, which returns its answer rather than throwing it, so the pass
     // this row reads runs on an exit the catch never sees.
     const warn = t.mock.method(LOG, "warn", () => { /* The refresh's warning is read below. */ });
-    const passes: (Page | undefined)[] = [];
+    let passes = 0;
     const fake = makeFakePage();
     const outcome = await reestablishChannelManifest({ channelName: "Refresh Test", page: fake.page, profile: makeProfile(), streamIdStr: "refresh-uninstalled",
-      url: TUNE_URL }, { syncWindowVisibility: async (passed?: Page): Promise<void> => { passes.push(passed); } });
+      url: TUNE_URL }, { syncWindowVisibility: async (): Promise<void> => { passes++; } });
 
     assert.equal(outcome, null, "precondition: the refresh answered that it could not re-establish the channel");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The channel for %s could not be re-established: the manifest interceptor did not install."],
       "precondition: at its interceptor's install");
-    assert.deepEqual(passes, [fake.page], "and one pass ran, carried by the refresh's page");
+    assert.equal(passes, 1, "and one pass ran");
   });
 });

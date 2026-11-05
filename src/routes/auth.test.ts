@@ -467,6 +467,7 @@ describe("setupAuthEndpoint - POST /auth/login (the service the session carries)
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => browser,
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* No window to settle. */ }

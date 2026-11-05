@@ -43,7 +43,7 @@ let depsCalls: string[] = [];
 
 // The page argument each window sync received, in call order. The pass at the top of the establishment has no page yet; the pass that closes it hands over the page
 // it just built.
-let syncPages: (Page | undefined)[] = [];
+let syncPasses = 0;
 
 // The page each capture-surface emulation received, in call order, so the assertion can check the density step landed on the very page the establishment went on to
 // capture rather than on some other page, and the surface each emulation was handed, so a row can read that the page is declared at the stream's surface.
@@ -169,10 +169,10 @@ const deps: CreatePageWithCaptureDeps = {
     reaffirmPages.push(page);
   },
   startOverlayHandling: async (_page: Page, _profile: unknown, options: StartOverlayHandlingOptions): Promise<void> => { overlayCalls.push(options); },
-  syncWindowVisibility: async (page?: Page): Promise<void> => {
+  syncWindowVisibility: async (): Promise<void> => {
 
     depsCalls.push("syncWindowVisibility");
-    syncPages.push(page);
+    syncPasses++;
   }
 };
 
@@ -188,7 +188,7 @@ beforeEach(() => {
   pageGotos = [];
   reaffirmPages = [];
   surfacePages = [];
-  syncPages = [];
+  syncPasses = 0;
   watchPages = [];
 });
 
@@ -317,15 +317,13 @@ describe("createPageWithCapture - window visibility ordering", () => {
         "syncWindowVisibility" ],
       "the page is opened through the tab-selection module, the surface emulated, the activation heal and the page's event logging installed, capture acquired, " +
       "the surface re-affirmed, and the window sync closes the establishment");
-    assert.equal(syncPages.length, 1, "the window is settled once, after the establishment, never ahead of the capture page's existence");
-    assert.equal(syncPages[0], result.page, "the closing pass receives the page the establishment built");
+    assert.equal(syncPasses, 1, "the window is settled once, after the establishment, never ahead of the capture page's existence");
     assert.equal(surfacePages[0], result.page, "the surface is emulated on the very page the establishment captured and handed back");
     assert.equal(healPages[0], result.page, "the activation heal is installed on that same page");
     assert.deepEqual(loggedPages, [result.page], "and the page's event logging once, on that same page");
     assert.equal(reaffirmPages[0], result.page, "the closing re-affirmation is issued against that same page");
     assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection module rather than created on the browser");
-    assert.equal(typeof openContexts[0]?.deps.resolveCarrier, "function", "the call site supplies the carrier resolver the module cannot reach for itself");
-    assert.equal(typeof openContexts[0]?.deps.confirmPlacement, "function", "and the placement confirmation beside it");
+    assert.equal(typeof openContexts[0]?.deps.resolveWindow, "function", "the call site supplies the window resolver the module cannot reach for itself");
   });
 
   test("installs the fullscreen watch right after the activation heal, on that page, for a profile that requests the video's fullscreen", async () => {

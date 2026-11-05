@@ -6,8 +6,8 @@
  * line naming that encoder.
  *
  * Everything is faked in this file rather than mocked at the loader, following the convention the bespoke page doubles in browser/tuning use: a capture module
- * whose lookup answers a browser double and whose recording start records what it was asked for, a page that answers only the close it can emit and the window
- * read a refusal takes, and an identification that records the page and extension it was handed rather than talking to a browser.
+ * whose lookup answers a browser double whose extension answers the window read a refusal takes, a recording start that records what it was asked for, a page
+ * that answers only the close it can emit, and an identification that records the page and extension it was handed rather than talking to a browser.
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions, VideoClock } from "../capture/index.ts";
@@ -78,7 +78,10 @@ function makeFakeCapture(): FakeCapture {
 
   return {
 
-    capture: { browser: {} as Browser, extension: {}, server: {} } as unknown as CaptureBrowser,
+    // The refusal's diagnostic reads the windows through the extension, so the double answers that read with the ordinary one: tab 42 in a window that reports
+    // itself presented.
+    capture: { browser: {} as Browser, extension: { evaluate: async (): Promise<unknown> => [{ id: 7, state: "normal", tabs: [42] }] }, server: {} } as unknown as
+      CaptureBrowser,
     identifications: [],
     starts: [],
     stops: 0,
@@ -125,23 +128,6 @@ function makeFakePage(): FakePage {
     page: {
 
       browser: (): Browser => ({ connected: true } as unknown as Browser),
-
-      /* The refusal's diagnostic reads the window's state through this page, so the double answers the two commands that read takes. Both answers are the
-       * ordinary ones: a resolvable window that reports itself presented.
-       */
-      createCDPSession: async (): Promise<unknown> => ({
-
-        detach: async (): Promise<void> => { /* Nothing to release on a stub. */ },
-        send: async (method: string): Promise<unknown> => {
-
-          if(method === "Browser.getWindowForTarget") {
-
-            return { windowId: 7 };
-          }
-
-          return { bounds: { windowState: "normal" } };
-        }
-      }),
       isClosed: (): boolean => false,
       once: (event: string, listener: () => void): unknown => emitter.once(event, listener)
     } as unknown as Page

@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabSelection.ts: PrismCast's conversation with the capture extension about tabs: naming a page's tab, holding a tab selected, and opening tabs in the shared window.
+ * tabSelection.ts: PrismCast's conversation with the capture extension about tabs and windows: naming a page's tab, holding a tab selected, opening tabs in the
+ * shared window, and reading and setting the browser's windows.
  *
  * A site's Fullscreen API request needs a page's tab to be the selected tab of its window for a while, because Chrome grants the request only to its window's
  * selected tab, whether or not that window holds the focus (measured 2026-10-15). The need is momentary, and it ends with the user entitled to the tab they had.
@@ -26,7 +27,11 @@
  * wedged body would otherwise block every later fullscreen request for the life of the process, a condition no browser relaunch could clear. The ceiling bounds
  * the hold's own calls to the extension as well as its caller's work.
  *
- * This module also opens tabs in the shared window, because the extension's chrome.tabs.create is what lands a tab in a named window without selecting it. An
+ * Every window PrismCast reads or sets goes through this module too, by the extension's own window ids: one read lists every window with its state and the ids
+ * of its tabs, so which window a tab sits in and whether a window still stands are each answered from the table Chrome keeps for its extensions, never from
+ * Puppeteer's page list, which can stop listing a tab Chrome still holds, and never through a session attached to a page.
+ *
+ * This module also opens tabs in the shared window, because the extension's chrome.tabs.create is what lands a tab in a named window, selected only as asked. An
  * open's ceiling that lapses leaves more behind than the tab the open can see. The evaluate that asked Chrome for the tab keeps running inside the browser after
  * the local wait has ended, so a worker that was merely slow can land its tab after the open has already scanned for one and created its page the plain way.
  * A tab that arrives then is registered nowhere: the staleness sweep never judges it, and it holds a renderer for as long as the browser lives. A timer would
@@ -34,18 +39,20 @@
  * for, and a marked tab no pass is waiting for belongs to nobody, which is the whole of what installStrayOpenTabReaper closes.
  */
 import type { Browser, Page, Target } from "puppeteer-core";
-import { LOG, formatError, formatProseDuration, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration, isCategoryEnabled, pollUntil, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureExtension } from "../capture/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { TargetType } from "puppeteer-core";
+import type { WindowVisibility } from "./windowSync.ts";
 import { getCaptureExtension } from "../capture/index.ts";
 import { isLoginOnScreen } from "./login.ts";
 
-/* The capture extension's worker can reach the chrome.* APIs, and this Node program cannot. Declaring the tabs namespace at module scope rather than in the
- * project's global declarations keeps it spellable in exactly the one file whose evaluate callbacks execute inside that worker, which is the same reason the
+/* The capture extension's worker can reach the chrome.* APIs, and this Node program cannot. Declaring the tabs and windows namespaces at module scope rather than in the
+ * project's global declarations keeps them spellable in exactly the one file whose evaluate callbacks execute inside that worker, which is the same reason the
  * capture module declares the worker's recording entry points at the module scope of the files that evaluate them.
  */
 declare const chrome: {
@@ -56,6 +63,12 @@ declare const chrome: {
     get(tabId: number): Promise<ExtensionTab>;
     query(query: { active?: boolean; windowId?: number }): Promise<ExtensionTab[]>;
     update(tabId: number, properties: { active: boolean }): Promise<ExtensionTab>;
+  };
+
+  windows: {
+
+    getAll(query: { populate: boolean }): Promise<ExtensionWindow[]>;
+    update(windowId: number, properties: { state: WindowVisibility }): Promise<ExtensionWindow>;
   };
 };
 
@@ -92,8 +105,8 @@ export const OPEN_TARGET_WAIT_MS = 3000;
 // caller that is waiting on it time to get a page the plain way.
 const OPEN_CEILING_MS = 8000;
 
-// How many times an open resolves a carrier and asks for its tab. The second pass is the retry a wrong-window tab and a carrier that closed under the pass's reads
-// both earn: each is evidence about the carrier rather than about the open, so resolving again is the only thing worth doing differently.
+// How many times an open resolves a window and asks for its tab. The second pass is the retry a wrong-window tab and a window that closed before the create landed
+// both earn: each is evidence about the window rather than about the open, so resolving again is the only thing worth doing differently.
 const OPEN_ATTEMPTS = 2;
 
 // The marker every opened tab wears ahead of its pass's own serial. It is written once here because everything that reasons about a marked tab has to agree on
@@ -105,6 +118,15 @@ const OPEN_NONCE_URL_PREFIX = "about:blank#" + OPEN_NONCE_PREFIX;
 
 // The marker every identification's title token wears ahead of its serial, so a write that finds one in a page's title knows a token of ours from the page's own title.
 const TITLE_TOKEN_PREFIX = "prismcast-tab-";
+
+// The wait between one read of a window's state and the next while a state change is confirmed. This is a cadence rather than a settle - nothing is being given
+// time to happen, Chrome is simply being asked again - and the measured macOS restore completes in roughly a quarter second, so a genuine restore costs about ten
+// reads and a window already on screen costs exactly one.
+export const WINDOW_STATE_POLL_MS = 25;
+
+// The bound on how long a restore may take to report itself complete. Eight times the measured restore, so a lapse is a genuine fault worth a warning rather than
+// a slow-but-healthy transition. Lapsing never blocks the caller: capture proceeds against whatever state Chrome reports.
+export const WINDOW_RESTORE_CEILING_MS = 2000;
 
 // Types.
 
@@ -119,6 +141,24 @@ interface ExtensionTab {
   readonly windowId?: number;
 }
 
+// A window as the extension reports it, its tabs included when the read asks for them. Every field is optional in Chrome's own API, as a tab's are.
+interface ExtensionWindow {
+
+  readonly id?: number;
+  readonly state?: string;
+  readonly tabs?: ExtensionTab[];
+}
+
+/**
+ * A window as a read of the browser's windows answers it: its id, the state Chrome reports for it, and the ids of the tabs it holds.
+ */
+export interface WindowReading {
+
+  readonly id: number;
+  readonly state: Nullable<string>;
+  readonly tabs: readonly number[];
+}
+
 /**
  * The capture module's lookup this module talks to, and login's read of whether a login is on screen, injected so a test can drive a whole hold without a
  * browser or a login.
@@ -130,26 +170,23 @@ export interface TabSelectionDeps {
 }
 
 /**
- * The collaborators an open runs through: the window topology and the capture module's lookup this module already talks to.
+ * The collaborators an open runs through: the shared window's resolver and the capture module's lookup this module already talks to.
  *
  * A sibling of TabSelectionDeps rather than an extension of it, because TabSelectionDeps has to stay satisfiable by its own default for every consumer that takes
- * it that way. The topology functions answer questions about CDP's window table, which this module structurally cannot ask - it speaks to the capture
- * extension and to nothing else - so they carry no default at all and arrive from a call site that can see both modules.
+ * it that way. Which window is PrismCast's own is recorded and kept by browser/index.ts, which this module does not import, so the resolver carries no default
+ * at all and arrives from a call site that can see both modules.
  */
 export interface SharedWindowTabDeps {
-
-  // Reports whether a page ended up in the shared window. True when no identity was ever recorded, false when the page's window cannot be read.
-  readonly confirmPlacement: (page: Page) => Promise<boolean>;
 
   // The capture module's lookup for the browser's capture extension. Defaults to the real one.
   readonly getCaptureExtension?: typeof getCaptureExtension;
 
-  // Picks the page whose tab names the window to open in, or null when the browser has none that qualifies.
-  readonly resolveCarrier: (browser: Browser) => Promise<Nullable<Page>>;
+  // Answers the extension's id of the window to open in, or undefined when the browser has no window of PrismCast's own to open in.
+  readonly resolveWindow: (browser: Browser) => Promise<number | undefined>;
 }
 
 /**
- * Per-call context for an open: how long it may take, the clock that ceiling runs on, and the collaborators it runs through.
+ * Per-call context for an open: how long it may take, the clock that ceiling runs on, the collaborators it runs through, and whether its tab takes the selection.
  */
 export interface OpenSharedWindowTabContext {
 
@@ -159,8 +196,11 @@ export interface OpenSharedWindowTabContext {
   // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The topology collaborators and the capture module's lookup.
+  // The shared window's resolver and the capture module's lookup.
   readonly deps: SharedWindowTabDeps;
+
+  // Whether the tab becomes its window's selected tab, as a login's does. Defaults to false, which leaves the window's selection where it is.
+  readonly select?: boolean;
 }
 
 /**
@@ -193,7 +233,7 @@ export const defaultTabSelectionDeps: TabSelectionDeps = { getCaptureExtension, 
 const tabIds = new WeakMap<Page, number>();
 
 // The identification under way on each page. One writes a token into the page's title and puts the title back, so two on one page would overwrite each other's
-// token, and opens running side by side can share a carrier nothing has identified yet.
+// token, and a capture start and a hold can each ask for the same page's tab at once.
 const identifications = new WeakMap<Page, Promise<number>>();
 
 /* Each page's own title, as the latest identification's write learned it. A write whose caller stopped waiting leaves its token in the title until its late restore
@@ -649,14 +689,131 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
   }
 }
 
+// Windows.
+
+/**
+ * Reads every window the browser has open in one call to the capture extension: each window's id, the state Chrome reports for it, and the ids of the tabs it
+ * holds. Which window a tab sits in and whether a window still stands are each read here, so a tab Puppeteer has stopped listing is still counted where Chrome
+ * holds it, and nothing attaches to a page to ask.
+ * @param extension - The browser's capture extension, whose worker the read runs in.
+ * @param signal - The bound the read runs under.
+ * @returns Every window the extension reports, in the order it reports them.
+ */
+export async function readWindows(extension: CaptureExtension, signal: AbortSignal): Promise<WindowReading[]> {
+
+  return extension.evaluate(signal, async (): Promise<WindowReading[]> => {
+
+    const windows = await chrome.windows.getAll({ populate: true });
+
+    return windows.flatMap((window) => ((window.id === undefined) ? [] : [{ id: window.id, state: window.state ?? null,
+      tabs: (window.tabs ?? []).flatMap((tab) => ((tab.id === undefined) ? [] : [tab.id])) }]));
+  });
+}
+
+/**
+ * Reads the state Chrome reports for one window, from a read of every window. A window the read does not list reports no state.
+ * @param extension - The browser's capture extension, whose worker the read runs in.
+ * @param windowId - The window to read.
+ * @param signal - The bound the read runs under.
+ * @returns The window's state, or null when the read lists no state for it.
+ */
+async function readWindowState(extension: CaptureExtension, windowId: number, signal: AbortSignal): Promise<Nullable<string>> {
+
+  return (await readWindows(extension, signal)).find((window) => window.id === windowId)?.state ?? null;
+}
+
+/**
+ * Moves a window into a presentation state through the capture extension, which acts on the window its id names and on no other.
+ * @param extension - The browser's capture extension, whose worker the update runs in.
+ * @param windowId - The window to move.
+ * @param state - The state to move it into.
+ * @param signal - The bound the update runs under.
+ */
+async function setWindowState(extension: CaptureExtension, windowId: number, state: WindowVisibility, signal: AbortSignal): Promise<void> {
+
+  await extension.evaluate(signal, async (id: number, next: WindowVisibility): Promise<ExtensionWindow> => chrome.windows.update(id, { state: next }), windowId, state);
+}
+
+/**
+ * Minimizes a window, which keeps the desktop clear and the GPU idle. Only the window-visibility executor should call this: the window has to stay on screen for
+ * as long as a login session needs it, and that decision belongs to decideWindowVisibility in windowSync.ts.
+ *
+ * With lifecycle debugging on, the minimize also reads the window's state back until Chrome reports it minimized or WINDOW_RESTORE_CEILING_MS lapses, and logs
+ * what it read and when, which is how a minimize Chrome dropped shows in the log. The read-back runs only then, because its line is its only reader: a tune
+ * awaits the pass that closes its establishment, and a window that never reports minimized - a fullscreen one, or one on a display with no window manager to
+ * minimize it - would hold every such pass for the whole ceiling.
+ * @param extension - The browser's capture extension, whose worker the update and the reads run in.
+ * @param windowId - The window to minimize.
+ * @param signal - The bound the update and the reads run under.
+ * @param clock - Clock driving the settle, the read-back's cadence and its elapsed measurement. Defaults to the system clock; tests inject a virtual clock.
+ */
+export async function minimizeWindow(extension: CaptureExtension, windowId: number, signal: AbortSignal, clock: Clock = systemClock): Promise<void> {
+
+  /* Let the window manager settle before asking for the state change. On macOS, NSWindow state transitions run asynchronously relative to Chrome's
+   * acknowledgement of a command, and a player in the window may have just entered fullscreen, which activates the window. A minimize issued into that
+   * unfinished transition can be dropped, leaving the window on screen.
+   */
+  await clock.delay(100);
+
+  await setWindowState(extension, windowId, "minimized", signal);
+
+  if(!isCategoryEnabled("browser:lifecycle")) {
+
+    return;
+  }
+
+  const startedAt = clock.now();
+  const outcome = await pollUntil({ cadenceMs: WINDOW_STATE_POLL_MS, ceilingMs: WINDOW_RESTORE_CEILING_MS, clock,
+    read: async (): Promise<Nullable<string>> => readWindowState(extension, windowId, signal), until: (state: Nullable<string>): boolean => state === "minimized" });
+
+  LOG.debug("browser:lifecycle", "The window reported %s %dms after the minimize was sent (%d reads).", outcome.value ?? "no state", clock.now() - startedAt,
+    outcome.reads);
+}
+
+/**
+ * Un-minimizes a window, restoring it to its normal state. The window belongs on screen while a user is completing TV provider authentication in it, and every
+ * caller goes through the window-visibility executor, which owns the policy.
+ *
+ * The contract is a confirmed state, not a fired command: this resolves once Chrome reports the window restored, or once the ceiling lapses with a warning and the
+ * window left in whatever state it does report. On macOS a restore runs asynchronously against the acknowledgement of the command that asked for it, and a capture
+ * requested against a window still mid-restore is the shape of the 2026-08-26 through 08-28 capture-start failures. A window already on screen confirms on its
+ * first read, so the confirmation costs one read on the common path.
+ * @param extension - The browser's capture extension, whose worker the update and the reads run in.
+ * @param windowId - The window to restore.
+ * @param signal - The bound the update and the reads run under.
+ * @param clock - Clock driving the confirmation cadence and its elapsed measurement. Defaults to the system clock; tests inject a virtual clock.
+ */
+export async function unminimizeWindow(extension: CaptureExtension, windowId: number, signal: AbortSignal, clock: Clock = systemClock): Promise<void> {
+
+  await setWindowState(extension, windowId, "normal", signal);
+
+  // Confirm the restore against Chrome's own report rather than against the update's answer, which arrives while the window manager is still working.
+  const startedAt = clock.now();
+  const outcome = await pollUntil({ cadenceMs: WINDOW_STATE_POLL_MS, ceilingMs: WINDOW_RESTORE_CEILING_MS, clock,
+    read: async (): Promise<Nullable<string>> => readWindowState(extension, windowId, signal), until: (state: Nullable<string>): boolean => state === "normal" });
+
+  if(outcome.status === "lapsed") {
+
+    /* A lapse is reported and then stepped past. The window's presentation is the caller's precondition, not its permission: blocking capture on a window that
+     * will not report itself restored would convert a presentation fault into a stream failure, which is strictly worse than capturing against a window whose
+     * state we have named in the log.
+     */
+    LOG.warn("The browser window did not report a completed restore within %s, so capture continues with the window in its reported state of %s.",
+      formatProseDuration(WINDOW_RESTORE_CEILING_MS), outcome.value ?? "unknown");
+  } else {
+
+    LOG.debug("browser:lifecycle", "The window reported its restore complete after %dms (%d reads).", clock.now() - startedAt, outcome.reads);
+  }
+}
+
 // Opening.
 
 /**
- * Opens a page as a tab of the shared browser window, leaving the window's selection and its state as they are.
+ * Opens a page as a tab of the shared browser window, leaving the window's state as it is, and its selection too unless the caller asks for the tab selected.
  *
- * Chrome picks the window for a plain background page itself and skips a minimized one, so a page created that way while the shared window rests minimized takes
- * root wherever Chrome's own rule sends it rather than in the window the visibility policy manages. So the open asks the capture extension: chrome.tabs.create,
- * named the carrier's window and asked for an unselected tab, lands the tab there and never selects it (measured 2026-10-23 with the window on screen), and leaves
+ * Chrome picks the window for a plain background page by its own rule, which can send it to a window the user opened, so a page created that way takes root
+ * wherever that rule sends it rather than in the window the visibility policy manages. So the open asks the capture extension: chrome.tabs.create,
+ * named the shared window and asked for an unselected tab, lands the tab there and never selects it (measured 2026-10-23 with the window on screen), and leaves
  * a minimized window minimized (measured 2026-11-03). The tab has no opener, which gives it a renderer of its own: tabs that share an opener share a renderer per
  * site, so a hang or a crash in one reaches the other (measured 2026-11-03).
  *
@@ -664,11 +821,15 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
  * already wearing its URL before it creates one, reading pendingUrl ahead of url because a tab yet to commit reports an empty url. A second tab under one nonce could
  * seed the page of one with the id of the other, and a capture would then record the wrong tab.
  *
- * An open takes no selection, so it needs no place on the executor and reads no login: its page has to exist whatever the user is doing, and a refusal would also
- * fail the mid-life capture probe's open and mark a healthy browser impaired. Opens run side by side, and each pass marks its tab with a nonce of its own.
+ * An open that leaves the selection alone needs no place on the executor and reads no login: its page has to exist whatever the user is doing, and a refusal would
+ * also fail the mid-life capture probe's open and mark a healthy browser impaired. A login's open asks for its tab selected, so the window the login brings on
+ * screen shows it, and that selection needs no place on the executor: login mode is claimed before the open begins, so no hold's turn takes the selection while
+ * it runs, and a hold already holding finds its tab unselected at its give-back and leaves the login's selection standing. Chrome selects a created tab without
+ * focusing its window, and the selection goes unannounced, because the tab is the open's own and no capture page is known by it. Opens run side by side, and each
+ * pass marks its tab with a nonce of its own.
  *
- * Two id spaces meet at this call and are never compared. The window identity a placement is confirmed against belongs to CDP's table, and this module never sees
- * it - it arrives as an injected answer of true or false. Every id this module reads or writes itself is the capture extension's.
+ * The window arrives by the capture extension's own id, so the create names it and the create's answer, which reports the window the tab landed in, confirms it
+ * from the same table.
  *
  * The open runs as no stream's work: the stream that asked for it can end while it is in flight, and in that stream's context its end would abort the open's bounded
  * calls, leaving a tab it produced unclosed and the fallback's page uncreated, so the caller would never receive a page to close.
@@ -683,7 +844,7 @@ export async function openSharedWindowTab(browser: Browser, context: OpenSharedW
 }
 
 /**
- * Asks the extension for the tab and settles, degrading to a plain background page whenever the tab cannot be placed in the shared window. The cleanup's and the
+ * Asks the extension for the tab and settles, degrading to a plain page whenever the tab cannot be placed in the shared window. The cleanup's and the
  * fallback's calls each wait under the evaluate bound on the open's clock, and a fallback page that lands after its bound gave up is closed as it arrives, because
  * it carries no open marker for the reaper to find and no registration for stale page cleanup to judge.
  * @param browser - The browser to open the tab in.
@@ -692,8 +853,8 @@ export async function openSharedWindowTab(browser: Browser, context: OpenSharedW
  */
 async function openTab(browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> {
 
-  const { ceilingMs = OPEN_CEILING_MS, clock = systemClock, deps } = context;
-  const { confirmPlacement, getCaptureExtension: lookup = getCaptureExtension, resolveCarrier } = deps;
+  const { ceilingMs = OPEN_CEILING_MS, clock = systemClock, deps, select = false } = context;
+  const { getCaptureExtension: lookup = getCaptureExtension, resolveWindow } = deps;
 
   /* The fragment the opened tab wears, and the whole of what tells it from any other tab. Chrome reports a fragment on the target verbatim, so the target that
    * turns up wearing this one is this pass's and nobody else's. Each pass takes a fresh pair, which is what stops a later pass from claiming the tab an earlier
@@ -754,10 +915,10 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
     await closeOpenedTab();
   };
 
-  /* Creates the page the plain way, which is where every degradation ends: no carrier, a spent retry, a lapsed open, or an extension this module could not reach at
+  /* Creates the page the plain way, which is where every degradation ends: no window, a spent retry, a lapsed open, or an extension this module could not reach at
    * all. That last one is why the fallback exists rather than a throw - extension trouble must not become a new way for an establishment to fail, because the page
    * still has to exist either way. Giving the guarantee up after the retry was spent is the one case an operator wants to see, so it is the one case reported above
-   * debug.
+   * debug. A selecting open's page is created in the foreground, so it is the selected tab of whichever window Chrome's rule puts it in.
    */
   const fallback = async (reason: string, retriesSpent: boolean): Promise<Page> => {
 
@@ -769,7 +930,7 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
       LOG.debug("browser:lifecycle", "A tab was created the plain way: %s.", formatError(reason));
     }
 
-    return withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
+    return withDisposingBound(() => browser.newPage({ background: !select }), async (late) => late?.close(), { clock });
   };
 
   try {
@@ -777,7 +938,7 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
     const { extension } = lookup(browser);
 
     /* Why the shared window was given up, when it was given up before every pass was spent. A reason set inside the loop is a degradation with nothing left to try,
-     * so it reports at debug; falling out of the loop with none set means each pass resolved a carrier and the tab still did not land in the shared window, which is
+     * so it reports at debug; falling out of the loop with none set means each pass resolved a window and the tab still did not land in the shared window, which is
      * the one abandonment an operator wants to see.
      */
     let declined: Nullable<string> = null;
@@ -790,41 +951,30 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
       nonce = OPEN_NONCE_PREFIX + serial;
       nonceUrl = OPEN_NONCE_URL_PREFIX + serial;
 
-      // eslint-disable-next-line no-await-in-loop -- Each pass is a fresh resolve and create, and the second only runs because the first told us the carrier was wrong.
-      const carrier = await bounded(resolveCarrier(browser));
+      // eslint-disable-next-line no-await-in-loop -- Each pass is a fresh resolve and create, and the second only runs because the first told us the window was wrong.
+      const windowId = await bounded(resolveWindow(browser));
 
-      if(!carrier) {
+      if(windowId === undefined) {
 
-        declined = "no page of the shared window was available to open from";
+        declined = "no window of PrismCast's own was open to place it in";
 
         break;
       }
 
-      let createdId: number | undefined;
+      let created: ExtensionTab;
 
       try {
-
-        /* The window to open in, read the way a hold reads one: the carrier names its tab and the tab names its window. Every id in this block is the capture
-         * extension's, which is the only table this module is ever allowed to reason in.
-         */
-        // eslint-disable-next-line no-await-in-loop -- The carrier read belongs to the pass that resolved it.
-        const carrierTab = await readTab(extension, await identifyTab(carrier, extension, ceiling.signal), ceiling.signal);
-
-        if(carrierTab.windowId === undefined) {
-
-          throw new Error(TAB_NOT_FOUND_MESSAGE);
-        }
 
         // The pass is waiting from the moment Chrome is asked until it has a tab of its own, and a tab somebody is waiting for is one the reaper leaves alone.
         waitingOpens.add(nonce);
 
         // eslint-disable-next-line no-await-in-loop -- The open is the pass.
-        createdId = (await extension.evaluate(ceiling.signal, async (properties: { active: boolean; url: string; windowId: number }): Promise<ExtensionTab> => {
+        created = await extension.evaluate(ceiling.signal, async (properties: { active: boolean; url: string; windowId: number }): Promise<ExtensionTab> => {
 
           const tabs = await chrome.tabs.query({ windowId: properties.windowId });
 
           return tabs.find((tab) => (tab.pendingUrl ?? tab.url) === properties.url) ?? chrome.tabs.create(properties);
-        }, { active: false, url: nonceUrl, windowId: carrierTab.windowId })).id;
+        }, { active: select, url: nonceUrl, windowId });
       } catch(error) {
 
         if(error === lapse) {
@@ -832,8 +982,8 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
           throw error;
         }
 
-        // A carrier or its window can close between the moment it was resolved and the moment the create lands, which is the one failure another resolve can answer.
-        LOG.debug("browser:lifecycle", "An open could not place its tab in the carrier's window: %s.", formatError(error));
+        // The window can close between the moment it was resolved and the moment the create lands, which is the one failure another resolve can answer.
+        LOG.debug("browser:lifecycle", "An open could not place its tab in PrismCast's window: %s.", formatError(error));
 
         /* Chrome can have run the create before the failure reached us, so this pass gives its own marker up and looks for a tab before the next pass opens under
          * a new one. A tab already in the window is closed here, and one still on its way is the reaper's.
@@ -862,15 +1012,16 @@ async function openTab(browser: Browser, context: OpenSharedWindowTabContext): P
       waitingOpens.delete(nonce);
       claimedOpens.add(page);
 
-      // The create's answer names the tab, so the open evaluates nothing on its new page: the capture start reads the id from this cache, and a later open taking this
-      // page as its carrier reads it here as well, however hung the page is. A create that answers with no id leaves the naming to the capture start.
-      if(createdId !== undefined) {
+      // The create's answer names the tab, so the open evaluates nothing on its new page: the capture start and every hold read the id from this cache, however
+      // hung the page is. A create that answers with no id leaves the naming to the capture start.
+      if(created.id !== undefined) {
 
-        tabIds.set(page, createdId);
+        tabIds.set(page, created.id);
       }
 
-      // eslint-disable-next-line no-await-in-loop -- The confirmation is what decides whether this pass was the last one.
-      if(!(await bounded(confirmPlacement(page)))) {
+      // The create's answer also names the window the tab landed in, so a tab Chrome put anywhere but the window it was asked for is closed before the next pass
+      // opens another.
+      if(created.windowId !== windowId) {
 
         // eslint-disable-next-line no-await-in-loop -- A tab in the wrong window is closed before the next pass opens another.
         await closeOpenedTab();

@@ -11,7 +11,6 @@ import { createWindowVisibilitySync, decideWindowVisibility } from "./windowSync
 import { describe, test } from "node:test";
 import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
-import type { Page } from "puppeteer-core";
 import type { WindowSyncDeps } from "./windowSync.ts";
 import assert from "node:assert/strict";
 
@@ -28,36 +27,15 @@ function makeGate(): { promise: Promise<void>; release: () => void } {
   return { promise, release: (): void => { resolve(); } };
 }
 
-// A page double carrying only what the executor reads: whether it is still open. Tests flip closed mid-pass to exercise the re-queue.
-interface PageDouble {
+// A window double carrying only a name the assertions can read back. The executor hands it to the command it chooses and reads nothing of it.
+interface WindowDouble {
 
-  closed: boolean;
-  isClosed: () => boolean;
   name: string;
 }
 
-/**
- * Builds a page double with a name the assertions can read back.
- * @param name - The label identifying this page in recorded operations.
- * @param closed - Whether the page starts out closed.
- * @returns The double, usable anywhere the executor expects a Page.
- */
-function makePage(name: string, closed = false): PageDouble {
-
-  const page: PageDouble = {
-
-    closed,
-    isClosed: (): boolean => page.closed,
-    name
-  };
-
-  return page;
-}
-
-// What a test wants to observe and steer: the ordered operation log, the dispose count, and the mutable inputs the loop re-reads on every pass.
+// What a test wants to observe and steer: the ordered operation log and the mutable inputs the loop re-reads on every pass.
 interface Harness {
 
-  disposals: string[];
   loginActive: boolean;
   ops: string[];
   resolveCalls: number;
@@ -70,59 +48,53 @@ interface Harness {
  * @param options - The resolver behavior and any starting input values.
  * @param options.loginActive - Whether the login predicate starts out true.
  * @param options.minimize - Extra behavior to run after the minimize command is recorded, used to hold a pass open.
- * @param options.resolve - The page resolver, receiving the preferred page and the harness so it can record and steer.
+ * @param options.resolve - The window resolver, receiving the harness so it can record and steer.
  * @param options.unminimize - Extra behavior to run after the unminimize command is recorded, used to hold a pass open.
  * @returns The harness and the deps built over it.
  */
 function makeHarness(options: {
   loginActive?: boolean;
-  minimize?: (page: Page, harness: Harness) => Promise<void>;
-  resolve?: (preferred: Nullable<Page>, harness: Harness) => Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }>;
-  unminimize?: (page: Page, harness: Harness) => Promise<void>;
-} = {}): { deps: WindowSyncDeps; harness: Harness } {
+  minimize?: (window: WindowDouble, harness: Harness) => Promise<void>;
+  resolve?: (harness: Harness) => Nullable<WindowDouble>;
+  unminimize?: (window: WindowDouble, harness: Harness) => Promise<void>;
+} = {}): { deps: WindowSyncDeps<WindowDouble>; harness: Harness } {
 
   const harness: Harness = {
 
-    disposals: [],
     loginActive: options.loginActive ?? false,
     ops: [],
     resolveCalls: 0,
     shuttingDown: false
   };
 
-  const defaultPage = makePage("default");
+  const defaultWindow: WindowDouble = { name: "default" };
 
-  const deps: WindowSyncDeps = {
+  const deps: WindowSyncDeps<WindowDouble> = {
 
     isLoginModeActive: (): boolean => harness.loginActive,
     isShuttingDown: (): boolean => harness.shuttingDown,
-    minimize: async (page: Page): Promise<void> => {
+    minimize: async (window: WindowDouble): Promise<void> => {
 
-      harness.ops.push("minimize:" + (page as unknown as PageDouble).name);
+      harness.ops.push("minimize:" + window.name);
 
       if(options.minimize) {
 
-        await options.minimize(page, harness);
+        await options.minimize(window, harness);
       }
     },
-    resolvePage: async (preferred: Nullable<Page>): Promise<Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }>> => {
+    resolveWindow: async (): Promise<Nullable<WindowDouble>> => {
 
       harness.resolveCalls++;
 
-      if(options.resolve) {
-
-        return options.resolve(preferred, harness);
-      }
-
-      return { dispose: null, page: (preferred ?? defaultPage) as unknown as Page };
+      return options.resolve ? options.resolve(harness) : defaultWindow;
     },
-    unminimize: async (page: Page): Promise<void> => {
+    unminimize: async (window: WindowDouble): Promise<void> => {
 
-      harness.ops.push("unminimize:" + (page as unknown as PageDouble).name);
+      harness.ops.push("unminimize:" + window.name);
 
       if(options.unminimize) {
 
-        await options.unminimize(page, harness);
+        await options.unminimize(window, harness);
       }
     }
   };
@@ -186,17 +158,6 @@ describe("createWindowVisibilitySync - dispatch", () => {
     assertResolvedHonored(harness, "the login-arm caller");
   });
 
-  test("prefers the caller's page when it is open", async () => {
-
-    const preferred = makePage("caller");
-    const { deps, harness } = makeHarness();
-    const sync = createWindowVisibilitySync(deps);
-
-    await sync(preferred as unknown as Page);
-
-    assert.deepEqual(harness.ops, ["minimize:caller"], "the command targeted the page the caller handed over");
-    assertResolvedHonored(harness, "the page-carrying caller");
-  });
 });
 
 describe("createWindowVisibilitySync - drain and coalescing", () => {
@@ -370,7 +331,7 @@ describe("createWindowVisibilitySync - stream context", () => {
     const entered = makeGate();
     const command = makeGate();
     const controller = new AbortController();
-    const { deps, harness } = makeHarness({ minimize: async (_page: Page, state: Harness): Promise<void> => {
+    const { deps, harness } = makeHarness({ minimize: async (_window: WindowDouble, state: Harness): Promise<void> => {
 
       entered.release();
 
@@ -398,24 +359,17 @@ describe("createWindowVisibilitySync - stream context", () => {
   });
 });
 
-describe("createWindowVisibilitySync - page resolution", () => {
+describe("createWindowVisibilitySync - window resolution", () => {
 
-  test("resolves a fresh page on every pass rather than reusing the previous one", async () => {
+  test("resolves a fresh window on every pass rather than reusing the previous one", async () => {
 
-    /* Tab replacement closes the page an earlier pass used. Re-resolving per pass is what keeps a command from being issued into a dead target, where the CDP
-     * layer would swallow it and the pass would silently do nothing.
-     */
-    const pages = [ makePage("first"), makePage("second") ];
+    // The window an earlier pass acted on can have closed and been opened again in its place, so each pass asks the resolver which window to act on.
+    const windows: WindowDouble[] = [ { name: "first" }, { name: "second" } ];
     let index = 0;
 
     const { deps, harness } = makeHarness({
 
-      resolve: (): Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }> => {
-
-        const page = pages[Math.min(index++, pages.length - 1)];
-
-        return { dispose: null, page: page as unknown as Page };
-      }
+      resolve: (): Nullable<WindowDouble> => windows[Math.min(index++, windows.length - 1)] ?? null
     });
 
     const sync = createWindowVisibilitySync(deps);
@@ -424,11 +378,11 @@ describe("createWindowVisibilitySync - page resolution", () => {
     await sync();
 
     assert.equal(harness.resolveCalls, 2, "each pass asked the resolver again");
-    assert.deepEqual(harness.ops, [ "minimize:first", "minimize:second" ], "the second pass used the page it resolved, not the first pass's page");
+    assert.deepEqual(harness.ops, [ "minimize:first", "minimize:second" ], "the second pass used the window it resolved, not the first pass's window");
     assertResolvedHonored(harness, "the second sequential caller");
   });
 
-  test("skips the pass when no page resolves", async () => {
+  test("skips the pass when no window resolves", async () => {
 
     const { deps, harness } = makeHarness({ resolve: (): null => null });
     const sync = createWindowVisibilitySync(deps);
@@ -436,81 +390,6 @@ describe("createWindowVisibilitySync - page resolution", () => {
     await sync();
 
     assert.deepEqual(harness.ops, [], "with no window to act on, no command is issued");
-  });
-
-  test("queues exactly one more pass when the page dies under the command", async () => {
-
-    /* A terminating stream closes its page fire-and-forget, so a pass can resolve a page that detaches while the command is in flight - and the CDP layer swallows
-     * a command issued into a detaching target. The re-queue re-resolves a live page. It converges because a closed page is never resolved again, which the
-     * resolver here models by handing back a fresh page after the first.
-     */
-    const dying = makePage("dying");
-    const healthy = makePage("healthy");
-    let first = true;
-
-    const { deps, harness } = makeHarness({
-
-      minimize: async (page: Page): Promise<void> => {
-
-        const target = page as unknown as PageDouble;
-
-        // Only the dying page dies. A probe that closed every page it touched would never converge, which is itself the property the re-queue has to have.
-        if(target.name === "dying") {
-
-          target.closed = true;
-        }
-      },
-      resolve: (): Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }> => {
-
-        const page = first ? dying : healthy;
-
-        first = false;
-
-        return { dispose: null, page: page as unknown as Page };
-      }
-    });
-
-    const sync = createWindowVisibilitySync(deps);
-
-    await sync();
-
-    assert.deepEqual(harness.ops, [ "minimize:dying", "minimize:healthy" ], "one extra pass ran, on a page that was still alive");
-
-    // The re-queued pass has to land before the caller resolves, or the caller would return having had its command swallowed by a dying page.
-    assertResolvedHonored(harness, "the caller whose page died mid-command");
-  });
-
-  test("invokes the resolution's dispose when one is provided, and not otherwise", async () => {
-
-    const temporary = makePage("temporary");
-    const borrowed = makePage("borrowed");
-    let first = true;
-
-    const { deps, harness } = makeHarness({
-
-      resolve: (): Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }> => {
-
-        if(first) {
-
-          first = false;
-
-          return {
-
-            dispose: async (): Promise<void> => { harness.disposals.push("temporary"); },
-            page: temporary as unknown as Page
-          };
-        }
-
-        return { dispose: null, page: borrowed as unknown as Page };
-      }
-    });
-
-    const sync = createWindowVisibilitySync(deps);
-
-    await sync();
-    await sync();
-
-    assert.deepEqual(harness.disposals, ["temporary"], "only the resolution that created a page is released");
   });
 });
 
@@ -526,7 +405,7 @@ describe("createWindowVisibilitySync - shutdown and errors", () => {
 
     await sync();
 
-    assert.equal(harness.resolveCalls, 0, "the pass abandons before it even resolves a page");
+    assert.equal(harness.resolveCalls, 0, "the pass abandons before it even resolves a window");
     assert.deepEqual(harness.ops, [], "no command is issued into a closing browser");
   });
 

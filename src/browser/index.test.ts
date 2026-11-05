@@ -18,9 +18,8 @@
  *   - emulateCaptureSurface (the per-capture-page surface declaration, driven through a recording page double)
  *   - emulateLayoutSurface (the per-layout-page surface declaration, driven through the same double)
  *   - reaffirmCaptureSurface (the re-issue of a capture page's standing surface declaration, driven through a recording double that reports the standing record)
- *   - pickCarrierPage / isCarrierPage (the one rule for a page whose session may carry a command aimed at the shared window)
- *   - noteSharedWindow / resolveSharedWindowCarrier / confirmSharedWindowPlacement (the shared window's recorded identity, and the two topology answers the
- *     tab-selection module is given so a tab can be placed and confirmed)
+ *   - noteSharedWindow / resolveSharedWindow (the shared window's recorded identity, read through the capture extension, and the window answer the
+ *     tab-selection module is given so a tab lands in that window)
  *   - CaptureLaunchError (the launch failure whose message composes its cause chain, so the launch failure's log line names the cause)
  *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording stand-in for the injected open)
  *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
@@ -42,8 +41,8 @@
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
  *     clear in place tells, and the containment of a throw from that observer or from the ready observer)
- *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync's late temporary page on the adapter it
- *     installs
+ *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync, the shared window's renewal and the resting
+ *     tab's successor on the adapter it installs
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
  *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
  *     replies, the allowlist warning, and the warning for a saved constant bitrate mode this machine cannot hold)
@@ -51,26 +50,26 @@
  * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and every launch a row drives goes through
  * a recording launch port, so the file exits on its own once its last test settles.
  */
-import type { Browser, LaunchOptions, Page } from "puppeteer-core";
-import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts } from "./index.ts";
+import type { Browser, LaunchOptions, Page, Target } from "puppeteer-core";
+import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts, SharedWindowDeps } from "./index.ts";
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import type { CaptureBrowserDouble, ChildProcessDouble, FakePage } from "../testing.helpers.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
-  composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
+  composeSystemStatus, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
   installBrowserAdapter, installStreamPageLogging,
-  isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
+  isBrowserConnected, isBrowserIdleForRestart, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
   noteSharedWindow,
-  observeCaptureExtensionClosed, pickCarrierPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier,
+  observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow,
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
-import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
+import { TimerRegistry, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -97,8 +96,10 @@ import { initializeDataDir } from "../config/paths.ts";
 import { launch } from "puppeteer-core";
 import { launchWithCaptureExtension } from "../capture/index.ts";
 import { makeGpuCapabilities } from "./display.helpers.ts";
+import { openSharedWindowTab } from "./tabSelection.ts";
 import os from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { subscribeToStatus } from "../streaming/statusEmitter.ts";
 
 /* The data directory must be initialized before buildLaunchOptions() can resolve the Chrome user-data-dir path (it derives from the data dir via getChromeDataDir).
@@ -757,11 +758,14 @@ describe("buildLaunchOptions", () => {
     assert.equal(buildLaunchOptions().protocolTimeout, PROTOCOL_TIMEOUT_MS, "protocolTimeout: PROTOCOL_TIMEOUT_MS");
   });
 
-  test("states Puppeteer's own launch timeout, its wait for Chrome's first page on the pipe", () => {
+  test("starts Chrome with no window and waits for no first page, so the launch opens the shared window itself", () => {
 
-    // Puppeteer bounds Chrome's start with this timeout and the protocol timeout its first commands run under, so the launch's own bound starts only once
-    // Chrome is up. It holds Puppeteer's default value, so a Chrome that never shows its first page fails at that default, as Puppeteer's own launch failure.
-    assert.equal(buildLaunchOptions().timeout, 30000, "timeout: LAUNCH_TIMEOUT_MS, Puppeteer's default");
+    // Chrome's own startup window comes up on screen at a launch, and Puppeteer's wait for a first page would fail a launch whose Chrome opens none, so the
+    // options go together: Chrome opens no window, Puppeteer waits for none, and the launch opens the shared window itself, minimized.
+    const options = buildLaunchOptions();
+
+    assert.ok((options.args ?? []).includes("--no-startup-window"), "--no-startup-window");
+    assert.equal(options.waitForInitialPage, false, "waitForInitialPage: false");
   });
 
   test("turns off the launcher's own SIGHUP, SIGINT, and SIGTERM listeners so PrismCast owns process signals", () => {
@@ -1052,42 +1056,45 @@ describe("reaffirmCaptureSurface", () => {
   });
 });
 
-/* The doubles the carrier, topology, and creator rows share. A page here answers only what those rows actually call - whether it is closed, the URL it reports,
- * the browser it belongs to, a CDP session serving the window lookup, its focus emulation, and its close - and it counts the lookups that session served, which
- * is how a row tells a page that was asked which window it sits in apart from one that was not.
+/* The doubles the topology, creator and adapter rows share. A page here answers only what those rows actually call - whether it is closed, the URL it reports,
+ * the browser it belongs to, the title an identification writes into it, its focus emulation, and its close.
  */
 interface WindowPageStub {
 
-  // The browser the page names as its own, which is the identity the placement confirmation reads its recorded window from. Set by the browser double below.
+  // The browser the page names as its own. Set by the browser double below.
   browser: Nullable<Browser>;
 
   // How many times the page was closed, so a row can tell a page the creator cleaned up from one it handed back.
   closeCalls: number;
+
+  // The listeners waiting for the page's close, which closeStub fires the way Chrome's close of the tab would.
+  closeListeners: (() => void)[];
+
+  // Whether the page reports itself closed.
+  closed: boolean;
 
   // Every focus-emulation flag the page was handed, in order, so a row can assert what the creator did to the page it opened.
   focusEmulations: boolean[];
 
   page: Page;
 
-  // How many times the page's session was asked which window it sits in, so a row can tell a fresh lookup from a cached answer.
-  windowLookups: number;
+  // The title the page wears, which an identification writes its token into and puts back.
+  title: string;
 }
 
 /**
- * Builds a page double for the carrier, creator, and topology rows. A page marked unreadable stands in for a target that yields no window id - the answer a
- * closed page and a CDP failure both come back as.
- * @param options - What the page reports about itself and what its CDP session answers with.
+ * Builds a page double for the topology, creator, and adapter rows. A page no window world lists as a tab is one the capture extension cannot name, the answer
+ * a page whose identification finds no tab comes back as.
+ * @param options - What the page reports about itself.
  * @param options.closed - Whether the page reports itself closed.
  * @param options.focusEmulationError - The error the page's focus emulation rejects with, for a row that wants a page refusing to be presented.
- * @param options.unreadableWindow - Whether the page's session answers Browser.getWindowForTarget with no window id at all.
  * @param options.url - The URL the page reports. Defaults to a plain-origin one.
- * @param options.windowId - The window the page's session says it sits in.
- * @returns The double plus the count of the lookups its session served.
+ * @returns The double.
  */
-function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error;
-  unreadableWindow?: boolean; url?: string; windowId?: number; } = {}): WindowPageStub {
+function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error; url?: string } = {}): WindowPageStub {
 
-  const stub: WindowPageStub = { browser: null, closeCalls: 0, focusEmulations: [], page: null as unknown as Page, windowLookups: 0 };
+  const stub: WindowPageStub = { browser: null, closeCalls: 0, closeListeners: [], closed: options.closed ?? false, focusEmulations: [], page: null as unknown as Page,
+    title: "" };
 
   stub.page = {
 
@@ -1096,21 +1103,6 @@ function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error
 
       stub.closeCalls++;
     },
-    createCDPSession: async (): Promise<unknown> => ({
-
-      detach: async (): Promise<void> => { /* Nothing to release on a stub. */ },
-      send: async (method: string): Promise<unknown> => {
-
-        if(method === "Browser.getWindowForTarget") {
-
-          stub.windowLookups++;
-
-          return options.unreadableWindow ? {} : { windowId: options.windowId ?? 7 };
-        }
-
-        return undefined;
-      }
-    }),
     emulateFocusedPage: async (enabled: boolean): Promise<void> => {
 
       stub.focusEmulations.push(enabled);
@@ -1120,7 +1112,36 @@ function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error
         throw options.focusEmulationError;
       }
     },
-    isClosed: (): boolean => options.closed ?? false,
+
+    // The identification's writes: the token, answered with the title the page wore before it, and that title put back while the token still stands.
+    evaluate: async (_write: unknown, ...args: string[]): Promise<string | undefined> => {
+
+      const [ value, marker ] = args;
+
+      if(marker === undefined) {
+
+        const previous = stub.title;
+
+        stub.title = value ?? "";
+
+        return previous;
+      }
+
+      if(stub.title === marker) {
+
+        stub.title = value ?? "";
+      }
+
+      return undefined;
+    },
+    isClosed: (): boolean => stub.closed,
+    once: (event: string, listener: () => void): void => {
+
+      if(event === "close") {
+
+        stub.closeListeners.push(listener);
+      }
+    },
     url: (): string => options.url ?? "https://example.test/page"
   } as unknown as Page;
 
@@ -1128,14 +1149,240 @@ function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error
 }
 
 /**
- * Builds a browser double over a set of page doubles and tells each page which browser owns it, which is what lets the placement confirmation reach the window
- * this process recorded for that browser. Each row builds its own, so one row's recorded identity is never another's.
+ * Closes a page double the way Chrome's close of its tab reaches Puppeteer: the page reads as closed and every listener waiting for the close hears it once.
+ * @param stub - The page double to close.
+ */
+function closeStub(stub: WindowPageStub): void {
+
+  stub.closed = true;
+
+  for(const listener of stub.closeListeners.splice(0)) {
+
+    listener();
+  }
+}
+
+/* The capture extension's view of a browser's windows, the one table every read of the shared window and every command to it goes through. The double is that
+ * table: the windows the extension lists with their states, the tabs each holds, and every command it was asked for. Its worker runs each function it is handed
+ * for real, against a chrome namespace over the table, as the real worker does, and its answer crosses back by value. Which tabs the double lists is independent
+ * of the pages a browser double reports, which is how a row has Puppeteer's page list leave out a tab the extension still lists.
+ */
+interface WindowWorld {
+
+  // The window commands the extension was asked for, in order, each as the state and the window's id.
+  commands: string[];
+
+  // Each tab a create was asked for, in order, as whether it was asked selected and the window it named.
+  creates: { active: boolean; windowId: number }[];
+
+  // Closes a page's tab, and its window with it once that window holds no other tab, and fires the page's close.
+  close: (stub: WindowPageStub) => void;
+
+  // The deps a kept window runs through: the world's lookup, and the open a successor goes through, which no row reaches unless it hands one in.
+  deps: (open?: SharedWindowDeps["open"]) => SharedWindowDeps;
+
+  extension: CaptureExtension;
+
+  // Whether every read of the windows fails, the way a read of a worker that stopped answering does.
+  failReads: boolean;
+
+  // A hold a read waits on before it answers, keyed by the read's ordinal, for a row that has one read answer after another resolve's renewal, or never.
+  holds: Map<number, Promise<void>>;
+
+  // Whether a create lands its tab in the window it names, as Chrome's does. A world that does not lands none, so an open through it falls back to a plain page.
+  lands: boolean;
+
+  lookup: SharedWindowDeps["getCaptureExtension"];
+
+  // The id the next window a creation opens takes. Chrome never gives a window the id of one that closed, and neither does the world.
+  nextWindowId: number;
+
+  // Moves a page's tab into a window, as a user's drag does, opening that window when the extension lists none by its id and closing the one the tab left once
+  // it holds no other tab.
+  move: (stub: WindowPageStub, windowId: number) => void;
+
+  // How many reads of the windows began.
+  reads: number;
+
+  // Lists a page as a tab in a window, opening the window, minimized, when the extension lists none by its id.
+  tab: (windowId: number, options?: Parameters<typeof makeWindowPage>[0]) => WindowPageStub;
+
+  // The tabs the extension lists, each with its page and the window it sits in.
+  tabs: Map<number, { stub: WindowPageStub; windowId: number }>;
+
+  // The window the extension lists a page's tab in, or undefined when it lists no tab for the page.
+  windowOf: (stub: WindowPageStub) => number | undefined;
+
+  // Each window the extension lists, with its state.
+  windows: Map<number, string>;
+}
+
+/**
+ * Builds a window world.
+ * @returns The world, listing no window until a row lists a tab.
+ */
+function makeWindowWorld(): WindowWorld {
+
+  let nextTabId = 100;
+
+  // Closes a window once it holds no tab, as Chrome closes a window whose last tab closes or is dragged out.
+  const pruneWindow = (windowId: number): void => {
+
+    if(!Array.from(world.tabs.values()).some((tab) => tab.windowId === windowId)) {
+
+      world.windows.delete(windowId);
+    }
+  };
+
+  const world: WindowWorld = {
+
+    close: (stub: WindowPageStub): void => {
+
+      const entry = Array.from(world.tabs).find(([ , tab ]) => tab.stub === stub);
+
+      if(entry) {
+
+        world.tabs.delete(entry[0]);
+        pruneWindow(entry[1].windowId);
+      }
+
+      closeStub(stub);
+    },
+    commands: [],
+    creates: [],
+    deps: (open?: SharedWindowDeps["open"]): SharedWindowDeps => ({
+
+      getCaptureExtension: world.lookup,
+      open: open ?? (async (): Promise<Page> => { throw new Error("This row expects no open."); })
+    }),
+    extension: null as unknown as CaptureExtension,
+    failReads: false,
+    holds: new Map(),
+    lands: false,
+    lookup: (): CaptureBrowser => ({ extension: world.extension }) as unknown as CaptureBrowser,
+    move: (stub: WindowPageStub, windowId: number): void => {
+
+      const tab = Array.from(world.tabs.values()).find((candidate) => candidate.stub === stub);
+
+      if(!tab) {
+
+        return;
+      }
+
+      const left = tab.windowId;
+
+      tab.windowId = windowId;
+
+      if(!world.windows.has(windowId)) {
+
+        world.windows.set(windowId, "normal");
+      }
+
+      pruneWindow(left);
+    },
+    nextWindowId: 1000,
+    reads: 0,
+    tab: (windowId: number, options?: Parameters<typeof makeWindowPage>[0]): WindowPageStub => {
+
+      const stub = makeWindowPage(options);
+
+      world.tabs.set(nextTabId++, { stub, windowId });
+
+      if(!world.windows.has(windowId)) {
+
+        world.windows.set(windowId, "minimized");
+      }
+
+      return stub;
+    },
+    tabs: new Map(),
+    windowOf: (stub: WindowPageStub): number | undefined => Array.from(world.tabs.values()).find((tab) => tab.stub === stub)?.windowId,
+    windows: new Map()
+  };
+
+  // The chrome namespace the worker functions read: the windows with their tabs, a window's command, the tabs an identification looks through, and a create,
+  // which lands its tab in the window it names, listed under the URL it was asked for, only in a world that lands tabs.
+  const chrome = {
+
+    tabs: {
+
+      create: async (properties: { active: boolean; url: string; windowId: number }): Promise<{ active: boolean; id: number; windowId: number }> => {
+
+        world.creates.push({ active: properties.active, windowId: properties.windowId });
+
+        if(!world.lands || !world.windows.has(properties.windowId)) {
+
+          throw new Error("The window world lands no tab.");
+        }
+
+        const id = nextTabId;
+
+        world.tab(properties.windowId, { url: properties.url });
+
+        return { active: properties.active, id, windowId: properties.windowId };
+      },
+      query: async (query: { windowId?: number }): Promise<{ id: number; title: string; windowId: number }[]> => Array.from(world.tabs)
+        .filter(([ , tab ]) => (query.windowId === undefined) || (tab.windowId === query.windowId)).map(([ id, tab ]) => ({ id, title: tab.stub.title,
+          windowId: tab.windowId }))
+    },
+    windows: {
+
+      getAll: async (query: { populate?: boolean }): Promise<{ id: number; state: string; tabs?: { id: number }[] }[]> => {
+
+        await world.holds.get(++world.reads);
+
+        if(world.failReads) {
+
+          throw new Error("The capture extension's worker did not answer.");
+        }
+
+        return Array.from(world.windows, ([ id, state ]) => ({ id, state, ...(query.populate ? { tabs: Array.from(world.tabs).filter(([ , tab ]) => tab.windowId === id)
+          .map(([tabId]) => ({ id: tabId })) } : {}) }));
+      },
+      update: async (id: number, properties: { state: string }): Promise<{ id: number; state: string }> => {
+
+        world.commands.push(properties.state + ":" + String(id));
+
+        if(!world.windows.has(id)) {
+
+          throw new Error("No window with id: " + String(id) + ".");
+        }
+
+        world.windows.set(id, properties.state);
+
+        return { id, state: properties.state };
+      }
+    }
+  };
+
+  world.extension = {
+
+    evaluate: async (signal: AbortSignal, target: unknown, ...args: unknown[]): Promise<unknown> => {
+
+      signal.throwIfAborted();
+
+      // The answer is waited on under the signal, as the launcher's evaluate waits on its worker, so a bound that lapses ends a read the world never answers.
+      const answer = await waitWithSignal((runInNewContext("(" + String(target) + ")", { chrome }) as (...params: unknown[]) => Promise<unknown>)(...args),
+        signal);
+
+      return (answer === undefined) ? undefined : JSON.parse(JSON.stringify(answer)) as unknown;
+    },
+    lifetime: new AbortController().signal
+  } as unknown as CaptureExtension;
+
+  return world;
+}
+
+/**
+ * Builds a browser double over a set of page doubles and tells each page which browser owns it. Each row builds its own, so one row's recorded identity is never
+ * another's, unless it hands in the published browser.
  * @param stubs - The page doubles the browser reports, in the order it reports them.
+ * @param browser - The browser double to report them through. Defaults to a fresh one; a row that needs the published browser hands that in.
  * @returns The browser double.
  */
-function makeTopologyBrowser(stubs: WindowPageStub[]): Browser {
+function makeTopologyBrowser(stubs: WindowPageStub[], browser = {} as Browser): Browser {
 
-  const browser = { pages: async (): Promise<Page[]> => stubs.map((stub) => stub.page) } as unknown as Browser;
+  (browser as unknown as { pages: () => Promise<Page[]> }).pages = async (): Promise<Page[]> => stubs.map((stub) => stub.page);
 
   for(const stub of stubs) {
 
@@ -1143,6 +1390,66 @@ function makeTopologyBrowser(stubs: WindowPageStub[]): Browser {
   }
 
   return browser;
+}
+
+// A topology browser whose page creation a renewal reaches, and what each creation was handed and answered with. See makeRenewingBrowser.
+interface RenewingBrowser {
+
+  browser: Browser;
+
+  // The page doubles the creations answered with, in order. Each joins the pages the browser reports.
+  created: WindowPageStub[];
+
+  // The options of every page creation, in order.
+  creations: unknown[];
+}
+
+/**
+ * Builds a topology browser whose newPage answers a page double the way Chrome's create does, and records each creation. A creation asking for a window lists
+ * its page as the one tab of a new window in the world; any other lists no tab, which leaves a plain page wherever Chrome would put it. Its target wait answers
+ * the tab the world lists wearing the URL an open marked it with, so an open through a world that lands tabs claims the tab its create landed.
+ * @param world - The window world a created window joins.
+ * @param stubs - The page doubles the browser reports, in the order it reports them. Each page a creation answers with is appended.
+ * @param options - What a creation does, and the browser it is made on.
+ * @param options.browser - The browser double to make it on. Defaults to a fresh one; a reinstatement acts only for the published browser.
+ * @param options.hold - A promise each creation waits on before it answers, so a row can overlap resolves on one creation.
+ * @returns The browser double and what its creations recorded.
+ */
+function makeRenewingBrowser(world: WindowWorld, stubs: WindowPageStub[], options: { browser?: Browser; hold?: Promise<void> } = {}): RenewingBrowser {
+
+  const browser = makeTopologyBrowser(stubs, options.browser);
+  const renewing: RenewingBrowser = { browser, created: [], creations: [] };
+  const targetOf = (stub: WindowPageStub): Target => ({ page: async (): Promise<Page> => stub.page, url: (): string => stub.page.url() }) as unknown as Target;
+
+  (browser as unknown as { waitForTarget: (predicate: (target: Target) => boolean) => Promise<Target> }).waitForTarget =
+    async (predicate: (target: Target) => boolean): Promise<Target> => {
+
+      const tab = Array.from(world.tabs.values()).find((candidate) => predicate(targetOf(candidate.stub)));
+
+      if(!tab) {
+
+        throw new Error("No tab the world lists matched the target wait.");
+      }
+
+      return targetOf(tab.stub);
+    };
+
+  (browser as unknown as { newPage: (pageOptions?: { type?: string }) => Promise<Page> }).newPage = async (pageOptions?: { type?: string }): Promise<Page> => {
+
+    renewing.creations.push(pageOptions);
+
+    await options.hold;
+
+    const stub = (pageOptions?.type === "window") ? world.tab(world.nextWindowId++) : makeWindowPage();
+
+    stub.browser = browser;
+    stubs.push(stub);
+    renewing.created.push(stub);
+
+    return stub.page;
+  };
+
+  return renewing;
 }
 
 // The creator's collaborators and what each recorded. See makeCreatorWorld.
@@ -1199,154 +1506,102 @@ function makeCreatorWorld(pageOptions?: Parameters<typeof makeWindowPage>[0]): C
   return world;
 }
 
-describe("pickCarrierPage", () => {
-
-  test("takes the first open page", () => {
-
-    // The common case, and the reason the order matters: the browser reports its pages oldest first, so the first qualifying one is a tab the launch left behind
-    // rather than a page some later feature happened to open.
-    const first = makeWindowPage().page;
-    const second = makeWindowPage().page;
-
-    assert.equal(pickCarrierPage([ first, second ]), first, "the first candidate wins");
-  });
-
-  test("skips a closed page and takes the next open one", () => {
-
-    // A command aimed at a closed page's session goes nowhere, so a closed page is no candidate at all.
-    const closed = makeWindowPage({ closed: true }).page;
-    const open = makeWindowPage().page;
-
-    assert.equal(pickCarrierPage([ closed, open ]), open, "a closed page is passed over");
-  });
-
-  test("reports no carrier when every page is closed", () => {
-
-    // The state the window sync answers with a temporary page of its own.
-    assert.equal(pickCarrierPage([ makeWindowPage({ closed: true }).page, makeWindowPage({ closed: true }).page ]), null, "no candidate qualifies");
-    assert.equal(pickCarrierPage([]), null, "an empty list has no candidate either");
-  });
-
-  test("reports an absent page as no carrier, and an open one as a carrier", () => {
-
-    // The carrier test takes the absent case itself, so a caller holding a page that may not exist narrows through the rule rather than guarding beside it.
-    assert.equal(isCarrierPage(null), false, "an absent page is no carrier");
-    assert.equal(isCarrierPage(makeWindowPage().page), true, "and an open one is");
-  });
-});
-
-/* The identity is a WeakMap keyed on the browser, so every row here builds its own browser double and its own pages: one row's recorded window can never be
- * another's, and there is nothing to reset between them.
+/* The identity is a WeakMap keyed on the browser, so every row here builds its own browser double and its own window world: one row's recorded window can never
+ * be another's, and there is nothing to reset between them. None of these browsers is the published one, so no reinstatement opens anything for them.
  */
-describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowPlacement", () => {
+describe("noteSharedWindow and resolveSharedWindow", () => {
 
-  test("takes the first open page of the recorded window, passing over closed and other-window pages", async () => {
+  test("records the window the capture extension lists the resting tab in, and answers it while the extension lists it", async () => {
 
-    /* The resolver's whole rule in one row. The open reads its window from whichever page this answers with, so a page that has since moved to another window would
-     * land the tab in that window - the exact placement the identity exists to prevent.
+    // The open lands each tab in the window this answers, so a window the user opened beside it is never the answer, however its tabs are listed.
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const browser = makeTopologyBrowser([ world.tab(11), resting ]);
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    assert.equal(await resolveSharedWindow(browser), 7, "the window the extension lists the resting tab in is the answer");
+  });
+
+  test("answers the recorded window while the extension lists it, whatever Puppeteer's page list holds", async () => {
+
+    /* Puppeteer can stop listing a tab Chrome still holds, so a window read through its page list reads as empty while it stands. The extension's list is the one
+     * the answer is read from: here Puppeteer lists no page at all, then only a page of the window the user opened.
      */
-    const closed = makeWindowPage({ closed: true });
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const carrier = makeWindowPage({ url: "https://example.test/live" });
-    const resting = makeWindowPage();
-    const browser = makeTopologyBrowser([ closed, elsewhere, carrier, resting ]);
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const elsewhere = world.tab(11);
+    const browser = makeTopologyBrowser([]);
 
-    await noteSharedWindow(browser, resting.page);
+    await noteSharedWindow(browser, resting.page, world.deps());
 
-    assert.equal(await resolveSharedWindowCarrier(browser), carrier.page, "the first open, shared-window page is the carrier");
-    assert.equal(closed.windowLookups, 0, "a closed page is never even asked which window that is");
-    assert.equal(elsewhere.windowLookups, 1, "the page in another window was asked, and passed over on the answer");
+    assert.equal(await resolveSharedWindow(browser), 7, "with no page listed, the recorded window is still the answer");
+
+    makeTopologyBrowser([elsewhere], browser);
+
+    assert.equal(await resolveSharedWindow(browser), 7, "and with only another window's page listed");
   });
 
-  test("ranks no page by its origin, taking the candidates in the order the browser reports them", async () => {
+  test("reads the windows afresh at every resolve, so a window that closes is not the answer at the next one", async () => {
 
-    /* The capture extension runs in a service worker, an offscreen document and its recording workers, none of which the browser reports among its pages, so no page of
-     * the browser's is the extension's and the resolver holds no ranking for one: the first open page of the recorded window is the carrier, whatever its URL.
-     */
-    const first = makeWindowPage({ url: "https://example.test/first" });
-    const second = makeWindowPage();
-    const browser = makeTopologyBrowser([ first, second ]);
+    // A user can close or empty the window at any time and nothing says so, so an answer kept from an earlier read would name a window that is gone.
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const browser = makeTopologyBrowser([resting]);
 
-    await noteSharedWindow(browser, second.page);
+    await noteSharedWindow(browser, resting.page, world.deps());
 
-    assert.equal(await resolveSharedWindowCarrier(browser), first.page, "the page the browser reported first is the carrier");
+    assert.equal(await resolveSharedWindow(browser), 7, "the window is the answer while it stands");
+
+    world.move(resting, 11);
+
+    assert.equal(await resolveSharedWindow(browser), undefined, "and once its last tab is dragged out it is not, nothing opening for a browser not published");
   });
 
-  test("reports no carrier when every page is closed or sits in another window", async () => {
+  test("keeps the resting tab when the windows cannot be read, and records the window from that tab at the next resolve that can", async () => {
 
-    // The state the open answers by creating its page the plain way. The identity is read from a page that is not among the browser's own, which is what a
-    // resting tab the user closed leaves behind: a recorded window with nothing left in it to open from.
-    const closed = makeWindowPage({ closed: true });
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const departed = makeWindowPage();
-    const browser = makeTopologyBrowser([ closed, elsewhere ]);
+    // A browser left with no page stops answering, so the launch keeps its tab whatever the read answers, and the identity follows once the windows can be read.
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const browser = makeTopologyBrowser([resting]);
 
-    await noteSharedWindow(browser, departed.page);
+    world.failReads = true;
 
-    assert.equal(await resolveSharedWindowCarrier(browser), null, "no candidate qualifies");
-    assert.equal(await resolveSharedWindowCarrier(makeTopologyBrowser([])), null, "and a browser reporting no pages has none either");
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    assert.equal(resting.closeListeners.length, 1, "the tab is kept though its window could not be read");
+    assert.equal(await resolveSharedWindow(browser), undefined, "and while the windows cannot be read there is no window to answer");
+
+    world.failReads = false;
+
+    assert.equal(await resolveSharedWindow(browser), 7, "the next resolve that can read them records the tab's window and answers it");
   });
 
-  test("takes the first qualifying page when no window was ever recorded, and confirms any placement", async () => {
+  test("records nothing when the extension lists no tab for the page the identity is read from", async () => {
 
-    /* With nothing recorded there is nothing to contradict a placement with, so both answers go advisory: some window of the browser's is still better than letting
-     * Chrome choose one, and a confirmation that could only ever answer "unknown" would refuse every tab there is.
-     */
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const browser = makeTopologyBrowser([elsewhere]);
+    // An identity recorded from a reading that never happened would land every tab in a window nobody named, so a page the extension cannot name records nothing.
+    const world = makeWindowWorld();
+    const unlisted = makeWindowPage();
+    const browser = makeTopologyBrowser([ unlisted, world.tab(11) ]);
 
-    assert.equal(await resolveSharedWindowCarrier(browser), elsewhere.page, "the first qualifying page is the carrier, whatever window it is in");
-    assert.equal(elsewhere.windowLookups, 0, "and it is not asked which window that is");
-    assert.equal(await confirmSharedWindowPlacement(elsewhere.page), true, "a placement there is nothing to check against is confirmed");
+    await noteSharedWindow(browser, unlisted.page, world.deps());
+
+    assert.equal(await resolveSharedWindow(browser), undefined, "with nothing recorded there is no window to answer, so the open falls back");
   });
 
-  test("asks a candidate's session which window it is in once, and answers from the cache afterwards", async () => {
+  test("opens no window for a browser that is not the published one, though its recorded window is gone", async () => {
 
-    /* Each lookup attaches a CDP session and asks Chrome for the page's window, so a resolver that re-read every candidate on every tune would pay that attach
-     * and its round trips on each launch-era page every time. The count is what makes that a fact rather than an intention.
-     */
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const carrier = makeWindowPage();
-    const browser = makeTopologyBrowser([ elsewhere, carrier ]);
+    // A shutdown and a restart unpublish the browser before Chrome closes its pages, and a window opened then would land in a browser on its way out.
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, creations } = makeRenewingBrowser(world, [resting]);
 
-    await noteSharedWindow(browser, carrier.page);
+    await noteSharedWindow(browser, resting.page, world.deps());
 
-    await resolveSharedWindowCarrier(browser);
-    await resolveSharedWindowCarrier(browser);
+    world.move(resting, 11);
 
-    assert.equal(elsewhere.windowLookups, 1, "the page that did not qualify was asked once across both resolves");
-    assert.equal(carrier.windowLookups, 1, "and the one that did was asked when the identity was recorded and never again");
-  });
-
-  test("confirms a page in the recorded window, and refuses one in another window or one whose window cannot be read", async () => {
-
-    /* The refusal on an unreadable window is the deliberate half. The shared lookup reports nothing for a closed page, an empty response, and a CDP failure
-     * alike, and reading any of those as a confirmation would confirm a wrong-window tab in exactly the case this check exists for.
-     */
-    const anchor = makeWindowPage();
-    const inWindow = makeWindowPage();
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const unreadable = makeWindowPage({ unreadableWindow: true });
-    const browser = makeTopologyBrowser([ anchor, inWindow, elsewhere, unreadable ]);
-
-    await noteSharedWindow(browser, anchor.page);
-
-    assert.equal(await confirmSharedWindowPlacement(inWindow.page), true, "a page in the recorded window is confirmed");
-    assert.equal(await confirmSharedWindowPlacement(elsewhere.page), false, "a page in another window is refused");
-    assert.equal(await confirmSharedWindowPlacement(unreadable.page), false, "and so is a page whose window cannot be read at all");
-  });
-
-  test("records nothing when the page it reads the identity from cannot name a window", async () => {
-
-    // An identity recorded from a reading that never happened would refuse every placement afterwards, so an unreadable page leaves both answers advisory.
-    const unreadable = makeWindowPage({ unreadableWindow: true });
-    const elsewhere = makeWindowPage({ windowId: 11 });
-    const browser = makeTopologyBrowser([ unreadable, elsewhere ]);
-
-    await noteSharedWindow(browser, unreadable.page);
-
-    assert.equal(await confirmSharedWindowPlacement(elsewhere.page), true, "with nothing recorded the confirmation stays advisory");
-    assert.equal(await resolveSharedWindowCarrier(browser), unreadable.page, "and the resolver takes the first qualifying page");
+    assert.equal(await resolveSharedWindow(browser), undefined, "no window comes back");
+    assert.deepEqual(creations, [], "and no window is opened");
   });
 });
 
@@ -1395,8 +1650,7 @@ describe("createDiscoveryPage", () => {
     assert.equal(call.browser, browser, "for the browser the creator was handed");
     assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY }, "with the topology alone, so the open runs on its own ceiling and clock");
     assert.equal(call.context.deps, SHARED_WINDOW_TOPOLOGY, "and the topology is the one shared record rather than a copy of it");
-    assert.equal(SHARED_WINDOW_TOPOLOGY.confirmPlacement, confirmSharedWindowPlacement, "whose placement answer is this module's confirmation");
-    assert.equal(SHARED_WINDOW_TOPOLOGY.resolveCarrier, resolveSharedWindowCarrier, "and whose carrier answer is this module's resolver");
+    assert.equal(SHARED_WINDOW_TOPOLOGY.resolveWindow, resolveSharedWindow, "whose window answer is this module's resolver");
     assert.deepEqual(directCreations, [], "no page is created on the browser directly");
     assert.equal(page, firstOf(opened, "opened page").page, "the opened page is what comes back");
   });
@@ -2959,11 +3213,24 @@ describe("createBrowserAdapter", () => {
     assert.equal(await world.adapter.acquire("page"), double.browser, "the acquire answers the browser the launch built");
     assert.equal(world.adapter.current(), double.browser, "and the supervisor publishes it");
     assert.equal(world.adapter.chromeVersion(), "Chrome/150.0.0.0", "with its version recorded as the instance metadata");
-    assert.deepEqual(double.timeline, [ "seedProfile", "launchCapture", "launch", "extension.connected", "browser.version", "extension.closed", "browser.newPage",
-      "noteSharedWindow", "captureProbe", "detectCapabilities", "browser.userAgent", "readyObserver", "browser.on:targetcreated", "browser.on:targetchanged",
-      "browser.on:disconnected" ], "the version is read right after the handshake, the closed reader is installed before the resting tab, and the disconnect " +
-      "listener goes last");
+    assert.deepEqual(double.timeline, [ "seedProfile", "launchCapture", "launch", "extension.connected", "browser.version", "extension.closed",
+      "browser.newPage(options)", "noteSharedWindow", "captureProbe", "detectCapabilities", "browser.userAgent", "readyObserver", "browser.on:targetcreated",
+      "browser.on:targetchanged", "browser.on:disconnected" ], "the version is read right after the handshake, the closed reader is installed before the " +
+      "resting tab, and the disconnect listener goes last");
     assert.equal(world.clock.pending, 0, "and the launch leaves no timer pending on the world's clock");
+  });
+
+  test("opens the shared window at a launch as a minimized background window, through the renewal's own create", async (t) => {
+
+    // Chrome starts with no window, so the launch's create is what gives the browser one, and asking for it minimized and in the background is what keeps a
+    // launch from putting a window on screen.
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const created = t.mock.method(firstOf(world.doubles).browser, "newPage");
+
+    await world.adapter.acquire("page");
+
+    assert.deepEqual(created.mock.calls.map((call) => call.arguments), [[{ background: true, type: "window", windowBounds: { windowState: "minimized" } }]],
+      "the launch asked for one page, in a minimized background window of its own");
   });
 
   test("the mark's promise stays pending while the teardown is held, and settles once the relaunch has", async () => {
@@ -3577,6 +3844,7 @@ describe("createBrowserAdapter", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => loginTab.promise } as unknown as Browser),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => undefined,
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => undefined,
       syncWindowVisibility: async (): Promise<void> => undefined
@@ -3593,7 +3861,7 @@ describe("createBrowserAdapter", () => {
 
         await starting;
 
-        setLoginDeps({ getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+        setLoginDeps({ getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
       }
     };
   };
@@ -3833,43 +4101,969 @@ describe("installBrowserAdapter", () => {
     assert.equal(getBrowserInstance(), null, "and the installed adapter, which has launched nothing, answers for the facades");
   });
 
-  test("the window sync closes a temporary page that opens after its bound gave up", async (t) => {
+  test("answers the window a closed resting tab's renewal opens when no window was recorded, rather than none", async () => {
 
-    /* The window sync's page resolver reads the installed adapter's published browser, so the row publishes that adapter's one browser, has it report no page a
-     * pass could borrow, and stands the resolver's temporary page past the evaluate bound on the system clock under mock timers. The pass fails at the bound,
-     * and the page that opens after it is closed as it lands, since no resolution carries its dispose.
+    /* A launch whose record failed leaves the browser with no window recorded, and its resting tab's close then renews one. A resolve landing meanwhile joins that
+     * renewal, so the open asking lands its tab in the window being opened rather than as a plain page beside it. The row runs before any row here records a
+     * window for the published browser, and its first assertion reads that precondition.
      */
-    const BOUND_MS = 15000;
-    const browser = firstOf(installed.doubles).browser as unknown as { newPage: () => Promise<Page>; pages: () => Promise<Page[]> };
-    const opening = Promise.withResolvers<Page>();
-
-    let closes = 0;
-    let opened = false;
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
 
     await installed.adapter.acquire("page");
 
-    browser.pages = async (): Promise<Page[]> => [];
-    browser.newPage = async (): Promise<Page> => {
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser, hold: hold.promise });
 
-      opened = true;
+    world.failReads = true;
 
-      return opening.promise;
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.failReads = false;
+
+    const reads = world.reads;
+
+    world.close(resting);
+
+    await until(() => creations.length === 1, "the renewal's create");
+
+    assert.equal(world.reads, reads, "precondition: with no window recorded, the renewal begins without reading the windows");
+
+    const resolving = resolveSharedWindow(browser);
+
+    hold.resolve();
+
+    assert.equal(await resolving, world.windowOf(firstOf(created, "the renewal's tab")), "the resolve answers the window the renewal opened");
+    assert.equal(creations.length, 1, "and opens nothing more");
+  });
+
+  test("the window sync minimizes the recorded window by its id through the capture extension, and commands no other window", async () => {
+
+    // A command names the window by the id this process recorded, so the window the user opened beside it is never moved, whichever pages Puppeteer lists.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const browser = makeTopologyBrowser([ world.tab(11), resting ], firstOf(installed.doubles).browser);
+
+    world.windows.set(11, "normal");
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+    await syncWindowVisibility();
+
+    assert.deepEqual(world.commands, ["minimized:7"], "the pass minimized the recorded window and commanded no other");
+    assert.equal(world.windows.get(11), "normal", "and the window the user opened is left as it was");
+  });
+
+  test("the window sync minimizes the recorded window though Puppeteer lists no page in it, opening no page to carry the pass", async () => {
+
+    // The command needs no page in the window, so a window whose tabs Puppeteer has stopped listing is still minimized, and nothing is created to carry it.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+    await syncWindowVisibility();
+
+    assert.deepEqual(world.commands, ["minimized:7"], "the pass minimized the recorded window");
+    assert.deepEqual(creations, [], "and created no page");
+  });
+
+  test("the window sync commands no other window and opens nothing when the recorded window has closed", async () => {
+
+    // The extension refuses a command to a window it does not list, which ends the pass, and the window the tab was dragged into is the user's.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, creations } = makeRenewingBrowser(world, [resting], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.move(resting, 11);
+
+    await syncWindowVisibility();
+
+    assert.deepEqual(world.commands, ["minimized:7"], "the one command named the recorded window");
+    assert.equal(world.windows.get(11), "normal", "the window the tab was dragged into is left as it was");
+    assert.deepEqual(creations, [], "and nothing was opened");
+  });
+
+  test("renews no window while the extension lists a tab in the recorded window, whatever Puppeteer's page list holds", async () => {
+
+    /* The kept tab closed beside a tab Puppeteer has stopped listing, and the kept tab dragged out of the window beside one: in each the extension still lists the
+     * recorded window, so the close gets one successor in it and nothing renews, where a window read through Puppeteer's page list would read as gone. The
+     * successor's open stands in for the real one and lists its tab in the window it is told to open in.
+     */
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const opens: (number | undefined)[] = [];
+
+    const open = async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      const windowId = await context.deps.resolveWindow(target);
+
+      opens.push(windowId);
+
+      return world.tab(windowId ?? 0).page;
     };
 
+    const closing = world.tab(7);
+
+    world.tab(7);
+
+    const { browser, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, closing.page, world.deps(open));
+
+    world.close(closing);
+
+    await until(() => opens.length === 1, "the successor's open");
+
+    assert.equal(await resolveSharedWindow(browser), 7, "a resolve answers the recorded window");
+    assert.deepEqual(opens, [7], "the close opened one successor, in the recorded window");
+
+    const dragged = world.tab(7);
+
+    world.tab(7);
+    makeTopologyBrowser([], browser);
+
+    await noteSharedWindow(browser, dragged.page, world.deps(open));
+
+    world.move(dragged, 11);
+    makeTopologyBrowser([dragged], browser);
+
+    assert.equal(await resolveSharedWindow(browser), 7, "with the kept tab dragged out and Puppeteer listing only it, the recorded window is still the answer");
+    assert.deepEqual(creations, [], "and no window was renewed at all");
+  });
+
+  test("opens a minimized background window of its own and records it once the extension does not list the recorded window", async () => {
+
+    /* The recorded window is gone once the extension's list does not carry it, which is what a shared window emptied beside a window the user opened leaves
+     * behind. The other window is passed over rather than adopted, and the window opened in the shared one's place is the one recorded.
+     */
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const departed = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [world.tab(11)], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, departed.page, world.deps());
+
+    world.move(departed, 11);
+
+    const renewed = await resolveSharedWindow(browser);
+
+    assert.equal(renewed, world.windowOf(firstOf(created, "the renewal's resting tab")), "the new window is the answer");
+    assert.notEqual(renewed, 11, "rather than the window the user opened");
+    assert.deepEqual(creations, [{ background: true, type: "window", windowBounds: { windowState: "minimized" } }], "opened as a minimized background window");
+    assert.equal(await resolveSharedWindow(browser), renewed, "a later resolve answers the new window");
+    assert.equal(creations.length, 1, "and opens nothing more");
+  });
+
+  test("opens no window while the windows cannot be read", async () => {
+
+    // A window that could not be read may still be the shared one, and a second window opened beside it would split the tabs.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, creations } = makeRenewingBrowser(world, [resting], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.failReads = true;
+
+    assert.equal(await resolveSharedWindow(browser), undefined, "no window is answered");
+    assert.deepEqual(creations, [], "and nothing is opened");
+  });
+
+  test("opens one window for resolves that find the shared window gone side by side", async () => {
+
+    // Opens run side by side, so a burst landing after the window closed would otherwise open a window apiece.
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const departed = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser, hold: hold.promise });
+
+    await noteSharedWindow(browser, departed.page, world.deps());
+
+    world.move(departed, 11);
+
+    const resolves = [ resolveSharedWindow(browser), resolveSharedWindow(browser), resolveSharedWindow(browser) ];
+
+    await until(() => creations.length > 0, "the renewal's creation to begin");
+
+    hold.resolve();
+
+    const windows = await Promise.all(resolves);
+    const renewed = world.windowOf(firstOf(created, "the renewal's resting tab"));
+
+    assert.equal(creations.length, 1, "one window is opened");
+    assert.deepEqual(windows, [ renewed, renewed, renewed ], "and every resolve answers it");
+  });
+
+  test("takes the window an earlier renewal opened when a resolve found the shared window gone while that renewal was landing", async () => {
+
+    /* The second resolve reads the windows before the first one's renewal lands and is answered after it, so it finds the window it knew gone with the renewal
+     * already settled. The reinstatement it starts reads the windows again before opening anything, and finds the window the first one opened.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const reading = Promise.withResolvers<void>();
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const departed = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, departed.page, world.deps());
+
+    world.move(departed, 11);
+    world.holds.set(world.reads + 1, reading.promise);
+
+    const late = resolveSharedWindow(browser);
+    const first = await resolveSharedWindow(browser);
+
+    reading.resolve();
+
+    assert.equal(await late, first, "the late resolve takes the window the first one opened");
+    assert.equal(first, world.windowOf(firstOf(created, "the renewal's resting tab")), "which is the renewal's window");
+    assert.equal(creations.length, 1, "and only one window is opened");
+  });
+
+  test("keeps a renewal's tab whose window cannot be read and drops the closed window's id, recording that window at the next resolve that can", async () => {
+
+    /* A browser left with no page stops answering, so a renewal keeps its tab as the launch does whatever the read answers, and drops the closed window's id, so
+     * no pass commands a window that is gone. A resolve that still cannot read the windows answers none and opens nothing more, and the next one that can records
+     * the window from the kept tab.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser, hold: hold.promise });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.close(resting);
+
+    await until(() => creations.length === 1, "the renewal's create");
+
+    world.failReads = true;
+    hold.resolve();
+
+    await until(() => (created.length === 1) && (firstOf(created, "the renewal's tab").closeListeners.length === 1), "the renewal's tab to be kept");
+
+    const renewal = firstOf(created, "the renewal's tab");
+
+    assert.notEqual(world.windowOf(renewal), undefined, "precondition: the renewal's tab sits in a window the extension lists");
+    assert.equal(renewal.closeCalls, 0, "the tab whose window could not be read is not closed");
+    assert.equal(renewal.closeListeners.length, 1, "and is kept as the resting tab");
+
+    await immediate();
+
+    assert.equal(await resolveSharedWindow(browser), undefined, "a resolve that cannot read the windows answers no window");
+    assert.equal(creations.length, 1, "and opens nothing more");
+
+    world.failReads = false;
+
+    await syncWindowVisibility();
+
+    assert.deepEqual(world.commands, [], "a pass commands nothing, with no window recorded");
+    assert.equal(await resolveSharedWindow(browser), world.windowOf(renewal), "the next resolve that can read records the renewal's window and answers it");
+    assert.equal(creations.length, 1, "with one window opened in all");
+  });
+
+  test("opens no second window for a resolve that read the shared window gone before a renewal whose read failed dropped its id", async () => {
+
+    /* The late resolve reads the windows while the renewal is under way and is answered once its record has failed, the closed window's id dropped and
+     * the renewal's tab kept. The reinstatement it starts finds no window recorded beside a standing resting tab and renews nothing, since a second window would
+     * leave the renewal's window open, unrecorded and never commanded, and the next resolve records the renewal's window from the tab it kept.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser, hold: hold.promise });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.close(resting);
+
+    await until(() => creations.length === 1, "the renewal's create");
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const lateRead = Promise.withResolvers<void>();
+    const lateReadOrdinal = world.reads + 1;
+
+    world.holds.set(lateReadOrdinal, lateRead.promise);
+
+    const late = resolveSharedWindow(browser);
+
+    await until(() => world.reads === lateReadOrdinal, "the late resolve's read of the windows");
+
+    world.failReads = true;
+    hold.resolve();
+
+    await until(() => (created.length === 1) && (firstOf(created, "the renewal's tab").closeListeners.length === 1), "the renewal's tab to be kept");
+    await immediate();
+
+    const renewal = firstOf(created, "the renewal's tab");
+
+    world.failReads = false;
+    lateRead.resolve();
+
+    assert.equal(await late, undefined, "the late resolve answers no window");
+    assert.equal(creations.length, 1, "and opens no second window");
+    assert.equal(await resolveSharedWindow(browser), world.windowOf(renewal), "the next resolve records the renewal's window from the tab it kept and answers it");
+    assert.equal(creations.length, 1, "with one window opened in all");
+  });
+
+  test("answers no window for a resolve that found the shared window gone once the reinstatement it waits on cannot read the windows", async () => {
+
+    /* The reinstatement the resolve starts cannot read the windows, so it renews nothing, the recorded window possibly still standing. The id still recorded names
+     * the window that resolve read gone, so the resolve is answered no window and its open lapses into a plain page at once, rather than creating into a window
+     * that closed.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    world.move(resting, 11);
+
+    const reinstatementRead = world.reads + 2;
+
+    world.holds.set(reinstatementRead, hold.promise);
+
+    const resolving = resolveSharedWindow(browser);
+
+    await until(() => world.reads === reinstatementRead, "the reinstatement's read of the windows");
+
+    world.failReads = true;
+    hold.resolve();
+
+    assert.equal(await resolving, undefined, "the resolve answers no window");
+    assert.deepEqual(creations, [], "and nothing is opened");
+  });
+
+  test("opens the window as no stream's work, whichever stream's open finds the shared window gone", async () => {
+
+    // The callers behind the first one join its renewal, so in that stream's context the stream's end would abort the creation for every one of them.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const departed = world.tab(7);
+    const { browser } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+    const contexts: (string | undefined)[] = [];
+    const newPage = browser.newPage.bind(browser);
+
+    (browser as unknown as { newPage: (options?: unknown) => Promise<Page> }).newPage = async (options?: unknown): Promise<Page> => {
+
+      contexts.push(getStreamContext()?.streamId);
+
+      return newPage(options as never);
+    };
+
+    await noteSharedWindow(browser, departed.page, world.deps());
+
+    world.move(departed, 11);
+
+    await runWithStreamContext({ streamId: "hbo-1" }, async (): Promise<number | undefined> => resolveSharedWindow(browser));
+
+    assert.deepEqual(contexts, [undefined], "the window is opened under no stream");
+  });
+
+  test("renews a window that closed with its resting tab, keeping the new window's tab and opening no successor beside it", async () => {
+
+    // The renewal's tab is itself the resting tab, so a successor opened as well would only be one more tab to close again.
+    let opens = 0;
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps(async (): Promise<Page> => {
+
+      opens++;
+
+      return makeWindowPage().page;
+    }));
+
+    world.close(resting);
+
+    await until(() => (created.length === 1) && (firstOf(created, "the renewal's tab").closeListeners.length === 1), "the renewal's tab to be kept");
+
+    assert.deepEqual(creations, [{ background: true, type: "window", windowBounds: { windowState: "minimized" } }], "one minimized window is opened");
+    assert.equal(opens, 0, "and no successor is opened beside its tab");
+  });
+
+  /**
+   * The rows below share their setup: the extension lists the shared window with a tab of its own beside the kept tab, so a close leaves the window standing and
+   * a resolve or a pass renews nothing, and a recording open lists each successor it is asked for in the window it resolves.
+   * @param options - What the open does.
+   * @param options.failFirst - Whether the first open rejects.
+   * @param options.firstClosed - Whether the first page the open hands back reports itself closed.
+   * @param options.hold - A promise every open waits on before it answers.
+   * @returns The published browser, the window world, the kept tab, and the open with every call it received and the successors it handed back.
+   */
+  const successorWorld = async (options: { failFirst?: boolean; firstClosed?: boolean; hold?: Promise<void> } = {}): Promise<{ browser: Browser;
+    calls: { context: OpenSharedWindowTabContext; streamId: string | undefined; target: Browser }[]; open: SharedWindowDeps["open"]; resting: WindowPageStub;
+    successors: WindowPageStub[]; world: WindowWorld; }> => {
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const calls: { context: OpenSharedWindowTabContext; streamId: string | undefined; target: Browser }[] = [];
+    const successors: WindowPageStub[] = [];
+
+    const open = async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      calls.push({ context, streamId: getStreamContext()?.streamId, target });
+
+      await options.hold;
+
+      if(options.failFirst && (calls.length === 1)) {
+
+        throw new Error("The open failed.");
+      }
+
+      const successor = world.tab(7, { closed: options.firstClosed && (successors.length === 0) });
+
+      successors.push(successor);
+
+      return successor.page;
+    };
+
+    await installed.adapter.acquire("page");
+
+    world.tab(7);
+
+    const browser = makeTopologyBrowser([resting], firstOf(installed.doubles).browser);
+
+    await noteSharedWindow(browser, resting.page, world.deps(open));
+
+    return { browser, calls, open, resting, successors, world };
+  };
+
+  test("opens the resting tab's successor through the open when it closes, and keeps the successor in its turn", async () => {
+
+    /* A browser whose last page closes while it stays connected stops answering, so the window keeps a page that outlives every stream. The successor opens through
+     * the open, as a capture tab does, and the row's own open stands in for it and records what it was handed.
+     */
+    const { browser, calls, resting, successors, world } = await successorWorld();
+
+    world.close(resting);
+
+    await until(() => (successors.length === 1) && (firstOf(successors, "the first successor").closeListeners.length === 1), "the first successor to be kept");
+
+    world.close(firstOf(successors, "the first successor"));
+
+    await until(() => successors.length === 2, "the successor's own successor to open");
+
+    assert.deepEqual(calls.map((call) => call.target), [ browser, browser ], "each successor opened for the published browser");
+  });
+
+  test("hands the successor's open the window's lookup and a resolver that reads the shared window and reinstates nothing", async () => {
+
+    // The open resolves its window while the reinstatement that made it is still under way, so a resolver that reinstated would bring the open back into that one.
+    const { browser, calls, resting, successors, world } = await successorWorld();
+
+    world.close(resting);
+
+    await until(() => (successors.length === 1) && (firstOf(successors, "the successor").closeListeners.length === 1), "the successor to be kept");
+
+    const { getCaptureExtension, resolveWindow } = firstOf(calls, "the successor's open").context.deps;
+
+    setGracefulShutdown(true);
+
+    try {
+
+      world.close(firstOf(successors, "the successor"));
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    assert.equal(getCaptureExtension, world.lookup, "the open reaches the extension the window is read through");
+    assert.equal(await resolveWindow(browser), 7, "the resolver answers the shared window");
+
+    await immediate();
+    await immediate();
+
+    assert.equal(calls.length, 1, "and opens nothing, though the kept tab has closed");
+  });
+
+  test("opens no successor for a browser that is not the published one, or one shutting down", async () => {
+
+    // A shutdown, a restart and a disconnect close every page on purpose, and a successor opened then would land in a browser on its way out.
+    const world = makeWindowWorld();
+    const browser = firstOf(installed.doubles).browser;
+    const other = makeTopologyBrowser([]) as unknown as { connected: boolean };
+    const retired = world.tab(7);
+    const closing = world.tab(9);
+    let opens = 0;
+
+    const open = async (): Promise<Page> => {
+
+      opens++;
+
+      return makeWindowPage().page;
+    };
+
+    other.connected = true;
+
+    await installed.adapter.acquire("page");
+    await noteSharedWindow(other as unknown as Browser, retired.page, world.deps(open));
+    await noteSharedWindow(browser, closing.page, world.deps(open));
+
+    world.close(retired);
+    setGracefulShutdown(true);
+
+    try {
+
+      world.close(closing);
+      await immediate();
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    assert.equal(opens, 0, "no successor is opened for the browser that is not published or during the shutdown");
+  });
+
+  test("keeps no successor or window a reinstatement opened once a shutdown has begun, closing each instead", async () => {
+
+    /* The reinstatement was started for the published browser, and the shutdown began while its open, or its renewal's record of the window it opened, was under
+     * way. The renewal runs with its record's read answering and then failing, and its tab is closed whatever the read answers.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const opening = Promise.withResolvers<void>();
+    const { calls, resting, successors, world } = await successorWorld({ hold: opening.promise });
+
+    world.close(resting);
+
+    await until(() => calls.length === 1, "the successor's open");
+
+    setGracefulShutdown(true);
+
+    try {
+
+      opening.resolve();
+
+      await until(() => (successors.length === 1) && (firstOf(successors, "the successor").closeCalls === 1), "the successor to be closed");
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    assert.equal(firstOf(successors, "the successor").closeListeners.length, 0, "and the successor is not kept");
+
+    /* Renews the published browser's window with the shutdown begun while the renewal's record waits on its read of the windows, the read after the one that
+     * found the window gone, and answers the renewal's tab once it is closed.
+     */
+    const renewDuringShutdown = async (failing: boolean): Promise<WindowPageStub> => {
+
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const recording = Promise.withResolvers<void>();
+      const renewing = makeWindowWorld();
+      const renewed = renewing.tab(7);
+      const { created } = makeRenewingBrowser(renewing, [], { browser: firstOf(installed.doubles).browser });
+
+      await noteSharedWindow(firstOf(installed.doubles).browser, renewed.page, renewing.deps());
+
+      const recordRead = renewing.reads + 2;
+
+      renewing.holds.set(recordRead, recording.promise);
+      renewing.close(renewed);
+
+      await until(() => renewing.reads === recordRead, "the renewal's record to read the windows");
+
+      setGracefulShutdown(true);
+
+      try {
+
+        renewing.failReads = failing;
+        recording.resolve();
+
+        await until(() => (created.length === 1) && (firstOf(created, "the renewal's tab").closeCalls === 1), "the renewal's tab to be closed");
+      } finally {
+
+        setGracefulShutdown(false);
+      }
+
+      return firstOf(created, "the renewal's tab");
+    };
+
+    assert.equal((await renewDuringShutdown(false)).closeListeners.length, 0, "and the renewal's tab is not kept, its window read");
+    assert.equal((await renewDuringShutdown(true)).closeListeners.length, 0, "nor when its window could not be read");
+  });
+
+  test("opens no successor for a resting tab a newer one stands in for", async () => {
+
+    const { browser, calls, open, world } = await successorWorld();
+    const older = world.tab(7);
+    const newer = world.tab(7);
+
+    await noteSharedWindow(browser, older.page, world.deps(open));
+    await noteSharedWindow(browser, newer.page, world.deps(open));
+
+    world.close(older);
+    await immediate();
+
+    assert.deepEqual(calls, [], "the newer tab still stands, so nothing opens");
+  });
+
+  test("logs a successor that cannot open at debug and raises nothing", async (t) => {
+
+    const lines: string[] = [];
+
+    t.mock.method(LOG, "debug", (_category: string, message: string): void => { lines.push(message); });
+
+    const { resting, world } = await successorWorld({ failFirst: true });
+
+    world.close(resting);
+
+    await until(() => lines.includes("The resting tab's successor could not be opened: %s."), "the failure's debug line");
+  });
+
+  test("logs a window it cannot read at debug when a close starts the reinstatement, and raises nothing", async (t) => {
+
+    // The close's listener starts the reinstatement without waiting on it, so a read that fails has to end there rather than as a rejection nobody handles.
+    const lines: string[] = [];
+
+    t.mock.method(LOG, "debug", (_category: string, message: string): void => { lines.push(message); });
+
+    const { resting, world } = await successorWorld();
+
+    world.failReads = true;
+    world.close(resting);
+
+    await until(() => lines.includes("PrismCast's browser window could not be read to reinstate it: %s."), "the failure's debug line");
+  });
+
+  test("opens the successor of a close refused during a shutdown at the next resolve", async () => {
+
+    // A close refused while the browser was not the published one, before a launch publishes it, is made good the same way.
+    const { browser, resting, successors, world } = await successorWorld();
+
+    setGracefulShutdown(true);
+
+    try {
+
+      world.close(resting);
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    assert.equal(successors.length, 0, "precondition: the close opened nothing");
+
+    await resolveSharedWindow(browser);
+    await until(() => successors.length === 1, "the next resolve's successor");
+  });
+
+  test("opens the successor of a close refused during a shutdown at the next window pass", async () => {
+
+    const { resting, successors, world } = await successorWorld();
+
+    setGracefulShutdown(true);
+
+    try {
+
+      world.close(resting);
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    await syncWindowVisibility();
+    await until(() => successors.length === 1, "the next pass's successor");
+  });
+
+  test("opens the successor at the next resolve for a resting tab that reads closed though its close was never heard", async () => {
+
+    // A tab that closes before its listener is attached is never heard closing, and reads as closed when PrismCast next looks.
+    const { browser, open, successors, world } = await successorWorld();
+
+    await noteSharedWindow(browser, makeWindowPage({ closed: true }).page, world.deps(open));
+    await resolveSharedWindow(browser);
+    await until(() => successors.length === 1, "the successor of the tab that closed unheard");
+  });
+
+  test("opens the successor again at the next resolve after one whose open failed", async () => {
+
+    const { browser, calls, resting, successors, world } = await successorWorld({ failFirst: true });
+
+    world.close(resting);
+
+    await until(() => calls.length === 1, "the failing open");
+    await immediate();
+    await resolveSharedWindow(browser);
+    await until(() => successors.length === 1, "the retried successor");
+  });
+
+  test("opens another successor at once when the one it kept had already closed", async () => {
+
+    // A successor that closes before its listener is attached is never heard closing, so the reinstatement replaces it before it ends.
+    const { resting, successors, world } = await successorWorld({ firstClosed: true });
+
+    world.close(resting);
+
+    await until(() => successors.length === 2, "the successor that replaces the closed one");
+  });
+
+  test("opens one successor when a resolve finds the resting tab closed while its successor is under way", async () => {
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const hold = Promise.withResolvers<void>();
+    const { browser, calls, resting, successors, world } = await successorWorld({ hold: hold.promise });
+
+    world.close(resting);
+
+    const resolving = resolveSharedWindow(browser);
+
+    hold.resolve();
+
+    await resolving;
+    await until(() => successors.length === 1, "the one successor");
+    await immediate();
+
+    assert.equal(calls.length, 1, "the resolve joined the successor under way");
+  });
+
+  test("opens the successor as no stream's work, whichever stream's look finds the tab closed", async () => {
+
+    const { calls, resting, world } = await successorWorld();
+
+    await runWithStreamContext({ streamId: "hbo-1" }, async (): Promise<void> => {
+
+      world.close(resting);
+    });
+
+    await until(() => calls.length === 1, "the successor's open");
+
+    assert.deepEqual(calls.map((call) => call.streamId), [undefined], "the open runs under no stream");
+  });
+
+  test("opens one tab for each close of the resting tab through the real open, with its window standing and with it gone", async (t) => {
+
+    /* The successor goes through the tab-selection module's own open, reaching the window world's extension through the lookup the window was kept with, so the
+     * open's resolve, retry and fallback run as they do against Chrome, and a resolve and a window pass landing beside the close join the one reinstatement. A
+     * close beside a standing window opens one successor, which the open lands as a plain page here, the world's create landing no tab; a close that takes the
+     * window with it opens the window once and no successor.
+     */
+    let opens = 0;
+
+    const open = async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      opens++;
+
+      return openSharedWindowTab(target, context);
+    };
+
+    t.mock.method(LOG, "warn", (): void => undefined);
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const standing = makeRenewingBrowser(world, [world.tab(7)], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(standing.browser, resting.page, world.deps(open));
+
+    world.close(resting);
+
+    await Promise.all([ resolveSharedWindow(standing.browser), syncWindowVisibility() ]);
+    await until(() => (standing.created.length === 1) && (firstOf(standing.created, "the successor").closeListeners.length === 1), "the successor to be kept");
+
+    assert.equal(opens, 1, "the close beside a standing window opens once");
+    assert.deepEqual(standing.creations, [{ background: true }], "and that open lands one page");
+
+    const departing = makeWindowWorld();
+    const departed = departing.tab(7);
+    const gone = makeRenewingBrowser(departing, [], { browser: standing.browser });
+
+    opens = 0;
+
+    await noteSharedWindow(gone.browser, departed.page, departing.deps(open));
+
+    departing.close(departed);
+
+    await Promise.all([ resolveSharedWindow(gone.browser), syncWindowVisibility() ]);
+    await until(() => (gone.created.length === 1) && (firstOf(gone.created, "the renewal's tab").closeListeners.length === 1), "the renewal's tab to be kept");
+
+    assert.equal(opens, 0, "the close that took the window opens nothing");
+    assert.deepEqual(gone.creations, [{ background: true, type: "window", windowBounds: { windowState: "minimized" } }], "and opens the window once");
+  });
+
+  test("lands a login's tab selected in the recorded window through the real open, and in the renewed window once the recorded one is gone", async () => {
+
+    /* The login opens through the tab-selection module's own open with the window answer every stream's open takes, so it lands in the window the window sync
+     * brings on screen, selected so that window shows it, and with that window gone it lands in the window the renewal opens. The open reaches the window world's
+     * extension through the lookup the row hands it, and the world lands each tab its create names.
+     */
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created } = makeRenewingBrowser(world, [], { browser: firstOf(installed.doubles).browser });
+    const tabOf = (page: Page): { stub: WindowPageStub; windowId: number } | undefined => Array.from(world.tabs.values()).find((tab) => tab.stub.page === page);
+
+    const open = async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => openSharedWindowTab(target,
+      { ...context, deps: { ...context.deps, getCaptureExtension: world.lookup } });
+
+    world.tab(11);
+    world.windows.set(11, "normal");
+    world.lands = true;
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    const login = await openLoginPage(browser, open);
+
+    assert.equal(tabOf(login)?.windowId, 7, "the login's tab lands in the recorded window");
+
+    // The login ends, closing its tab, and the resting tab is dragged into the user's window, which leaves the recorded window with no tab, so Chrome closes it.
+    world.close(tabOf(login)?.stub ?? makeWindowPage());
+    world.move(resting, 11);
+
+    const next = await openLoginPage(browser, open);
+    const renewed = world.windowOf(firstOf(created, "the renewal's tab"));
+
+    assert.notEqual(renewed, undefined, "the shared window was renewed");
+    assert.equal(tabOf(next)?.windowId, renewed, "and the next login's tab lands in the renewed window");
+    assert.deepEqual(world.creates, [ { active: true, windowId: 7 }, { active: true, windowId: renewed } ], "each asked for as its window's selected tab");
+
+    await syncWindowVisibility();
+
+    assert.equal(world.windows.get(11), "normal", "and a pass leaves the user's window as it was");
+  });
+
+  test("opens the closed resting tab's successor as a plain page at once when the windows cannot be read, keeping Chrome a page after one look", async () => {
+
+    /* A window that could not be read may still stand, so nothing is renewed, and the successor is created as a plain page without the open, for the reason the
+     * reinstatement's comment gives. A reinstatement that opened nothing here would leave a browser whose last stream ends with no page, which stops answering.
+     */
+    let opens = 0;
+
+    const open = async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      opens++;
+
+      return openSharedWindowTab(target, context);
+    };
+
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const { browser, created, creations } = makeRenewingBrowser(world, [world.tab(7)], { browser: firstOf(installed.doubles).browser });
+
+    await noteSharedWindow(browser, resting.page, world.deps(open));
+
+    const reads = world.reads;
+
+    world.failReads = true;
+    world.close(resting);
+
+    await until(() => (created.length === 1) && (firstOf(created, "the successor").closeListeners.length === 1), "the successor to be kept");
+
+    assert.deepEqual(creations, [{ background: true }], "one plain page is opened, and no window");
+    assert.equal(opens, 0, "without the open");
+    assert.equal(world.reads, reads + 1, "after one look at the windows");
+  });
+
+  test("ends a read of the windows the worker never answers at the look's bound, so the reinstatement waiting on it goes on and clears", async (t) => {
+
+    /* A worker that stops answering holds a read for good, and the look's bound is what ends it, at its last millisecond: without the bound the reinstatement would
+     * keep its slot for the life of the browser, so neither this close nor any later one would be given a successor, and a bound cut short would fail every look
+     * at a worker that is merely slow. The read the bound ends gets its successor as a plain page, and a later close, the windows answering again, gets its
+     * successor through the open. The bound runs on the system clock, which the row's mock timers stand in for once the world is set up.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const never = Promise.withResolvers<void>();
+    const { browser, resting, successors, world } = await successorWorld();
+    const { created, creations } = makeRenewingBrowser(world, [], { browser });
+
     t.mock.timers.enable({ apis: ["setTimeout"] });
+    world.holds.set(world.reads + 1, never.promise);
+    world.close(resting);
 
-    const syncing = syncWindowVisibility();
+    await immediate();
 
-    await until(() => opened, "the resolver's temporary page to stand opening");
+    // The look's bound, WINDOW_LOOK_TIMEOUT_MS, which the module keeps to itself, a millisecond short of its end.
+    t.mock.timers.tick(4999);
 
-    t.mock.timers.tick(BOUND_MS);
-    await syncing;
+    await immediate();
 
-    assert.equal(closes, 0, "precondition: nothing has landed to close");
+    assert.deepEqual(creations, [], "the reinstatement still waits on the read the worker never answers, a millisecond short of the look's bound");
 
-    opening.resolve({ close: async (): Promise<void> => { closes++; } } as unknown as Page);
+    t.mock.timers.tick(1);
 
-    await until(() => closes === 1, "the temporary page that opened late to be closed");
+    await until(() => (created.length === 1) && (firstOf(created, "the plain successor").closeListeners.length === 1), "the plain successor once the read ends");
+
+    assert.deepEqual(creations, [{ background: true }], "the successor is created as a plain page");
+
+    world.close(firstOf(created, "the plain successor"));
+
+    await until(() => (successors.length === 1) && (firstOf(successors, "the open's successor").closeListeners.length === 1),
+      "a later close's successor through the open, the reinstatement's slot cleared");
+  });
+
+  test("the window sync restores the recorded window alone while a login is active, and leaves the user's minimized window as it was", async () => {
+
+    // A restore names the window by the id this process recorded, as a minimize does, so a login brings PrismCast's window on screen and no window of the user's.
+    await installed.adapter.acquire("page");
+
+    const world = makeWindowWorld();
+    const resting = world.tab(7);
+    const browser = makeTopologyBrowser([ world.tab(11), resting ], firstOf(installed.doubles).browser);
+    const loginPage = { close: async (): Promise<void> => undefined, goto: async (): Promise<null> => null, isClosed: (): boolean => false,
+      off: (): void => undefined, on: (): void => undefined } as unknown as Page;
+
+    await noteSharedWindow(browser, resting.page, world.deps());
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Browser => browser,
+      openLoginPage: async (): Promise<Page> => loginPage,
+      prepareLoginPage: async (): Promise<void> => undefined,
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => undefined,
+      syncWindowVisibility
+    });
+
+    try {
+
+      assert.deepEqual(await startLoginMode("https://example.test/login"), { success: true }, "precondition: the login is active");
+      assert.deepEqual(world.commands, ["normal:7"], "the login's pass restored the recorded window and commanded no other");
+      assert.equal(world.windows.get(11), "minimized", "and the user's minimized window is left as it was");
+    } finally {
+
+      clearLoginState();
+      setLoginDeps({ getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+    }
   });
 });
 
@@ -4120,8 +5314,8 @@ describe("the production teardown port's signal ladder", () => {
  * - cleanupStalePages (browser.pages() + page.close()).
  *
  * - getBrowserPages (browser.pages() against a real session). The window-visibility executor is exercised: its factory takes injected primitives and an
- *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser, past the disposal
- *   of its late temporary page, which the installed adapter's row drives over a browser double.
+ *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser, past what the
+ *   installed adapter's rows drive over browser doubles.
  *
  * - killStaleChrome (process.kill, fs.unlinkSync, Atomics.wait against the real process tree).
  *

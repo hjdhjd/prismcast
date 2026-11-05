@@ -206,6 +206,7 @@ function installLoginDeps(browser: Nullable<Browser>, clock?: Clock,
 
     clock,
     getBrowserInstance: (): Nullable<Browser> => browser,
+    openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
     prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
     restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
@@ -385,6 +386,33 @@ describe("startLoginMode", () => {
     assert.equal(getLoginStatus().url, "https://example.test/login", "URL stored");
   });
 
+  test("opens the login's tab through its dependency set's open, creating no page on the browser itself", async () => {
+
+    // The open lands the tab in PrismCast's window as its selected tab, so a page created on the browser directly would land wherever Chrome's rule puts it.
+    const pageStub = makePageStub();
+    const browser = makeBrowserStub({ pageStub });
+    const opened: Browser[] = [];
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => browser,
+      openLoginPage: async (target: Browser): Promise<Page> => {
+
+        opened.push(target);
+
+        return pageStub as unknown as Page;
+      },
+      prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch in this row. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* The window is not this row's subject. */ }
+    });
+
+    assert.deepEqual(await startLoginMode("https://example.test/login"), { success: true }, "the login starts");
+    assert.deepEqual(opened, [browser], "the open was asked once, for the browser login reads");
+    assert.equal(newPageCalls(browser), 0, "and no page was created on the browser directly");
+    assert.equal(getLoginPage(), pageStub as unknown as Page, "the opened page is the login's page");
+  });
+
   test("sets the login-state fields before asking for the window, so the policy sees the session as active", async () => {
 
     /* The window-visibility policy reads isLoginModeActive(). If the sync fired before the transition to the active state, the policy would read no reason to be on
@@ -400,31 +428,27 @@ describe("startLoginMode", () => {
     assert.deepEqual(counters.loginStateAtSync, [true], "login mode was already active when the sync fired");
   });
 
-  test("hands the login page to the sync so the window command targets the tab the user is working in", async () => {
+  test("asks for no relaunch when a session starts", async () => {
 
-    // The page argument is what lets the executor prefer this tab's CDP session over an arbitrary open page.
+    // A relaunch at a session's start would close the tab the user is about to work in.
     const pageStub = makePageStub();
-    const pages: unknown[] = [];
     const relaunches: string[] = [];
 
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
         relaunches.push("relaunch");
       },
-      syncWindowVisibility: async (page?: Page): Promise<void> => {
-
-        pages.push(page);
-      }
+      syncWindowVisibility: async (): Promise<void> => { /* The window pass is not what this row reads. */ }
     });
 
     await startLoginMode("https://example.test/login");
 
-    assert.deepEqual(pages, [pageStub as unknown as Page], "the sync received the login page");
-    assert.deepEqual(relaunches, [], "and a session's start asks for no relaunch");
+    assert.deepEqual(relaunches, [], "a session's start asks for no relaunch");
   });
 
   test("prepares the tab with its page and URL before the tab loads, then loads it once at the login URL", async () => {
@@ -440,6 +464,7 @@ describe("startLoginMode", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (page: Page, url: string): Promise<void> => {
 
         prepared.push({ page, url });
@@ -514,6 +539,7 @@ describe("startLoginMode", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => null,
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No browser, so no tab is ever prepared. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
@@ -1208,6 +1234,7 @@ describe("startLoginMode / the claim a start holds while it opens", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => {
 
         throw new Error("synthetic preparation failure");
@@ -1686,6 +1713,7 @@ describe("isLoginOnScreen / an end's closing state", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => browser,
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No browser to relaunch. */ },
       syncWindowVisibility: async (): Promise<void> => { onScreen.push("sync:" + String(isLoginOnScreen()) + ":" + String(isLoginModeActive())); }
@@ -1727,6 +1755,7 @@ describe("isLoginOnScreen / an end's closing state", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => browser,
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { relaunches++; },
       syncWindowVisibility: async (): Promise<void> => {

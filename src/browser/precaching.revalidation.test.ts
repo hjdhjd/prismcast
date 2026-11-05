@@ -404,6 +404,7 @@ describe("requestLoginCheck", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
@@ -472,6 +473,7 @@ describe("requestLoginCheck", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
@@ -705,6 +707,7 @@ describe("precacheService - window sync after the discovery page opens and at it
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test. */ }
@@ -998,6 +1001,7 @@ describe("the deferred discovery re-attempt", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
       prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
@@ -3716,6 +3720,7 @@ describe("the deferred discovery re-attempt", () => {
 
           clock,
           getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => loginPage } as unknown as Browser),
+          openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
           prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
           restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
           syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
@@ -4030,6 +4035,7 @@ describe("the deferred discovery re-attempt", () => {
 
           clock,
           getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+          openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
           prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
           restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
           syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
@@ -5609,10 +5615,10 @@ describe("withProviderGuidePage", () => {
 
   test("settles the window after the discovery page opens and before the walk takes the page on, then again at cleanup", async () => {
 
-    /* The acquisition can launch Chrome, which on macOS brings its window up on screen whatever state it was last left in, and a plain page can come up in a window
-     * of its own, so the pass that returns the window follows the creation - a pass begun before the open resolved would settle the window ahead of that page - and
-     * comes before anything the walk does to the page, so the window is on screen for none of the work. The row reads every step into one record, so the order is
-     * observed rather than inferred from counts, and the cleanup pass closes that record.
+    /* The walk applies the window-visibility policy before its work, as every lifecycle transition does, so a window restored since the last pass is on screen for
+     * none of the work. The pass follows the creation - a pass begun before the open resolved could settle a window the open then replaces - and comes before
+     * anything the walk does to the page. The row reads every step into one record, so the order is observed rather than inferred from counts, and the cleanup
+     * pass closes that record.
      */
     const steps: string[] = [];
     const orderedDeps: PrecachingDeps = {
@@ -6371,6 +6377,7 @@ describe("withProviderGuidePage - the incomplete-walk retry", () => {
       setLoginDeps({
 
         getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+        openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
         prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
         restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
         syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test. */ }

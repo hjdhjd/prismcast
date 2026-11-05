@@ -2225,18 +2225,18 @@ describe("monitorPlaybackHealth: a page navigation's page listings", () => {
 describe("monitorPlaybackHealth: the window pass after a page load", () => {
 
   /**
-   * Builds the unmarked-browser deps over the row's clock with a window sync that records the page each pass was handed.
+   * Builds the unmarked-browser deps over the row's clock with a window sync that counts the passes it ran.
    * @param clock - The clock the row's monitor runs on.
-   * @returns The deps, beside the pages each pass carried, in order.
+   * @returns The deps, beside the count of the passes the sync ran.
    */
-  function makeRecordingDeps(clock: TestClock): { deps: MonitorDeps; passes: (Page | undefined)[] } {
+  function makeRecordingDeps(clock: TestClock): { deps: MonitorDeps; passes: { count: number } } {
 
-    const passes: (Page | undefined)[] = [];
+    const passes = { count: 0 };
 
-    return { deps: { ...makeHealthyDeps(clock), syncWindowVisibility: async (page?: Page): Promise<void> => { passes.push(page); } }, passes };
+    return { deps: { ...makeHealthyDeps(clock), syncWindowVisibility: async (): Promise<void> => { passes.count++; } }, passes };
   }
 
-  test("runs one pass on the navigated page after a page navigation whose load fails", async () => {
+  test("runs one pass after a page navigation whose load fails", async () => {
 
     // The page navigation rung's timeline: an errored reading at twelve runs the source reload, a second at forty-eight escalates to a page navigation, which fails.
     const clock = new TestClock();
@@ -2249,7 +2249,7 @@ describe("monitorPlaybackHealth: the window pass after a page load", () => {
     await advanceSettled({ clock, totalMs: 120000 });
 
     assert.equal(fake.navigations.length, 1, "precondition: the ladder escalated to one page navigation");
-    assert.deepEqual(passes, [fake.page], "one pass ran, on the page the navigation loaded");
+    assert.equal(passes.count, 1, "one pass ran after the navigation");
 
     handle.dispose();
   });
@@ -2270,7 +2270,7 @@ describe("monitorPlaybackHealth: the window pass after a page load", () => {
 
     assert.equal(fake.navigations.length, 1, "precondition: the ladder escalated to one page navigation");
     assert.ok(!messages.some((line) => line.startsWith("Page navigation did not restore playback")), "precondition: and the navigation itself recovered playback");
-    assert.deepEqual(passes, [fake.page], "one pass ran, on the page the navigation loaded");
+    assert.equal(passes.count, 1, "one pass ran after the navigation");
 
     handle.dispose();
   });
@@ -2291,7 +2291,7 @@ describe("monitorPlaybackHealth: the window pass after a page load", () => {
     await advanceSettled({ clock, totalMs: 108000 });
 
     assert.equal(fake.navigations.length, 0, "precondition: no navigation was issued behind the listing");
-    assert.deepEqual(passes, [fake.page], "and the recovery's exit still ran one pass");
+    assert.equal(passes.count, 1, "and the recovery's exit still ran one pass");
 
     handle.dispose();
   });
@@ -2318,7 +2318,7 @@ describe("monitorPlaybackHealth: the window pass after a page load", () => {
     await advanceSettled({ clock, totalMs: 96000 });
 
     assert.equal(replacements, 2, "precondition: one replacement ran both its attempts, each failing");
-    assert.deepEqual(passes, [fake.page], "one pass ran, carried by the page the stream continues on");
+    assert.equal(passes.count, 1, "one pass ran for the stream that continues");
 
     handle.dispose();
   });
@@ -4406,29 +4406,29 @@ describe("monitorPlaybackHealth: the window pass after a fullscreen correction",
    * @returns The monitor handle, the page double, the rig, and the pages each pass carried.
    */
   async function startRecorded(id: number, answer: Nullable<FullscreenRestore>): Promise<{ fake: ReturnType<typeof makeFakePage>; handle: MonitorHandle;
-    passes: (Page | undefined)[]; rig: FullscreenRig; }> {
+    passes: { count: number }; rig: FullscreenRig; }> {
 
     const clock = new TestClock();
     const rig = makeFullscreenRig(clock);
     const { fake } = makeSteadyPage(clock);
-    const passes: (Page | undefined)[] = [];
+    const passes = { count: 0 };
 
     rig.answer = (): FullscreenRestore | null => answer;
 
     const handle = await startCorrectionMonitor({ clock, id, page: fake.page,
-      rig: { ...rig, deps: { ...rig.deps, syncWindowVisibility: async (page?: Page): Promise<void> => { passes.push(page); } } } });
+      rig: { ...rig, deps: { ...rig.deps, syncWindowVisibility: async (): Promise<void> => { passes.count++; } } } });
 
     return { fake, handle, passes, rig };
   }
 
   for(const result of [ "failed", "restored" ] as const) {
 
-    test("runs one pass on the corrected page after a correction that answers " + result, async () => {
+    test("runs one pass after a correction that answers " + result, async () => {
 
-      const { fake, handle, passes, rig } = await startRecorded(9531, { cause: "other", result });
+      const { handle, passes, rig } = await startRecorded(9531, { cause: "other", result });
 
       assert.equal(rig.corrections.length, 1, "precondition: the start ran one correction");
-      assert.deepEqual(passes, [fake.page], "and one pass ran, on the page the correction held");
+      assert.equal(passes.count, 1, "and one pass ran after the correction");
 
       handle.dispose();
     });
@@ -4441,7 +4441,7 @@ describe("monitorPlaybackHealth: the window pass after a fullscreen correction",
       const { handle, passes, rig } = await startRecorded(9533, { result });
 
       assert.equal(rig.corrections.length, 1, "precondition: the start ran one correction");
-      assert.deepEqual(passes, [], "and no pass ran, since nothing raised the window");
+      assert.equal(passes.count, 0, "and no pass ran, since nothing raised the window");
 
       handle.dispose();
     });
@@ -4449,13 +4449,13 @@ describe("monitorPlaybackHealth: the window pass after a fullscreen correction",
 
   test("runs the pass after a correction that settles once the monitor has stopped", async () => {
 
-    const { fake, handle, passes, rig } = await startRecorded(9535, null);
+    const { handle, passes, rig } = await startRecorded(9535, null);
 
     handle.dispose();
     rig.corrections[0]?.settle.resolve({ cause: "other", result: "restored" });
     await settle();
 
-    assert.deepEqual(passes, [fake.page], "the request already happened, so the window is settled on its page");
+    assert.equal(passes.count, 1, "the request already happened, so the window is settled");
   });
 });
 

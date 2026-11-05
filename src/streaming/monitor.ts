@@ -1564,7 +1564,7 @@ export function monitorPlaybackHealth(
 
       LOG.warn("Tab replacement was unsuccessful. The stream continues on its existing capture.");
 
-      void deps.syncWindowVisibility(currentPage);
+      void deps.syncWindowVisibility();
     }
 
     return failureOutcome;
@@ -1834,7 +1834,7 @@ export function monitorPlaybackHealth(
 
       // Not awaited, so the recovery's outcome is not held behind the minimize's settle. The executor runs the pass outside this stream's context and coalesces
       // it with any pass already pending, so one landing after the stream stopped mid-navigation only settles the window the stop's own pass settles.
-      void deps.syncWindowVisibility(page);
+      void deps.syncWindowVisibility();
     }
   }
 
@@ -2962,11 +2962,11 @@ export function monitorPlaybackHealth(
 
         const restore = await deps.restoreVideoFullscreen(currentPage, currentContext, selectorType, (): boolean => mayCorrect() && (currentPage === targetPage));
 
-        // A correction that took the tab hold requested the video's fullscreen, which restores a minimized window, so the window is settled on the corrected page
-        // whether or not the monitor still runs. A correction that declined or had nothing to do raised nothing.
+        // A correction that took the tab hold requested the video's fullscreen, which restores a minimized window, so the window is settled whether or not the
+        // monitor still runs. A correction that declined or had nothing to do raised nothing.
         if((restore.result === "failed") || (restore.result === "restored")) {
 
-          void deps.syncWindowVisibility(targetPage);
+          void deps.syncWindowVisibility();
         }
 
         if(!intervalCleared && (targetPage === currentPage)) {

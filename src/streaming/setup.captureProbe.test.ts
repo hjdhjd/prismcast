@@ -13,13 +13,14 @@
  */
 import type { Browser, Page, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
+import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY } from "../browser/index.ts";
 import type { RecordingSettings, ResolvedEncoder } from "../capture/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
-import { CaptureLaunchError } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
+import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { getEffectiveCaptureCodec } from "./codec.ts";
@@ -73,14 +74,51 @@ describe("verifyCaptureSystem", () => {
     assert.equal(warn.mock.callCount(), 2, "each attempt before the last reported its failure and the retry");
   });
 
+  test("opens each attempt's page through the shared-window open on the gate's clock, and creates none the plain way", async (t) => {
+
+    /* A page created the plain way lands wherever Chrome's own rule sends it, and at the launch gate the shared window has just been opened minimized, so every
+     * attempt's page comes from the open, handed the shared window's topology and the gate's clock. The open's pages reject their surface declaration, so each
+     * attempt fails at once and the gate runs every one of them, and the browser's own create fails any attempt that reaches for it.
+     */
+    const clock = new TestClock();
+    const opens: OpenSharedWindowTabContext[] = [];
+    const browser = { newPage: async (): Promise<Page> => { throw new Error("A page was created the plain way."); } } as unknown as Browser;
+
+    t.mock.method(LOG, "warn", () => { /* The retries' warnings are not what this row reads. */ });
+
+    const verifying = verifyCaptureSystem(browser, clock, async (target: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      assert.equal(target, browser, "the open is asked for the gate's own browser");
+      opens.push(context);
+
+      return {
+
+        close: async (): Promise<void> => undefined,
+        isClosed: (): boolean => false,
+        setViewport: async (): Promise<void> => { throw new Error("The viewport could not be declared."); }
+      } as unknown as Page;
+    });
+
+    // Observed at once, so the rejection that lands while the clock is drained is never an unhandled one; the assertion below reads the same promise.
+    void verifying.catch(() => { /* Read by the assertion below. */ });
+
+    await drainClock(clock);
+    await assert.rejects(verifying, { constructor: CaptureLaunchError, message: /The viewport could not be declared/ }, "every attempt reached its page's surface");
+
+    assert.equal(opens.length, 3, "each attempt's page came from the open");
+    assert.ok(opens.every((context) => (context.clock === clock) && (context.deps === SHARED_WINDOW_TOPOLOGY)),
+      "each open ran on the gate's clock, through the shared window's topology");
+  });
+
   test("ends each attempt whose capture start never answers at the probe's bound, with the probe's timeout message, leaving no late start to retire", async (t) => {
 
     /* The gate bounds its acquisition with a signal of its own, armed on the probe's clock and handed through the acquisition's context, so a start that never
      * answers ends at that bound inside the recording, which withdraws its route on the way out, rather than leaving a race behind it whose late stream would
-     * have to be retired. The browser is registered with the capture extension through the real launch, its pages answer the identification's title writes, and
-     * the worker double names each page's tab and holds each start past the bound. Once the gate has failed, every held start answers and its socket is
-     * delivered over the launch's own loopback server, the late arrival a race would leave behind. The routes are gone by then, so the server refuses each
-     * socket and no stop request goes out, which is what a gate that raced its start and retired the late stream would fail.
+     * have to be retired. The browser is registered with the capture extension through the real launch, the row's open hands each attempt a page of that
+     * browser, its pages answer the identification's title writes, and the worker double names each page's tab and holds each start past the bound. Once the
+     * gate has failed, every held start answers and its socket is delivered over the launch's own loopback server, the late arrival a race would leave behind.
+     * The routes are gone by then, so the server refuses each socket and no stop request goes out, which is what a gate that raced its start and retired the
+     * late stream would fail.
      */
     const clock = new TestClock();
     const emitter = new EventEmitter();
@@ -183,7 +221,7 @@ describe("verifyCaptureSystem", () => {
 
     try {
 
-      const verifying = verifyCaptureSystem(browser, clock);
+      const verifying = verifyCaptureSystem(browser, clock, async (target: Browser): Promise<Page> => target.newPage());
 
       // Observed at once, so the rejection that lands while the clock is drained is never an unhandled one; the assertion below reads the same promise.
       void verifying.catch(() => { /* Read by the assertion below. */ });

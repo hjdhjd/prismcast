@@ -20,12 +20,11 @@
 import type { CaptureStream, RecordingSettings } from "../capture/index.ts";
 import { LOG, formatError, formatProseDuration, startTimer } from "../utils/index.ts";
 import { getCaptureExtension, startTabCapture } from "../capture/index.ts";
+import { identifyTab, readWindows } from "./tabSelection.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import { identifyTab } from "./tabSelection.ts";
-import { readWindowState } from "./cdp.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 export type { CaptureStream } from "../capture/index.ts";
@@ -129,10 +128,12 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
   } catch(error) {
 
     /* Every rejection of the start becomes this acquisition's verdict here, normalized where it crosses from the browser, so a refusal that arrives as a bare
-     * string still reaches the caller as an Error carrying Chrome's text. The window state is read at the moment of the refusal, and the read is best-effort by
-     * construction, so a diagnostic can never replace the failure it describes.
+     * string still reaches the caller as an Error carrying Chrome's text. The state of the window the tab sits in is read through the capture extension at the
+     * moment of the refusal, and a read that fails answers null, so a diagnostic can never replace the failure it describes.
      */
-    const refusal = new CaptureStartRefusedError(formatError(error), { windowState: await readWindowState(page) }, { cause: error });
+    const windowState = await readWindows(capture.extension, signal).then((windows) => windows.find((window) => window.tabs.includes(tabId))?.state ?? null,
+      () => null);
+    const refusal = new CaptureStartRefusedError(formatError(error), { windowState }, { cause: error });
 
     // Chrome's refusal earns a line of its own, because the window state it was read under is recoverable nowhere else. The line reports and nothing more - the
     // acquisition draws no conclusion about the browser from a single refusal.

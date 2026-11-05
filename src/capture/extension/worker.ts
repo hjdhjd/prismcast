@@ -7,8 +7,8 @@
  * The worker holds nothing the host depends on. Chrome stops an idle service worker and starts it again on the next event, so everything that has to outlive one
  * worker - the host's address, the control connection, every recording - lives in the offscreen document, which the worker creates once and hands the address
  * to in the document's own URL. What the worker does itself is what only a worker can do: chrome.tabCapture.getMediaStreamId, which names the tab to capture by
- * its id, and the relay of each start, each stop and each capability question to the document. Every chrome.tabs call the host makes runs here too, through
- * the same evaluate, so the host needs no extension page to speak through.
+ * its id, and the relay of each start, each stop and each capability question to the document. Every chrome.tabs and chrome.windows call the host makes runs
+ * here too, through the same evaluate, so the host needs no extension page to speak through.
  */
 import type { CaptureWorker, DocumentReply, DocumentRequest, HardwareSupportQuery, HostAddress, RecordingSettings, ResolvedEncoder, StartReply,
   SupportReply } from "../protocol.ts";

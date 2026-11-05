@@ -12,17 +12,17 @@ import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isProcessRunning, listProcesses,
-  setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+  runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
-import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
+import { getCachedTabId, identifyTab, installStrayOpenTabReaper, minimizeWindow, onTabActivation, openSharedWindowTab, readWindows,
+  unminimizeWindow } from "./tabSelection.ts";
 import { getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "../streaming/codec.ts";
 import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } from "../capture/index.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
-import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
@@ -77,12 +77,6 @@ const KILL_WAIT_MS = 2000;
  * the bound cannot drift from what the teardown actually allows.
  */
 const BROWSER_TEARDOWN_DRAIN_BOUND_MS = GRACEFUL_CLOSE_BOUND_MS + TERM_WAIT_MS + KILL_WAIT_MS;
-
-/* How long Puppeteer waits for the first page of the Chrome it started to appear on the pipe before it fails the launch and stops that process, Puppeteer's own
- * default stated outright. The connection's first commands run under PROTOCOL_TIMEOUT_MS rather than this, so Puppeteer bounds the whole of Chrome's start
- * and stops what it spawned, and the launch's own bound covers only the extension's install once Chrome is up.
- */
-const LAUNCH_TIMEOUT_MS = 30000;
 
 /**
  * Builds the browser relaunch governor's policy from live configuration. The supervisor's policy port is a getter, so this is read fresh at each governor decision -
@@ -300,144 +294,492 @@ const potentiallyStalePages = new Map<string, number>();
  */
 const inFlightPageIds = new Set<string>();
 
-/**
- * Reports whether a page may carry a CDP command aimed at the shared window: it exists and it is still open. A window command acts on the window of the page
- * whose session carries it, and a closed page's session carries nothing at all. The parameter accepts the absent case so every caller narrows through this one
- * test rather than guarding beside it.
- * @param page - The candidate page, which may be absent.
- * @returns True when the page can carry a shared-window command.
- */
-export function isCarrierPage(page: Nullable<Page>): page is Page {
-
-  return !!page && !page.isClosed();
-}
-
-/**
- * Picks the page a shared-window command should travel on from the pages a browser has open, taking the first that qualifies.
- * @param pages - The candidate pages, in the order the browser reports them.
- * @returns The page to carry the command, or null when none of them qualifies.
- */
-export function pickCarrierPage(pages: readonly Page[]): Nullable<Page> {
-
-  return pages.find(isCarrierPage) ?? null;
-}
-
-/* Which window Chrome's own tables call the shared one, keyed on the browser that owns it. The value belongs to CDP's window table and is never comparable with
- * the capture extension's chrome.windows ids: those are two independent tables, and this is the only place the shared window's identity is recorded.
+/* Which window is the shared one, keyed on the browser that owns it: the capture extension's id for the window, the id every read of the window and every
+ * command to it goes through, and the window the open lands each tab in.
  *
- * Keyed on the browser and never cleared: the identity is a fact about how that browser was created, an entry dies with the browser holding it, and a relaunch
- * records its own. An id that outlived its browser is exactly what would place a capture tab in the wrong window while every check agreed, so there is
- * deliberately no way to write one a live browser did not report.
+ * Keyed on the browser, so an entry dies with the browser holding it and a relaunch records its own. The launch writes it, and so does a renewal once the window
+ * it names has closed under a browser that kept running, each reading it from a tab this process created in that window. An id read from a window the user opened
+ * is exactly what would place a capture tab in the wrong window, so there is deliberately no way to write one from any other tab. A renewal whose new window cannot
+ * be read drops any entry still recorded, the closed window's, and whenever the launch's or a renewal's read fails, the next resolve writes the entry from the
+ * resting tab that one kept.
+ *
+ * The window is gone once the extension's list of windows does not carry its id, which rests on Chrome's documented contract that a window's id is unique within a
+ * browser session, so a new window never takes the id of one that closed.
  */
 const sharedWindowIds = new WeakMap<Browser, number>();
 
-/* The window each page was found in, cached for the page's life in the tabIds idiom of tabSelection.ts. The lookup below attaches a CDP session and asks Chrome
- * for the page's window, so reading a candidate fresh on every tune would pay that attach and its round trips on each launch-era page every time. A page a user
- * drags into another window keeps the window it was first read in; a stale entry costs a carrier that has since moved out of the shared window, which the
- * placement confirmation catches and answers with the plain create rather than with a tab in the wrong place.
- */
-const pageWindowIds = new WeakMap<Page, number>();
+// The bound one look at the windows runs under: the capture extension's answer to a read or a command, and the identification of the tab a record reads the
+// window from. A look the worker has not answered within it fails, rather than holding a resolve, a reinstatement or a window pass on a worker that stopped.
+const WINDOW_LOOK_TIMEOUT_MS = 5000;
 
 /**
- * Reads the window a page sits in, answering from the cache once the page has been read.
- * @param page - The page to locate.
- * @returns The window's CDP id, or undefined when the window cannot be read at all - a closed page, a target that yields no window, or a CDP failure.
+ * What a browser's shared window is kept through: the lookup its capture extension is reached by, for every look at its windows, and the open a closed resting
+ * tab's successor goes through while the windows can be read.
  */
-async function readPageWindow(page: Page): Promise<number | undefined> {
+export interface SharedWindowDeps {
 
-  const cached = pageWindowIds.get(page);
+  readonly getCaptureExtension: typeof getCaptureExtension;
+  readonly open: typeof openSharedWindowTab;
+}
 
-  if(cached !== undefined) {
+// The production collaborators.
+const defaultSharedWindowDeps: SharedWindowDeps = { getCaptureExtension, open: openSharedWindowTab };
 
-    return cached;
-  }
+// A browser's resting tab, what its window is kept through, and whether its close has been heard, which Puppeteer reports before the page reads as closed.
+interface RestingTab {
 
-  const windowId = await withCDPSession(page, async (_session, id): Promise<number> => id);
+  closed: boolean;
+  readonly deps: SharedWindowDeps;
+  readonly page: Page;
+}
 
-  if(windowId !== undefined) {
+// The resting tab each browser keeps. See keepRestingTab.
+const restingTabs = new WeakMap<Browser, RestingTab>();
 
-    pageWindowIds.set(page, windowId);
-  }
+// The reinstatement under way on each browser, which a close and the resolves and window passes around it share. See reinstateSharedWindow.
+const sharedWindowReinstatements = new WeakMap<Browser, Promise<number | undefined>>();
 
-  return windowId;
+// The shared window a window pass acts on: the browser whose capture extension carries the command, and the window's id there.
+interface SharedWindowHandle {
+
+  readonly browser: Browser;
+  readonly windowId: number;
 }
 
 /**
- * Records which window the shared one is, reading it from a page that sits in it.
- *
- * This is the one way an identity is written. The launch path calls it once the launch-era pages exist, so every browser this process publishes carries the
- * answer before anything asks for a capture tab.
- * @param browser - The browser whose shared window is being recorded.
- * @param page - A page that sits in that window.
+ * Runs one look at a browser's windows through its capture extension, under the look's own bound.
+ * @param browser - The browser whose windows are looked at.
+ * @param look - The look, handed the browser's capture extension and the bound's signal.
+ * @returns What the look answers.
+ * @throws When the browser has no capture extension, the look fails, or the bound lapses first.
  */
-export async function noteSharedWindow(browser: Browser, page: Page): Promise<void> {
+async function lookAtWindows<T>(browser: Browser, look: (extension: CaptureExtension, signal: AbortSignal) => Promise<T>): Promise<T> {
 
-  const windowId = await readPageWindow(page);
+  const bound = timeoutSignal(WINDOW_LOOK_TIMEOUT_MS);
+
+  try {
+
+    return await look((restingTabs.get(browser)?.deps ?? defaultSharedWindowDeps).getCaptureExtension(browser).extension, bound.signal);
+  } finally {
+
+    bound.cancel();
+  }
+}
+
+/**
+ * Records which window the shared one is, reading it from a tab this process created in it: the extension names the tab, the open's own id for a tab it opened
+ * and an identification for any other, and the window is the one the extension lists that tab in. This is the one way an identity is written.
+ * @param browser - The browser whose shared window is being recorded.
+ * @param page - A tab that sits in that window.
+ * @returns True when the window was read and recorded.
+ */
+async function recordSharedWindow(browser: Browser, page: Page): Promise<boolean> {
+
+  let windowId: number | undefined;
+
+  try {
+
+    windowId = await lookAtWindows(browser, async (extension, signal): Promise<number | undefined> => {
+
+      const tabId = await identifyTab(page, extension, signal);
+
+      return (await readWindows(extension, signal)).find((window) => window.tabs.includes(tabId))?.id;
+    });
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "The shared browser window could not be identified, so capture tabs will open wherever Chrome places them: %s.",
+      formatError(error));
+
+    return false;
+  }
 
   if(windowId === undefined) {
 
     LOG.debug("browser:lifecycle", "The shared browser window could not be identified, so capture tabs will open wherever Chrome places them.");
 
-    return;
+    return false;
   }
 
   sharedWindowIds.set(browser, windowId);
+
+  return true;
 }
 
 /**
- * Picks the page whose tab names the window a new tab opens in: one the browser has open and confirmed to sit in the window this process recorded.
- *
- * The candidates are taken in the order the browser reports them. When no identity was ever recorded the confirmation has nothing to test against, and the
- * first qualifying page is the answer: some window of the browser's is still better than letting Chrome choose one.
- * @param browser - The browser to resolve a carrier in.
- * @returns The page that names the window, or null when none of the browser's pages qualifies.
+ * Reads whether the window recorded for a browser is still open: whether the capture extension's list of windows carries its id. Puppeteer's page list plays no
+ * part, because it can stop listing a tab Chrome still holds, and a window read through it would read as empty while it stands.
+ * @param browser - The browser whose recorded window is read.
+ * @returns True while the window stands, false once it is gone, and undefined when no window was recorded.
+ * @throws When the windows could not be read.
  */
-export async function resolveSharedWindowCarrier(browser: Browser): Promise<Nullable<Page>> {
+async function isSharedWindowOpen(browser: Browser): Promise<boolean | undefined> {
 
-  const sharedWindowId = sharedWindowIds.get(browser);
+  const windowId = sharedWindowIds.get(browser);
 
-  for(const page of (await browser.pages()).filter(isCarrierPage)) {
+  if(windowId === undefined) {
 
-    if(sharedWindowId === undefined) {
-
-      return page;
-    }
-
-    // eslint-disable-next-line no-await-in-loop -- A candidate is only asked for its window once the candidates ahead of it have failed to qualify.
-    if((await readPageWindow(page)) === sharedWindowId) {
-
-      return page;
-    }
+    return undefined;
   }
 
-  return null;
+  return lookAtWindows(browser, async (extension, signal): Promise<boolean> => (await readWindows(extension, signal)).some((window) => window.id === windowId));
 }
 
 /**
- * Reports whether a page ended up in the shared window.
- *
- * Advisory when no identity was ever recorded: there is nothing to contradict the placement with, so the answer is true and the caller proceeds. A window that
- * cannot be READ is the opposite answer, though, and deliberately so - the shared lookup reports undefined for a closed page, an empty response, and a CDP
- * failure alike, and reading any of those as a confirmation would confirm a wrong-window tab in exactly the case this check exists for.
- * @param page - The page to test.
- * @returns True when the page sits in the recorded window, or when no window was ever recorded.
+ * Keeps the launch's resting tab and records the window it sits in as the shared one. The launch path calls it with the tab it opened that window with, so
+ * every browser this process publishes carries the answer before anything asks for a capture tab. The tab is kept whatever the read answers, because a browser
+ * left with no page stops answering, and a window that could not be read here is read from the tab again at the next resolve.
+ * @param browser - The browser whose shared window is being recorded.
+ * @param page - The launch's resting tab.
+ * @param deps - What the window is kept through. Defaults to the production collaborators; a test injects its own.
  */
-export async function confirmSharedWindowPlacement(page: Page): Promise<boolean> {
+export async function noteSharedWindow(browser: Browser, page: Page, deps: SharedWindowDeps = defaultSharedWindowDeps): Promise<void> {
 
-  const sharedWindowId = sharedWindowIds.get(page.browser());
-
-  if(sharedWindowId === undefined) {
-
-    return true;
-  }
-
-  return (await readPageWindow(page)) === sharedWindowId;
+  keepRestingTab(browser, page, deps);
+  await recordSharedWindow(browser, page);
 }
 
-/* The window-topology answers an open needs and cannot reach for itself: tabSelection.ts speaks to the capture extension alone, so the CDP-side carrier resolution and
- * placement confirmation arrive from this module, which defines them. One record, referenced by every call site, because every call site wants the identical pair.
+/**
+ * Keeps a page as the browser's resting tab, so Chrome always has a page open: when the tab closes, the reinstatement puts another in its place. A browser whose
+ * last page closes through a stream's teardown, while it stays connected, stops answering CDP within seconds and ignores SIGTERM (measured 2026-11-03), and a
+ * tab that outlives every stream is what keeps a page open.
+ * @param browser - The browser the tab belongs to.
+ * @param page - The tab to keep.
+ * @param deps - What the window is kept through.
  */
-export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
+function keepRestingTab(browser: Browser, page: Page, deps: SharedWindowDeps): void {
+
+  const kept: RestingTab = { closed: false, deps, page };
+
+  restingTabs.set(browser, kept);
+  page.once("close", () => {
+
+    kept.closed = true;
+    ensureRestingTab(browser);
+  });
+}
+
+/**
+ * Starts the reinstatement once the browser's resting tab has closed, or joins the one under way, without waiting on it. The tab's close calls this, and so does
+ * every resolve and window pass, so a close refused during a shutdown or before the browser was published, and a successor whose open failed, are each made
+ * good the next time PrismCast looks for its window. A tab that closed before its listener was attached reads as closed here.
+ * @param browser - The browser whose resting tab is checked.
+ */
+function ensureRestingTab(browser: Browser): void {
+
+  const kept = restingTabs.get(browser);
+
+  if(kept && isRestingTabClosed(kept)) {
+
+    void reinstateSharedWindow(browser);
+  }
+}
+
+/**
+ * Reads whether a resting tab has closed: its close was heard, which Puppeteer reports before the page reads as closed, or its page reads closed, which a tab
+ * that closed before its listener was attached does without ever being heard. Every look at whether the resting tab stands goes through it, so what starts or
+ * renews a reinstatement and what the resolve records from can never disagree about the tab.
+ * @param resting - The resting tab.
+ * @returns True once the tab has closed.
+ */
+function isRestingTabClosed(resting: RestingTab): boolean {
+
+  return resting.closed || resting.page.isClosed();
+}
+
+/**
+ * Starts the reinstatement of a browser's shared window, or joins the one under way, so one runs per browser at a time. A shutdown and a restart unpublish the
+ * browser before Chrome closes its pages, so none starts for a browser that is shutting down or not the published one. The reinstatement is recorded before it
+ * starts, so nothing it calls on the way to its first wait can start a second one, and it runs as no stream's work, because the stream whose look starts it
+ * is only the first of the callers that rely on it.
+ * @param browser - The browser whose shared window is reinstated.
+ * @returns The shared window's id once the reinstatement ends, or undefined when it leaves none, or when it could not read the windows and so cannot confirm the
+ * id still recorded.
+ */
+function reinstateSharedWindow(browser: Browser): Promise<number | undefined> {
+
+  const running = sharedWindowReinstatements.get(browser);
+
+  if(running) {
+
+    return running;
+  }
+
+  if(!isReinstatable(browser)) {
+
+    return Promise.resolve(undefined);
+  }
+
+  const reinstatement = Promise.withResolvers<number | undefined>();
+
+  sharedWindowReinstatements.set(browser, reinstatement.promise);
+  reinstatement.resolve(runOutsideStreamContext(async () => runSharedWindowReinstatement(browser)).finally(() => { sharedWindowReinstatements.delete(browser); }));
+
+  return reinstatement.promise;
+}
+
+// What a reinstatement's read of the windows found: the recorded window gone or standing, no window recorded to read, or windows that could not be read.
+type SharedWindowReading = "gone" | "standing" | "unread" | "unrecorded";
+
+/**
+ * Gives a browser back what its shared window needs. A window that is gone gets a window opened in its place with its tab kept as the resting tab, so no
+ * successor opens beside it, and so does a browser with none recorded once its resting tab has closed. A resting tab that closed while its window stands gets
+ * one successor, and a successor that has closed by the time it is kept gets one of its own in turn, since nothing would hear its close.
+ *
+ * With none recorded and the resting tab standing, nothing is renewed and no window is answered. Such a reinstatement comes from a resolve that read the window
+ * gone just before a renewal whose record failed dropped the id: the next resolve records the window that renewal opened from the tab it kept, where a second
+ * renewal would leave that window open, unrecorded and never commanded. Renewing with none recorded only once the resting tab has closed is the exact complement
+ * of the resolve's record, which takes a standing tab, so nothing records while a renewal runs.
+ *
+ * A window that cannot be read renews nothing, since it may still stand, and each closed resting tab gets its successor as a plain page at once, so Chrome keeps
+ * a page whatever the capture extension's worker answers. The open would read the windows again first, landing the same plain page on a worker that still fails
+ * and the tab in the shared window on one that answers, and that placement is given up so Chrome is never left without a page for a second look, which on a
+ * worker that stopped answering waits out its own bound. Such a reinstatement answers no window rather than the id still recorded, which it cannot confirm: that
+ * id names the window a waiting resolve read gone, or one a renewal recorded since that resolve's read, and a resolve answered none lapses into one plain page.
+ *
+ * A shutdown or a restart can begin while it runs, so whether the browser is still the published one, with no shutdown begun, is read again before anything
+ * opened is kept.
+ * @param browser - The browser whose shared window is reinstated.
+ * @returns The shared window's id, or undefined when the reinstatement leaves none, when it could not read the windows, or when it found none recorded beside a
+ * standing resting tab.
+ */
+async function runSharedWindowReinstatement(browser: Browser): Promise<number | undefined> {
+
+  let reading: SharedWindowReading;
+
+  try {
+
+    const open = await isSharedWindowOpen(browser);
+
+    reading = (open === undefined) ? "unrecorded" : (open ? "standing" : "gone");
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "PrismCast's browser window could not be read to reinstate it: %s.", formatError(error));
+
+    reading = "unread";
+  }
+
+  const resting = restingTabs.get(browser);
+
+  if((reading === "gone") || ((reading === "unrecorded") && resting && isRestingTabClosed(resting))) {
+
+    return renewSharedWindow(browser);
+  }
+
+  for(let kept = restingTabs.get(browser); kept && isRestingTabClosed(kept); kept = restingTabs.get(browser)) {
+
+    // eslint-disable-next-line no-await-in-loop -- A successor opens only once the one before it was kept and found closed.
+    if(!(await openRestingTabSuccessor(browser, kept, (reading === "unread") ? "plain" : "open"))) {
+
+      break;
+    }
+  }
+
+  return (reading === "standing") ? sharedWindowIds.get(browser) : undefined;
+}
+
+/**
+ * Reports whether a reinstatement may open or keep anything for a browser: only for the published browser, and never once a shutdown has begun.
+ * @param browser - The browser being reinstated.
+ * @returns True when the browser is the published one and no shutdown has begun.
+ */
+function isReinstatable(browser: Browser): boolean {
+
+  return !isGracefulShutdown() && (getBrowserInstance() === browser);
+}
+
+// How a closed resting tab's successor is made: through the tab's open, which lands it in the shared window, or as a plain page, wherever Chrome puts it.
+type SuccessorCreate = "open" | "plain";
+
+/**
+ * Opens one successor of a resting tab that closed while its window stands, or may stand, made the way its caller names. A successor made through the tab's
+ * open lands unselected in the shared window, and the open resolves that window by reading alone, so the open a reinstatement makes never starts or waits on a
+ * reinstatement of its own. A plain successor, for a window that could not be read, is created at once wherever Chrome puts it, for the reason the
+ * reinstatement's comment gives. A successor the open could not place, or a plain one, is kept where Chrome put it, a blank tab there.
+ * @param browser - The browser the closed tab belonged to.
+ * @param closed - The resting tab that closed.
+ * @param create - How the successor is made: through the tab's open, or as a plain page.
+ * @returns True when a successor was kept in its place.
+ */
+async function openRestingTabSuccessor(browser: Browser, closed: RestingTab, create: SuccessorCreate): Promise<boolean> {
+
+  let page: Page;
+
+  try {
+
+    if(create === "plain") {
+
+      page = await createPlainPage(browser);
+    } else {
+
+      page = await closed.deps.open(browser, { deps: { getCaptureExtension: closed.deps.getCaptureExtension, resolveWindow: findSharedWindow } });
+    }
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "The resting tab's successor could not be opened: %s.", formatError(error));
+
+    return false;
+  }
+
+  if(!isReinstatable(browser)) {
+
+    await closeUnkeptTab(page);
+
+    return false;
+  }
+
+  keepRestingTab(browser, page, closed.deps);
+
+  LOG.debug("browser:lifecycle", "The resting tab closed, so another was opened in its place.");
+
+  return true;
+}
+
+/**
+ * Answers the recorded window while the capture extension lists it, by reading alone, the resolver a successor's open takes, so that open never comes back into the
+ * reinstatement that made it.
+ * @param browser - The browser to resolve a window in.
+ * @returns The window's id, or undefined when the extension does not list it or none was recorded.
+ */
+async function findSharedWindow(browser: Browser): Promise<number | undefined> {
+
+  return (await isSharedWindowOpen(browser)) ? sharedWindowIds.get(browser) : undefined;
+}
+
+/**
+ * Creates a window of PrismCast's own and answers its one tab. The window opens minimized, the state the visibility policy rests it in, as a background target,
+ * so it neither comes on screen nor takes focus. The launch opens the shared window this way, Chrome having started with none, and so does a renewal once the
+ * shared window has closed. A tab that lands after the bound gave up is closed as it arrives.
+ * @param browser - The browser to open the window in.
+ * @param options - The bound the create waits under.
+ * @returns The new window's tab.
+ */
+async function createSharedWindow(browser: Browser, options: EvaluateOptions = {}): Promise<Page> {
+
+  return withDisposingBound(() => browser.newPage({ background: true, type: "window", windowBounds: { windowState: "minimized" } }), async (late) => late?.close(),
+    options);
+}
+
+/**
+ * Creates a page the plain way, wherever Chrome's rule puts it, as a background target so it takes no focus. Capability detection takes one when no page is open,
+ * and so does a closed resting tab's successor when the windows cannot be read. A page that lands after the bound gave up is closed as it arrives, since nothing
+ * else holds it.
+ * @param browser - The browser to create the page in.
+ * @returns The page.
+ */
+async function createPlainPage(browser: Browser): Promise<Page> {
+
+  return withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
+}
+
+/**
+ * Opens a window of the browser's own in place of a shared window that is gone, records it, and keeps its tab as the resting tab. The window opens as the
+ * launch's does, and the next window pass applies the policy. Its tab is unmanaged, as the launch's is.
+ *
+ * The tab is kept whether or not its window could be read, because a browser left with no page stops answering and this tab may be the one page Chrome has. A
+ * window that could not be read drops any id still recorded, since that id names the window that closed and a pass would command it, which leaves the state a
+ * launch whose read failed leaves: the next resolve records the window from the kept tab, and until one can, each open lapses into a plain page. A renewal begun
+ * with no id recorded has none to drop. Nothing else records while a renewal runs, so the drop erases no other caller's record. A renewal begun with the closed
+ * window's id held runs beside no record, since no resolve records over a held id. One begun with none recorded runs only once the resting tab has closed, since
+ * the reinstatement renews with none recorded only then, and no resolve records from a closed tab. Only a browser shutting down or not the published one has the
+ * tab closed, read once the record settles, since that browser is on its way out and keeps nothing opened for it.
+ * @param browser - The browser to renew the shared window of.
+ * @returns The new window's id, or undefined when no window could be opened or kept, or its window could not be read.
+ */
+async function renewSharedWindow(browser: Browser): Promise<number | undefined> {
+
+  let restingTab: Page;
+
+  try {
+
+    restingTab = await createSharedWindow(browser);
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "A new browser window could not be opened for PrismCast's tabs: %s.", formatError(error));
+
+    return undefined;
+  }
+
+  const recorded = await recordSharedWindow(browser, restingTab);
+
+  if(!isReinstatable(browser)) {
+
+    await closeUnkeptTab(restingTab);
+
+    return undefined;
+  }
+
+  if(!recorded) {
+
+    sharedWindowIds.delete(browser);
+  }
+
+  keepRestingTab(browser, restingTab, restingTabs.get(browser)?.deps ?? defaultSharedWindowDeps);
+
+  LOG.info("PrismCast opened a new browser window of its own, minimized, having none to open its tabs in.");
+
+  return sharedWindowIds.get(browser);
+}
+
+/**
+ * Closes a tab a reinstatement opened and does not keep. A close that fails is logged at debug and nothing more, since the browser may already have taken the tab
+ * with it.
+ * @param page - The tab to close.
+ */
+async function closeUnkeptTab(page: Page): Promise<void> {
+
+  try {
+
+    await withEvaluateBound(() => page.close());
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "A tab PrismCast opened and did not keep could not be closed: %s.", formatError(error));
+  }
+}
+
+/**
+ * Answers the window a new tab opens in: the one this process recorded while the capture extension lists it, or, once it is gone, the window a reinstatement opens
+ * in its place. A window the user opened is never taken for the shared one.
+ *
+ * Every resolve looks after the resting tab first, starting the reinstatement when it has closed, and records the window from it while none is recorded, which a
+ * launch or a renewal whose read failed leaves. A resolve that finds the window gone waits on the reinstatement, and every caller that finds it gone meanwhile
+ * joins that one, as does a resolve that finds no window recorded while a closed resting tab's renewal is under way. A record or a read that fails answers no
+ * window and starts nothing, since a window that could not be read may still stand.
+ * @param browser - The browser to resolve a window in.
+ * @returns The window's id, or undefined: when none is recorded and none can be recorded from the resting tab; when its own read of the windows fails; when the
+ * window is gone and the browser is shutting down or not the published one, the closed window's id staying recorded, though such a browser is answered its
+ * window's id while that window stands; or when the reinstatement it waits on could not read the windows, found the gone window's id dropped beside a standing
+ * resting tab, or could not open, record or keep a window in the gone one's place.
+ */
+export async function resolveSharedWindow(browser: Browser): Promise<number | undefined> {
+
+  ensureRestingTab(browser);
+
+  const resting = restingTabs.get(browser);
+
+  if(!sharedWindowIds.has(browser) && resting && !isRestingTabClosed(resting)) {
+
+    await recordSharedWindow(browser, resting.page);
+  }
+
+  let open: boolean | undefined;
+
+  try {
+
+    open = await isSharedWindowOpen(browser);
+  } catch(error) {
+
+    LOG.debug("browser:lifecycle", "PrismCast's browser window could not be read to open a tab in: %s.", formatError(error));
+
+    return undefined;
+  }
+
+  return (open === false) ? reinstateSharedWindow(browser) : (sharedWindowIds.get(browser) ?? sharedWindowReinstatements.get(browser));
+}
+
+/* The window answer an open needs and cannot reach for itself: tabSelection.ts speaks to the capture extension and does not know which window is PrismCast's, so
+ * the resolver arrives from this module, which records and keeps it. One record, referenced by every call site, because every call site wants the identical answer.
+ */
+export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { resolveWindow: resolveSharedWindow };
 
 // Login mode management. State and functions live in login.ts, which the browser layer's own modules import directly, while the rest of the application reaches
 // login mode through these re-exports. clearLoginState, isLoginModeActive and isLoginOnScreen are imported above for internal use and re-exported here, and
@@ -472,25 +814,25 @@ export class CaptureLaunchError extends Error {
 }
 
 /* The one window-presentation executor for the process lifetime. Its collaborators all live in this module: login mode's own flag, the one input the policy reads,
- * the shutdown gate, the CDP window primitives, and a page resolver built on the installed adapter's published browser.
+ * the shutdown gate, the capture extension's window commands, and a resolver built on the installed adapter's published browser.
  *
- * The resolver prefers the page its caller handed over, borrows any page the browser already has open when there is none, and creates a temporary page only when
- * the browser has nothing open at all. A temporary page is the only resolution that carries a dispose, so the executor releases what the resolver created and
- * leaves a borrowed page alone. Both the preference and the borrow go through the shared carrier rule, because a command travels on a page's own session and
- * so acts on that page's window: a page that has closed would carry the command nowhere, whether it arrived as the caller's preference or as the first page the
- * browser happened to report.
+ * A command names the window by the id this process recorded and goes through the browser's capture extension, which acts on that window and no other, so a pass
+ * moves PrismCast's own window and never one the user opened, and needs no page in that window to carry it. A browser with no window recorded holds nothing this
+ * executor presents, so the pass is skipped, and a recorded window that has closed refuses the command, which ends the pass. Giving the browser its window again
+ * is the reinstatement's, which the resting tab's close, a resolve that finds the window gone, and every pass's look at the resting tab each start.
  *
  * The instance stays private to this module and every caller reaches it through the exported function just below. A function declaration is hoisted, so the
  * module-body setLoginDeps call further down reads that function whatever the declaration order turns out to be, where a bare exported const could leave the
  * reader in the temporal dead zone.
  */
-const windowVisibilitySync = createWindowVisibilitySync({
+const windowVisibilitySync = createWindowVisibilitySync<SharedWindowHandle>({
 
   isLoginModeActive,
   isShuttingDown: isGracefulShutdown,
-  minimize: minimizeWindow,
+  minimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => minimizeWindow(extension,
+    windowId, signal)),
 
-  resolvePage: async (preferred: Nullable<Page>): Promise<Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }>> => {
+  resolveWindow: async (): Promise<Nullable<SharedWindowHandle>> => {
 
     const browser = getBrowserInstance();
 
@@ -499,56 +841,25 @@ const windowVisibilitySync = createWindowVisibilitySync({
       return null;
     }
 
-    if(isCarrierPage(preferred)) {
+    ensureRestingTab(browser);
 
-      return { dispose: null, page: preferred };
-    }
+    const windowId = sharedWindowIds.get(browser);
 
-    const borrowed = pickCarrierPage(await withEvaluateBound(() => browser.pages()));
-
-    if(borrowed) {
-
-      return { dispose: null, page: borrowed };
-    }
-
-    // A page that exists only to carry a CDP command never needs its tab selected, and one that lands after its bound gave up is closed as it arrives, because
-    // the pass has failed by then and no resolution carries its dispose.
-    const temporary = await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
-
-    // Registered so stale page cleanup recognizes the page as ours for the moment it exists.
-    registerManagedPage(temporary);
-
-    return {
-
-      dispose: async (): Promise<void> => {
-
-        unregisterManagedPage(temporary);
-
-        try {
-
-          await withEvaluateBound(() => temporary.close());
-        } catch(error) {
-
-          // The browser may already have taken the page with it. Nothing downstream depends on the close succeeding.
-          LOG.debug("browser:lifecycle", "Could not close the temporary window-sync page: %s.", formatError(error));
-        }
-      },
-      page: temporary
-    };
+    return (windowId === undefined) ? null : { browser, windowId };
   },
-  unminimize: unminimizeWindow
+  unminimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => unminimizeWindow(extension,
+    windowId, signal))
 });
 
 /**
- * Brings the shared browser window into agreement with the visibility policy. This is the one entry point every layer uses - streaming, recovery, login,
- * precaching, and startup all call it and none of them decide window state themselves.
- * @param page - The page whose CDP session should carry the command, when the caller has one in hand. The executor falls back to any open page, or a temporary
- * one, when it is omitted or the page has closed.
+ * Brings the shared browser window into agreement with the visibility policy. This is the one entry point every layer uses - streaming, recovery, login and
+ * precaching all call it and none of them decide window state themselves. A window PrismCast opens, at a launch or a renewal, opens minimized, the state the
+ * policy rests it in. The pass acts on the window this process recorded, so no caller hands it a page.
  * @returns A promise that resolves once a pass that began at or after this call has completed.
  */
-export async function syncWindowVisibility(page?: Page): Promise<void> {
+export async function syncWindowVisibility(): Promise<void> {
 
-  return windowVisibilitySync(page);
+  return windowVisibilitySync();
 }
 
 /**
@@ -563,11 +874,24 @@ export async function prepareLoginPage(page: Page, url: string): Promise<void> {
   await getStrategyPreparer(getProfileForUrl(url).profile)?.(page);
 }
 
-// Inject login's dependency set. This breaks the circular dependency (login needs the browser accessor, the page preparer, the window sync and the idle relaunch
-// of a marked browser, index needs login functions) using the same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Every accessor is a hoisted
-// function declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied, so login runs on the
-// system clock the port defaults to.
-setLoginDeps({ getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+/**
+ * Opens a login's tab as the selected tab of PrismCast's shared window, through the open a capture tab takes and the window answer every stream's open resolves
+ * with, so the login lands in the window the window sync brings on screen, and a login started with that window gone lands in the window its renewal opens.
+ * Login reaches this through its dependency set, so login.ts stays free of the shared window's identity.
+ * @param browser - The browser to open the login's tab in.
+ * @param open - The open the tab goes through. Defaults to the tab-selection module's own; a test injects a stand-in.
+ * @returns The login's page, or a page created the plain way, in the foreground, when the open could not place it in the shared window.
+ */
+export async function openLoginPage(browser: Browser, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
+
+  return open(browser, { deps: SHARED_WINDOW_TOPOLOGY, select: true });
+}
+
+// Inject login's dependency set. This breaks the circular dependency (login needs the browser accessor, the login tab's open, the page preparer, the window sync
+// and the idle relaunch of a marked browser, index needs login functions) using the same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Every
+// accessor is a hoisted function declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied,
+// so login runs on the system clock the port defaults to.
+setLoginDeps({ getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
 
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by
@@ -1244,6 +1568,9 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
      * --hide-scrollbars: Removes scrollbars from the viewport to ensure the video fills the entire capture area without UI chrome.
      *
      * --no-first-run: Skips the first-run experience dialogs and setup wizard that would require user interaction.
+     *
+     * --no-startup-window: Starts Chrome with no window at all. Chrome's own startup window comes up on screen, so the launch opens PrismCast's window itself,
+     *   minimized, and a launch puts no window on screen.
      */
     args: [
 
@@ -1257,7 +1584,8 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
       "--disable-notifications",
       "--hide-crash-restore-bubble",
       "--hide-scrollbars",
-      "--no-first-run"
+      "--no-first-run",
+      "--no-startup-window"
     ],
 
     /* No launch-wide viewport, stated as an explicit null because an omitted option is not the same thing: Puppeteer reads an absent defaultViewport as its own
@@ -1317,12 +1645,12 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     // never answers rejects at PROTOCOL_TIMEOUT_MS instead of holding its caller for as long as Chrome stays silent.
     protocolTimeout: PROTOCOL_TIMEOUT_MS,
 
-    // How long Puppeteer waits for Chrome's first page on the pipe, stated outright beside the protocol timeout, the other limit Chrome's start runs under.
-    timeout: LAUNCH_TIMEOUT_MS,
-
     // Persistent user data directory for Chrome profile. This directory stores cookies, local storage, and other session data. By persisting this across
     // restarts, sites remember login state and don't require re-authentication.
-    userDataDir: getChromeDataDir(CONFIG)
+    userDataDir: getChromeDataDir(CONFIG),
+
+    // Chrome starts with no window, so there is no first page to wait for: the launch opens the shared window and its tab itself.
+    waitForInitialPage: false
   };
 }
 
@@ -1855,14 +2183,14 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
   try {
 
-    // Try to use an existing page first to avoid window activation issues on macOS. The pick goes through the shared carrier rule, so the WebGL read below runs in
-    // a page that is still open.
-    let targetPage: Nullable<Page> = pickCarrierPage(await withEvaluateBound(() => browser.pages()));
+    // Try to use an existing page first to avoid window activation issues on macOS. The first page still open is taken, so the WebGL read below runs in a page
+    // that can answer it.
+    let targetPage: Nullable<Page> = (await withEvaluateBound(() => browser.pages())).find((page) => !page.isClosed()) ?? null;
 
     if(!targetPage) {
 
-      // A probe page never needs its tab selected either, and one that lands after its bound gave up is closed as it arrives, since nothing else holds it.
-      tempPage = await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
+      // A probe page holds no capture and is closed once detection ends, so it is created the plain way, in the background, wherever Chrome puts it.
+      tempPage = await createPlainPage(browser);
       targetPage = tempPage;
     }
 
@@ -2097,7 +2425,7 @@ export interface BrowserAdapterChromePorts {
   // Starts Chrome through the given launch with the capture extension installed, answering the browser, its extension and the server its recordings arrive on.
   readonly launchCapture: (launch: LaunchPort, options: LaunchOptions) => Promise<CaptureBrowser>;
 
-  // Records which window is the shared one, read from a page that sits in it.
+  // Keeps the launch's resting tab and records which window is the shared one, read from that tab.
   readonly noteSharedWindow: (browser: Browser, page: Page) => Promise<void>;
 
   // The relaunch governor's bounds, read fresh at each governor decision so a saved recovery setting applies without rebuilding anything.
@@ -2398,12 +2726,12 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.
       observeCaptureExtensionClosed(browser, extension, { markImpaired: noteCaptureImpaired });
 
-      /* The tab the shared window's identity is read from. It is created once, so it sits in that window by construction, and reading it here - before the capture
-       * probe, the capability detection, or any stream - is what lets every later capture tab be opened in that window rather than placed by Chrome. It is left
-       * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
-       * re-validation, and a user closing it costs nothing.
+      /* The shared window and its one tab, opened here because Chrome starts with no window. Reading the window from this tab - before the capture probe, the
+       * capability detection, or any stream - is what lets every later capture tab be opened in that window rather than placed by Chrome. The tab is left
+       * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create, and it is kept as the resting tab, whose close starts the
+       * window's reinstatement, so Chrome always has a page open.
        */
-      const restingTab = await withEvaluateBound(() => browser.newPage(), bound);
+      const restingTab = await createSharedWindow(browser, bound);
 
       await ports.noteSharedWindow(browser, restingTab);
 
@@ -2739,10 +3067,6 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       // Launch a fresh browser instance so it is ready for the next stream request. The relaunch needs nothing but the browser itself, and the instance it replaces
       // may be refusing captures, so it acquires for a page.
       await acquire("page");
-
-      // Bring the fresh window into agreement with the policy. A scheduled restart only runs against an idle registry, so this settles it minimized; a stream
-      // arriving while the relaunch is in flight triggers its own sync during establishment.
-      await syncWindowVisibility();
 
       LOG.info("Browser restart complete. Fresh instance is ready.");
     } catch(error) {
