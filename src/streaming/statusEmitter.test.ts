@@ -50,6 +50,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     recoveryAttempts: 0,
     serviceName: "TestService",
     showName: "",
+    sourceAttempts: [],
     sourceFrameRate: null,
     sourceResolution: null,
     startTime: new Date(0).toISOString(),
@@ -104,6 +105,7 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.captureSurfaceReason, null, "and no reason for one");
     assert.equal(status.hardwareAccelerated, false, "default hwAccel is false");
     assert.equal(status.logoUrl, "", "default logoUrl is empty string");
+    assert.deepEqual(status.sourceAttempts, [], "a stream named with no attempts lists no source tried");
   });
 
   test("threads optional fields through when provided", () => {
@@ -118,6 +120,10 @@ describe("createInitialStreamStatus", () => {
       logoUrl: "https://logos.test/espn.png",
       numericStreamId: 7,
       serviceName: "ESPN",
+      sourceAttempts: [
+        { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 0 },
+        { label: "ESPN", phrase: null, settledAt: 9000, startedAt: 2000 }
+      ],
       startTime: 0,
       streamingMode: "native",
       url: "https://espn.test"
@@ -131,6 +137,7 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.hardwareAccelerated, true);
     assert.equal(status.logoUrl, "https://logos.test/espn.png");
     assert.equal(status.streamingMode, "native");
+    assert.deepEqual(status.sourceAttempts.map((attempt) => attempt.label), [ "Hulu", "ESPN" ], "the sources the tune tried, the one that played last");
   });
 
   test("accepts a null channelName for ad-hoc URL streams", () => {

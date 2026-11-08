@@ -13,7 +13,7 @@
  */
 import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
 import type { Browser, Page } from "puppeteer-core";
-import { MAX_PAGE_CLOSED_RETRIES, STREAM_INIT_TIMEOUT_MESSAGE, createPageWithCapture } from "./setup.ts";
+import { MAX_PAGE_CLOSED_RETRIES, PageClosedRetriesExhaustedError, STREAM_INIT_TIMEOUT_MESSAGE, createPageWithCapture } from "./setup.ts";
 import { beforeEach, describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
@@ -97,8 +97,8 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     await assert.rejects(
       createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
         skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
-      { constructor: Error, message: "Browser crashed too many times during capture initialization." },
-      "the closed-page recursion exhausts the retry cap and throws the terminal error"
+      { constructor: PageClosedRetriesExhaustedError, message: "Browser crashed too many times during capture initialization." },
+      "the closed-page recursion exhausts the retry cap and throws the terminal error, typed"
     );
 
     assert.ok(opens > 1, "the closed page was retried on a fresh one");

@@ -15,6 +15,8 @@ import { classifyBlockedTune, initializePlayback } from "./video.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
+import { StreamLimitError } from "./streamLimit.ts";
+import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { coxProvider } from "./tuning/cox.ts";
@@ -149,6 +151,27 @@ function makeWallPage(shown: (selector: string) => Promise<boolean>): { page: Pa
   return { page, reads };
 }
 
+/* Builds a stub Page that shows every wall a read names and answers the stream limit screen's read with the row's answer. Each such read is recorded as its
+ * function's name and the selector or sentence it was handed, in order, so a row asserts which reads ran and in what order.
+ */
+function makeLimitPage(limitShown: boolean): { page: Page; reads: [ string, string ][] } {
+
+  const reads: [ string, string ][] = [];
+  const page = {
+
+    evaluate: async (fn: { name: string }, arg?: readonly string[] | string): Promise<unknown> => {
+
+      reads.push([ fn.name, ((typeof arg === "string") ? arg : arg?.[0]) ?? "" ]);
+
+      return (fn.name === "readStreamLimitScreen") ? { present: limitShown } : true;
+    },
+    isClosed: (): boolean => false,
+    url: (): string => "https://www.stub-wall-limit.test/landed"
+  } as unknown as Page;
+
+  return { page, reads };
+}
+
 /* Builds a provider for the provider lookup to answer, carrying only the fields a failed tune's classification reads: its declared sign-in marker, its label and,
  * when the row hands any, its playback walls.
  */
@@ -194,7 +217,8 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.stub-a.test/guide" }, deps), (error: unknown) => {
 
-      assert.ok(error instanceof Error, "the enriched failure is an Error");
+      assert.ok(error instanceof TuneFailureError, "the enriched failure is typed");
+      assert.deepEqual(error.reason, { kind: "signIn" }, "as a sign-in wall");
       assert.equal(error.message, "Tune failed: Stub Provider needs you to log in (a login form is present at stub-a.test/signin). Log in from the alert at " +
         "the top of PrismCast's web page, or from this channel's login icon in the channel table.", "the error names the provider, the evidence, and the remedy");
 
@@ -224,7 +248,8 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.stub-b.test/play" }, deps), (error: unknown) => {
 
-      assert.ok(error instanceof Error, "the enriched failure is an Error");
+      assert.ok(error instanceof TuneFailureError, "the enriched failure is typed");
+      assert.deepEqual(error.reason, { kind: "signIn" }, "as a sign-in wall");
       assert.equal(error.message, "Tune failed: stub-b.test needs you to log in (a login form is present at stub-b.test/login).",
         "the error names the domain and the evidence, with no remedy sentence");
 
@@ -245,7 +270,8 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.stub-c.test/guide" }, deps), (error: unknown) => {
 
-      assert.ok(error instanceof Error, "the guidance is an Error");
+      assert.ok(error instanceof TuneFailureError, "the guidance is typed");
+      assert.deepEqual(error.reason, { kind: "consent" }, "as a consent prompt");
       assert.equal(error.message, "This site is displaying a consent or cookie prompt that is blocking playback. Open it once in setup or login mode and " +
         "dismiss the prompt - your choice is remembered.", "the consent guidance text is character-identical");
 
@@ -302,7 +328,8 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), {}, deps), (error: unknown) => {
 
-      assert.ok(error instanceof Error, "the failure is an Error");
+      assert.ok(error instanceof TuneFailureError, "the failure is typed");
+      assert.deepEqual(error.reason, { kind: "notFound" }, "as a selection that did not reach the channel");
       assert.equal(error.message, "Channel selection failed: Station code FBN not found.", "the selection error is byte-identical to the plain throw");
 
       return true;
@@ -519,6 +546,9 @@ describe("classifyBlockedTune - provider playback walls", () => {
   // The home-network reason every Comcast SPA provider declares, the text a refused Cox or Xfinity tune answers.
   const HOME_NETWORK_REASON = "plays this channel only on the account's home network (TVAPP-00101)";
 
+  // The sentence a row provider's stream limit screen renders.
+  const LIMIT_TEXT = "You can only stream video in one browser tab at a time";
+
   beforeEach(async () => {
 
     classifyCalls = [];
@@ -550,6 +580,8 @@ describe("classifyBlockedTune - provider playback walls", () => {
     const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", deps);
 
     assert.equal(answer?.message, "Tune failed: Cox Contour TV " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
+    assert.ok(answer instanceof TuneFailureError, "the answer is typed");
+    assert.deepEqual(answer.reason, { kind: "refused", wall: HOME_NETWORK_REASON }, "as the wall's refusal, carrying its reason");
     assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
     assert.equal(classifyCalls.length, 0, "the shown wall answered before the blocked-page classification ran");
     assert.equal(getDomainAuthState("cox.com"), null, "a playback wall never marks the domain needs-sign-in");
@@ -615,6 +647,40 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.equal(getDomainAuthState("stub-wall-none.test")?.status, "needsLogin", "the classification's mark stands");
   });
 
+  test("a stream limit screen the provider declares answers ahead of its walls and the classification, marking and warning nothing", async (t) => {
+
+    /* Traced path: the screen read at the head of classifyBlockedTune. The page shows the screen and a wall alike, and the classifier is stubbed to answer a
+     * login form, so a screen read after the walls or the classification, a needs-sign-in mark or a warning fails here.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockDomainProviders = [{ ...makeWallProvider([{ reason: "refuses wall a", selector: ".wall-a" }]), streamLimit: { known: 1, screenText: LIMIT_TEXT } }];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-wall-limit.test/login", kind: "authWall" });
+
+    const { page, reads } = makeLimitPage(true);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", deps);
+
+    assert.ok(answer instanceof StreamLimitError, "the screen answers the tune's limit");
+    assert.equal(answer.message, "Tune failed: Stub Provider is at its stream limit.", "naming the provider");
+    assert.deepEqual(reads, [[ "readStreamLimitScreen", LIMIT_TEXT ]], "one read of the declared sentence, and no wall read");
+    assert.equal(classifyCalls.length, 0, "the screen answered before the blocked-page classification ran");
+    assert.equal(getDomainAuthState("stub-wall-limit.test"), null, "a limit never marks the domain needs-sign-in");
+    assert.equal(warn.mock.callCount(), 0, "and writes no warning of its own");
+  });
+
+  test("a stream limit screen that is not showing leaves the walls to answer", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* Silenced. */ });
+
+    mockDomainProviders = [{ ...makeWallProvider([{ reason: "refuses wall a", selector: ".wall-a" }]), streamLimit: { known: 1, screenText: LIMIT_TEXT } }];
+
+    const { page, reads } = makeLimitPage(false);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", deps);
+
+    assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall a.", "the wall answers");
+    assert.deepEqual(reads, [ [ "readStreamLimitScreen", LIMIT_TEXT ], [ "isAnySelectorRendered", ".wall-a" ] ], "the screen is read first, then the wall");
+  });
+
   test("walls are read in declared order, one selector each, and the first one shown answers", async (t) => {
 
     /* Traced path: the declared-order loop. The first wall is hidden and the later walls are shown, so the second answers and the third is never read.
@@ -628,6 +694,8 @@ describe("classifyBlockedTune - provider playback walls", () => {
     const answer = await classifyBlockedTune(page, "https://www.stub-wall-order.test/guide", deps);
 
     assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall b.", "the first shown wall answers");
+    assert.ok(answer instanceof TuneFailureError, "the answer is typed");
+    assert.deepEqual(answer.reason, { kind: "refused", wall: "refuses wall b" }, "with that wall's reason");
     assert.deepEqual(reads, [ [".wall-a"], [".wall-b"] ], "the walls were read in declared order until one showed");
     assert.equal(classifyCalls.length, 0, "a shown wall leaves the classification unrun");
   });

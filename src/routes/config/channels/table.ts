@@ -861,15 +861,34 @@ export function resolveChannelRowInputs(key: string, entry?: ChannelListingEntry
 }
 
 /**
- * Words what a channel's health icon and its editor's head say: why a channel with no source a tune could try has none, or else what its last tune did.
+ * A channel's standing record, with the label its source is named by.
+ */
+export type ChannelRecord = NonNullable<ReturnType<typeof getChannelHealth>> & { readonly label: string };
+
+/**
+ * Reads the record a channel's health and login icons describe: its last tune's, standing while the channel's first source is the one that tune began with. A record
+ * whose source the channel does not name, a source deleted or its channel's sources rewritten, is retired, because no label could say where it played.
+ * @param key - The channel key.
+ * @param firstSource - The channel's first source, the head of what its next tune walks.
+ * @returns The record with its source's label, or null when none stands.
+ */
+export function readChannelRecord(key: string, firstSource: string): Nullable<ChannelRecord> {
+
+  const record = getChannelHealth(key, firstSource);
+  const label = record ? getSourceLabel(record.source) : null;
+
+  return (record && (label !== null)) ? { ...record, label } : null;
+}
+
+/**
+ * Words what a channel's health icon and its editor's head say: why a channel with no source a tune could try has none, or else what its last tune did, a success
+ * naming the source it played on.
  * @param options - The sentence's options.
- * @param options.authDomain - The domain of the channel's first source, which a tune's result is filed under.
  * @param options.availability - The channel's availability.
- * @param options.key - The channel key.
+ * @param options.record - The channel's standing record, or null when none stands.
  * @returns The sentence.
  */
-export function channelHealthSentence({ authDomain, availability, key }: { readonly authDomain: string; readonly availability: ChannelAvailability;
-  readonly key: string; }): string {
+export function channelHealthSentence({ availability, record }: { readonly availability: ChannelAvailability; readonly record: Nullable<ChannelRecord> }): string {
 
   switch(availability) {
 
@@ -885,9 +904,12 @@ export function channelHealthSentence({ authDomain, availability, key }: { reado
 
     case "available": {
 
-      const result = getChannelHealth(key, authDomain);
+      if(!record) {
 
-      return result ? "Last tune " + ((result.status === "success") ? "succeeded " : "failed ") + formatTimeAgo(result.timestamp) + "." : "Not yet tuned.";
+        return "Not yet tuned.";
+      }
+
+      return ((record.status === "success") ? "Last tune succeeded via " + record.label + " " : "Last tune failed ") + formatTimeAgo(record.timestamp) + ".";
     }
   }
 }
@@ -976,8 +998,11 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const walk = getTuneWalk(key);
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
 
-  // The first source's domain, which the Sources cell's icon, the login icon's data attribute and the health icon's lookups read.
+  // The first source's domain, which the Sources cell's first icon reads.
   const authDomain = getAuthDomainForChannel(walk[0] ?? key);
+
+  // The record the login and health icons describe, read against the first source the next tune tries.
+  const record = readChannelRecord(key, walk[0] ?? key);
 
   // A channel's name, as its row and the labels of its row's controls read it.
   const safeName = escapeHtml(channel.name ?? key);
@@ -1092,18 +1117,22 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     "data-click-action=\"" + ACTIONS.showEditForm + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_EDIT + "</button>");
 
   // Position 2: Login for enabled channels, placeholder for disabled predefined. The icon opens the panel listing each of the channel's sources, and it reads the
-  // panel's answer for the source the next tune tries first, so the two agree: green verified, red needs login, neutral not yet verified, and neutral with no state
-  // named for a URL with no service behind it. Its .dropdown wrapper is what the outside closer leaves open, as the copy menu's is.
+  // panel's answer for the source the channel's record names, or with no record standing for the source the next tune tries first, so the two agree: green verified,
+  // red needs login, neutral not yet verified, and neutral with no state named for a URL with no service behind it. Its .dropdown wrapper is what the outside closer
+  // leaves open, as the copy menu's is.
   if(!isDisabled) {
 
-    const login = describeSourceLogin(walk[0] ?? key);
+    const loginSource = record?.source ?? walk[0] ?? key;
+    const login = describeSourceLogin(loginSource);
     const loginColorClass = (login.status === "verified") ? " health-success" : (login.status === "needsLogin") ? " health-failed" : "";
 
-    // Lead the title with the action so users discover that the icon is interactive...the trailing fact reports the first source's service-scoped auth state, since the
-    // auth domain is shared across every channel of the same service. No login is tracked for a URL the user typed, so its title ends with the action.
+    // Lead the title with the action so users discover that the icon is interactive...the trailing fact names the source the icon reads and reports its
+    // service-scoped auth state, since the auth domain is shared across every channel of the same service. No login is tracked for a URL the user typed, so its title
+    // ends with the action.
+    const loginLabel = record?.label ?? getSourceLabel(loginSource) ?? getChannelServiceLabel(channel);
     const loginState = (login.status === "needsLogin") ? " needs login (detected " + formatTimeAgo(login.timestamp) + ")." :
       (login.status === "verified") ? " verified " + formatTimeAgo(login.timestamp) + "." : " not yet verified.";
-    const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + getChannelServiceLabel(channel) + loginState);
+    const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);
 
     displayLines.push("<div class=\"dropdown\"><button type=\"button\" class=\"btn-icon btn-icon-login" + loginColorClass + "\" title=\"" + escapeHtml(loginTitle) +
       "\" aria-label=\"Login status for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\" data-channel-key=\"" +
@@ -1117,9 +1146,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // source a tune could try says why rather than what its last tune did. Disabled channels get a placeholder instead.
   if(!isDisabled) {
 
-    const channelHealthResult = getChannelHealth(key, authDomain);
-    const healthColorClass = (channelHealthResult?.status === "success") ? " health-success" : (channelHealthResult?.status === "failed") ? " health-failed" : "";
-    const healthTitle = channelHealthSentence({ authDomain, availability, key });
+    const healthColorClass = (record?.status === "success") ? " health-success" : (record?.status === "failed") ? " health-failed" : "";
+    const healthTitle = channelHealthSentence({ availability, record });
 
     displayLines.push("<div class=\"dropdown\"><button type=\"button\" class=\"btn-icon btn-icon-health" + healthColorClass + "\" title=\"" + escapeHtml(healthTitle) +
       "\" aria-label=\"Health for " + safeName + "\" aria-haspopup=\"dialog\" data-click-action=\"" + ACTIONS.toggleChannelHealthPanel + "\" data-channel-key=\"" +

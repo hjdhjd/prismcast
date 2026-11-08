@@ -22,7 +22,7 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
 import { getStreamStatus } from "./statusEmitter.ts";
 import { isGracefulShutdown } from "../browser/index.ts";
-import { listDeliveredSizeChannels } from "../config/health.ts";
+import { listDeliveredSizeSources } from "../config/health.ts";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
 import { resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
@@ -48,9 +48,9 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * PREROLL_ENCODE_CONCURRENCY encodes run at once. Before the server comes up, boot asks for the preset's variants - the baseline codec's, and the effective capture
  * codec's as well when it is not the baseline (the user allows it AND the GPU supports its hardware encoding) - and waits for exactly those, so restart time never
  * grows with the set of variants. Once the server is up, boot asks through ensureLearnedPrerollVariants(), without waiting on them, for the variants of every
- * channel with a learned size whose surface is not the preset's own - a fit beneath the preset, the smallest preset's floor beneath a larger preset among them -
- * so such a channel finds its own variant on its next tune. A save that changes the preset, the codec allowlist or the capture-at-preset setting asks for the
- * candidate's preset variants and those learned channels' variants the same way, through the settings handler this module registers, and so does a save that
+ * source with a learned size whose surface is not the preset's own - a fit beneath the preset, the smallest preset's floor beneath a larger preset among them -
+ * so a stream tuning such a source finds its own variant. A save that changes the preset, the codec allowlist or the capture-at-preset setting asks for the
+ * candidate's preset variants and those learned sources' variants the same way, through the settings handler this module registers, and so does a save that
  * changes the segment duration, the frame rate or the video bitrate, which move the cadence or the level a new stream's variant carries. A stream whose exact
  * variant is not ready takes the nearest ready one through choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
  *
@@ -58,18 +58,21 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
  *
  * The preroll playlist is served progressively - segments are revealed over time based on elapsed wall-clock time, simulating a live stream. The client polls for
- * updates, sees new segments appear, and keeps playing without stalling for the full duration of the tune. When real content arrives, the fMP4 segmenter's composite
- * playlist takes over, including preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries fall off the window and the
- * playlist becomes purely live content.
+ * updates, sees new segments appear, and keeps playing without stalling for the full duration of the tune. A tune that outlasts one pass through the variant's
+ * segments loops it: an index past the last segment names that segment's pass-relative copy, served with each track's timestamps moved past every pass before it,
+ * so the client sees one timeline however many passes the tune takes. When real content arrives, the fMP4 segmenter's composite playlist takes over, including
+ * preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries fall off the window and the playlist becomes purely
+ * live content.
  */
 
-// Total duration of preroll content in seconds. FFmpeg generates this much continuous black+silence fMP4, which is then split into individual segments at keyframe
-// boundaries. The configured duration provides ample coverage for the slowest services with the progressive playlist delivering content in real time for the full
-// tune duration.
+// Total duration of one pass of preroll content in seconds. FFmpeg generates this much continuous black+silence fMP4, which is then split into individual segments at
+// keyframe boundaries. One pass covers most tunes, and the progressive playlist loops it for a tune that runs longer, so the duration bounds the memory a variant
+// holds rather than how long a tune can be covered.
 const PREROLL_TOTAL_DURATION = 30;
 
-// Number of segments to reveal immediately on the first preroll playlist request. The HLS spec (RFC 8216 Section 6.3.3) says a client should start playback 3 target
-// durations from the end of a live playlist, so 4 segments gives the client 3 playable segments plus one buffer.
+// The segments the placeholder playlist lists: revealed at once on the first request, and the reveal's last this many on every request after, whichever passes
+// they come from. The HLS spec (RFC 8216 Section 6.3.3) says a client should start playback 3 target durations from the end of a live playlist, so 4 segments gives
+// the client 3 playable segments plus one buffer.
 const PREROLL_INITIAL_WINDOW = 4;
 
 // Deadline for a single preroll variant's encode, so a wedged FFmpeg can neither hold its scheduler slot indefinitely nor hold the boot, which waits on the preset's
@@ -114,6 +117,11 @@ const PREROLL_VIDEO_ARGUMENTS: Readonly<Record<CaptureCodec, readonly string[]>>
   hevc: [ "-c:v", "libx265", "-preset", "slow", "-pix_fmt", "yuv420p", "-crf", "18", "-tag:v", "hvc1" ]
 };
 
+// The libx265 parameters an HEVC variant's encode joins after the level and tier its profile declares. A black placeholder has no real scene cut, so its keyframes
+// are its cadence alone, and a keyframe libx265 cuts of its own would split a segment off the cadence. libx264 cuts no keyframe of its own on the black source, so
+// these are HEVC's alone.
+const PREROLL_X265_PARAMETERS: readonly string[] = ["scenecut=0"];
+
 /**
  * Identifies one preroll variant: the capture codec it is encoded in, the surface it is encoded at, its keyframe cadence and the level it declares. The surface
  * is held as numbers, so the chooser and the priority order compare areas directly, prerollKeyFor() is the key's one constructor, and prerollVariantId() is the
@@ -132,7 +140,9 @@ export interface PrerollVariantKey extends PixelSize {
 }
 
 /**
- * One generated preroll variant: the key it was encoded for, its complete set of buffers (init segment + media segments), and each media segment's duration.
+ * One generated preroll variant: the key it was encoded for, its complete set of buffers (init segment + media segments), each media segment's duration, its pass
+ * span and each track's timescale. The pass span is the longest track's span across every media segment, in seconds, and a later pass's copy of a segment moves
+ * every track by it, in the track's own timescale, once for each pass before it.
  */
 interface PrerollVariant {
 
@@ -140,6 +150,8 @@ interface PrerollVariant {
   initSegment: Buffer;
   readonly key: PrerollVariantKey;
   mediaSegments: Buffer[];
+  readonly passSpanSec: number;
+  readonly trackTimescales: ReadonlyMap<number, number>;
 }
 
 // Ready preroll variants keyed by prerollVariantId(). A variant is stored only once its encode completes, and is never evicted: clients cache preroll for a day, so a
@@ -258,23 +270,28 @@ export function getPrerollSegmentCount(key: PrerollVariantKey): number {
 
 /**
  * Returns the duration of a specific preroll segment in seconds. Used by the segmenter's generatePlaylist() for EXTINF values when preroll entries are in the sliding
- * window.
+ * window. An index past the variant's last segment names that segment in a later pass of the loop, so the index is read modulo the variant's segment count.
  * @param key - The preroll variant.
- * @param index - The zero-based segment index.
+ * @param index - The zero-based segment index, any pass's.
  * @returns The segment duration in seconds.
  */
 export function getPrerollSegmentDuration(key: PrerollVariantKey, index: number): number {
 
-  return prerollVariants.get(prerollVariantId(key))?.durations[index] ?? 2;
+  const variant = prerollVariants.get(prerollVariantId(key));
+
+  return variant?.durations[index % variant.mediaSegments.length] ?? 2;
 }
 
 /**
- * Returns the total duration of all preroll segments in seconds. Used by the fmp4Segmenter to compute PTS offsets that make the capture's real content
- * timestamps continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary.
+ * Returns the total duration in seconds of a run of preroll segments from the first: the whole passes of the loop the run holds times the variant's pass span, its
+ * longest track's span. The total is the media timeline's, which the playlist's rounded segment durations need not sum to. Used by the fmp4Segmenter to compute PTS
+ * offsets that make the capture's real content timestamps continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary, which
+ * falls after the passes the stream's placeholder played.
  * @param key - The preroll variant.
- * @returns The sum of all preroll segment durations in seconds.
+ * @param segmentCount - How many segments the run holds, whole passes as the boundary always is. Defaults to one pass, the variant's own segment count.
+ * @returns The passes' span in seconds.
  */
-export function getPrerollTotalDurationSec(key: PrerollVariantKey): number {
+export function getPrerollTotalDurationSec(key: PrerollVariantKey, segmentCount?: number): number {
 
   const variant = prerollVariants.get(prerollVariantId(key));
 
@@ -283,21 +300,16 @@ export function getPrerollTotalDurationSec(key: PrerollVariantKey): number {
     return 0;
   }
 
-  let total = 0;
-
-  for(const duration of variant.durations) {
-
-    total += duration;
-  }
-
-  return total;
+  return variant.passSpanSec * ((segmentCount ?? variant.mediaSegments.length) / variant.mediaSegments.length);
 }
 
 /**
- * Returns the maximum duration across all preroll segments for the specified variant, rounded up to the nearest integer. Used for TARGETDURATION computation in the
- * standalone preroll playlist built by generatePrerollPlaylist.
+ * Returns the maximum duration across all preroll segments for the specified variant, rounded to the nearest second: the standalone preroll playlist's
+ * TARGETDURATION, built by generatePrerollPlaylist. RFC 8216 bounds each segment's duration rounded to the nearest second by the target duration, so a segment a
+ * real encode runs a fraction past its cadence declares the cadence itself, the target duration the capture's own playlist declares, and the playlist's
+ * PREROLL_INITIAL_WINDOW entries never span less than the three target durations RFC 8216 holds a live playlist to, at any cadence.
  * @param key - The preroll variant.
- * @returns The ceiling of the maximum preroll segment duration.
+ * @returns The maximum preroll segment duration, rounded to the nearest second.
  */
 export function getPrerollMaxDuration(key: PrerollVariantKey): number {
 
@@ -318,7 +330,7 @@ export function getPrerollMaxDuration(key: PrerollVariantKey): number {
     }
   }
 
-  return Math.ceil(max);
+  return Math.round(max);
 }
 
 /**
@@ -681,24 +693,24 @@ export async function generatePreroll(settings: StreamSettings, encoder: Preroll
 }
 
 /**
- * Asks the scheduler for the fitted variants of every channel with a learned size, so a channel whose capture is fitted beneath the preset finds its own variant
- * ready on its next tune rather than the nearest one and a resolution step at the preroll-to-live boundary. Each channel's surface is the capture-surface
- * decision over the settings it is handed, through resolveChannelCaptureSurface(), the same composition a stream's registration takes, so the variant asked for
- * is the one that channel's next stream will want. A channel whose surface is the preset's own, because its learned size fills the preset or the capture-at-preset
- * setting forces it, needs no variant of its own, so a variant is asked for wherever a learned channel's surface is not the preset's own, the smallest preset's
- * floor beneath a larger preset among them. That is a question of dimensions, so the ask compares the surface with the preset's and never reads its reason.
- * Surfaces shared by several channels are asked for once, and every ask is awaited together, which resolves once each has encoded or failed; callers that do not
+ * Asks the scheduler for the fitted variants of every source with a learned size, so a stream whose capture is fitted beneath the preset finds its own variant
+ * ready rather than the nearest one and a resolution step at the preroll-to-live boundary. Each source's surface is the capture-surface decision over the
+ * settings it is handed, through resolveChannelCaptureSurface(), the same composition a stream's registration takes, so the variant asked for is the one the next
+ * stream tuning that source will want. A source whose surface is the preset's own, because its learned size fills the preset or the capture-at-preset setting
+ * forces it, needs no variant of its own, so a variant is asked for wherever a learned source's surface is not the preset's own, the smallest preset's floor
+ * beneath a larger preset among them. That is a question of dimensions, so the ask compares the surface with the preset's and never reads its reason.
+ * Surfaces shared by several sources are asked for once, and every ask is awaited together, which resolves once each has encoded or failed; callers that do not
  * want to wait void the call. The encoder's binary is resolved before any ask, as generatePreroll() resolves it, so when the settings handler calls
  * generatePreroll() and then this, the candidate preset's asks reach the scheduler first and its preset-first ranking decides who takes a free slot; with no FFmpeg
  * available nothing is asked, the boot's preset generation having already reported it.
- * @param options - Which channels, which settings and which encoder the asks use.
- * @param options.channelKeys - The canonical keys of the channels whose fitted variants to ask for. Defaults to every channel holding delivered-size records.
+ * @param options - Which sources, which settings and which encoder the asks use.
+ * @param options.sourceKeys - The keys of the sources whose fitted variants to ask for. Defaults to every source holding delivered-size records.
  * @param options.encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
  * @param options.settings - The settings whose preset, capture-at-preset setting and allowlist decide each surface and its codecs. Defaults to a copy of the
  *   running configuration's, the settings the next stream would register with.
  */
-export async function ensureLearnedPrerollVariants({ channelKeys = listDeliveredSizeChannels(), encoder = DEFAULT_PREROLL_ENCODER,
-  settings = snapshotStreamSettings(CONFIG) }: { channelKeys?: Iterable<string>; encoder?: PrerollEncoder; settings?: StreamSettings } = {}): Promise<void> {
+export async function ensureLearnedPrerollVariants({ encoder = DEFAULT_PREROLL_ENCODER, settings = snapshotStreamSettings(CONFIG),
+  sourceKeys = listDeliveredSizeSources() }: { encoder?: PrerollEncoder; settings?: StreamSettings; sourceKeys?: Iterable<string> } = {}): Promise<void> {
 
   if(!(await encoder.resolve())) {
 
@@ -708,9 +720,9 @@ export async function ensureLearnedPrerollVariants({ channelKeys = listDelivered
   const keys = new Map<string, PrerollVariantKey>();
   const preset = getPresetViewportFor(settings.qualityPreset);
 
-  for(const channelKey of channelKeys) {
+  for(const sourceKey of sourceKeys) {
 
-    const surface = resolveChannelCaptureSurface({ channelKey, settings });
+    const surface = resolveChannelCaptureSurface({ settings, sourceKey });
 
     if(sameSize(surface, preset)) {
 
@@ -727,18 +739,18 @@ export async function ensureLearnedPrerollVariants({ channelKeys = listDelivered
 }
 
 /* The settings whose save changes the variants a new stream prefers: the preset names their surface and the ceiling of every fitted one, the allowlist their codec,
- * the capture-at-preset setting switches every learned channel between its fitted surface and the forced preset, so turning it off makes each learned channel's
+ * the capture-at-preset setting switches every learned source between its fitted surface and the forced preset, so turning it off makes each learned source's
  * fitted variant wanted again, the segment duration names their cadence, and the frame rate and the video bitrate move the level the capture derives.
  */
 const PREROLL_SETTING_PATHS: readonly string[] = [ "hls.segmentDuration", "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.frameRate",
   "streaming.qualityPreset", "streaming.videoBitsPerSecond" ];
 
 /**
- * Builds the configuration handler that asks the scheduler for the variants the streams registering after a save will want, when the save changes one of the
- * settings PREROLL_SETTING_PATHS names: the candidate preset's variants through generatePreroll() and every learned channel's
- * fitted variants through ensureLearnedPrerollVariants(), so those streams find their variants ready or encoding. The candidate's settings are copied once and
- * handed to each ask, so the preset and the fitted surfaces are read from one snapshot of the save. Neither ask is awaited, so the save answers without waiting
- * on an encode. A save that touches none of those settings returns at once. Nothing here can fail, so the handler refuses nothing.
+ * Builds the configuration handler that asks the scheduler for the variants the streams registering after a save will want, when the save changes one of the settings
+ * PREROLL_SETTING_PATHS names: the candidate preset's variants through generatePreroll() and every learned source's fitted variants through
+ * ensureLearnedPrerollVariants(), so those streams find their variants ready or encoding. The candidate's settings are copied once and handed to each ask, so the preset
+ * and the fitted surfaces are read from one snapshot of the save. Neither ask is awaited, so the save answers without waiting on an encode. A save that touches none of
+ * those settings returns at once. Nothing here can fail, so the handler refuses nothing.
  *
  * The module builds the registered handler over the production encoder, and a test builds one over an encoder of its own.
  * @param encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
@@ -763,10 +775,10 @@ export function createPrerollSettingsHandler(encoder: PrerollEncoder = DEFAULT_P
 /**
  * Encodes one preroll variant and stores it in the variant cache, resolving true once it is stored and false when no FFmpeg is available, the encode fails, or its output
  * carries no media segment. It never rejects, so the scheduler always gets its slot back. FFmpeg creates PREROLL_TOTAL_DURATION seconds of black frame + silence at the
- * key's surface as fragmented MP4, from shared parameters (input sources, duration, audio codec, fMP4 output flags) combined with the key's codec-specific video encoder
- * arguments, the profile and level the key declares and the group of pictures its cadence names, and the output is split into an init segment (ftyp + moov) and
- * individual media segments (moof + mdat pairs) using the MP4 box parser. Each segment has naturally monotonic PTS because it comes from a continuous FFmpeg encode, and
- * the encode is bounded by the generation deadline.
+ * key's surface as fragmented MP4, from shared parameters (input sources, duration, no B-frames, audio codec, fMP4 output flags) combined with the key's
+ * codec-specific video encoder arguments, the profile and level the key declares and the group of pictures its cadence names, and the output is split into an init
+ * segment (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4 box parser. Each segment has naturally monotonic PTS because it comes from a
+ * continuous FFmpeg encode, and the encode is bounded by the generation deadline.
  * @param key - The variant to encode.
  * @param encoder - How the binary is resolved and the encode is run.
  * @returns Whether the variant was stored.
@@ -776,7 +788,9 @@ async function generateVariant(key: PrerollVariantKey, encoder: PrerollEncoder):
   const id = prerollVariantId(key);
 
   // The group of pictures is the key's cadence in frames at the source's constant rate, so with frag_keyframe each preroll segment is one group at the stream's
-  // segment duration, as each of the capture's segments is.
+  // segment duration, as each of the capture's segments is. No variant encodes B-frames, because the capture's frames present at their decode times: a reorder
+  // delay would open the video's decode times ahead of its presentation, which the muxer covers by stretching the audio's first packet, so the audio would run
+  // past the video by that delay every pass.
   const args = [
     "-hide_banner", "-nostats", "-loglevel", "warning",
     "-f", "lavfi", "-i", "color=black:size=" + formatResolution(key.width, key.height) + ":rate=" + String(PREROLL_FRAME_RATE) + ":duration=" +
@@ -784,8 +798,9 @@ async function generateVariant(key: PrerollVariantKey, encoder: PrerollEncoder):
     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
     "-t", String(PREROLL_TOTAL_DURATION),
     ...PREROLL_VIDEO_ARGUMENTS[key.codec],
-    ...getCaptureProfileArguments(key.codec, key.level),
+    ...getCaptureProfileArguments(key.codec, key.level, PREROLL_X265_PARAMETERS),
     "-g", String(Math.round(PREROLL_FRAME_RATE * key.cadence)),
+    "-bf", "0",
     "-c:a", "aac", "-b:a", "128000",
     "-f", "mp4",
     "-movflags", "frag_keyframe+empty_moov+default_base_moof+skip_sidx+skip_trailer",
@@ -925,18 +940,22 @@ export async function spawnAndCollect(ffmpegBin: string, args: string[], options
  * Splits an fMP4 buffer into an init segment (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4 box parser. The init segment contains codec
  * configuration needed by the HLS client to initialize its decoder. Each moof+mdat pair becomes a distinct segment buffer with naturally monotonic PTS timestamps.
  *
- * Duration extraction: the moov box is parsed with parseMoovTrackInfo() to get per-track timescales. Each moof is then parsed with offsetMoofTimestamps() (with an
- * empty offset map for pure pass-through) to extract per-track trun durations. The maximum duration across tracks (converted to seconds via timescale) becomes the
- * segment's EXTINF duration.
+ * Duration extraction: the moov box is parsed with parseMoovTrackInfo() to get per-track timescales, which the variant keeps. Each moof is then parsed with
+ * offsetMoofTimestamps() (with an empty offset map for pure pass-through) to extract per-track trun durations. The maximum duration across tracks (converted to
+ * seconds via timescale) becomes the segment's EXTINF duration. Each track's durations summed across the segments are that track's span, and the longest track's
+ * span, in seconds, is the pass span, the distance the loop moves every track per pass.
  *
  * @param data - The complete fMP4 output from FFmpeg.
- * @returns The parsed buffers and durations, or null if the output was incomplete.
+ * @returns The parsed buffers, the segment durations, the pass span (the longest of the tracks' summed durations, in seconds) and each track's timescale, or null
+ *   if the output was incomplete.
  */
 function splitPrerollBuffers(data: Buffer): Nullable<Omit<PrerollVariant, "key">> {
 
   const initBoxes: Buffer[] = [];
   const mediaSegments: Buffer[] = [];
   const durations: number[] = [];
+  const trackSpans = new Map<number, bigint>();
+  const trackTimescales = new Map<number, number>();
   let moovBox: Nullable<Buffer> = null;
 
   // Accumulator for the current moof+mdat pair. A segment is finalized when the mdat following a moof arrives.
@@ -985,11 +1004,9 @@ function splitPrerollBuffers(data: Buffer): Nullable<Omit<PrerollVariant, "key">
     const trackInfoMap = parseMoovTrackInfo(moovBox);
 
     // Build a timescale lookup from trackId to timescale.
-    const timescales = new Map<number, number>();
-
     for(const [ trackId, info ] of trackInfoMap) {
 
-      timescales.set(trackId, info.timescale);
+      trackTimescales.set(trackId, info.timescale);
     }
 
     // Extract duration from each segment's moof box. The offsetMoofTimestamps function with an empty offset map acts as a pure reader - it returns per-track
@@ -1007,14 +1024,17 @@ function splitPrerollBuffers(data: Buffer): Nullable<Omit<PrerollVariant, "key">
       const moofSize = segment.readUInt32BE(0);
       const moofData = segment.subarray(0, moofSize);
 
-      // Extract per-track durations from the moof. Take the maximum across tracks and convert to seconds.
+      // Extract per-track durations from the moof. Take the maximum across tracks and convert to seconds. Each track's durations also sum to its span across the
+      // variant, in its own timescale, and the longest of those spans is the pass span.
       const trackResults = offsetMoofTimestamps(moofData, new Map<number, bigint>());
 
       let maxDurationSec = 0;
 
       for(const [ trackId, result ] of trackResults) {
 
-        const timescale = timescales.get(trackId);
+        trackSpans.set(trackId, (trackSpans.get(trackId) ?? 0n) + result.duration);
+
+        const timescale = trackTimescales.get(trackId);
 
         if(timescale && (result.duration > 0n)) {
 
@@ -1032,7 +1052,10 @@ function splitPrerollBuffers(data: Buffer): Nullable<Omit<PrerollVariant, "key">
     }
   }
 
-  return { durations, initSegment, mediaSegments };
+  // One pass's span is its longest track's, so a later pass that moves every track by it opens each track at or after that track's own end in the pass before.
+  const passSpanSec = Math.max(0, ...Array.from(trackTimescales, ([ trackId, timescale ]) => Number(trackSpans.get(trackId) ?? 0n) / timescale));
+
+  return { durations, initSegment, mediaSegments, passSpanSec, trackTimescales };
 }
 
 // Preroll Compositor.
@@ -1089,7 +1112,7 @@ export interface PrerollEntryOptions {
   // Base URL for constructing absolute preroll segment URIs (e.g., "http://192.168.1.100:5589").
   baseUrl: string;
 
-  // Total number of preroll segments. Entries are produced for indices in [startIndex, prerollSegmentCount).
+  // Total number of preroll segments, every pass of the loop they reach included. Entries are produced for indices in [startIndex, prerollSegmentCount).
   prerollSegmentCount: number;
 
   // The zero-based preroll index to start from: the composite window's start minus the preroll's first index, so a resumed stream's window maps onto the preroll's
@@ -1104,7 +1127,8 @@ export interface PrerollEntryOptions {
 /**
  * Builds an array of playlist segment entries for preroll segments within the given index range. Each entry has an absolute URL pointing to the global /preroll/ route
  * and the duration extracted from the preroll segment cache. The builder sets only the URL and duration, and the caller adds any marker its timeline needs (for
- * example, a resumed stream's opening discontinuity). PROGRAM-DATE-TIME is deliberately left out, because preroll is synthetic placeholder content.
+ * example, a resumed stream's opening discontinuity). PROGRAM-DATE-TIME is deliberately left out, because preroll is synthetic placeholder content. An index past
+ * the variant's last segment keeps its own number in the URL, which the segment route reads as the pass it belongs to, and takes that segment's duration.
  *
  * @param options - Entry construction parameters.
  * @returns Ordered array of preroll segment entries for the builder.
@@ -1147,32 +1171,46 @@ export function buildPrerollInitUri(baseUrl: string, variant: PrerollVariantKey 
  * one at a time as wall-clock time passes - a segment beyond the initial window appears once elapsed time reaches the summed duration of the segments past the
  * initial window up to and including itself.
  *
- * @param totalSegments - The number of segments available (from variant.mediaSegments.length). Distinct from durations.length - the durations array is tracked
- *   separately and may differ in length.
+ * The reveal loops past the variant's last segment up to its limit, each index past the last naming a segment of a later pass, so its duration is read modulo the
+ * segment count. A looping stream reveals without a limit, Number.POSITIVE_INFINITY, until its tune commits a boundary, and every duration the split stores is
+ * positive, so an unlimited reveal still ends at the elapsed time.
+ *
+ * @param totalSegments - The number of segments one pass holds (from variant.mediaSegments.length), the count every index is read modulo. Distinct from
+ *   durations.length - the durations array is tracked separately and may differ in length.
  * @param durations - Per-segment duration in seconds (from variant.durations). A missing entry at a given index falls back to 2 seconds.
  * @param elapsedSec - Elapsed wall-clock time in seconds since the preroll began. May be negative if the start time is in the future.
+ * @param limit - The most segments ever revealed, any number of passes, Number.POSITIVE_INFINITY for no limit. Defaults to one pass.
  * @param initialWindow - Number of segments revealed immediately, regardless of elapsed time. Defaults to PREROLL_INITIAL_WINDOW.
  * @returns The number of segments to reveal.
  */
-export function computeReveal(totalSegments: number, durations: readonly number[], elapsedSec: number, initialWindow = PREROLL_INITIAL_WINDOW): number {
+export function computeReveal(totalSegments: number, durations: readonly number[], elapsedSec: number, limit = totalSegments,
+  initialWindow = PREROLL_INITIAL_WINDOW): number {
 
-  let revealCount = Math.min(initialWindow, totalSegments);
+  // A variant with no segments has nothing to reveal, and every index below is read modulo the count.
+  if(totalSegments === 0) {
+
+    return 0;
+  }
+
+  // The initial window counts segments across passes, as the rest of the reveal does, so a pass shorter than the window takes nothing from it.
+  const firstReveal = Math.min(initialWindow, limit);
+  let revealCount = firstReveal;
 
   // Compute the total duration of the initial window. Segments beyond the initial window are revealed progressively - each one becomes visible once elapsed time
   // reaches the summed duration of the segments past the initial window up to and including itself. The initial window's own duration is excluded from that sum
   // because those segments were available from the start.
   let initialWindowDuration = 0;
 
-  for(let i = 0; i < Math.min(initialWindow, totalSegments); i++) {
+  for(let i = 0; i < firstReveal; i++) {
 
     initialWindowDuration += durations[i] ?? 2;
   }
 
   let cumulativeDuration = initialWindowDuration;
 
-  for(let i = initialWindow; i < totalSegments; i++) {
+  for(let i = firstReveal; i < limit; i++) {
 
-    cumulativeDuration += durations[i] ?? 2;
+    cumulativeDuration += durations[i % totalSegments] ?? 2;
 
     if(elapsedSec < (cumulativeDuration - initialWindowDuration)) {
 
@@ -1190,6 +1228,10 @@ export function computeReveal(totalSegments: number, durations: readonly number[
  * positional call could transpose without the compiler noticing.
  */
 export interface ProgressiveRevealOptions {
+
+  // The most segments the reveal reaches, any number of passes: Number.POSITIVE_INFINITY while the stream's placeholder loops, and the boundary its tune
+  // committed after. Absent, the reveal stops at the end of one pass.
+  readonly limit?: number;
 
   // The epoch millisecond instant of the poll the reveal is being computed for.
   readonly now: number;
@@ -1220,7 +1262,7 @@ export function computeProgressiveReveal(options: ProgressiveRevealOptions): num
 
   const elapsedSec = (now - prerollStartTime) / 1000;
 
-  return computeReveal(variant.mediaSegments.length, variant.durations, elapsedSec);
+  return computeReveal(variant.mediaSegments.length, variant.durations, elapsedSec, options.limit);
 }
 
 // Playlist Generation.
@@ -1255,6 +1297,10 @@ export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
  * discontinuity, because its preroll opens a new timeline. A fresh stream's playlist starts its media sequence at 0 and carries neither the discontinuity
  * sequence nor the marker.
  *
+ * The playlist lists the reveal's last PREROLL_INITIAL_WINDOW entries, the window its first request opens with, whichever passes they come from, and its media
+ * sequence advances past the entries that left. A later pass continues the first one's timeline, so it carries no marker of its own, and once a resumed stream's
+ * first entry leaves, the discontinuity sequence counts the marker it carried.
+ *
  * @param options - See PrerollPlaylistOptions.
  * @returns The complete HLS playlist string, or an empty string if the preroll is not ready.
  */
@@ -1267,25 +1313,26 @@ export function generatePrerollPlaylist(options: PrerollPlaylistOptions): string
     return "";
   }
 
-  // The wider object satisfies the narrower reveal options, so the two instants reach the reveal math under their own names.
+  // The wider object satisfies the narrower reveal options, so the two instants and the limit reach the reveal math under their own names.
   const revealCount = computeProgressiveReveal(options);
-  const entries = buildPrerollEntries({ baseUrl, prerollSegmentCount: revealCount, startIndex: 0, variant });
+  const startIndex = Math.max(0, revealCount - PREROLL_INITIAL_WINDOW);
+  const entries = buildPrerollEntries({ baseUrl, prerollSegmentCount: revealCount, startIndex, variant });
 
   // A resumed stream's preroll opens a new timeline, its own init segment and its timestamps restarting, so its first entry carries the discontinuity marker and the
-  // playlist reports the persisted count as its discontinuity sequence, a count of 0 included because the playlist then holds a marker. A fresh stream's playlist
-  // carries neither.
+  // playlist reports the persisted count as its discontinuity sequence, a count of 0 included because the playlist then holds a marker. Once that entry has left
+  // the window the sequence counts its marker. A fresh stream's playlist carries neither.
   const [first] = entries;
 
-  if(resumePosition && first) {
+  if(resumePosition && first && (startIndex === 0)) {
 
     first.discontinuity = true;
   }
 
   return buildPlaylist({
 
-    discontinuitySequence: resumePosition?.discontinuityCount,
+    discontinuitySequence: resumePosition ? (resumePosition.discontinuityCount + ((startIndex > 0) ? 1 : 0)) : undefined,
     initialMapUri: buildPrerollInitUri(baseUrl, variant),
-    mediaSequence: resumePosition?.segmentIndex ?? 0,
+    mediaSequence: (resumePosition?.segmentIndex ?? 0) + startIndex,
     targetDuration: getPrerollMaxDuration(variant),
     version: 7
   }, entries);
@@ -1375,17 +1422,50 @@ export function setupPrerollRoutes(app: Express): void {
 
     const index = parseInt(match[1] ?? "", 10);
 
-    if(!Number.isFinite(index) || (index < 0) || (index >= variant.mediaSegments.length)) {
+    if(!Number.isSafeInteger(index) || (index < 0)) {
 
       res.status(404).send("Preroll segment not found.");
 
       return;
     }
 
+    // A URL names the same bytes for the process's life whichever pass its index falls in, so a later pass's copy takes the first pass's cache headers too.
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.setHeader("Content-Type", "video/mp4");
-    res.send(variant.mediaSegments[index]);
+    res.send(loopedSegmentBytes(variant, index));
   });
+}
+
+/**
+ * Returns the bytes a preroll segment index names in the loop. An index in the first pass is served from the cached bytes as they are. A later pass's index is a copy
+ * of the same segment with every track's decode times moved forward by the pass span times the passes before it, in the track's own timescale, so the tracks keep
+ * advancing together across every pass, as one continuous preroll would, and the cached bytes are never written. The move converts in the order the segmenter's
+ * anchor does, span times passes times timescale, so a live track anchored at the end of the passes opens where the loop's next pass would open its placeholder
+ * track: on the same tick where the live track shares its placeholder track's timescale, and within half a tick of the live track's timescale where it does not.
+ * @param variant - The cached variant the route's parameters name.
+ * @param index - The segment index, any pass's, non-negative.
+ * @returns The segment's bytes.
+ */
+function loopedSegmentBytes(variant: PrerollVariant, index: number): Buffer {
+
+  const count = variant.mediaSegments.length;
+  const passesBefore = Math.floor(index / count);
+  const cached = variant.mediaSegments[index % count] ?? Buffer.alloc(0);
+
+  if(passesBefore === 0) {
+
+    return cached;
+  }
+
+  const copy = Buffer.from(cached);
+  const offsets = new Map(Array.from(variant.trackTimescales, ([ trackId, timescale ]): [ number, bigint ] => [ trackId,
+    BigInt(Math.round(variant.passSpanSec * passesBefore * timescale)) ]));
+
+  // The segment opens with its moof, whose first four bytes are its size, and offsetMoofTimestamps writes the moved decode times in place, through the subarray, into
+  // the copy's own memory.
+  offsetMoofTimestamps(copy.subarray(0, copy.readUInt32BE(0)), offsets);
+
+  return copy;
 }
 
 /* Module-load side effect: register the handler once per process, as every config-change handler registers, so it is in place before the first save can reach

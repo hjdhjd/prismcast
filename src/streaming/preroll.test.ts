@@ -481,7 +481,7 @@ describe("setupPrerollRoutes", () => {
 
 describe("the stream context preroll encodes run in", () => {
 
-  // The variant a learned size fitted beneath the default preset names, the kind a stream's delivered-size recorder asks for its channel. No row readies it.
+  // The variant a learned size fitted beneath the default preset names, the kind a stream's delivered-size recorder asks for its source. No row readies it.
   const LEARNED_KEY: PrerollVariantKey = { cadence: 2, codec: "h264", height: 540, level: "3.1", width: 960 };
 
   /**
@@ -511,8 +511,8 @@ describe("the stream context preroll encodes run in", () => {
 
   test("runs an ask's encode outside the stream context the ask was made and drained in", async (t) => {
 
-    /* A stream's delivered-size recorder asks for its channel's learned variant inside that stream's context, and with no capture stream registered the ask's own drain
-     * starts the encode at once, still inside it. The encode inherits that context unless the drain leaves it where the encode starts, so the encoder's
+    /* A stream's delivered-size recorder asks for its source's learned variant inside that stream's context, and with no capture stream registered the ask's own
+     * drain starts the encode at once, still inside it. The encode inherits that context unless the drain leaves it where the encode starts, so the encoder's
      * resolve and run each record the stream ID they see. The asker reads its own ID the moment the ask returns.
      */
     t.mock.method(LOG, "warn", () => { /* The failed encode's warning is not what this row reads. */ });

@@ -40,6 +40,7 @@ import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { registerStreamController } from "./registry.helpers.ts";
 
 // The URL every row's tune loads. Its profile is the row's own, so nothing about the domain decides the route.
 const TUNE_URL = "https://navigate.test/watch";
@@ -784,10 +785,14 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
         call.resolve({});
       }
     };
+
+    using stream = registerStreamController("navigation-failure-line");
+
     const fake = makeTuneDouble({ ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
-    const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9431,
-      probeIdentity: { key: "navigation-failure-line", stamp: "navigation-failure-line" }, settings: makeStreamSettings(), startTime: 0,
-      streamId: "navigation-failure-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
+    const outcome = track(setupStream({ attemptStartedAt: 0, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9431,
+      probeIdentity: { key: "navigation-failure-line", stamp: "navigation-failure-line" }, settings: makeStreamSettings(), settledAttempts: [],
+      signal: stream.controller.signal, startTime: 0, streamId: "navigation-failure-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ },
+    makeDeps(tunePage(fake))));
 
     // Each attempt reaches its hub load, spends its link window, and waits out the backoff that follows it, which the last attempt has none of.
     const runAttempt = async (attempt: number, backoffMs: number): Promise<void> => {
@@ -829,10 +834,13 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
 
     t.mock.method(LOG, "warn", () => { /* The setup's warnings are not what this row measures. */ });
 
+    using stream = registerStreamController("navigation-load-line");
+
     const fake = makeTuneDouble();
-    const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9432,
-      probeIdentity: { key: "navigation-load-line", stamp: "navigation-load-line" }, settings: makeStreamSettings(), startTime: 0,
-      streamId: "navigation-load-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
+    const outcome = track(setupStream({ attemptStartedAt: 0, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9432,
+      probeIdentity: { key: "navigation-load-line", stamp: "navigation-load-line" }, settings: makeStreamSettings(), settledAttempts: [],
+      signal: stream.controller.signal, startTime: 0, streamId: "navigation-load-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ },
+    makeDeps(tunePage(fake))));
 
     await untilNavigations(fake, 1);
     fake.emit("request", makePageRequest({ frame: fake.page.mainFrame(), navigation: true, url }));

@@ -322,7 +322,7 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
     return;
   }
 
-  const displayName = validation.channel.name ?? channelId;
+  const displayName = validation.sources[0].channel.name ?? channelId;
 
   let attempts = 0;
 
@@ -335,12 +335,10 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
       // eslint-disable-next-line no-await-in-loop
       const streamId = await deps.initializeStream({
 
-        channel: validation.channel,
         channelName: channelId,
         clientAddress: null,
         preTuned: true,
-        sourceKey: validation.sourceKey,
-        url: validation.channel.url
+        sources: validation.sources
       });
 
       if(streamId !== null) {

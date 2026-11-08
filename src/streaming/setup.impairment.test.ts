@@ -11,8 +11,8 @@
  * no Chrome, no CDP, and no page are involved at all.
  */
 import type { Browser, Page } from "puppeteer-core";
-import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../browser/index.ts";
-import { StreamSetupError, setupStream } from "./setup.ts";
+import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../browser/index.ts";
+import { StreamSetupError, classifyTuneFailure, setupStream } from "./setup.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { BrowserPurpose } from "../browser/index.ts";
@@ -30,6 +30,7 @@ import { isCaptureInfrastructureError } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { registerStreamController } from "./registry.helpers.ts";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";
@@ -41,14 +42,19 @@ const PROBE_IDENTITY: ProbeCacheIdentity = { key: "capture-impairment-case", sta
 // The stream's start instant, which setup takes from the pending entry. A fixed instant, because no row here completes a tune whose monitor would report it.
 const STREAM_START_TIME = 1700000000000;
 
+// The stream's string id, which every case's stream registers its controller under.
+const STREAM_ID = "capture-impairment-test";
+
 /**
  * Builds the setup options every case tunes with: the pending entry's ids, settings, and start instant beside the probe identity and the URL.
+ * @param signal - The stream's termination signal, from the controller the case registered for its stream.
  * @returns The options for setupStream.
  */
-function makeSetupOptions(): Parameters<typeof setupStream>[0] {
+function makeSetupOptions(signal: AbortSignal): Parameters<typeof setupStream>[0] {
 
-  return { bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-    startTime: STREAM_START_TIME, streamId: "capture-impairment-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL };
+  return { attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY,
+    settings: makeStreamSettings(), settledAttempts: [], signal, startTime: STREAM_START_TIME, streamId: STREAM_ID, surface: { height: 1080, width: 1920 },
+    url: STREAM_URL };
 }
 
 // The impairment the refusing accessor reports, matching the shape a probe's verdict records.
@@ -156,7 +162,9 @@ describe("setupStream - a browser that can no longer start captures", () => {
     const errors = captureErrors(t);
     const refusal = new BrowserCaptureImpairedError(IMPAIRMENT);
 
-    await assert.rejects(setupStream(makeSetupOptions(), (): void => { /* No circuit break here. */ },
+    using stream = registerStreamController(STREAM_ID);
+
+    await assert.rejects(setupStream(makeSetupOptions(stream.controller.signal), (): void => { /* No circuit break here. */ },
       makeDeps(refusal)), { constructor: StreamSetupError, statusCode: 503,
       userMessage: "The browser could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry shortly." },
     "the refusal reaches the caller as a 503 carrying the impairment message");
@@ -173,12 +181,32 @@ describe("setupStream - a browser that can no longer start captures", () => {
     // about streams; collapsing the pair into one message would fail here.
     const errors = captureErrors(t);
 
-    await assert.rejects(setupStream(makeSetupOptions(), (): void => { /* No circuit break here. */ },
+    using stream = registerStreamController(STREAM_ID);
+
+    await assert.rejects(setupStream(makeSetupOptions(stream.controller.signal), (): void => { /* No circuit break here. */ },
       makeDeps(new BrowserUnavailableError(0))), { constructor: StreamSetupError, statusCode: 503,
       userMessage: "The capture system is recovering. Please retry shortly." },
     "the governor's back-off keeps its own message");
 
     assert.deepEqual(purposes, ["capture"], "the establishment declared the capture purpose on this path too");
     assert.equal(errors.count, 0, "and it is quiet for the same reason");
+  });
+
+  test("refuses a tune whose launch a readiness loss superseded as the capture system recovering, a refusal a walk over sources stops on", async (t) => {
+
+    // A superseded launch is the browser's state, as a cooling governor is, so the next source would meet it as well: the walk reads it as a refusal and ends there.
+    const errors = captureErrors(t);
+
+    using stream = registerStreamController(STREAM_ID);
+
+    const failure = await setupStream(makeSetupOptions(stream.controller.signal), (): void => { /* No circuit break here. */ },
+      makeDeps(new BrowserSupersededError())).then(() => null, (error: unknown) => error);
+
+    assert.ok(failure instanceof StreamSetupError, "the superseded launch refuses the tune");
+    assert.equal(failure.statusCode, 503);
+    assert.equal(failure.userMessage, "The capture system is recovering. Please retry shortly.", "with the recovering message");
+    assert.equal(errors.count, 0, "quietly");
+    assert.deepEqual(classifyTuneFailure(failure), { kind: "stop", marks: false, phrase: "did not start playing" },
+      "and a walk stops on it, marking nothing");
   });
 });

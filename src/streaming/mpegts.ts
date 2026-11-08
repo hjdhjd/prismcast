@@ -73,7 +73,8 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
 
   // No existing stream - validate the channel before flushing headers. This ensures we can still return proper error responses for invalid channels, disabled
   // channels, and login mode.
-  const validation = validateChannel(channelName);
+  const profileOverride = req.query["profile"] as string | undefined;
+  const validation = validateChannel(channelName, profileOverride);
 
   if(!validation.valid) {
 
@@ -98,13 +99,12 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
 
     streamId = await initializeStream({
 
-      channel: validation.channel,
       channelName,
       clientAddress: req.ip ?? req.socket.remoteAddress ?? null,
+      clientWaiting: (): boolean => !req.destroyed,
       mpegTsClient: true,
-      profileOverride: req.query["profile"] as string | undefined,
-      sourceKey: validation.sourceKey,
-      url: validation.channel.url
+      profileOverride,
+      sources: validation.sources
     });
   } catch(error) {
 
@@ -211,6 +211,10 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
    */
   const waiting = getStream(streamId);
 
+  // The client's arrival stamps the stream's access before it waits, so a client that keeps arriving on a stream still setting up reads as a client to the tune's
+  // walk, which tries another source only for a stream someone is waiting on. The client is counted only once it connects below.
+  updateLastAccess(streamId, systemClock.now());
+
   // Wait for the init segment to be available. For capture-mode streams, this waits for the fMP4 init segment (ftyp+moov). A native fMP4 relay waits for its
   // video track's first upstream initialization - the same track this connection's remuxer resolves, so the guard below and this wait watch one thing. Every
   // other native stream had signalInitSegmentReady() called during setup, so this returns instantly.
@@ -247,6 +251,17 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
    * The fallback to "ffmpeg" leaves spawn() to a PATH lookup when the resolver found no binary; the spawn then fails with ENOENT if PATH is also empty.
    */
   const ffmpegBin = (await resolveFFmpegPath()) ?? "ffmpeg";
+
+  /* A client that left during setup or a wait above has already had its close event, so the close cleanup connectMpegTsClient registers would never run,
+   * and a client counted here would hold the stream's MPEG-TS count above zero, keeping the idle sweep from ever ending a stream nobody watches and its remuxer
+   * alive. Such a client returns here with nothing counted, registered or spawned. The read is sound because this route's request is a bodiless GET, whose
+   * destroyed flag stays false until its socket closes - the fact the close cleanup itself rests on - and nothing from this read through that cleanup's
+   * registration yields, so a client that leaves after the read is heard by its close event.
+   */
+  if(req.destroyed) {
+
+    return;
+  }
 
   // Get the stream from the registry.
   const stream = getStream(streamId);

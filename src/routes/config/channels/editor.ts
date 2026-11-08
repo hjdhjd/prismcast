@@ -10,7 +10,7 @@ import { NEW_CUSTOM_SOURCE, getAuthDomainForChannel, getChannelAvailability, get
   getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasOwnOrder, hasPredefinedSuffix,
   listChannelSources } from "../../../config/services.ts";
 import type { ServiceMeta, SourceRow } from "../../../config/services.ts";
-import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField,
+import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
   resolveChannelRowInputs } from "./table.ts";
 import { generateBadge, generateRowGrip, serviceDisplaySpan } from "../../components.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
@@ -314,7 +314,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   const words = sourcesViewWords({ following: !hasOwnOrder(choice), labels: walk.map((sourceKey) => getSourceLabel(sourceKey) ?? getChannelServiceLabel(channel)),
     rowCount: rows.length });
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
-  const healthSentence = channelHealthSentence({ authDomain: getAuthDomainForChannel(walk[0] ?? key), availability, key });
+  const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key, walk[0] ?? key) });
   const serviceMeta = getServiceMeta();
   const footLine = sourcesFootLine(key, name);
 

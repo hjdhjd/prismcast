@@ -31,7 +31,7 @@
  * reset module state - the deferred path resolvers built into the file-store framework pick up the new directory automatically.
  */
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
-import { getDefinedChannelKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
+import { getDefinedSourceKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { setDvrHost, stopShowInfoPolling } from "../../src/streaming/showInfo.ts";
 import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/index.ts";
@@ -258,7 +258,7 @@ export async function initializePersistence(ctx: IntegrationContext): Promise<vo
 
   await initializeUserProfiles();
   await initializeUserChannels();
-  await loadHealthState(getDefinedChannelKeys());
+  await loadHealthState(getDefinedSourceKeys());
   await loadProviderLineups();
 }
 

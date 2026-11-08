@@ -21,7 +21,7 @@ import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing,
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { getAuthDomainForChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
   setServiceOrder } from "../../../src/config/services.ts";
-import { markDomainAuth, markDomainAuthRequired } from "../../../src/config/health.ts";
+import { markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../src/config/health.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { DOMAIN_CONFIG } from "../../../src/config/sites.ts";
@@ -499,6 +499,28 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
 
       setServiceOrder([]);
     }
+  });
+
+  test("the health title names the source a success played on, a failure names none, and the login title names the source the record names", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const first = getTuneWalk("abc")[0] ?? "abc";
+    const label = getSourceLabel(first) ?? "";
+
+    markChannelSuccess("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+
+    const success = generateChannelRowHtml("abc");
+
+    assert.match(icon(success, "health")[1] ?? "", new RegExp("title=\"Last tune succeeded via " + escapeHtml(label) + " "), "a success names where it played");
+    assert.match(icon(success, "login")[1] ?? "", new RegExp("title=\"Click to log in to this channel&#39;s sources\\. " + escapeHtml(label) + " "),
+      "the login title names the source the record names");
+
+    markChannelFailure("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+
+    assert.match(icon(generateChannelRowHtml("abc"), "health")[1] ?? "", /title="Last tune failed just now\."/, "a failure names no source");
   });
 });
 

@@ -1100,5 +1100,8 @@ export const directvProvider: ProviderModule = {
     prepare: installChannelNameNormalizer,
     resolveDirectUrl: resolveDirectvDirectUrl
   },
-  strategyName: "directvGrid"
+  strategyName: "directvGrid",
+
+  // DirecTV Stream plays one stream at a time for an account in a browser, and a second tab shows a screen saying so in place of the player.
+  streamLimit: { known: 1, screenText: "You can only stream video in one browser tab at a time" }
 };

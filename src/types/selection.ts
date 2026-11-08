@@ -203,6 +203,19 @@ export interface PlaybackWall {
 }
 
 /**
+ * A provider's limit on the streams one account plays at once. A tune that meets the limit screen fails at once rather than waiting out its video wait, because
+ * no wait or retry on that service plays until one of the account's streams ends.
+ */
+export interface StreamLimit {
+
+  // The streams the service is known to play at once for one account.
+  readonly known?: number;
+
+  // A sentence the service's limit screen renders, read in the page's shown text.
+  readonly screenText?: string;
+}
+
+/**
  * Unified provider contract that bundles identity metadata, tuning strategy, and channel discovery into a single registry entry. Each provider tuning file
  * exports one ProviderModule. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies (thumbnailRow,
  * tileClick) remain bare ChannelStrategyEntry objects - they are not providers.
@@ -296,6 +309,10 @@ export interface ProviderModule {
   // Must equal the channelSelection.strategy value on this provider's registered profile. The coordinator's tune dispatcher uses this field to route tune calls
   // to the correct provider module - if this drifts from the profile, the dispatcher will not find the provider and channels will fall through to generic handling.
   strategyName: ChannelSelectionStrategy;
+
+  // What the provider is known to allow in streams at once for one account, and the screen it shows a tune past that limit. Omitted for every provider whose
+  // limit and screen are unknown.
+  streamLimit?: StreamLimit;
 
   // Optional validator called after a successful precache to determine whether the results prove the provider is authenticated. When defined, precaching calls
   // this with the discovered channels and only marks the provider as authenticated if it returns true. When omitted, any non-empty precache result proves auth.

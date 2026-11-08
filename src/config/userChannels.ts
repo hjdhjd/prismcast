@@ -10,8 +10,8 @@ import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sani
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
 import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getChannelSources, getFirstSource, getResolvedChannel, hasPredefinedSuffix,
-  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, pruneChoice, rankListedSources, setChannelSources, shortestFirst,
-  wouldBeCustomSource } from "./services.ts";
+  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, pruneChoice, rankListedSources, setChannelSources,
+  shortestFirst, wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -2159,13 +2159,24 @@ export function getChannelListing(): ChannelListingEntry[] {
 }
 
 /**
- * Returns the canonical key of every channel getChannelListing() lists, disabled channels included and service variants excluded. This is the set the boot's
- * delivered-size sweep keeps: a disabled channel is still defined and may be enabled again, so its learned sizes survive, while a deleted channel's go with it.
+ * Returns the canonical key of every channel getChannelListing() lists, disabled channels included and service variants excluded. This is the set an import's
+ * key diff reads, the channels a write adds or removes.
  * @returns The defined channel keys.
  */
 export function getDefinedChannelKeys(): ReadonlySet<string> {
 
   return new Set(getChannelListing().map((entry) => entry.key));
+}
+
+/**
+ * Returns every source key the defined channels list: each listed channel's sources, disabled channels included, its service variants, its original and its custom
+ * sources among them. This is the set the boot's delivered-size sweep keeps, because sizes are learned per source: a disabled channel or a source switched off is
+ * still defined and may play again, so its learned sizes survive, while a deleted channel's or a removed source's go with it.
+ * @returns The defined source keys.
+ */
+export function getDefinedSourceKeys(): ReadonlySet<string> {
+
+  return new Set(getChannelListing().flatMap((entry) => listChannelSources(entry.key).map(({ key }) => key)));
 }
 
 /**

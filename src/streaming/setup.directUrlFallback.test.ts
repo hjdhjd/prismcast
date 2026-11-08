@@ -28,6 +28,7 @@ import { PageWaitError } from "../browser/pageWait.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
 import { Readable } from "node:stream";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -36,6 +37,7 @@ import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { registerStreamController } from "./registry.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 import { tuneToChannel } from "../browser/video.ts";
 import { waitUntil } from "homebridge-plugin-utils/testing";
@@ -56,8 +58,8 @@ let gotoUrls: string[] = [];
 // What the stub page does as it is closed. Nothing, except in the row that terminates its stream as its first establishment unwinds.
 let onClose: () => void = (): void => { /* Most rows only close the page. */ };
 
-// The stream's termination signal the createPageWithCapture rows are handed. None of them terminates its stream, so it never aborts; setupStream registers its
-// own for the rows that drive it.
+// The stream's termination signal the createPageWithCapture rows are handed. None of them terminates its stream, so it never aborts; the rows that drive
+// setupStream register their stream's own controller, as a stream's registration does, and hand setupStream its signal.
 const STREAM_SIGNAL = new AbortController().signal;
 
 // How many times a case's establishments handed a failure to the capture verdict.
@@ -276,6 +278,19 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     }
   });
 
+  test("rethrows a stream limit raw and keeps the persisted hint, which the screen said nothing about", async () => {
+
+    // The limit screen stands in front of every URL on the service, so the failure is no evidence against the hint, and it leaves the establishment untyped.
+    const limitError = new StreamLimitError("HBO Max");
+
+    gotoFailure = limitError;
+
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => error === limitError, "the limit leaves raw, untyped");
+
+    assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "one load, of the hint");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "the persisted hint is kept");
+  });
+
   test("a page wait's give-up, raw or as the navigate lapse carrying it, is evidence against the URL and evicts the hint", async () => {
 
     // A tune whose load stalled or ran out its ceiling reached a page that never became the channel, which says as much about the URL as a refused load does.
@@ -432,8 +447,11 @@ describe("setupStream - the guide fallback", () => {
      * guide attempt it would have had if the hint had never existed. The navigation list is the assertion - two attempts, the hint then the guide - so removing the
      * fallback leaves a single entry. The typed attempt classifies nothing, so across both establishments exactly one failure, the guide's, reaches the verdict.
      */
-    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    using stream = registerStreamController("direct-url-fallback");
+
+    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the fallback's own failure surfaces to the caller");
 
@@ -447,8 +465,11 @@ describe("setupStream - the guide fallback", () => {
     // guide retry, since a page death is no evidence against the URL.
     gotoFailure = new Error("Attempted to use detached Frame '5D2393C3BF7A9BFEAB6C38D638EA01D8'");
 
-    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    using stream = registerStreamController("direct-url-fallback");
+
+    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
 
@@ -466,9 +487,13 @@ describe("setupStream - the guide fallback", () => {
 
       gotoFailure = new ProfilePickerError("HBO Max's profile selection screen stayed open after its first profile was chosen.");
 
-      await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421,
-        probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE,
-        url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps), isSetupFailure("stayed open"), "the pass's error surfaces to the caller");
+      using stream = registerStreamController("direct-url-fallback");
+
+      await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+        numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+        startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
+      isSetupFailure("stayed open"),
+      "the pass's error surfaces to the caller");
 
       assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first establishment ran, with one load");
     } finally {
@@ -477,13 +502,41 @@ describe("setupStream - the guide fallback", () => {
     }
   });
 
+  test("makes no guide attempt after a stream limit, answering the limit's back-off", async () => {
+
+    // The guide route meets the same limit screen, so the raw limit the establishment rethrows meets no fallback.
+    const limitError = new StreamLimitError("HBO Max");
+
+    gotoFailure = limitError;
+
+    using stream = registerStreamController("direct-url-fallback");
+
+    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
+
+      assert.ok(error instanceof StreamSetupError);
+      assert.equal(error.statusCode, 503);
+      assert.equal(error.cause, limitError);
+
+      return true;
+    }, "the limit surfaces to the caller as its back-off");
+
+    assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first establishment ran, with one load");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "and the persisted hint is kept");
+  });
+
   test("runs a single establishment when no direct URL was in play at all", async () => {
 
     // The ordinary guide tune. With no hint to resolve, usedDirectUrl is false, the catch's typed arm is never entered, and the fallback has nothing to decline.
     evictPersistedWatchUrl("hbomax", "HBO");
 
-    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    using stream = registerStreamController("direct-url-fallback");
+
+    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
 
@@ -500,6 +553,8 @@ describe("setupStream - the guide fallback", () => {
     const streamId = "direct-url-fallback-terminated";
     let termination: AbortSignal | undefined;
 
+    using stream = registerStreamController(streamId);
+
     onClose = (): void => {
 
       const controller = getAbortController(streamId);
@@ -509,8 +564,9 @@ describe("setupStream - the guide fallback", () => {
       unregisterAbortController(streamId);
     };
 
-    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9422, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
+    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9422, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
 
       assert.ok(error instanceof StreamSetupError);
@@ -563,9 +619,12 @@ describe("setupStream - the guide fallback", () => {
       }
     };
 
-    const setup = setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9423, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ },
-    rowDeps);
+    using stream = registerStreamController(streamId);
+
+    const setup = setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9423, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, rowDeps);
 
     // Observed at once, so the rejection is never an unhandled one; the assertion below reads the same promise.
     void setup.catch(() => { /* Read by the assertion below. */ });

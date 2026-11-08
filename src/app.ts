@@ -17,7 +17,7 @@ import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, 
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
-import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
+import { getDefinedSourceKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
@@ -617,8 +617,8 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
     return;
   }
 
-  /* Ask for every learned channel's fitted preroll variants once the server is up. The asks encode in the background through the preroll scheduler, which holds
-   * each encode until the capture streams have settled, so the boot never waits on them and restart time never grows with the set of learned channels. The ask
+  /* Ask for every learned source's fitted preroll variants once the server is up. The asks encode in the background through the preroll scheduler, which holds
+   * each encode until the capture streams have settled, so the boot never waits on them and restart time never grows with the set of learned sources. The ask
    * follows the shutdown check above, so a boot that shutdown has overtaken queues no encode into a process about to exit.
    */
   void deps.ensureLearnedPrerollVariants();
@@ -766,9 +766,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // Load user channels from channels.json in the data directory if it exists.
   await initializeUserChannels();
 
-  // Load persisted health state (channel health, domain auth, and delivered sizes) from health.json. The channel set loaded above is what the load sweeps the
-  // delivered sizes against, so a channel deleted since the last run takes its records with it.
-  await loadHealthState(getDefinedChannelKeys());
+  // Load persisted health state (channel health, domain auth, and delivered sizes) from health.json. The sources the channels loaded above list are what the load
+  // sweeps the delivered sizes against, so a channel or a source deleted since the last run takes its records with it.
+  await loadHealthState(getDefinedSourceKeys());
 
   // Load the provider channel lineups persisted by earlier sessions from provider-lineups.json. They are verify-on-use hints: they load before the browser does,
   // so a boot whose own precache walk comes back empty can still tune a channel directly instead of failing at a guide page it cannot read.

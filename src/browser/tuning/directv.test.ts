@@ -18,13 +18,14 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
-import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import { LOG, extractDomain, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import assert from "node:assert/strict";
 import { directvProvider } from "./directv.ts";
+import { getProvidersForDomain } from "../channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
@@ -482,5 +483,14 @@ describe("DirecTV's guide waits", () => {
 
     assert.deepEqual((await settleOnMockTimers(walk, { maxSteps: 200, stepMs: 500, timers: t.mock.timers })).channels, [], "the walk answers nothing");
     assert.equal(Date.now(), DISCOVERY_TIMEOUT, "once its lineup wait ended at the discovery budget");
+  });
+});
+
+describe("DirecTV's stream limit", () => {
+
+  test("declares one stream and a sentence its limit screen renders, which the provider lookup a tune makes on its guide's domain answers", () => {
+
+    assert.deepEqual(directvProvider.streamLimit, { known: 1, screenText: "You can only stream video in one browser tab at a time" }, "the declaration");
+    assert.equal(getProvidersForDomain(extractDomain(directvProvider.guideUrl))[0], directvProvider, "the tune's lookup answers the declaring provider");
   });
 });

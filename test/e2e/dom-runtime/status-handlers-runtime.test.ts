@@ -510,6 +510,15 @@ describe("status.handlers: formatTime (pure)", () => {
 
     assert.match(out, /^Jan 14, 6:54 AM$/, "cross-day output must carry 'Jan 14, ' as the date prefix");
   });
+
+  test("asked for its seconds, a time renders as '{H}:{MM}:{SS} {AM|PM}', each zero-padded", () => {
+
+    const now = new Date();
+
+    assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 5, 2).toISOString(), true), "8:05:02 PM");
+    assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 54, 30).toISOString(), true), "6:54:30 AM");
+    assert.equal(handlers.formatTime(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 54, 30).toISOString()), "6:54 AM", "and without the ask, none");
+  });
 });
 
 describe("status.handlers: formatTimeAgo (pure)", () => {
@@ -1646,6 +1655,146 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
       assert.match(urlEl.innerHTML, /a=1&amp;b=2&gt;&lt;img src=x&gt;/,
         "the URL's ampersand and angle brackets must be entity-encoded in the rendered markup");
       assert.ok(urlEl.querySelector("img") === null, "no live <img> element may be parsed out of the escaped URL");
+    })();
+  });
+});
+
+/**
+ * The sources a stream's tune tried, today at the given wall-clock times, so formatTime draws them with no date prefix: Hulu at its stream limit, then YouTube TV,
+ * which played.
+ * @returns The attempts, the one that played last.
+ */
+function fellBackAttempts(): NonNullable<StreamSummary["sourceAttempts"]> {
+
+  const now = new Date();
+  const at = (hours: number, minutes: number, seconds: number): number => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds).getTime();
+
+  return [
+    { label: "Hulu", phrase: "is at its stream limit", settledAt: at(20, 5, 2), startedAt: at(20, 5, 1) },
+    { label: "YouTube TV", phrase: null, settledAt: at(20, 5, 16), startedAt: at(20, 5, 2) }
+  ];
+}
+
+describe("status.handlers: the sources a stream tried (renderStreamsTable and handleStreamHealthChanged)", () => {
+
+  test("a channel stream names the source it plays from with \"via\", and an ad-hoc stream names none", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const played = [{ label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "adhoc": makeStream({ id: "adhoc", sourceAttempts: [] }),
+          "channel": makeStream({ channel: "CNN", id: "channel", sourceAttempts: played }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"channel\"] .stream-info .stream-via")?.textContent, "via YouTube TV");
+      assert.equal(ctx.document.querySelectorAll(".stream-row[data-id=\"adhoc\"] .stream-via").length, 0, "an ad-hoc stream tried no source");
+    })();
+  });
+
+  test("a stream that played its first source draws no fallback line and no \"Sources tried:\" block, even expanded", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const played = [{ label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
+        streamData: { "x": makeStream({ id: "x", sourceAttempts: played }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.ok(ctx.document.querySelector(".stream-details[data-id=\"x\"]"), "precondition: the row is expanded");
+      assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 0, "one source tried is no fallback");
+      assert.equal(ctx.document.querySelectorAll(".details-sources").length, 0, "and its list is the via line alone");
+    })();
+  });
+
+  test("a stream that fell back names the first source that failed and lists every attempt with its seconds, the one that played by how long it took", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { expandedStreams: { "x": true }, streamData: { "x": makeStream({ channel: "CNN", id: "x", sourceAttempts: fellBackAttempts() }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const fallback = ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback");
+      const sources = ctx.document.querySelector(".stream-details[data-id=\"x\"] .details-sources");
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source that played");
+      assert.equal(fallback?.textContent, "Fell back from Hulu, which is at its stream limit.", "and the one it fell back from, with why");
+      assert.equal(fallback.getAttribute("title"), "Fell back from Hulu, which is at its stream limit.", "its title holding the whole sentence");
+      assert.equal(sources?.querySelector("strong")?.textContent, "Sources tried:");
+      assert.deepEqual(Array.from(sources.querySelectorAll(".details-source")).map((row) => row.textContent),
+        [ "8:05:02 PM Hulu is at its stream limit.", "8:05:16 PM YouTube TV tuned in 14s." ], "each attempt as it settled, in order");
+    })();
+  });
+
+  test("every source string is escaped in the via line, the fallback line, its title and the list", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const hostile = "<b>Hulu</b> & \"Co\"";
+      const attempts = [
+        { label: hostile, phrase: "needs <i>login</i>", settledAt: 2000, startedAt: 1000 },
+        { label: hostile, phrase: null, settledAt: 3000, startedAt: 2000 }
+      ];
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
+        streamData: { "x": makeStream({ id: "x", sourceAttempts: attempts }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const html = ctx.document.getElementById("streams-tbody")?.innerHTML ?? "";
+
+      assert.equal(ctx.document.querySelectorAll("b, i").length, 0, "no markup a label or phrase carries reaches the page");
+      assert.equal(ctx.document.querySelector(".stream-via")?.textContent, "via " + hostile, "the via line reads the label as text");
+      assert.equal(ctx.document.querySelector(".stream-fallback")?.getAttribute("title"), "Fell back from " + hostile + ", which needs <i>login</i>.",
+        "and so does the title");
+      assert.match(html, /&lt;b&gt;Hulu&lt;\/b&gt; &amp;/, "the markup is drawn escaped");
+      assert.equal(Array.from(ctx.document.querySelectorAll(".details-source")).length, 2, "the list draws each attempt as text");
+    })();
+  });
+
+  test("an unchanged list of the sources tried keeps the cheap path, though every event carries it as a fresh array", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const original = makeStream({ captureCodec: "h264", channel: "CNN", id: "x", sourceAttempts: fellBackAttempts(), streamingMode: "capture" });
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": original } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const rowBefore = ctx.document.querySelector(".stream-row[data-id=\"x\"]");
+
+      handlers.handleStreamHealthChanged({ ...original, health: "stalled", sourceAttempts: fellBackAttempts() }, harness.ctx);
+
+      assert.ok(Object.is(rowBefore, ctx.document.querySelector(".stream-row[data-id=\"x\"]")), "the row keeps its element, so the logo images stand");
+      assert.match(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-health")?.innerHTML ?? "", /Stalled/, "while the health cell takes the event");
+    })();
+  });
+
+  test("an event naming another source redraws the stream-info cell", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const original = makeStream({ captureCodec: "h264", channel: "CNN", id: "x", sourceAttempts: [{ label: "Hulu", phrase: null, settledAt: 2000, startedAt: 1000 }] });
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": original } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+      handlers.handleStreamHealthChanged({ ...original, sourceAttempts: fellBackAttempts() }, harness.ctx);
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source the event does");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback")?.textContent, "Fell back from Hulu, which is at its stream limit.");
     })();
   });
 });

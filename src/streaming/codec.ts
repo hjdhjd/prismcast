@@ -289,12 +289,14 @@ export function formatCaptureCodecLabel(name: string, hardwareAccelerated: boole
 /**
  * Returns the FFmpeg encoder arguments that declare a codec's profile and a level in its decimal form, the startup picture's agreement with the capture. H.264
  * takes -profile:v and -level. HEVC takes -profile:v and the level through -x265-params, because the bundled FFmpeg's libx265 ignores -level, refuses a
- * level_idc spelled as an integer and defaults to the High tier, so the tier is declared beside it.
+ * level_idc spelled as an integer and defaults to the High tier, so the tier is declared beside it. libx265 reads only the last -x265-params an encode carries,
+ * so every other libx265 parameter the caller needs joins this one string after the tier.
  * @param codec - The capture codec.
  * @param level - The level in its decimal form, as deriveCodecLevel answers it.
+ * @param x265Parameters - Further libx265 parameters, each "name=value", carried by the HEVC form alone.
  * @returns The arguments.
  */
-export function getCaptureProfileArguments(codec: CaptureCodec, level: string): string[] {
+export function getCaptureProfileArguments(codec: CaptureCodec, level: string, x265Parameters: readonly string[] = []): string[] {
 
   const profile = [ "-profile:v", CAPTURE_CODEC_PROFILES[codec].encoderProfile ];
 
@@ -307,7 +309,7 @@ export function getCaptureProfileArguments(codec: CaptureCodec, level: string): 
 
     case "hevc": {
 
-      return [ ...profile, "-x265-params", "level-idc=" + level + ":high-tier=0" ];
+      return [ ...profile, "-x265-params", [ "level-idc=" + level, "high-tier=0", ...x265Parameters ].join(":") ];
     }
   }
 }

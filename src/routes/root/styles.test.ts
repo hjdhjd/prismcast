@@ -439,6 +439,17 @@ describe("generateLandingPageStyles", () => {
     assert.deepEqual(lines.filter((line) => literal.test(line.replace(/var\([^)]*\)/g, ""))), []);
   });
 
+  test("the stream table's source lines and its list of the sources tried read theme tokens, with no color literal", () => {
+
+    const lines = generateLandingPageStyles().split("\n").filter((line) => [ ".stream-via", ".stream-fallback", ".details-sources" ].some((name) => line.includes(name)));
+    const literal = /#[0-9a-fA-F]{3,8}\b|\b(?:hsl|hsla|oklch|rgb|rgba)\(|:\s*(?:black|white)\b/;
+
+    assert.equal(lines.length, 3, "each rule is in the sheet");
+    assert.ok(lines.filter((line) => /\.stream-(?:via|fallback) /.test(line)).every((line) => /color: var\(--text-(?:muted|secondary)\)/.test(line)),
+      "the lines color through tokens");
+    assert.deepEqual(lines.filter((line) => literal.test(line.replace(/var\([^)]*\)/g, ""))), []);
+  });
+
   test("the auto-number row reads its own name in the sheet and the panel", () => {
 
     assert.match(generateLandingPageStyles(), /\.quick-action-row \{/);

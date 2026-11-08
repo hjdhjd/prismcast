@@ -4,7 +4,7 @@
  * is written to that source's own entry: never a key composed from the URL's domain, never a channel's original, whose :predefined key names no stored entry, and
  * never a source removed while the tune ran, because a selector with no URL could tune nothing. And a failed tune's sign-in guidance names the source by the label its
  * channel's list gives it, a custom source's its group's, and a key the list does not hold by the channel's own service, which a profile can set apart from the service
- * of the URL's domain.
+ * of the URL's domain, and it reads the domain of the source the attempt tuned, so an attempt is never told that a source it did not tune needs login.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup suites use: a stub browser hands back a page that navigates without complaint,
  * and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The tune reaches the real selectChannel, where the Fox provider's
@@ -32,6 +32,7 @@ import { initializeDataDir } from "../config/paths.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { registerStreamController } from "./registry.helpers.ts";
 
 // The capture surface every establishment is handed.
 const SURFACE: PixelSize = { height: 1080, width: 1920 };
@@ -138,9 +139,12 @@ async function tuneToFailure(t: TestContext, target: { channel: ResolvedChannel;
 
   t.mock.method(fox.strategy, "execute", async () => ({ reason: "The stub walks no guide.", success: false }));
 
-  const options: StreamSetupOptions = { bitrateMode: "variable", channel: target.channel, channelName: target.channelName, codecString: "avc1.64002A",
-    numericStreamId: 9431, probeIdentity: { key: "source-key-case", stamp: "source-key-stamp" }, settings: makeStreamSettings(), sourceKey: target.sourceKey,
-    startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE, url: target.channel.url };
+  using stream = registerStreamController("source-key-case");
+
+  const options: StreamSetupOptions = { attemptStartedAt: 1700000000000, bitrateMode: "variable", channel: target.channel, channelName: target.channelName,
+    codecString: "avc1.64002A", numericStreamId: 9431, probeIdentity: { key: "source-key-case", stamp: "source-key-stamp" }, settings: makeStreamSettings(),
+    settledAttempts: [], signal: stream.controller.signal, sourceKey: target.sourceKey, startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE,
+    url: target.channel.url };
 
   let failure: unknown;
 
@@ -155,6 +159,18 @@ async function tuneToFailure(t: TestContext, target: { channel: ResolvedChannel;
   assert.ok(failure instanceof StreamSetupError, "the tune ends in a setup failure");
 
   return { failure, resolved: resolve.mock.callCount() };
+}
+
+/**
+ * Waits for the channel store's write queue to drain. The selector a tune resolves is written behind the tune without awaiting the write, and the store runs one
+ * mutation at a time, so a no-op mutation resolves only once every write queued before it has landed. Each write lands at the data directory it reads
+ * when it starts, and every write a tune fires is queued before setupStream settles, so a teardown that awaits this before it points the data directory away and
+ * removes the row's own leaves no write to land in a removed directory or the shared temporary one.
+ * @returns A promise that resolves once every write queued before this call has landed.
+ */
+async function settleChannelWrites(): Promise<void> {
+
+  await mutateChannels(() => { /* Only the queue's order is wanted. */ });
 }
 
 describe("setupStream - the source a tune reaches", () => {
@@ -177,18 +193,18 @@ describe("setupStream - the source a tune reaches", () => {
 
     CONFIG.streaming.maxNavigationRetries = originalNavigationRetries;
     await flushHealthStateNow();
+    await settleChannelWrites();
     initializeDataDir(os.tmpdir());
     await rm(dir, { force: true, recursive: true });
   });
 
   /**
-   * Reads channels.json once every write queued so far has landed. A write the tune fired is one the store already holds in its queue, so a write queued after it
-   * lands after it.
+   * Reads channels.json once every write queued so far has landed.
    * @returns The channel records, at the top level as the file holds them.
    */
   async function readChannelsFile(): Promise<ChannelsFile> {
 
-    await mutateChannels(() => { /* Only the queue's order is wanted. */ });
+    await settleChannelWrites();
 
     return JSON.parse(await readFile(path.join(dir, "channels.json"), "utf8")) as ChannelsFile;
   }
@@ -355,10 +371,35 @@ describe("setupStream - the source a tune reaches", () => {
       data.channels["mine"] = { channelSelector: "FOXD2C", name: "Mine", profile: "foxLive", url: "https://www.fox.com/live/channels" };
     });
 
-    markDomainAuthRequired("fox.com");
+    /* The key is a catalog channel's original, which no list holds while no override sets it apart, and it resolves to the original's own domain, the one the
+     * guidance reads for the attempt's source, so that domain is the one marked needs-sign-in.
+     */
+    markDomainAuthRequired("abc.com");
 
-    const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "mine-unlisted" });
+    const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "abc" + PREDEFINED_SUFFIX });
 
     assert.match(failure.userMessage, /^Mapped Service needs login\./);
+  });
+
+  test("a failed tune's sign-in guidance reads the domain of the source the attempt tuned, never that of the channel's first source", async (t) => {
+
+    // The attempt tunes a source the user added on Fox's domain while the channel's first source is its Hulu one, so the domains the guidance could read differ.
+    await mutateChannels((data) => {
+
+      data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "FOXD2C", url: "https://www.fox.com/live/channels" };
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    markDomainAuthRequired("hulu.com");
+
+    const headFlagged = await tuneToFailure(t, { channel: resolvedChannel("abc-mine"), channelName: "abc", sourceKey: "abc-mine" });
+
+    assert.equal(headFlagged.failure.userMessage, "Failed to start stream.", "the first source needing login leads an attempt on another source with no guidance");
+
+    markDomainAuthRequired("fox.com");
+
+    const sourceFlagged = await tuneToFailure(t, { channel: resolvedChannel("abc-mine"), channelName: "abc", sourceKey: "abc-mine" });
+
+    assert.match(sourceFlagged.failure.userMessage, /^Fox One needs login\./, "and the attempt's own source needing login leads it with its guidance");
   });
 });

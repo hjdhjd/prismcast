@@ -235,6 +235,7 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
   onDeliveredSize?: (event: DeliveredSizeEvent) => void;
   onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
   profile?: ResolvedSiteProfile;
+  replacementClosesFirst?: boolean;
   settings?: StreamSettings;
 } = {}): MonitorHandle {
 
@@ -244,12 +245,14 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
     numericStreamId,
     serviceName: "monitor-test",
     settings: options.settings ?? makeStreamSettings(),
+    sourceAttempts: [],
     startTime: clock.now()
   }, {
 
     onCircuitBreak: options.onCircuitBreak ?? ((): void => { /* The circuit-break callback is not what these assertions exercise. */ }),
     onDeliveredSize: options.onDeliveredSize,
-    onTabReplacement: options.onTabReplacement
+    onTabReplacement: options.onTabReplacement,
+    replacementClosesFirst: options.replacementClosesFirst
   }, options.deps ?? makeHealthyDeps(clock));
 }
 
@@ -1372,6 +1375,43 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     assert.equal(reached, -1, "the ladder never announced its second step");
     assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "though its first step ran, so the drive did reach the ladder");
     assert.equal(countMessages(messages, "Video resolution remains degraded"), 1, "and it skipped to acceptance, which is what proves the decision point was reached");
+    assert.equal(replacements, 0, "and the replacement handler was never called");
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, accepted: 1, pageReloads: 1 },
+      "and the ladder counted its page reload and its acceptance, with no tab replacement");
+
+    handle.dispose();
+  });
+
+  test("skips the ladder's tab-replacement step on a stream whose replacement closes its tab first, which keeps playing at the lower resolution", async (t) => {
+
+    /* A one-stream service's replacement closes the stream's tab before it tunes, which costs a playing stream a gap and ends it when the replacement fails, so the
+     * ladder takes no replacement there and accepts the picture, as on a browser that can start none. The browser here can still start captures, which is what
+     * makes the skip the stream's own decision.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const fake = makeDegradingPage(clock);
+
+    let replacements = 0;
+
+    const handle = startMonitor(fake.page, "close-first-resolution-1", 9119, clock, {
+
+      deps: makeHealthyDeps(clock),
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return null;
+      },
+      replacementClosesFirst: true
+    });
+
+    const reached = await runUntilSecondStep(clock, messages);
+
+    assert.equal(reached, -1, "the ladder never announced its second step");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "though its first step ran, so the drive did reach the ladder");
+    assert.equal(countMessages(messages, "Video resolution remains degraded"), 1, "and it accepted the picture");
     assert.equal(replacements, 0, "and the replacement handler was never called");
     assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, accepted: 1, pageReloads: 1 },
       "and the ladder counted its page reload and its acceptance, with no tab replacement");

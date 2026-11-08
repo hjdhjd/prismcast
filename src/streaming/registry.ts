@@ -2,7 +2,7 @@
  *
  * registry.ts: Stream tracking for PrismCast.
  */
-import type { CaptureCodec, MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
+import type { CaptureCodec, MediaContainer, Nullable } from "../types/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import type { VideoBitrateMode, VideoRate } from "../capture/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -18,6 +18,7 @@ import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { RefreshedFeedMetadata } from "../native/index.ts";
 import type { ResumePosition } from "./hlsResume.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { TuneFailureReading } from "./setup.ts";
 
 /* The stream registry is the single source of truth for all active streaming sessions. Each stream is tracked in a single StreamRegistryEntry containing browser
  * state, HLS segment storage, and the segmenter reference. This consolidation prevents data desync issues that could occur with separate Maps for each concern. The
@@ -151,8 +152,13 @@ export interface HLSState {
   // The base URL for constructing absolute preroll segment URIs in the composite playlist (e.g., "http://192.168.1.100:5589"). Null when no preroll is active.
   prerollBaseUrl: Nullable<string>;
 
-  // Number of preroll segments that precede real content. Zero when no preroll is active. The segmenter uses this to know which indices in the playlist sliding
-  // window are preroll entries vs real entries.
+  // True from the arming of a preroll variant until the stream's tune commits, the span in which the standalone preroll playlist loops the variant without limit.
+  // False on a stream that armed no variant and after the commit, when the reveal stops at the boundary the commit set.
+  prerollLooping: boolean;
+
+  // Number of preroll segments that precede real content. Zero when no preroll is active. The arming sets it to one pass, the variant's segment count, and the
+  // tune's commit to the passes the placeholder had begun times that count, so real content follows whole passes. The segmenter and the native proxy read it once
+  // the commit has set it, to know which indices in the playlist sliding window are preroll entries vs real entries.
   prerollSegmentCount: number;
 
   // The epoch millisecond instant the preroll timer fired and the progressive preroll playlist began. Compared against the instant of each playlist poll so the
@@ -266,6 +272,30 @@ export interface NativeStreamIdentity {
 export type StreamIdentity = CaptureStreamIdentity | NativeStreamIdentity;
 
 /**
+ * How one source's attempt settled: it played, or it failed as a walk over the channel's sources reads the failure, which says whether the walk tries the next source,
+ * whether the failure marks the channel's health, and the phrase that names it after the source's label.
+ */
+export type SourceAttemptOutcome = { readonly kind: "played" } | TuneFailureReading;
+
+/**
+ * One source a stream's tune tried: the source's key, the epoch millisecond instants its attempt began and settled, and how it settled.
+ */
+export interface SourceAttempt {
+
+  // The key of the source the attempt tuned.
+  readonly key: string;
+
+  // How the attempt settled, null while it runs.
+  outcome: Nullable<SourceAttemptOutcome>;
+
+  // The instant the attempt settled, null while it runs.
+  settledAt: Nullable<number>;
+
+  // The instant the attempt began.
+  readonly startedAt: number;
+}
+
+/**
  * Registry entry for an active stream. This is the single source of truth for all stream data, including browser state, HLS segments, and the segmenter reference.
  */
 export interface StreamRegistryEntry {
@@ -321,13 +351,13 @@ export interface StreamRegistryEntry {
   // entries that have been registered but whose async setup has not yet completed.
   probeIdentity: Nullable<ProbeCacheIdentity>;
 
-  // The resolved site profile used for this stream. Needed for tab replacement recovery to recreate the capture with the same profile. Null for pending stream entries
-  // that have been registered but whose async setup has not yet completed.
-  profile: Nullable<ResolvedSiteProfile>;
-
   // The settings the stream reads for its whole life, copied from the running configuration when this entry was created. They are read-only because a stream
   // that changed them mid-flight would cut, capture and judge its segments against values its own playlist and encoder never started with.
   readonly settings: StreamSettings;
+
+  // Every source the stream's tune tried, in order, each recorded as its attempt begins and settled as it ends, so what reads the source a stream is on reads this
+  // record rather than resolving the channel's selection again. Empty for an ad-hoc URL stream, which has no sources.
+  readonly sourceAttempts: SourceAttempt[];
 
   // The epoch millisecond instant the stream entry was created, and the basis for the uptime and duration the status and the logs report. The ISO form is produced
   // where the value leaves the process.
@@ -341,7 +371,7 @@ export interface StreamRegistryEntry {
   // fallback all read this one value, so a size learned or a preset saved mid-stream never reaches a running capture.
   readonly surface: CaptureSurface;
 
-  // The source URL being captured or proxied; either a predefined channel's configured URL or an ad-hoc URL supplied by the caller.
+  // The URL being captured or proxied: the URL of the source the stream's tune is attempting, from that attempt's start, or an ad-hoc URL supplied by the caller.
   url: string;
 }
 
@@ -606,6 +636,7 @@ export function createHLSState(): HLSState {
     playlist: "",
     playlistReady,
     prerollBaseUrl: null,
+    prerollLooping: false,
     prerollSegmentCount: 0,
     prerollStartTime: null,
     prerollTimer: null,

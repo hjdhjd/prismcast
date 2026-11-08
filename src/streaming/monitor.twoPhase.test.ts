@@ -312,6 +312,7 @@ const streamInfo = (numericStreamId: number, clock: TestClock, settings: StreamS
   numericStreamId,
   serviceName: "two-phase-test",
   settings,
+  sourceAttempts: [],
   startTime: clock.now()
 });
 
@@ -383,6 +384,58 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     await driveTimeoutStrike(clock, false);
 
     assert.equal(episodes(), 2, "the window closing releases exactly one more escalation");
+  });
+
+  test("a hung tab waits for its setup's first segmenter, and the first timeout after the attach replaces it", async (t) => {
+
+    /* The setup's window. The setup installs its capture session on the entry before the native attempt runs and attaches the first segmenter only after it, so
+     * the tab can stop answering while the session waits. A replacement then would dispose the session the setup is about to attach to, so the hung-tab trigger
+     * holds its replacement, and its warning, until the attach.
+     */
+    const clock = new TestClock();
+    const session = makeSwappedSession();
+
+    entry = { ...makeEntry(9308), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "setup-window-1", streamInfo(9308, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return null;
+      }
+    }, makeUnmarkedDeps(clock));
+
+    const episodes = (): number => countMessages(messages, "Tab unresponsive - recovering via");
+
+    // Four unanswered reads take the tab past its timeout streak while the session holds no segmenter.
+    await driveTimeoutStrike(clock, true);
+    await driveTimeoutStrike(clock, false);
+    await driveTimeoutStrike(clock, false);
+    await driveTimeoutStrike(clock, false);
+
+    assert.equal(replacements, 0, "no replacement is attempted while the setup's session waits for its segmenter");
+    assert.equal(episodes(), 0, "and the hung-tab warning stays quiet");
+    assert.equal(handle.getMetrics().tabReplacementAttempts, 0, "with no attempt counted");
+
+    // The setup attaches its first segmenter, a fresh one at index 0, and the tab still does not answer.
+    const segmenter = { getSegmentIndex: (): number => 0, pipe: (): void => { /* Nothing consumes this double. */ },
+      stop: (): void => { /* Nothing to stop. */ } } as unknown as FMP4SegmenterResult;
+
+    entry.identity = { ...makePendingCaptureIdentity(), captureSession: { ...session, segmenter } };
+    await driveTimeoutStrike(clock, false);
+
+    assert.equal(episodes(), 1, "the first timeout after the attach replaces the tab, once");
+    assert.equal(replacements, 2, "the handler reached for that replacement and its one retry");
+    assert.equal(handle.getMetrics().tabReplacementAttempts, 1, "for one logical attempt in the metrics");
   });
 
   test("a failure that marks the browser arms no window, so the hung tab terminates on its next strike", async (t) => {
@@ -458,12 +511,52 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     assert.equal(replacements, attemptsAtFailure, "with no further attempt made, because none could start");
   });
 
+  test("a hung tab on a browser that can start no replacement ends inside its setup's window, on the strike that completes its timeout streak", async (t) => {
+
+    /* The setup's window holds back the replacement alone. On a browser that can start no replacement, waiting for the setup's first segmenter cannot recover the
+     * stream, and holding it would hold open the relaunch the marked browser needs, so the strike that completes the timeout streak terminates the stream though
+     * its session has no segmenter yet. The row that waits for the setup's first segmenter is the control: the same session on an unmarked browser holds every
+     * strike quietly until the attach.
+     */
+    const clock = new TestClock();
+
+    entry = { ...makeEntry(9309), identity: { ...makePendingCaptureIdentity(), captureSession: makeSwappedSession() } };
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "setup-window-marked", streamInfo(9309, clock), {
+
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return null;
+      }
+    }, makeMarkedDeps(clock));
+
+    // The unanswered reads below take the tab through its timeout streak while the session holds no segmenter.
+    await driveTimeoutStrike(clock, true);
+    await driveTimeoutStrike(clock, false);
+    await driveTimeoutStrike(clock, false);
+
+    assert.deepEqual(reasons, ["tab stopped responding"], "the stream ends through the breaker, exactly once, naming the tab that stopped responding");
+    assert.equal(countMessages(messages, "Tab unresponsive and tab replacement is unavailable"), 1, "through the arm that terminates, once");
+    assert.equal(replacements, 0, "with no replacement attempted, because none could start");
+  });
+
   test("a mark cleared after the marking attempt's exhaustion lets the next strike replace the tab again", async (t) => {
 
     /* The other half of the markable row above, built on its rig. A re-check that captures clears the mark in place, and the replacement gate reads the mark on
      * each decision, so the next strike reaches the handler again rather than the no-replacement arm. The exhaustion that marked the browser armed no grace
      * window, so that strike is free to attempt at once. The row above is this one's control: the same strike on a browser still marked terminates the stream,
-     * because every no-replacement arm a marked stream reaches terminates it.
+     * because every no-replacement arm a marked stream reaches terminates it. That strike's replacement fails as the first did, a second counted round on a page
+     * still open, so the stream ends under the stuck-round rule, whose reason tells it from the arm that terminates.
      */
     const clock = new TestClock();
 
@@ -475,10 +568,10 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     t.mock.method(LOG, "debug", () => undefined);
 
     const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
 
     let impairment: Nullable<CaptureImpairment> = null;
     let replacements = 0;
-    let breaks = 0;
 
     // The deps every row starts from, with the impairment read made live so the mark the replacement lands, and the clear the row makes, reach every later read.
     const markableDeps: MonitorDeps = {
@@ -491,7 +584,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-cleared-1", streamInfo(9305, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -519,7 +612,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     assert.equal(replacements, attemptsAtFailure + 1, "the next strike reached the handler again");
     assert.equal(countMessages(messages, "Tab unresponsive and tab replacement is unavailable"), 0, "rather than the arm that terminates");
-    assert.equal(breaks, 0, "and the stream was not terminated");
+    assert.deepEqual(reasons, ["tab stayed stuck"], "and its failure, the second counted round, ended the stream as a tab still stuck rather than through that arm");
   });
 
   /**
@@ -577,6 +670,99 @@ describe("monitorPlaybackHealth: the replacement's one retry", () => {
     assert.equal(countMessages(breadcrumbs, "Tab replacement attempt 1/2 failed: The stream's registry entry could not be read."), 1,
       "the throw is noted once, naming the attempt it ended");
     assert.equal(replacements, 2, "and the retry was made");
+  });
+
+  test("a failed round on a stream whose replacement closes its tab first ends the stream as a failed replacement", async (t) => {
+
+    /* A one-stream service's replacement closes the stream's tab before it tunes, so a round whose attempt and retry each fail leaves the stream nothing to
+     * continue on. The stand-in handler closes the page as that replacement does and then fails, and the failed-replacement net ends the stream at the round's
+     * end rather than leaving it to a later round.
+     */
+    const clock = new TestClock();
+
+    entry = makeEntry(9306);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "close-first-fail", streamInfo(9306, clock), {
+
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+        fake.setClosed(true);
+
+        return null;
+      },
+      replacementClosesFirst: true
+    }, makeUnmarkedDeps(clock));
+
+    // Unanswered reads take the tab past its timeout streak and fire the round, the first lapsing at the evaluate wrapper's bound and the rest at the probe's.
+    for(const bound of [ DEFAULT_EVALUATE_TIMEOUT, UNRESPONSIVE_PROBE_TIMEOUT, UNRESPONSIVE_PROBE_TIMEOUT ]) {
+
+      // Sequential by definition: each strike's tick must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, bound);
+    }
+
+    assert.equal(replacements, 2, "the hung tab's round made its attempt and its one retry");
+    assert.deepEqual(reasons, ["tab replacement failed"], "and the round's failure ended the stream through the net");
+    assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 0, "with no line saying the stream continues");
+  });
+
+  test("a failed round on a stream whose replacement closes its tab first ends the stream though the tab stays open", async (t) => {
+
+    /* The release disposes the stream's capture before every tune, so a round whose attempt and retry each fail leaves nothing to continue on even when the tab's
+     * close lapsed its bound or was refused and the page still reads open. The stand-in handler leaves the page open and fails, and the net ends the stream at the
+     * round's end on what the monitor was told of the replacement, never on the page's closed state alone.
+     */
+    const clock = new TestClock();
+
+    entry = makeEntry(9307);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "close-first-open", streamInfo(9307, clock), {
+
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return null;
+      },
+      replacementClosesFirst: true
+    }, makeUnmarkedDeps(clock));
+
+    // Unanswered reads take the tab past its timeout streak and fire the round, the first lapsing at the evaluate wrapper's bound and the rest at the probe's.
+    for(const bound of [ DEFAULT_EVALUATE_TIMEOUT, UNRESPONSIVE_PROBE_TIMEOUT, UNRESPONSIVE_PROBE_TIMEOUT ]) {
+
+      // Sequential by definition: each strike's tick must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, bound);
+    }
+
+    assert.equal(fake.page.isClosed(), false, "precondition: the stream's page still reads open");
+    assert.equal(replacements, 2, "the hung tab's round made its attempt and its one retry");
+    assert.deepEqual(reasons, ["tab replacement failed"], "and the round's failure ended the stream through the net");
+    assert.equal(countMessages(messages, "Tab replacement failed and the original page is no longer available"), 1, "under the net's one error line");
+    assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 0, "with no line saying the stream continues");
   });
 });
 
@@ -904,8 +1090,10 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
   test("an ended recording reaches the replacement handler on the next tick on a browser that can still start one", async (t) => {
 
-    // The control for the row above: the same session and drive on an unmarked browser, so the mark is the only thing that decides between replacing the tab and
-    // terminating the stream.
+    /* The control for the row above: the same session and drive on an unmarked browser, so the mark is the only thing that decides between replacing the tab and
+     * terminating the stream. The segment checks are read as the handler is first called, because the round's own end reads the segmenter's index after the
+     * handler returns, which is no segment check.
+     */
     const clock = new TestClock();
 
     let tick = 0;
@@ -917,6 +1105,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
 
+    let checksAtHandler: Nullable<number[]> = null;
     let replacements = 0;
     let breaks = 0;
 
@@ -926,6 +1115,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
+        checksAtHandler ??= [...ended.checkTicks()];
 
         return null;
       }
@@ -943,7 +1133,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(countMessages(messages, ENDED_LINE), 1, "the ended recording's line fired, once");
     assert.ok(replacements > 0, "and reached the replacement handler");
     assert.equal(tick, 1, "on the monitor's next tick");
-    assert.deepEqual(ended.checkTicks(), [], "ahead of any segment check, at the head of the tick");
+    assert.deepEqual(checksAtHandler, [], "ahead of any segment check, at the head of the tick");
     assert.equal(countMessages(messages, ENDED_TERMINATION_LINE), 0, "with no termination, because a replacement could still start");
     assert.equal(breaks, 0, "so the breaker was never reached");
   });
@@ -2578,6 +2768,74 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
     }
 
     assert.equal(ticks, 4, "the monitor ticked once per 500 ms of the stream's interval");
+  });
+});
+
+describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
+
+  test("every status the monitor reports carries the sources the stream's setup composed, so the status page's via line stands through each tick", async () => {
+
+    const clock = new TestClock();
+    const sourceAttempts = [
+      { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
+      { label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }
+    ];
+    const fake = makeAnsweringPage(clock);
+
+    entry = makeEntry(9394);
+    registerStream(entry);
+
+    const collector = collectStreamStatuses(9394, createInitialStreamStatus({ channelName: null, numericStreamId: 9394, serviceName: "two-phase-test",
+      startTime: clock.now(), url: "https://two-phase.test/watch" }));
+    const { statuses } = collector;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "sources-tried",
+        { ...streamInfo(9394, clock), sourceAttempts }, {
+
+          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
+        }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 3);
+    } finally {
+
+      collector[Symbol.dispose]();
+    }
+
+    assert.ok(statuses.length > 0, "precondition: the monitor reported");
+    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => sourceAttempts), "each status carries the list the setup composed");
+  });
+
+  test("a native stream's statuses carry the same list, so its via line stands once the relay takes over", async () => {
+
+    const clock = new TestClock();
+    const sourceAttempts = [{ label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }];
+    const fake = makeAnsweringPage(clock);
+
+    entry = { ...makeEntry(9395), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }) };
+    registerStream(entry);
+
+    const collector = collectStreamStatuses(9395, createInitialStreamStatus({ channelName: null, numericStreamId: 9395, serviceName: "two-phase-test",
+      startTime: clock.now(), url: "https://two-phase.test/watch" }));
+    const { statuses } = collector;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "sources-tried-native",
+        { ...streamInfo(9395, clock), sourceAttempts }, {
+
+          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
+        }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 3);
+    } finally {
+
+      collector[Symbol.dispose]();
+    }
+
+    assert.ok(statuses.some((status) => status.streamingMode === "native"), "precondition: the monitor reported the native stream");
+    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => sourceAttempts), "each status carries the list the setup composed");
   });
 });
 

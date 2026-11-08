@@ -304,10 +304,11 @@ describe("pretune scheduling state machine", () => {
     assert.ok(options && (typeof options === "object"), "pretune must pass an options object to initializeStream");
     assert.equal((options as { channelName: string }).channelName, "nbc", "options.channelName identifies the pretuned channel");
     assert.equal((options as { preTuned: boolean }).preTuned, true, "options.preTuned must be true so the stream is exempt from idle timeout until a client connects");
-    assert.equal((options as { sourceKey: string }).sourceKey, "nbc", "options.sourceKey names the source validation chose");
+    assert.deepEqual((options as { sources: readonly { key: string }[] }).sources.map((source) => source.key), ["nbc"],
+      "options.sources names the sources validation read");
   });
 
-  test("a retry after a reorder carries the source the one validation chose, with that source's URL", async () => {
+  test("a retry after a reorder walks the sources the one validation read, with each source's URL", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -359,11 +360,13 @@ describe("pretune scheduling state machine", () => {
 
       assert.equal(initializeStreamSpy.mock.callCount(), 2, "the retry ran");
 
-      const [ first, second ] = initializeStreamSpy.mock.calls.map((call) => call.arguments[0] as { sourceKey?: string; url: string });
+      const [ first, second ] = initializeStreamSpy.mock.calls.map((call) => (call.arguments[0] as { sources: readonly { channel: { url: string }; key: string }[] })
+        .sources);
 
-      assert.equal(first?.sourceKey, "abc-hulu", "the first attempt carries the validated source");
-      assert.equal(second?.sourceKey, "abc-hulu", "the retry carries the same source, though the channel now leads with another");
-      assert.equal(second.url, first.url, "with the URL that source tunes");
+      assert.equal(first?.[0]?.key, "abc-hulu", "the first attempt carries the validated source");
+      assert.deepEqual(second?.map((source) => source.key), first.map((source) => source.key),
+        "the retry walks the same sources, though the channel now leads with another");
+      assert.deepEqual(second.map((source) => source.channel.url), first.map((source) => source.channel.url), "with the URL each source tunes");
     } finally {
 
       warn.mock.restore();

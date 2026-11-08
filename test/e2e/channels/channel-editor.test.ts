@@ -6,12 +6,14 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getChannelAvailability, getChannelSource, getEffectiveOrder, getResolvedChannel, listChannelSources, mutateServiceOrder } from "../../../src/config/services.ts";
+import { getAuthDomainForChannel, getChannelAvailability, getChannelSource, getEffectiveOrder, getResolvedChannel, getSourceLabel, listChannelSources,
+  mutateServiceOrder } from "../../../src/config/services.ts";
 import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import type { ChannelSourceChoice } from "../../../src/types/index.ts";
 import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { markChannelSuccess } from "../../../src/config/health.ts";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 
@@ -1407,5 +1409,30 @@ describe("POST /config/channels/:key/revert", () => {
     assert.equal(body.key, "abc");
     assert.equal(body.message, "Channel 'abc' reverted to defaults.", "a binding change shows in no playlist");
     assert.equal("abc-yttv" in (await readPersistedJson(ctx, "channels.json") as ChannelsFile), false);
+  });
+});
+
+describe("GET /config/channels/:key/edit-form - the head's health sentence", () => {
+
+  test("the head reads the record the row's health icon reads, naming the source a success played on until the first source moves", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const first = getEffectiveOrder("abc")[0] ?? "abc";
+    const headOf = async (): Promise<string> => ((await (await fetch(app.urlFor("/config/channels/abc/edit-form"))).json()) as { editor: string }).editor;
+
+    markChannelSuccess("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+
+    assert.ok((await headOf()).includes("Last tune succeeded via " + (getSourceLabel(first) ?? "") + " just now."), "the head names where the tune played");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: [getEffectiveOrder("abc").find((key) => (key !== first)) ?? first] };
+    });
+
+    assert.ok((await headOf()).includes("Not yet tuned."), "and reads no record once the first source moves");
   });
 });

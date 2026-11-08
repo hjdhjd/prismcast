@@ -12,10 +12,11 @@
  * tracks instead, to reach the shared reference position computeTimelinePosition converts the counters to, and their first moof opens the audio 0.694 ms before
  * the video, each at a non-zero decode time: a row whose counters name the declared tracks, so the earlier audio anchors at that one position and the video keeps its
  * distance from it, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row declares them
- * too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the earlier first real tfdt lands where the preroll
- * ended. A resume row continues counters a stored initialization counted in other timescales, so the counters are rescaled to the live moov's before the
- * reference is taken, and a pass-through row continues nothing and follows no preroll. Every box is written through the testing barrel's makeBox, and the
- * builders of the particular boxes on top of it are this file's own.
+ * too, for a segmenter behind two passes of a readied preroll variant whose video and audio tracks span unequally: the reference is those two passes times the
+ * variant's pass span, its longest track's, so the earlier first real tfdt lands where the preroll's longest track ended. A resume row continues counters a stored
+ * initialization counted in other timescales, so the counters are rescaled to the live moov's before the reference is taken, and a pass-through row continues
+ * nothing and follows no preroll. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this
+ * file's own.
  */
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { anchoredTrackOffsets, createFMP4Segmenter } from "./fmp4Segmenter.ts";
@@ -384,9 +385,11 @@ describe("anchoredTrackOffsets", () => {
 
 describe("fMP4 segmenter shared reference position", () => {
 
-  // The variant the preroll row carries, at a surface other than the preset's, and the fragment durations it is readied from.
+  // The variant the preroll row carries, at a surface other than the preset's, and its fragments' video and audio durations: the video spans 7.5 seconds and the
+  // audio the longer 7.6, while the fragments' longest durations sum to 7.7.
   const PREROLL_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
   const PREROLL_FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2 ];
+  const PREROLL_AUDIO_DURATIONS = [ 2.1, 1.9, 1.6, 2 ];
 
   let streamId: number;
 
@@ -394,8 +397,9 @@ describe("fMP4 segmenter shared reference position", () => {
   // period is registered, and each row's stream is registered fresh.
   before(async () => {
 
-    assert.equal(await ensurePrerollVariant(PREROLL_VARIANT, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(PREROLL_FRAGMENT_DURATIONS) })), true,
-      "the preroll row's variant is ready");
+    const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(PREROLL_FRAGMENT_DURATIONS, PREROLL_AUDIO_DURATIONS) });
+
+    assert.equal(await ensurePrerollVariant(PREROLL_VARIANT, encoder), true, "the preroll row's variant is ready");
   });
 
   beforeEach(() => {
@@ -514,21 +518,23 @@ describe("fMP4 segmenter shared reference position", () => {
 
   test("anchors the earlier track to the end of the preroll variant it carries, offsetting the other to keep its distance from it", async () => {
 
-    /* The variant is readied on the synthetic encoder at a surface other than the preset's, from fragments whose durations the describe declares, and the segmenter
-     * carries it behind the preroll's segments the way a fresh stream's capture segmenter does. The earlier audio's offset is the variant's total duration in its
-     * timescale minus its first tfdt, and the video's places it its distance past that, so the first real segment's tfdts read the original plus each offset:
-     * real content continues from where the preroll ended rather than from zero, with the capture's own alignment.
+    /* The variant is readied on the synthetic encoder at a surface other than the preset's, from the video and audio fragments the describe declares, and the
+     * segmenter carries it behind two passes of the preroll's segments, the way a fresh stream's capture segmenter follows a loop whose boundary its tune's commit
+     * rounded up to two passes. The reference is those two passes times the variant's pass span, the audio's 7.6 seconds. The earlier audio's offset is the
+     * reference in its timescale minus its first tfdt, and the video's places it its distance past that, so the first real segment's tfdts read the original plus
+     * each offset: real content continues from where the preroll's longest track ended rather than from zero, with the capture's own alignment.
      */
     const prerollVariant = PREROLL_VARIANT;
     const fragmentDurations = PREROLL_FRAGMENT_DURATIONS;
-    const totalSec = 7.5;
+    const prerollSegmentCount = 2 * fragmentDurations.length;
+    const referenceSec = 2 * 7.6;
 
     assert.notDeepEqual(prerollVariant, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
     assert.equal(isPrerollReady(prerollVariant), true, "precondition: the variant is ready");
-    assert.equal(getPrerollTotalDurationSec(prerollVariant), totalSec, "precondition: and its stored durations sum to the declared fragments' total");
+    assert.equal(getPrerollTotalDurationSec(prerollVariant, prerollSegmentCount), referenceSec,
+      "precondition: and its total through the two passes is two of its pass spans, its audio's");
 
     const onError = mock.fn();
-    const prerollSegmentCount = fragmentDurations.length;
     const segmenter = createFMP4Segmenter({
 
       continuity: { startingSegmentIndex: prerollSegmentCount },
@@ -560,7 +566,7 @@ describe("fMP4 segmenter shared reference position", () => {
 
     const tfdts = readTrackTfdts(firstSegment);
 
-    assert.equal(tfdts.get(2), anchoredTfdts(totalSec).get(2), "the audio tfdt is the variant's total in the audio timescale");
-    assert.equal(tfdts.get(1), anchoredTfdts(totalSec).get(1), "the video tfdt is the variant's total plus its distance from the audio, in the video timescale");
+    assert.equal(tfdts.get(2), anchoredTfdts(referenceSec).get(2), "the audio tfdt is the two passes' span in the audio timescale");
+    assert.equal(tfdts.get(1), anchoredTfdts(referenceSec).get(1), "the video tfdt is the two passes' span plus its distance from the audio, in the video timescale");
   });
 });

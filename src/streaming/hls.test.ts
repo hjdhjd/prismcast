@@ -13,16 +13,18 @@
 import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../browser/index.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
+import { StreamSetupError, classifyTuneFailure } from "./setup.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
   handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { buildServiceGroups, setChannelSources, setServiceOrder } from "../config/services.ts";
+import { capturingLog, makeBox } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
 import { getCaptureCodecString, resolveVideoBitrateMode } from "./codec.ts";
+import { getChannelHealth, loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
-import { loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/index.ts";
@@ -30,7 +32,7 @@ import type { CaptureSurface } from "../config/captureSurface.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { PassThrough } from "node:stream";
 import type { Response } from "express";
-import { StreamSetupError } from "./setup.ts";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSetupResult } from "./setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
@@ -39,33 +41,11 @@ import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeBox } from "../testing.helpers.ts";
-import { makeChannel } from "../config/userChannels.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-
-/**
- * Captures the termination summaries terminateStream writes, intercepted at withStreamId, which is where it obtains its bound logger.
- * @param t - The test context whose mock registry restores the method at row end.
- * @returns The array the summaries accumulate into.
- */
-function captureTerminations(t: TestContext): string[] {
-
-  const summaries: string[] = [];
-
-  t.mock.method(LOG, "withStreamId", () => ({
-
-    debug: (): void => undefined,
-    error: (): void => undefined,
-    info: (message: string): void => { summaries.push(message); },
-    warn: (): void => undefined
-  }));
-
-  return summaries;
-}
 
 describe("validateChannel", () => {
 
@@ -134,17 +114,60 @@ describe("validateChannel", () => {
     assert.equal(result.body, "Channel is disabled.");
   });
 
-  test("returns valid: true with the resolved channel and sourceKey for a known enabled predefined channel (success path)", () => {
+  test("returns valid: true with the resolved sources for a known enabled predefined channel (success path)", () => {
 
     /* The discriminated-union success arm: a predefined channel that is not disabled, has at least one variant whose service tag is enabled, and is not
      * blocked by login mode. With CONFIG.channels.disabledPredefined empty, no service list active, and login mode off, "abc" resolves cleanly. The success
-     * branch returns { channel, sourceKey, valid: true }; we lock both projections so a future change that drops a field surfaces here.
+     * branch returns { sources, valid: true }; we lock each source's projections so a future change that drops a field surfaces here.
      */
     const result = validateChannel("abc");
 
     assert.equal(result.valid, true);
-    assert.ok(result.channel, "resolved channel surfaced");
-    assert.equal(result.sourceKey, "abc", "no source choice -> sourceKey is the canonical key");
+    assert.deepEqual(result.sources.map((source) => source.key), ["abc"], "no list saved -> the head alone, the canonical key");
+    assert.ok(result.sources[0].channel, "resolved channel surfaced");
+  });
+
+  test("answers every source the walk names, each resolved under its own key, and the head alone while no list is saved", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      const unlisted = validateChannel("cnn");
+
+      assert.equal(unlisted.valid, true);
+      assert.deepEqual(unlisted.sources.map((source) => source.key), ["cnn"], "no list means no fallback, whatever sources the channel has");
+
+      setServiceOrder([ "direct", "hulu" ]);
+
+      const listed = validateChannel("cnn");
+
+      assert.equal(listed.valid, true);
+      assert.deepEqual(listed.sources.map((source) => source.key), [ "cnn", "cnn-hulu" ], "a saved list walks every source it holds, in rank order");
+      assert.equal(listed.sources[1]?.channel.url, PREDEFINED_CHANNELS["cnn-hulu"]?.url, "each source resolves under its own key");
+    } finally {
+
+      setServiceOrder([]);
+      buildServiceGroups({});
+    }
+  });
+
+  test("a profile override tunes the walk's first source alone", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      const overridden = validateChannel("cnn", "fullscreenApi");
+
+      assert.equal(overridden.valid, true);
+      assert.deepEqual(overridden.sources.map((source) => source.key), ["cnn"], "a profile chosen for one source's site tries that source alone");
+    } finally {
+
+      setServiceOrder([]);
+      buildServiceGroups({});
+    }
   });
 
   test("a stored name its group does not list ranks nothing, and the canonical tunes with no warning", () => {
@@ -161,8 +184,8 @@ describe("validateChannel", () => {
       const result = validateChannel("abc");
 
       assert.equal(result.valid, true, "the channel validates");
-      assert.equal(result.sourceKey, "abc", "the first source is the canonical");
-      assert.ok(result.channel, "the channel is populated");
+      assert.equal(result.sources[0].key, "abc", "the first source is the canonical");
+      assert.ok(result.sources[0].channel, "the channel is populated");
       assert.equal(warnSpy.mock.callCount(), 0, "nothing warns");
     } finally {
 
@@ -170,7 +193,7 @@ describe("validateChannel", () => {
     }
   });
 
-  test("a variant key in the URL tunes itself while it is eligible, and otherwise the head of the rank", () => {
+  test("a variant key in the URL tunes itself alone while it is eligible, and otherwise the head of the rank alone", () => {
 
     buildServiceGroups(PREDEFINED_CHANNELS);
 
@@ -179,15 +202,22 @@ describe("validateChannel", () => {
       const variant = validateChannel("cnn-yttv");
 
       assert.equal(variant.valid, true);
-      assert.equal(variant.sourceKey, "cnn-yttv", "the variant key answers itself");
-      assert.equal(variant.channel.url, PREDEFINED_CHANNELS["cnn-yttv"]?.url, "the tune reads the variant's own URL");
+      assert.deepEqual(variant.sources.map((source) => source.key), ["cnn-yttv"], "the variant key answers itself");
+      assert.equal(variant.sources[0].channel.url, PREDEFINED_CHANNELS["cnn-yttv"]?.url, "the tune reads the variant's own URL");
+
+      setServiceOrder([ "direct", "hulu", "yttv" ]);
+
+      const listed = validateChannel("cnn-yttv");
+
+      assert.equal(listed.valid, true);
+      assert.deepEqual(listed.sources.map((source) => source.key), ["cnn-yttv"], "a URL naming an eligible source tunes it alone, whatever follows it");
 
       setServiceOrder([ "direct", "hulu" ]);
 
       const filtered = validateChannel("cnn-yttv");
 
       assert.equal(filtered.valid, true);
-      assert.equal(filtered.sourceKey, "cnn", "a variant off the list gives way to the channel's head");
+      assert.deepEqual(filtered.sources.map((source) => source.key), ["cnn"], "a variant off the list gives way to the channel's head alone");
     } finally {
 
       setServiceOrder([]);
@@ -818,7 +848,7 @@ describe("handleHLSPlaylist: a setup failure before the first playlist", () => {
       // One turn of the microtask queue puts the request inside the playlist wait, where a real client sits while setup runs behind it.
       await Promise.resolve();
 
-      handleSetupFailure(entry.id, "setup-failure-channel", undefined,
+      handleSetupFailure(entry.id, "setup-failure-channel",
         new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly."));
 
       await pending;
@@ -870,8 +900,7 @@ describe("handleSetupFailure: a failure that follows the stream's own terminatio
 
     /* A stream terminated mid-setup is gone from the registry by the time its setup's failure arrives, the termination's abort having ended the setup's waits.
      * That failure is the termination's consequence, so it marks no channel against a tune that never got to finish and logs no second termination. The row
-     * hands a channel, which is what would reach the mark, and reads the health store's own events for one; the store is loaded on a test clock in a scratch
-     * data directory, so even a mark could write nothing.
+     * reads the health store's own events for a mark; the store is loaded on a test clock in a scratch data directory, so even a mark could write nothing.
      */
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-health-"));
 
@@ -883,19 +912,21 @@ describe("handleSetupFailure: a failure that follows the stream's own terminatio
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const error = t.mock.method(LOG, "error", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const summaries = captureTerminations(t);
+    const log = capturingLog();
     const streamId = getNextStreamId();
+
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     try {
 
-      handleSetupFailure(streamId, "terminated-setup-channel", makeChannel({ name: "Terminated Setup" }),
+      handleSetupFailure(streamId, "terminated-setup-channel",
         new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new DOMException("This operation was aborted", "AbortError") }));
 
       const endedLines = debug.mock.calls.filter((call) => (call.arguments[0] === "streaming:setup") &&
         String(call.arguments[1]).startsWith("Stream setup for %s ended with the stream's termination"));
 
       assert.equal(marks.length, 0, "no channel was marked failed");
-      assert.equal(summaries.length, 0, "no termination was logged");
+      assert.equal(log.lines().filter(({ level }) => level === "info").length, 0, "no termination was logged");
       assert.equal(warn.mock.calls.length + error.mock.calls.length, 0, "and the failure was not logged as a setup failure");
       assert.equal(endedLines.length, 1, "it was noted once, at debug");
     } finally {
@@ -909,15 +940,16 @@ describe("handleSetupFailure: a failure that follows the stream's own terminatio
 describe("handleSetupFailure: a tune the browser refused", () => {
 
   /**
-   * Runs one setup failure for a predefined channel on a registered pending entry, over a health store loaded on a test clock in a scratch data directory, and
-   * reads what the failure did: the status it recorded on the entry, whether it terminated the entry, the channels the health store's own events marked, and the
-   * lines it logged at debug and at warn.
+   * Runs one setup failure for a predefined channel on a registered pending entry whose one attempt tried the channel's Hulu source and settled as the walk
+   * reads the failure, over a health store loaded on a test clock in a scratch data directory, and reads what the failure did: the status it recorded on the
+   * entry, whether it terminated the entry, the channels the health store's own events marked, the record a mark left for the channel's source, and the lines it
+   * logged at debug and at warn.
    * @param t - The test context whose mock registry restores the log methods at row end.
    * @param failure - The setup failure the row hands over.
    * @returns What the failure did.
    */
-  async function runFailure(t: TestContext, failure: StreamSetupError): Promise<{ debugLines: unknown[][]; marks: string[]; recorded: boolean; terminated: boolean;
-    warnings: number; }> {
+  async function runFailure(t: TestContext, failure: StreamSetupError): Promise<{ debugLines: unknown[][]; marks: string[]; record: ReturnType<typeof getChannelHealth>;
+    recorded: boolean; terminated: boolean; warnings: number; }> {
 
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-refusal-"));
 
@@ -928,19 +960,21 @@ describe("handleSetupFailure: a tune the browser refused", () => {
     const unsubscribe = subscribeToHealth((event) => { marks.push(event.channelKey); });
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const entry = makeRegistryEntry({ channelName: "refused-tune-channel" });
+    const entry = makeRegistryEntry({ channelName: "refused-tune-channel",
+      sourceAttempts: [{ key: "refused-tune-channel-hulu", outcome: classifyTuneFailure(failure), settledAt: 0, startedAt: 0 }] });
 
-    captureTerminations(t);
+    t.mock.method(LOG, "withStreamId", capturingLog().logger.withStreamId);
     registerStream(entry);
 
     try {
 
-      handleSetupFailure(entry.id, "refused-tune-channel", makeChannel({ name: "Refused Tune" }), failure);
+      handleSetupFailure(entry.id, "refused-tune-channel", failure);
 
       return {
 
         debugLines: debug.mock.calls.filter((call) => call.arguments[0] === "streaming:setup").map((call) => call.arguments),
         marks,
+        record: getChannelHealth("refused-tune-channel", "refused-tune-channel-hulu"),
         recorded: entry.hls.setupFailure !== null,
         terminated: getStream(entry.id) === undefined,
         warnings: warn.mock.callCount()
@@ -980,6 +1014,19 @@ describe("handleSetupFailure: a tune the browser refused", () => {
     assert.equal(outcome.debugLines.length, 1, "the refusal was noted once, at debug");
   });
 
+  test("a service's stream limit marks no channel, its status, termination and one warning standing", async (t) => {
+
+    // The service is busy rather than the channel failing, so the limit marks nothing, and its one line is the warning that reports the tune's failure.
+    const outcome = await runFailure(t, new StreamSetupError("Tune failed: Stub TV is at its stream limit.", 503, "Stub TV is at its stream limit. Try again " +
+      "once a stream on it ends.", { cause: new StreamLimitError("Stub TV") }));
+
+    assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
+    assert.equal(outcome.terminated, true, "the entry is terminated");
+    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.equal(outcome.warnings, 1, "the failure was warned about once");
+    assert.equal(outcome.debugLines.length, 0, "with no refusal line");
+  });
+
   test("a setup failure with no refusal behind it still marks the channel and warns, the control", async (t) => {
 
     const outcome = await runFailure(t, new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new Error("navigation refused") }));
@@ -987,6 +1034,7 @@ describe("handleSetupFailure: a tune the browser refused", () => {
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
     assert.equal(outcome.terminated, true, "the entry is terminated");
     assert.deepEqual(outcome.marks, ["refused-tune-channel"], "the channel was marked failed");
+    assert.equal(outcome.record?.source, "refused-tune-channel-hulu", "naming the source the tune tried, standing under it as the first source");
     assert.equal(outcome.warnings, 1, "and the failure was warned about once");
     assert.equal(outcome.debugLines.length, 0, "with no refusal line");
   });
@@ -1056,8 +1104,10 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
         }
       });
 
-      const summaries = captureTerminations(t);
+      const log = capturingLog();
       const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-stop");
+
+      t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
       try {
 
@@ -1071,7 +1121,7 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
         assert.equal(stopLines[0]?.streamId, "nbc-stop", "in the context the segmenter was piped under");
         assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The capture's segmenter stopped")).length, 0, "and not at warn level");
         assert.equal(getStream(entry.id), entry, "and the stream is still registered, its end left to the monitor's ladder");
-        assert.equal(summaries.length, 0, "with no termination");
+        assert.equal(log.lines().filter(({ level }) => level === "info").length, 0, "with no termination");
       } finally {
 
         session.dispose();
@@ -1084,8 +1134,10 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
     // A failed stream reaches the segmenter's error, which hands it to the session's fault rather than terminating. With a segmenter attached the session's own
     // listener reports nothing, so the one line is fault's, and the ended flag it leaves is what the monitor's ladder answers.
     const error = t.mock.method(LOG, "error", () => undefined);
-    const summaries = captureTerminations(t);
+    const log = capturingLog();
     const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-error");
+
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     try {
 
@@ -1099,7 +1151,7 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
       assert.equal(faultLines.length, 1, "the fault was reported once, through the session");
       assert.equal(session.ended, true, "and the session reads the recording's death");
       assert.equal(getStream(entry.id), entry, "the stream is still registered, its end left to the monitor's ladder");
-      assert.equal(summaries.length, 0, "with no termination");
+      assert.equal(log.lines().filter(({ level }) => level === "info").length, 0, "with no termination");
     } finally {
 
       session.dispose();
@@ -1122,8 +1174,10 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
     loadResumeState(now);
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const summaries = captureTerminations(t);
+    const log = capturingLog();
     const { entry, recording, session, setup } = registerRecordingEntry(storeKey);
+
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     try {
 
@@ -1137,9 +1191,11 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
         "start.");
 
       assert.equal(endedLines.length, 1, "the death was named once");
+      const summaries = log.lines().filter(({ level }) => level === "info");
+
       assert.equal(getStream(entry.id), undefined, "the stream was terminated");
       assert.equal(summaries.length, 1, "once");
-      assert.match(summaries[0] ?? "", /\(recording ended during setup\)\.$/, "with the reason that says the recording ended during setup");
+      assert.match(summaries[0]?.message ?? "", /\(recording ended during setup\)\.$/, "with the reason that says the recording ended during setup");
       assert.equal(peekResumeData(storeKey, now)?.segmentIndex, 40, "and the channel's resume data is still there for its next stream");
     } finally {
 

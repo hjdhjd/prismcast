@@ -414,6 +414,14 @@ describe("getCaptureProfileArguments", () => {
     assert.deepEqual(getCaptureProfileArguments("h264", "4.2"), [ "-profile:v", "high", "-level", "4.2" ], "the H.264 form");
     assert.deepEqual(getCaptureProfileArguments("hevc", "4.0"), [ "-profile:v", "main", "-x265-params", "level-idc=4.0:high-tier=0" ], "the HEVC form");
   });
+
+  test("joins the caller's further libx265 parameters into the HEVC form's one -x265-params string, and the H.264 form carries none", () => {
+
+    // libx265 reads only the last -x265-params an encode carries, so a further parameter follows the tier inside the one string rather than in a second.
+    assert.deepEqual(getCaptureProfileArguments("hevc", "4.0", ["scenecut=0"]), [ "-profile:v", "main", "-x265-params", "level-idc=4.0:high-tier=0:scenecut=0" ],
+      "the HEVC form");
+    assert.deepEqual(getCaptureProfileArguments("h264", "4.2", ["scenecut=0"]), getCaptureProfileArguments("h264", "4.2"), "the H.264 form");
+  });
 });
 
 describe("keyFrameIntervalSecondsFor", () => {

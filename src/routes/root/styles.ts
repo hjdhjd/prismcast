@@ -271,6 +271,8 @@ export function generateLandingPageStyles(): string {
     ".streams-table .chevron { width: 20px; color: var(--text-muted); font-size: 10px; }",
     ".streams-table .stream-info { width: 180px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }",
     ".streams-table .stream-duration { font-weight: 400; color: var(--text-secondary); }",
+    ".streams-table .stream-via { overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 12px; color: var(--text-secondary); }",
+    ".streams-table .stream-fallback { overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 12px; color: var(--text-muted); }",
     ".streams-table .channel-logo { height: 24px; width: auto; max-width: 100px; vertical-align: middle; margin-right: 4px; }",
     ".streams-table .channel-text { vertical-align: middle; }",
     ".streams-table .stream-show { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 13px; }",
@@ -284,6 +286,7 @@ export function generateLandingPageStyles(): string {
     ".streams-table .details-issue { flex: 1; min-width: 0; }",
     ".streams-table .details-recovery { white-space: nowrap; flex-shrink: 0; }",
     ".streams-table .details-memory { white-space: nowrap; flex-shrink: 0; }",
+    ".streams-table .details-sources { margin-top: 10px; }",
     ".streams-table .client-count { font-size: 0.85em; color: var(--text-muted); margin-right: 8px; white-space: nowrap; }",
     ".streams-table .badge { vertical-align: middle; }",
 

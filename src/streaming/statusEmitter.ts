@@ -20,6 +20,25 @@ import { isDeepStrictEqual } from "node:util";
 export type StreamHealthStatus = "buffering" | "error" | "healthy" | "recovering" | "stalled";
 
 /**
+ * One source a stream's tune tried, as the status display names it: the source's label, the phrase its failure follows the label with, and the epoch millisecond
+ * instants its attempt began and settled.
+ */
+export interface SourceAttemptStatus {
+
+  // The source's label, as the channel table's Sources cell names it.
+  readonly label: string;
+
+  // The phrase that follows the label for an attempt that failed, as in "is at its stream limit", and null for the attempt that played.
+  readonly phrase: Nullable<string>;
+
+  // The instant the attempt settled.
+  readonly settledAt: number;
+
+  // The instant the attempt began.
+  readonly startedAt: number;
+}
+
+/**
  * Detailed status information for a single stream.
  */
 export interface StreamStatus {
@@ -65,6 +84,9 @@ export interface StreamStatus {
   recoveryAttempts: number;
   serviceName: string;
   showName: string;
+
+  // Every source the stream's tune tried, in order, the one that played last. Empty for an ad-hoc URL stream, which has no sources.
+  sourceAttempts: readonly SourceAttemptStatus[];
 
   // The frame rate the page delivered over the window that decided the capture encoder's latest rate report, in frames a second. Null wherever
   // captureFrameRate is.
@@ -187,6 +209,7 @@ export function createInitialStreamStatus(options: {
   logoUrl?: string;
   numericStreamId: number;
   serviceName: string;
+  sourceAttempts?: readonly SourceAttemptStatus[];
   startTime: number;
   streamingMode?: StreamingMode;
   url: string;
@@ -223,6 +246,7 @@ export function createInitialStreamStatus(options: {
     recoveryAttempts: 0,
     serviceName: options.serviceName,
     showName: "",
+    sourceAttempts: options.sourceAttempts ?? [],
     sourceFrameRate: null,
     sourceResolution: null,
     startTime: new Date(options.startTime).toISOString(),

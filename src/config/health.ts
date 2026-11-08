@@ -14,8 +14,12 @@ import { getHealthFilePath } from "./paths.ts";
 
 /* This module tracks these kinds of observed state, each with a lifetime rule of its own:
  *
- * 1. Channel health - did the last tune attempt for a specific channel succeed or fail? Each channel's health is independent. Switching a channel's domain resets its
- *    health indicator because the stored domain no longer matches.
+ * 1. Channel health - did the last tune attempt for a specific channel succeed or fail, and which source did it reach? Each channel's health is independent, and
+ *    each record names the source its tune reached and the channel's first source when that tune began. A record stands while the channel's first source is still
+ *    that one: a read under another first source deletes it, so a first source that moves away and comes back finds no record from before the move.
+ *
+ *    Downgrade note: an older binary reading a v4 health file reads each record by the domain it still carries, and a record such a binary writes names no
+ *    source, so its first read here deletes it.
  *
  * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
  *    on any channel from a domain, a validated channel discovery for the domain's service, or a session renewal that finds the login live turns the entire domain
@@ -34,11 +38,11 @@ import { getHealthFilePath } from "./paths.ts";
  *    Downgrade note: an older binary performing a forward-compatible read of a v2 health file treats every domain entry (including needs-sign-in) as a truthy verified
  *    value and renders it green. The state is advisory and self-heals on the next mark or load, so this is accepted rather than defended against.
  *
- * 3. Delivered sizes - the width and height each of a channel's recent healthy streams delivered, learned on one domain. The largest record is the channel's
+ * 3. Delivered sizes - the width and height each of a source's recent healthy streams delivered, learned on one domain. The largest record is the source's
  *    learned size, which the capture-surface resolver fits the capture to. A delivered size is an observation about the source rather than a tune verdict, so the
  *    records live in a map of their own: a mark replaces a channel's tune status whole and the TTL expires it, and the records outlive the mark and the TTL
  *    alike. No TTL applies, because the size a site delivers does not age the way a sign-in does. Boundedness comes from the keys instead: the load drops the
- *    records of a channel the defined channel keys lack, a stream on a different domain replaces the records it finds, and each entry holds at most
+ *    records of a source the defined source keys lack, a stream on a different domain replaces the records it finds, and each entry holds at most
  *    DELIVERED_SIZE_HISTORY records. No health event is emitted for them, because the channel table shows nothing of them.
  *
  *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
@@ -71,10 +75,22 @@ export interface DomainAuthEntry {
   timestamp: number;
 }
 
-interface ChannelHealthEntry {
+/**
+ * What a tune's health mark names: the source the tune reached, the channel's first source when the tune began, and the auth domain of the source it reached.
+ */
+export interface MarkedTune {
 
-  // The domain at the time of recording. Used to detect domain changes - if the current domain differs, the entry is stale.
+  // The auth domain of the source the tune reached, which the mark's event names and a success may verify.
   domain: string;
+
+  // The channel's first source when the tune began. The record stands while the channel's first source is this one.
+  firstSource: string;
+
+  // The key of the source the tune reached, which the record describes.
+  source: string;
+}
+
+interface ChannelHealthEntry extends MarkedTune {
 
   // Whether the last tune succeeded or failed.
   status: HealthStatus;
@@ -85,7 +101,8 @@ interface ChannelHealthEntry {
 
 interface DeliveredSizeEntry {
 
-  // The domain the sizes were learned on. A channel whose domain moves is a different source, so its records are replaced rather than carried across.
+  // The domain the sizes were learned on. A source whose URL moves to another domain delivers from another service, so its records are replaced rather than
+  // carried across.
   domain: string;
 
   // One record per recent healthy stream, oldest first.
@@ -96,7 +113,7 @@ interface HealthState {
 
   channels: Record<string, ChannelHealthEntry>;
 
-  // The delivered-size records, keyed by canonical channel key. They carry no timestamp, so no TTL reaches them.
+  // The delivered-size records, keyed by source key. They carry no timestamp, so no TTL reaches them.
   deliveredSizes: Record<string, DeliveredSizeEntry>;
 
   // Domain auth entries carry a status and a timestamp. The unknown state is the absence of an entry.
@@ -147,7 +164,7 @@ const FLUSH_DELAY = 2000;
 // The registry key the flush debounce is armed under. One key means a second arm inside the window replaces the first rather than adding to it.
 const FLUSH_TIMER_KEY = "flush";
 
-/* How many recent healthy streams a channel keeps a delivered-size record for. The learned size is the largest of the kept records, so one degraded night cannot
+/* How many recent healthy streams a source keeps a delivered-size record for. The learned size is the largest of the kept records, so one degraded night cannot
  * lower it, and a site that moves to a lower tier lowers it once that many consecutive streams have delivered the smaller size.
  */
 const DELIVERED_SIZE_HISTORY = 3;
@@ -181,10 +198,10 @@ const isDeliveredSize = (value: unknown): value is PixelSize => isPlainObject(va
 // Copies exactly the width and height of a size, so a wider object a caller hands in - a capture surface carrying its reason - never reaches health.json.
 const copySize = ({ height, width }: PixelSize): PixelSize => ({ height, width });
 
-// The largest of a channel's records by pixel area, the learned size getLearnedSize returns and the record verbs report. Ties go to the newer record.
+// The largest of a source's records by pixel area, the learned size getLearnedSize returns and the record verbs report. Ties go to the newer record.
 const largestSize = (sizes: readonly PixelSize[]): PixelSize => sizes.reduce((largest, size) => (pixelArea(size) >= pixelArea(largest)) ? size : largest);
 
-/* The learned size a write of a channel's records on one domain moved the channel to: the largest record after the write when no record stood before it or when
+/* The learned size a write of a source's records on one domain moved the source to: the largest record after the write when no record stood before it or when
  * it differs from the largest before it in width or height, and null when the learned size stands as it was. The record verbs report through this one comparison.
  */
 const movedLearnedSize = (before: readonly PixelSize[], after: readonly PixelSize[]): Nullable<PixelSize> => {
@@ -226,7 +243,10 @@ const channelHealth = new Map<string, ChannelHealthEntry>();
 // Domain authentication state. The unknown state is the absence of an entry; verified and needs-sign-in are entry-valued per DomainAuthEntry.
 const domainAuth = new Map<string, DomainAuthEntry>();
 
-// The delivered-size records, keyed by canonical channel key. A record made on another domain replaces the entry, and a read on another domain deletes it.
+/* The delivered-size records, keyed by source key, so each source of a channel keeps its own: a fallback that plays records under its own key and leaves every
+ * other source's records standing. A record made on another domain replaces the source's entry, and a read on another domain deletes it, so only the source's
+ * own reads move its records.
+ */
 const deliveredSizes = new Map<string, DeliveredSizeEntry>();
 
 // The clock every stamp and every expiry test in this module reads. loadHealthState sets it, so a test's load puts the whole store on its own clock.
@@ -241,11 +261,12 @@ let healthTimers = new TimerRegistry();
  */
 let healthStateLoaded = false;
 
-/* The change version and the persisted version, which let the shutdown flush skip a write when nothing changed since the last write landed. The change version
- * counts the changes the maps have taken: every arm of the debounce bumps it, every mark and delivered-size record arms one, and the load bumps it too, because
- * the load re-derives the file in memory. The read-path deletions and the prune arm nothing, so they reach disk with the next write. The persisted version is
- * the change version the last landed write read as it copied the maps, and null until a write has landed, so a flush before any write reaches the load gate
- * rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the shutdown flush retries the write.
+/* The change version and the persisted version, which let the shutdown flush skip a write when nothing changed since the last write landed. The change version counts the
+ * changes the maps have taken: every arm of the debounce bumps it, every mark, delivered-size record and first-source retire arms one, and the load bumps it too, because
+ * the load re-derives the file in memory. The prune and the other read-path deletions arm nothing, so they reach disk with the next write, each deleting an entry the
+ * next load or read deletes again. The persisted version is the change version the last landed write read as it copied the maps, and null until a write has landed, so a
+ * flush before any write reaches the load gate rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the shutdown flush
+ * retries the write.
  */
 let healthVersion = 0;
 let persistedVersion: Nullable<number> = null;
@@ -289,9 +310,10 @@ const pruneExpiredEntries = (): void => {
  * Version history:
  *   1 - Original. Domain auth entries are bare Unix millisecond timestamps; the presence of a non-expired value means verified.
  *   2 - Status-bearing domain auth. Each domain value becomes { status, timestamp } so a domain can carry the needs-sign-in state alongside verified.
- *   3 - Delivered-size records. A top-level deliveredSizes map holds the sizes each channel's recent healthy streams delivered, beside channels and domains.
+ *   3 - Delivered-size records. A top-level deliveredSizes map holds the sizes each source's recent healthy streams delivered, beside channels and domains.
+ *   4 - Source-naming channel records. Each channel record names the source its tune reached and the channel's first source when that tune began.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 3;
+const CURRENT_HEALTH_SCHEMA_VERSION = 4;
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_HEALTH_SCHEMA_VERSION, stamping the
  * new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -325,6 +347,20 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       (data as Partial<HealthState>).deliveredSizes ??= {};
     },
     description: "Add the delivered-size records map"
+  },
+
+  4: {
+
+    apply: (data: HealthState): void => {
+
+      /* Cast to the pre-migration shape: a v3 record names only its domain. A record that names no source cannot say where its tune played, so the step drops it
+       * and the channel reads as never tuned until its next tune records one.
+       */
+      const channels = data.channels as Record<string, Nullable<Partial<ChannelHealthEntry>>>;
+
+      data.channels = Object.fromEntries(Object.entries(channels).filter(([ , entry ]) => (typeof entry?.source === "string"))) as Record<string, ChannelHealthEntry>;
+    },
+    description: "Drop channel records that name no source"
   }
 };
 
@@ -395,14 +431,15 @@ const healthStore = createFileStore<HealthState>({
 });
 
 /**
- * Loads the health state from health.json into memory. Expired entries are pruned during loading, and so are the delivered-size records of every channel the
- * defined channel keys lack. Called once at startup from app.ts. Loading is also what arms persistence - writeHealthState serializes the in-memory maps only once
+ * Loads the health state from health.json into memory. Expired entries are pruned during loading, and so are the delivered-size records of every source the
+ * defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence - writeHealthState serializes the in-memory maps only once
  * this function has hydrated them from disk.
- * @param definedChannelKeys - A caller passes the canonical key of every defined channel, disabled channels included, to evict the delivered-size records of
- *   removed channels at load, and an explicit null to keep every entry. The parameter takes no default, so a caller that omits the sweep is a type error.
+ * @param definedSourceKeys - A caller passes every source key the defined channels list, disabled channels and their service variants included, to evict the
+ *   delivered-size records of removed channels and sources at load, and an explicit null to keep every entry. The parameter takes no default, so a caller that
+ *   omits the sweep is a type error.
  * @param clock - The clock every stamp and expiry test reads and the flush debounce arms on; defaults to the system clock.
  */
-export async function loadHealthState(definedChannelKeys: Nullable<ReadonlySet<string>>, clock: Clock = systemClock): Promise<void> {
+export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<string>>, clock: Clock = systemClock): Promise<void> {
 
   /* A load is the store's one establishment, so it retires whatever debounce the previous registry held and puts the store on the caller's clock. A flush armed
    * before the load would otherwise fire afterwards and rewrite the state the load just read.
@@ -440,8 +477,8 @@ export async function loadHealthState(definedChannelKeys: Nullable<ReadonlySet<s
 
   for(const [ key, value ] of Object.entries(result.data.deliveredSizes)) {
 
-    // A channel the defined keys lack takes its records with it, which is the eviction its deletion earns.
-    if((definedChannelKeys !== null) && !definedChannelKeys.has(key)) {
+    // A source the defined keys lack takes its records with it, which is the eviction its deletion, or its channel's, earns.
+    if((definedSourceKeys !== null) && !definedSourceKeys.has(key)) {
 
       continue;
     }
@@ -512,10 +549,10 @@ async function writeHealthState(): Promise<boolean> {
 
 /**
  * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
- * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every mark and delivered-size
- * record arms through here, so the arm is where the change version is bumped; the read-path deletions and the prune arm nothing and reach disk with the next
- * write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's serialization queue runs it behind any
- * write still in flight.
+ * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every mark, delivered-size record
+ * and first-source retire arms through here, so the arm is where the change version is bumped; the prune and the other read-path deletions arm nothing and reach
+ * disk with the next write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's serialization queue
+ * runs it behind any write still in flight.
  */
 function flushHealthState(): void {
 
@@ -594,18 +631,18 @@ function removeDomainAuth(domain: string): void {
 // Public API.
 
 /**
- * Records a successful tune for a channel. Sets the channel's health to "success" and optionally marks the domain as verified (authenticated). Triggers a debounced
- * flush. The markAuth parameter allows callers to skip domain auth marking when a successful tune does not prove paid access (e.g., Sling Freestream channels succeed
- * without a subscription).
+ * Records a successful tune for a channel. Sets the channel's health to "success", naming the source the tune reached, and optionally marks that source's domain as
+ * verified (authenticated). Triggers a debounced flush. The markAuth parameter allows callers to skip domain auth marking when a successful tune does not prove paid
+ * access (e.g., Sling Freestream channels succeed without a subscription).
  * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param domain - The auth domain for the currently selected service variant.
+ * @param tune - The source the tune reached, the channel's first source when the tune began, and the reached source's auth domain.
  * @param markAuth - Whether to also mark the domain as authenticated (default: true).
  */
-export function markChannelSuccess(channelKey: string, domain: string, markAuth = true): void {
+export function markChannelSuccess(channelKey: string, { domain, firstSource, source }: MarkedTune, markAuth = true): void {
 
   const now = healthClock.now();
 
-  channelHealth.set(channelKey, { domain, status: "success", timestamp: now });
+  channelHealth.set(channelKey, { domain, firstSource, source, status: "success", timestamp: now });
 
   // The verified write chokepoint emits the channel-scoped success event on our behalf, so both paths produce exactly one event per call with the same payload.
   if(markAuth) {
@@ -662,29 +699,29 @@ export function clearDomainAuthRequirement(domain: string): void {
 }
 
 /**
- * Records a failed tune for a channel. Sets the channel's health to "failed". Does not affect domain auth - a single channel failure doesn't prove the domain is
- * unauthenticated. Triggers a debounced flush.
+ * Records a failed tune for a channel. Sets the channel's health to "failed", naming the source the tune tried. Does not affect domain auth - a single channel
+ * failure doesn't prove the domain is unauthenticated. Triggers a debounced flush.
  * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param domain - The auth domain for the currently selected service variant.
+ * @param tune - The source the tune tried, the channel's first source when the tune began, and the tried source's auth domain.
  */
-export function markChannelFailure(channelKey: string, domain: string): void {
+export function markChannelFailure(channelKey: string, { domain, firstSource, source }: MarkedTune): void {
 
   const now = healthClock.now();
 
-  channelHealth.set(channelKey, { domain, status: "failed", timestamp: now });
+  channelHealth.set(channelKey, { domain, firstSource, source, status: "failed", timestamp: now });
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { channelKey, domain, status: "failed", timestamp: now } satisfies HealthEvent);
 }
 
 /**
- * Returns the health status and timestamp for a channel. Returns null if no entry exists, the entry is stale (older than 7 days), or the stored domain doesn't match
- * the current one (domain changed).
+ * Returns a channel's record: its last tune's status and time, and the source that tune reached. The record stands while the channel's first source is the one
+ * the tune began with, so a record that is stale (older than 7 days) or whose tune began on another first source reads as none.
  * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param domain - The auth domain for the currently selected service variant.
- * @returns Object with status and timestamp, or null if unknown.
+ * @param firstSource - The channel's current first source.
+ * @returns The record, or null if none stands.
  */
-export function getChannelHealth(channelKey: string, domain: string): Nullable<{ status: HealthStatus; timestamp: number }> {
+export function getChannelHealth(channelKey: string, firstSource: string): Nullable<{ source: string; status: HealthStatus; timestamp: number }> {
 
   const entry = channelHealth.get(channelKey);
 
@@ -693,8 +730,9 @@ export function getChannelHealth(channelKey: string, domain: string): Nullable<{
     return null;
   }
 
-  // Stale entry - older than TTL. We delete it here as well as returning null so that a key that is read but never re-marked does not linger in memory; this read path
-  // touches exactly one key, so we prune just that key rather than paying for a full-map scan.
+  /* A stale record is deleted here as well as read as none, so a key that is read but never re-marked does not linger in memory. This read path touches exactly
+   * one key, so we prune just that key rather than paying for a full-map scan, and the deletion arms no write, because the next load expires the same record.
+   */
   if(isHealthExpired(entry.timestamp, healthClock.now())) {
 
     channelHealth.delete(channelKey);
@@ -702,13 +740,19 @@ export function getChannelHealth(channelKey: string, domain: string): Nullable<{
     return null;
   }
 
-  // Domain was switched - the stored result is for a different domain.
-  if(entry.domain !== domain) {
+  /* A record whose tune began on another first source is retired: deleted, read as none, and the debounced write armed, so a first source that comes back finds
+   * no record from before it moved away, after a restart too. The load reads no first source and cannot tell such a record from a current one, so the deletion
+   * reaches disk on its own write rather than waiting for one some other change arms.
+   */
+  if(entry.firstSource !== firstSource) {
+
+    channelHealth.delete(channelKey);
+    flushHealthState();
 
     return null;
   }
 
-  return { status: entry.status, timestamp: entry.timestamp };
+  return { source: entry.source, status: entry.status, timestamp: entry.timestamp };
 }
 
 /**
@@ -749,61 +793,61 @@ export function getDomainsNeedingLogin(): string[] {
 }
 
 /**
- * Opens a delivered-size record for a new healthy stream on a channel: the size is appended to the channel's records, the oldest record beyond
- * DELIVERED_SIZE_HISTORY is dropped, and a flush is armed. Records learned on another domain are replaced rather than appended to, because a channel whose domain
- * moved is a different source. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb accepts only what the next load
- * keeps. Emits no health event and leaves the channel's tune status untouched.
+ * Opens a delivered-size record for a new healthy stream on a source: the size is appended to the source's records, the oldest record beyond
+ * DELIVERED_SIZE_HISTORY is dropped, and a flush is armed. Records learned on another domain are replaced rather than appended to, because a source whose URL
+ * moved to another domain delivers from another service. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb
+ * accepts only what the next load keeps. Emits no health event and leaves the channel's tune status untouched.
  *
- * The verb reports the channel's learned size on this domain when the record changed it in width or height, and null when the learned size stands as it was or
+ * The verb reports the source's learned size on this domain when the record changed it in width or height, and null when the learned size stands as it was or
  * the size is refused. The report follows the learned size because the capture surface reads it, so a stream that repeats a size below it, or alternates between
  * sizes below it, changes nothing PrismCast does and reports nothing. A record lowers the learned size when it drops the older record that held it.
- * @param channelKey - The canonical channel key.
+ * @param sourceKey - The key of the source the stream tuned.
  * @param domain - The auth domain the stream was delivered from.
  * @param size - The size the stream delivered.
- * @returns The channel's learned size on this domain when the record changed it, or null when it stands as it was or the size is refused.
+ * @returns The source's learned size on this domain when the record changed it, or null when it stands as it was or the size is refused.
  */
-export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
+export function recordDeliveredSize(sourceKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
 
   if(!isDeliveredSize(size)) {
 
     return null;
   }
 
-  const entry = deliveredSizes.get(channelKey);
+  const entry = deliveredSizes.get(sourceKey);
   const kept = (entry?.domain === domain) ? entry.sizes : [];
   const sizes = [ ...kept, copySize(size) ].slice(-DELIVERED_SIZE_HISTORY);
 
-  deliveredSizes.set(channelKey, { domain, sizes });
+  deliveredSizes.set(sourceKey, { domain, sizes });
 
   flushHealthState();
 
-  // With no record on this domain the channel has no learned size there, so the first record on a domain moves the learned size to that record.
+  // With no record on this domain the source has no learned size there, so the first record on a domain moves the learned size to that record.
   return movedLearnedSize(kept, sizes);
 }
 
 /**
- * Raises the newest delivered-size record of a channel to the larger of itself and the size by pixel area, so a stream whose source steps up after its first
+ * Raises the newest delivered-size record of a source to the larger of itself and the size by pixel area, so a stream whose source steps up after its first
  * frames is remembered at its best. A raise never lowers a record. With no record on the domain - no entry, or one learned on another domain - the size opens a
  * record as recordDeliveredSize does. A flush is armed only when the record changes, so a raise at a size the record already covers re-arms nothing and cannot hold
  * back the debounced write the marks around it armed. Emits no health event and leaves the channel's tune status untouched.
  *
- * The verb reports as recordDeliveredSize does, for the same reason: the channel's learned size on this domain when the raise changed it in width or height, and
+ * The verb reports as recordDeliveredSize does, for the same reason: the source's learned size on this domain when the raise changed it in width or height, and
  * null when the learned size stands as it was or the size is refused. A raise that lifts the newest record past the learned size moves it, while one that stays
  * at or below an older record's size leaves it where it stood.
- * @param channelKey - The canonical channel key.
+ * @param sourceKey - The key of the source the stream tuned.
  * @param domain - The auth domain the stream is delivered from.
  * @param size - The size the stream delivers.
- * @returns The channel's learned size on this domain when the raise changed it, or null when it stands as it was or the size is refused.
+ * @returns The source's learned size on this domain when the raise changed it, or null when it stands as it was or the size is refused.
  */
-export function raiseDeliveredSize(channelKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
+export function raiseDeliveredSize(sourceKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
 
-  const entry = deliveredSizes.get(channelKey);
+  const entry = deliveredSizes.get(sourceKey);
   const newest = (entry?.domain === domain) ? entry.sizes.at(-1) : undefined;
 
   // With no record open on this domain there is nothing to raise, so the size opens one and the raise reports what that record reports.
   if(!entry || !newest) {
 
-    return recordDeliveredSize(channelKey, domain, size);
+    return recordDeliveredSize(sourceKey, domain, size);
   }
 
   if(!isDeliveredSize(size) || !largerSize(size, newest)) {
@@ -813,7 +857,7 @@ export function raiseDeliveredSize(channelKey: string, domain: string, size: Pix
 
   const sizes = [ ...entry.sizes.slice(0, -1), copySize(size) ];
 
-  deliveredSizes.set(channelKey, { domain, sizes });
+  deliveredSizes.set(sourceKey, { domain, sizes });
 
   flushHealthState();
 
@@ -821,17 +865,17 @@ export function raiseDeliveredSize(channelKey: string, domain: string, size: Pix
 }
 
 /**
- * Returns a channel's learned size: the largest of its delivered-size records by pixel area, across streams rather than the newest, so one degraded stream cannot
- * shrink the capture the channel's better streams earned. Records learned on another domain describe another source, so the read deletes them and returns null,
- * dropping the stale entry at the first read rather than at the next record; the deletion reaches disk with the next write rather than arming one. Emits no
- * health event.
- * @param channelKey - The canonical channel key.
- * @param domain - The auth domain the channel currently resolves to.
- * @returns The learned size, or null when the channel has no records on this domain.
+ * Returns a source's learned size: the largest of its delivered-size records by pixel area, across streams rather than the newest, so one degraded stream cannot
+ * shrink the capture the source's better streams earned. Records learned on another domain describe the service the source's URL named before, so the read deletes
+ * them and returns null, dropping the stale entry at the first read rather than at the next record; the deletion reaches disk with the next write rather than
+ * arming one. Emits no health event.
+ * @param sourceKey - The source's key.
+ * @param domain - The auth domain the source currently resolves to.
+ * @returns The learned size, or null when the source has no records on this domain.
  */
-export function getLearnedSize(channelKey: string, domain: string): Nullable<PixelSize> {
+export function getLearnedSize(sourceKey: string, domain: string): Nullable<PixelSize> {
 
-  const entry = deliveredSizes.get(channelKey);
+  const entry = deliveredSizes.get(sourceKey);
 
   if(!entry) {
 
@@ -840,7 +884,7 @@ export function getLearnedSize(channelKey: string, domain: string): Nullable<Pix
 
   if(entry.domain !== domain) {
 
-    deliveredSizes.delete(channelKey);
+    deliveredSizes.delete(sourceKey);
 
     return null;
   }
@@ -850,13 +894,13 @@ export function getLearnedSize(channelKey: string, domain: string): Nullable<Pix
 }
 
 /**
- * Returns the key of every channel holding delivered-size records. Every such channel may capture at a fitted surface, which wants a preroll variant at that
+ * Returns the key of every source holding delivered-size records. Every such source may capture at a fitted surface, which wants a preroll variant at that
  * surface, so a caller asking for the fitted variants ahead of the streams that will serve them walks this list. The list carries no domains: a caller reads a
- * channel's learned size through getLearnedSize under the domain the channel resolves to at that read, which drops records learned on another domain. Emits no health
- * event.
- * @returns The channel keys, in the order their entries were first recorded.
+ * source's learned size through getLearnedSize under the domain the source resolves to at that read, which drops records learned on another domain. Emits no
+ * health event.
+ * @returns The source keys, in the order their entries were first recorded.
  */
-export function listDeliveredSizeChannels(): readonly string[] {
+export function listDeliveredSizeSources(): readonly string[] {
 
   return Array.from(deliveredSizes.keys());
 }

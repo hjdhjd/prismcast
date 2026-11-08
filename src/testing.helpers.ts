@@ -32,6 +32,8 @@
  *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
  *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
  *   - status.helpers.ts       collectStreamStatuses, StreamStatusCollector (one stream's health statuses, collected until the collector is disposed)
+ *   - tune.helpers.ts         makeAfterSetupDeps (the collaborators a tune reaches after its setup returns), makePlayedSetupResult (the result a played
+ *                             attempt's setup answers with, and its unwinding)
  *
  * Tests can import from this barrel for the common case, or from a specific submodule when they want to advertise the narrower dependency. Both styles work
  * because the barrel re-exports verbatim.
@@ -64,3 +66,4 @@ export { makeBox } from "./testing/mp4.helpers.ts";
 export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts";
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";
 export { mockPagePauses, settleOnMockTimers } from "./testing/mockTimers.helpers.ts";
+export { makeAfterSetupDeps, makePlayedSetupResult } from "./testing/tune.helpers.ts";

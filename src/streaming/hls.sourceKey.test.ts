@@ -1,82 +1,63 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * hls.sourceKey.test.ts: Tests that a tune carries the source validateChannel chose. initializeStream takes the source's key beside the channel, setup is handed it,
- * and both halves of the success mark read the channel validation chose before setup starts: the auth domain the mark is filed under and the provider whose validateTune
- * decides whether the tune proves a login. A write while the tune runs therefore moves neither, which is what a pretune attempt after a delay and a save during a slow
- * setup both depend on.
+ * hls.sourceKey.test.ts: Tests that a tune carries the source validateChannel chose. initializeStream takes the sources validation read, setup is handed the first
+ * one's key, the stream records its attempt on that source, and both halves of the success mark read the source validation chose before setup starts: the auth domain
+ * the mark is filed under and the provider whose validateTune decides whether the tune proves a login. A write while the tune runs therefore moves neither, which is
+ * what a pretune attempt after a delay and a save during a slow setup both depend on.
  *
- * The rows drive the real registration, segmenter attachment and success mark through initializeStream, with the setup collaborator substituted at its
+ * The rows drive the real registration, segmenter attachment and success mark through initializeStream, with its collaborators substituted at their
  * InitializeStreamDeps port, so no Chrome is involved. The substituted setup records what it was handed, answers with a real capture session over a stream double,
  * and runs whatever a row asks of the moment setup is in progress. Every row unwinds what the registration registered.
  */
-import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { StreamSetupOptions, StreamSetupResult } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushHealthStateNow, getChannelHealth, getDomainAuthState, loadHealthState } from "../config/health.ts";
 import { getAuthDomainForChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { initializeStream, validateChannel } from "./hls.ts";
 import { initializeUserChannels, mutateChannels, promoteSource } from "../config/userChannels.ts";
+import { makeAfterSetupDeps, makePlayedSetupResult } from "../testing.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { InitializeStreamDeps } from "./hls.ts";
-import type { Page } from "puppeteer-core";
-import { PassThrough } from "node:stream";
+import type { SourceAttempt } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { createCaptureSession } from "./captureSession.ts";
 import { deleteChannelStreamId } from "./lifecycle.ts";
+import { getAbortSignal } from "../utils/index.ts";
+import { getStream } from "./registry.ts";
+import { getStreamStatus } from "./statusEmitter.ts";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeProfile } from "../config/profiles.helpers.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
 import os from "node:os";
 import path from "node:path";
-import { unregisterStream } from "./registry.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 // What each row's setups were handed, and the unwinding each one owes.
 let handed: StreamSetupOptions[] = [];
 let unwinds: (() => void)[] = [];
 
 /**
- * Builds the setup collaborator a row's tune reaches: it records its options, runs the row's moment, and answers with what the registration needs to complete.
+ * Builds the collaborators a row's tune reaches: a setup that records its options, runs the row's moment, and answers with what the registration needs to complete,
+ * and the collaborators after setup, which no row here reaches: a native coordinator that finds no manifest viable, and a tab replacement whose establishment
+ * fails.
  * @param during - What the row does while setup is in progress.
- * @returns The substituted collaborator.
+ * @returns The substituted collaborators.
  */
 function makeDeps(during: () => Promise<void> | void = (): void => { /* Most rows do nothing during setup. */ }): InitializeStreamDeps {
 
   return {
 
+    ...makeAfterSetupDeps(systemClock),
+    clock: systemClock,
     setupStream: async (options: StreamSetupOptions): Promise<StreamSetupResult> => {
 
       handed.push(options);
       await during();
 
-      const stream = Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-        startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise,
-        videoClock: Promise.withResolvers<VideoClock>().promise }) as unknown as CaptureStream;
-      const captureSession = createCaptureSession({ rawCaptureStream: stream });
+      const { result, unwind } = makePlayedSetupResult(options);
 
-      unwinds.push(() => {
+      unwinds.push(unwind);
 
-        captureSession.dispose();
-        unregisterStream(options.numericStreamId);
-      });
-
-      return {
-
-        captureSession,
-        channelName: options.channelName ?? null,
-        cleanup: async (): Promise<void> => { /* Nothing was established. */ },
-        directTune: false,
-        manifestInterception: null,
-        monitor: { dispose: (): void => { /* No monitor runs. */ } },
-        numericStreamId: options.numericStreamId,
-        page: {} as unknown as Page,
-        probeIdentity: options.probeIdentity,
-        profile: makeProfile(),
-        profileName: "stub",
-        serviceName: "Stub",
-        streamId: options.streamId,
-        url: options.url
-      } as unknown as StreamSetupResult;
+      return result;
     }
   };
 }
@@ -174,15 +155,14 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     await moments.afterValidation?.();
 
-    const streamId = await initializeStream({ channel: validation.channel, channelName, clientAddress: null, sourceKey: validation.sourceKey,
-      url: validation.channel.url }, makeDeps(moments.duringSetup));
+    const streamId = await initializeStream({ channelName, clientAddress: null, sources: validation.sources }, makeDeps(moments.duringSetup));
 
     assert.notEqual(streamId, null, "the tune completes");
 
-    return validation.sourceKey;
+    return validation.sources[0].key;
   }
 
-  test("setup is handed the source the tune reaches, and the mark and the channel's health name its domain", async () => {
+  test("setup is handed the source the tune reaches, the mark names its domain, and the channel's record names the source", async () => {
 
     setChannelSources({ abc: { first: ["abc-hulu"] } });
 
@@ -193,7 +173,66 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup reads the source validation chose");
     assert.equal(handed[0].channelName, "abc", "the stream keeps the channel's own key");
     assert.equal(getDomainAuthState(domain)?.status, "verified", "the tuned source's domain is signed in");
-    assert.equal(getChannelHealth("abc", domain)?.status, "success", "the channel's health names that domain");
+    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names the source, standing under it as the first source");
+  });
+
+  test("the stream records its attempt on the source from the attempt's start, settled as played when setup returns, its URL the source's", async () => {
+
+    setChannelSources({ abc: { first: ["abc-hulu"] } });
+
+    // What the entry holds while setup runs, copied, since the attempt the entry records is the one object its settle writes into.
+    const during: { attempts: SourceAttempt[]; url: string }[] = [];
+    const sourceKey = await tune("abc", { duringSetup: (): void => {
+
+      const pending = getStream(handed[0]?.numericStreamId ?? 0);
+
+      if(pending) {
+
+        during.push({ attempts: pending.sourceAttempts.map((attempt) => ({ ...attempt })), url: pending.url });
+      }
+    } });
+    const attempts = getStream(handed[0]?.numericStreamId ?? 0)?.sourceAttempts ?? [];
+
+    assert.equal(sourceKey, "abc-hulu", "precondition: the tune reaches the Hulu source");
+    assert.deepEqual(during[0]?.attempts.map(({ key, outcome, settledAt }) => ({ key, outcome, settledAt })), [{ key: "abc-hulu", outcome: null, settledAt: null }],
+      "the attempt is recorded as it begins and stands unsettled while setup runs");
+    assert.equal(during[0].url, handed[0]?.url, "the entry's URL is the attempt's from its start");
+    assert.deepEqual(attempts.map(({ key, outcome }) => ({ key, outcome })), [{ key: "abc-hulu", outcome: { kind: "played" } }],
+      "the tune made one attempt, which played");
+    assert.ok((attempts[0]?.settledAt ?? 0) >= (attempts[0]?.startedAt ?? Number.POSITIVE_INFINITY), "settling once setup returned");
+    assert.equal(handed[0]?.attemptStartedAt, attempts[0]?.startedAt, "setup is handed the attempt's start, which its row in the stream's status reports");
+    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ label: "Stub", phrase: null, settledAt: 0, startedAt: attempts[0]?.startedAt }],
+      "and the stream's first status lists the sources setup composed");
+  });
+
+  test("setup is handed the termination signal the stream's registration registered", async () => {
+
+    let registered: AbortSignal | undefined;
+
+    await tune("abc", { duringSetup: (): void => { registered = getAbortSignal(handed[0]?.streamId ?? ""); } });
+
+    assert.ok(registered, "the stream's controller was registered before its setup ran");
+    assert.equal(handed[0]?.signal, registered, "and setup was handed its signal, so the stream has the one controller");
+  });
+
+  test("setup is told the replacement closes first for a source on a service declaring a limit of one stream, and not for a source on another", async () => {
+
+    // DirecTV's provider declares that an account holds one stream, and Hulu's declares no limit, so each tune's replacement reads the provider its own URL names.
+    setChannelSources({ abc: { first: ["abc-directv"] } });
+
+    assert.equal(await tune("abc"), "abc-directv", "precondition: the tune reaches the DirecTV source");
+    assert.equal(handed[0]?.replacementClosesFirst, true, "a source on a one-stream service closes first");
+
+    for(const unwind of unwinds.splice(0)) {
+
+      unwind();
+    }
+
+    deleteChannelStreamId("abc");
+    setChannelSources({ abc: { first: ["abc-hulu"] } });
+
+    assert.equal(await tune("abc"), "abc-hulu", "precondition: the tune reaches the Hulu source");
+    assert.equal(handed[1]?.replacementClosesFirst, false, "and a source on a service declaring no limit builds before its swap");
   });
 
   test("a reorder between validation and the tune leaves the marks on the domain the tune reached, as a pretune's later attempt does", async () => {
@@ -208,7 +247,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { afterValidation: () => { setChannelSources({ abc: { first: ["abc-yttv"] } }); } });
 
     assert.equal(getDomainAuthState(hulu)?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", hulu)?.status, "success", "the channel's health names it");
+    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names it, under the first source the tune began with");
     assert.equal(getDomainAuthState(yttv), null, "the new first source's domain has proved nothing");
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup was handed the source validation chose");
   });
@@ -222,7 +261,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(await tune("amcthrillers", { duringSetup: () => { setChannelSources({ amcthrillers: { first: ["amcthrillers-yttv"] } }); } }), "amcthrillers");
 
     assert.equal(getDomainAuthState(sling), null, "the tune on the tuned source's provider proved no login");
-    assert.equal(getChannelHealth("amcthrillers", sling)?.status, "success", "the tune itself succeeded");
+    assert.equal(getChannelHealth("amcthrillers", "amcthrillers")?.status, "success", "the tune itself succeeded");
   });
 
   test("a reorder during setup leaves the tune check on the tuned source's provider, which gives the mark", async () => {
@@ -248,7 +287,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup was handed the source validation chose");
     assert.equal(getDomainAuthState(hulu)?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", hulu)?.status, "success", "the channel's health names it");
+    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names it");
     assert.equal(getDomainAuthState(yttv), null, "the new first source's domain has proved nothing");
   });
 
@@ -259,7 +298,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { afterValidation: async () => { await removeSource("abc-mine"); } });
 
     assert.equal(getDomainAuthState("hulu.com")?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", "hulu.com")?.status, "success", "the channel's health names it");
+    assert.equal(getChannelHealth("abc", "abc-mine")?.source, "abc-mine", "the channel's record names it");
     assert.equal(getDomainAuthState(""), null, "nothing is filed under an empty domain");
   });
 
@@ -270,7 +309,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { duringSetup: async () => { await removeSource("abc-mine"); } });
 
     assert.equal(getDomainAuthState("sling.com"), null, "the tune on the tuned source's provider proved no login");
-    assert.equal(getChannelHealth("abc", "sling.com")?.status, "success", "the tune itself succeeded");
+    assert.equal(getChannelHealth("abc", "abc-mine")?.status, "success", "the tune itself succeeded");
   });
 
   test("a domain mapping written during setup leaves the tune check on the service the tune read, which withholds the mark", async () => {
@@ -292,6 +331,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(handed[0]?.sourceKey, undefined, "setup is handed no source");
     assert.equal(handed[0]?.channelName, undefined, "and no channel");
     assert.equal(handed[0]?.onDeliveredSize, undefined, "and its monitor is given no recorder");
+    assert.deepEqual(getStream(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [], "and the stream records no source attempt");
     assert.equal(getDomainAuthState("example.test"), null, "the domain is not signed in");
   });
 });

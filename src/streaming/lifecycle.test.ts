@@ -3,14 +3,15 @@
  * lifecycle.test.ts: Unit tests for the stream lifecycle module - the documented SSOT for stream termination. lifecycle.ts owns three concerns: the channel-name
  * to stream-id lookup index (channelToStreamId), the in-flight termination guard set (terminationInitiated), and the authoritative terminateStream() function that
  * tears down every resource associated with a stream. The terminateStream tests focus on the contract: safe repeated calls, registry removal, channel-mapping
- * cleanup, preroll-timer cancellation, abort-controller signaling, the capture stream's destroy ahead of segmenter.stop(), and "terminated" event emission.
+ * cleanup, preroll-timer cancellation, the abort controller the stream's registration registered signaled and released, the capture stream's destroy ahead of
+ * segmenter.stop(), and "terminated" event emission.
  */
 import type { FMP4SegmenterResult, KeyframeStats } from "./fmp4Segmenter.ts";
-import { LOG, registerAbortController } from "../utils/index.ts";
+import { LOG, getAbortController } from "../utils/index.ts";
 import type { VideoClock, VideoRate } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
 import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureStream } from "../browser/index.ts";
@@ -21,7 +22,9 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import { VIDEO_RATE_EVENT } from "../capture/index.ts";
 import assert from "node:assert/strict";
+import { capturingLog } from "../testing.helpers.ts";
 import { createCaptureSession } from "./captureSession.ts";
+import { createPendingEntry } from "./hls.ts";
 import { createRecoveryMetrics } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
@@ -247,19 +250,15 @@ describe("terminateStream", () => {
 
     // The summary's duration is the only place the entry's start instant is read, so the row drives it directly: an entry started 65 seconds before the clock's
     // reading has to log "1m 5s". The bound logger is intercepted at withStreamId, which is where terminateStream obtains it.
-    const messages: string[] = [];
+    const log = capturingLog();
     const entry = makeRegistryEntry({ startTime: BASE - 65000 });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (): void => undefined,
-      error: (): void => undefined,
-      info: (message: string): void => { messages.push(message); },
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test).", "the summary measures the entry's start against the supplied clock");
   });
@@ -268,7 +267,7 @@ describe("terminateStream", () => {
 
     // The stall ladder attempted nothing, and the resolution ladder issued one page reload that restored the picture. The end line carries the ladder's sentence
     // only because the summary reads the resolution ladder's steps beside the stall ladder's attempts, so a summary of the stall attempts alone drops it.
-    const messages: string[] = [];
+    const log = capturingLog();
     const metrics = createRecoveryMetrics();
     const dispose = (): void => { /* The monitor double holds nothing to dispose. */ };
 
@@ -278,16 +277,12 @@ describe("terminateStream", () => {
     const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { dispose, getMetrics: () => metrics, [Symbol.dispose]: dispose };
     const entry = makeRegistryEntry({ monitor, startTime: BASE - 65000 });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (): void => undefined,
-      error: (): void => undefined,
-      info: (message: string): void => { messages.push(message); },
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test). Resolution recoveries: 1 (1x page navigation).",
       "the end line carries the resolution ladder's sentence though the stall ladder attempted nothing");
@@ -297,21 +292,17 @@ describe("terminateStream", () => {
 
     // The entry's settings ask for a higher frame rate than the one the capture's encoder retuned to, so the end line names the rate it encoded at, the page's,
     // and the rate the stream asked for.
-    const messages: string[] = [];
+    const log = capturingLog();
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 30, deliveredFps: 29 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
       startTime: BASE - 65000 });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (): void => undefined,
-      error: (): void => undefined,
-      info: (message: string): void => { messages.push(message); },
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test). Video encoded at 30 fps for a page delivering 29 fps, with 60 fps requested.",
       "the end line names the retuned rate, the page's and the requested rate after the duration");
@@ -320,21 +311,17 @@ describe("terminateStream", () => {
   test("leaves the end line plain when the rate the encoder settled on is the stream's setting", (t: TestContext) => {
 
     // The report reached the session, so the plain line is the comparison's answer rather than the answer of a rate that was never stored.
-    const messages: string[] = [];
+    const log = capturingLog();
     const captureSession = makeCaptureSession({ videoRate: { configuredFps: 60, deliveredFps: 60 } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
       startTime: BASE - 65000 });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (): void => undefined,
-      error: (): void => undefined,
-      info: (message: string): void => { messages.push(message); },
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
 
     assert.deepEqual(captureSession.videoRate, { configuredFps: 60, deliveredFps: 60 }, "precondition: the rate report reached the session");
     assert.equal(messages[0], "Stream ended after 1m 5s (test).", "a rate report equal to the setting adds nothing to the end line");
@@ -343,22 +330,18 @@ describe("terminateStream", () => {
   test("logs the keyframe statistics as their own streaming:segmenter debug line, apart from the end line", (t: TestContext) => {
 
     // The segmenter gathered statistics, so the end line stays plain and the statistics are their own debug line, the form the session summary takes beside it.
-    const debugLines: unknown[][] = [];
-    const messages: string[] = [];
+    const log = capturingLog();
     const { segmenter } = makeSegmenter({ averageKeyframeIntervalMs: 2000, keyframeCount: 3, maxKeyframeIntervalMs: 2000, minKeyframeIntervalMs: 2000 });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSession({ segmenter }) },
       startTime: BASE - 65000 });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (...args: unknown[]): void => { debugLines.push(args); },
-      error: (): void => undefined,
-      info: (message: string): void => { messages.push(message); },
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    const messages = log.lines().filter(({ level }) => level === "info").map(({ message }) => message);
+    const debugLines = log.lines().filter(({ level }) => level === "debug").map(({ args, category, message }) => [ category, message, ...args ]);
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test).", "the end line carries no keyframe sentence");
     assert.deepEqual(debugLines.filter((line) => (line[0] === "streaming:segmenter") && String(line[2]).startsWith("Keyframes:")),
@@ -368,20 +351,16 @@ describe("terminateStream", () => {
   test("logs no keyframe line for a segmenter that gathered no statistics", (t: TestContext) => {
 
     // The segmenter gathers the statistics only while its debug category is on, so one that ran with it off has none, and the termination writes no line.
-    const debugLines: unknown[][] = [];
+    const log = capturingLog();
     const { segmenter } = makeSegmenter();
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSession({ segmenter }) } });
 
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (...args: unknown[]): void => { debugLines.push(args); },
-      error: (): void => undefined,
-      info: (): void => undefined,
-      warn: (): void => undefined
-    }));
+    t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test");
+
+    const debugLines = log.lines().filter(({ level }) => level === "debug").map(({ args, category, message }) => [ category, message, ...args ]);
 
     assert.equal(debugLines.filter((line) => String(line[2]).startsWith("Keyframes:")).length, 0, "no keyframe line");
   });
@@ -406,17 +385,19 @@ describe("terminateStream", () => {
     assert.equal(timerFired, false);
   });
 
-  test("aborts a registered AbortController for the stream", () => {
+  test("aborts and releases the controller the stream's registration registered", () => {
 
-    const controller = new AbortController();
-    const entry = makeRegistryEntry({ streamIdStr: "alpha-12345" });
+    // An ad-hoc stream's registration, which needs no channel, registers the entry and its termination controller in one step.
+    const entry = createPendingEntry({ channelName: "alpha", hls: createHLSState(), numericStreamId: getNextStreamId(), streamIdStr: "alpha-12345",
+      url: "https://alpha.example/live" });
+    const controller = getAbortController(entry.streamIdStr);
 
-    registerAbortController("alpha-12345", controller);
-    registerStream(entry);
+    assert.ok(controller, "precondition: the registration registered the stream's controller");
 
-    terminateStream(entry.id, entry.channelName ?? "", "test");
+    terminateStream(entry.id, entry.info.storeKey, "test");
 
     assert.equal(controller.signal.aborted, true, "abort controller signaled on termination");
+    assert.equal(getAbortController(entry.streamIdStr), undefined, "and released, so nothing reads a signal for the ended stream");
   });
 
   test("destroys the raw capture stream when present", () => {

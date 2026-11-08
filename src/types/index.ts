@@ -16,7 +16,6 @@ export type { AuthWallIndicators, CategoryResolution, CategoryResolutionConfig, 
   ChannelSelectorResult, ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup,
   PlaybackWall, ProviderModule, SessionRenewalConfig, StrategyNavigator, TuneResult } from "./selection.ts";
 export type { ChannelSortField, Nullable, SortDirection } from "./shared.ts";
-export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, StreamListItem, StreamListResponse, StreamingMode, UrlValidationResult, VideoSelectorType,
-  VideoState } from "./streaming.ts";
+export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, StreamingMode, UrlValidationResult, VideoSelectorType, VideoState } from "./streaming.ts";
 export { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, largerSize, pixelArea, sameSize } from "./streaming.ts";
 export { isChannelSelectionProfile } from "./selection.ts";

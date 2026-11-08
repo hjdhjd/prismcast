@@ -11,7 +11,8 @@ import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChann
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { loadHealthState, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
+import { getAuthDomainForChannel, getSourceLabel } from "../../../config/services.ts";
+import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -201,10 +202,10 @@ describe("buildChannelTablePatch", () => {
 
 describe("login icon tri-state rendering", () => {
 
-  /* The login icon reads the login panel's answer for the source the next tune tries first. On a source a service stands behind it renders one of three domain auth
-   * states: verified (health-success, green), needs-login (health-failed, red), or unknown (no color class). We render through buildChannelTablePatch - the same
-   * primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The predefined "abc" channel resolves to the abc.com
-   * auth domain, which is what the marks below key on.
+  /* The login icon reads the login panel's answer for the source the channel's record names, or with none standing for the source the next tune tries first. On a source
+   * a service stands behind it renders one of three domain auth states: verified (health-success, green), needs-login (health-failed, red), or unknown (no color class).
+   * We render through buildChannelTablePatch - the same primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The
+   * predefined "abc" channel resolves to the abc.com auth domain, which is what the domain marks below key on.
    */
   let clock: TestClock;
   let dir: string;
@@ -286,12 +287,79 @@ describe("login icon tri-state rendering", () => {
 
     markDomainAuth("abc.com");
     markDomainAuthRequired("hulu.com");
-    markChannelSuccess("abc", "hulu.com", false);
+    markChannelSuccess("abc", { domain: "hulu.com", firstSource: "abc-hulu", source: "abc-hulu" }, false);
 
     const html = renderAbcRow();
 
     assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "the login icon reads the leading source's domain, whatever the channel's own domain holds");
-    assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the result filed under that domain");
+    assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the record its tune of that source left");
+  });
+
+  test("while a record stands, the login icon reads the source it names, its title naming that source, and the health title names where it played", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    const played = getAuthDomainForChannel("abc-yttv");
+
+    assert.equal(getSourceLabel("abc-yttv"), "YouTube TV", "precondition: the played source's label");
+
+    markDomainAuthRequired("hulu.com");
+    markChannelSuccess("abc", { domain: played, firstSource: "abc-hulu", source: "abc-yttv" });
+
+    const html = renderAbcRow();
+
+    assert.match(html, /class="btn-icon btn-icon-login health-success"/, "the login icon reads the played source's verified domain, not the first source's");
+    assert.match(html, /title="Click to log in to this channel&#39;s sources\. YouTube TV verified /, "and its title names the played source");
+    assert.match(html, /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via YouTube TV /, "the health title names the played source");
+  });
+
+  test("a record retires once the channel's first source moves and stays retired when it returns, the login icon reading the first source then", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    markDomainAuthRequired("hulu.com");
+    markChannelFailure("abc", { domain: "hulu.com", firstSource: "abc-hulu", source: "abc-hulu" });
+
+    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-failed" title="Last tune failed /, "precondition: the failed record stands");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-yttv"] };
+    });
+
+    const moved = renderAbcRow();
+
+    assert.match(moved, /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "the record retires under the new first source");
+    assert.match(moved, /title="Click to log in to this channel&#39;s sources\. YouTube TV not yet verified\."/, "and the login icon reads that first source");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "and stays retired when the first source returns");
+  });
+
+  test("a record whose source the channel does not name retires, so neither icon reads it", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    markDomainAuthRequired("hulu.com");
+    markChannelSuccess("abc", { domain: "removed.test", firstSource: "abc-hulu", source: "abc-removed" });
+
+    const html = renderAbcRow();
+
+    assert.match(html, /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "the health icon reads no record");
+    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "and the login icon reads the first source");
   });
 
   test("returns to the neutral state after the flag is cleared by a fresh health reload", async () => {

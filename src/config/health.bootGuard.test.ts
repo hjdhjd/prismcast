@@ -67,7 +67,8 @@ describe("health state persistence load gate", () => {
       const now = Date.now();
       const seeded = JSON.stringify({
 
-        channels: { "boot-guard-midload-channel": { domain: "midload.test", status: "success", timestamp: now } },
+        channels: { "boot-guard-midload-channel": { domain: "midload.test", firstSource: "boot-guard-midload-channel", source: "boot-guard-midload-channel",
+          status: "success", timestamp: now } },
         domains: { "midload.test": { status: "verified", timestamp: now } },
         schemaVersion: 2
       });
@@ -82,7 +83,8 @@ describe("health state persistence load gate", () => {
       const after = await readFile(getHealthFilePath(), "utf8");
 
       assert.equal(after, seeded, "the shutdown flush that landed mid-load left health.json byte-identical");
-      assert.deepEqual(getChannelHealth("boot-guard-midload-channel", "midload.test"), { status: "success", timestamp: now },
+      assert.deepEqual(getChannelHealth("boot-guard-midload-channel", "boot-guard-midload-channel"),
+        { source: "boot-guard-midload-channel", status: "success", timestamp: now },
         "the load still hydrated the maps from the seeded file");
     });
   });
@@ -99,7 +101,7 @@ describe("health state persistence load gate", () => {
 
       const channelKey = "boot-guard-armed-" + String(Math.random());
 
-      markChannelSuccess(channelKey, "armed.test");
+      markChannelSuccess(channelKey, { domain: "armed.test", firstSource: channelKey, source: channelKey });
 
       await flushHealthStateNow();
 
@@ -123,7 +125,8 @@ describe("health state persistence load gate", () => {
       const expired = Date.now() - (30 * 24 * 60 * 60 * 1000);
       const seeded = JSON.stringify({
 
-        channels: { "boot-guard-stale-channel": { domain: "stale.test", status: "success", timestamp: expired } },
+        channels: { "boot-guard-stale-channel": { domain: "stale.test", firstSource: "boot-guard-stale-channel", source: "boot-guard-stale-channel",
+          status: "success", timestamp: expired } },
         domains: { "stale.test": { status: "verified", timestamp: expired } },
         schemaVersion: 2
       });

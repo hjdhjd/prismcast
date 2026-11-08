@@ -191,9 +191,9 @@ export function getAuthDomainForChannel(key: string): string {
 }
 
 /**
- * Returns the auth domain a channel resolves to under its current service order: the domain of the source getFirstSource names for the canonical key. A channel's auth
- * domain is derived here and nowhere else, because the health store's marks, the capture-surface decision and the delivered-size records are all held to it, and a second
- * derivation that drifted from this one would file a channel's records under a domain its reads never ask for.
+ * Returns the auth domain a channel resolves to under its current service order: the domain of the source getFirstSource names for the canonical key. A tune's
+ * health mark and its delivered-size records are filed under the source that tune reached, with that source's own domain read through getAuthDomainForChannel, so
+ * this read answers only where the channel's next tune begins.
  * @param canonicalKey - The canonical channel key.
  * @returns The auth domain of the selected service variant, or empty string if the channel or its URL cannot be resolved.
  */
@@ -1253,7 +1253,8 @@ export function getUnlistedSources(canonicalKey: string): readonly SourceEntry[]
 }
 
 /**
- * Gets the sources a tune of this key walks, in order: its effective order, cut to its head while no list is saved, because no list means no fallback. This is the one
+ * Gets the sources a tune of this key walks, in order: its effective order, cut to its head while no list is saved, because no list means no fallback, and cut to its
+ * head for a variant key, because a URL naming a source tunes that source alone while it is eligible and the head of the rank alone while it is not. This is the one
  * read of what a tune walks, for every surface that names what follows the first source.
  * @param key - The canonical channel key or a variant key.
  * @returns The source keys in order, empty when the channel has no eligible source.
@@ -1262,7 +1263,7 @@ export function getTuneWalk(key: string): readonly string[] {
 
   const order = getEffectiveOrder(key);
 
-  return (serviceOrder.length === 0) ? order.slice(0, 1) : order;
+  return ((serviceOrder.length === 0) || isServiceVariant(key)) ? order.slice(0, 1) : order;
 }
 
 /**

@@ -27,11 +27,11 @@ describe("channel health state", () => {
 
     const before = Date.now();
 
-    markChannelSuccess("abc", "abc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
 
     const after = Date.now();
 
-    const health = getChannelHealth("abc", "abc.com");
+    const health = getChannelHealth("abc", "abc");
 
     assert.ok(health, "health record should exist after mark");
     assert.equal(health.status, "success", "status reflects the mark");
@@ -47,10 +47,10 @@ describe("channel health state", () => {
 
     await initializePersistence(ctx);
 
-    markChannelSuccess("abc", "abc.com");
-    markChannelFailure("abc", "abc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
+    markChannelFailure("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
 
-    const health = getChannelHealth("abc", "abc.com");
+    const health = getChannelHealth("abc", "abc");
 
     assert.equal(health?.status, "failed", "later failure overrides prior success");
   });
@@ -75,8 +75,8 @@ describe("channel health state", () => {
 
     await initializePersistence(ctx);
 
-    markChannelSuccess("abc", "abc.com");
-    markChannelSuccess("nbc", "nbc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
+    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
     markDomainAuth("hulu.com");
 
     const snapshot = getHealthSnapshot();
@@ -98,7 +98,7 @@ describe("channel health state", () => {
 
     await initializePersistence(ctx);
 
-    markChannelSuccess("abc", "abc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
     markDomainAuth("abc.com");
 
     await waitForHealthFlush();
@@ -106,7 +106,7 @@ describe("channel health state", () => {
     // Simulated restart: reload from disk. loadHealthState reads the persisted file and rehydrates the in-memory maps.
     await loadHealthState(null);
 
-    const health = getChannelHealth("abc", "abc.com");
+    const health = getChannelHealth("abc", "abc");
 
     assert.ok(health, "channel health should hydrate from disk");
     assert.equal(health.status, "success", "status preserved across reload");

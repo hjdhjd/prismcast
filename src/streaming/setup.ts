@@ -8,19 +8,19 @@ import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailable
   noteBrowserCaptureImpaired, noteBrowserCaptureRestored, reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
-import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
+import { CaptureAbandonedError, CaptureDeadlineError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, registerAbortController,
-  retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
+import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, retryOperation,
+  runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, isHeldChannel, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInterceptorOptions } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
-import { getChannelServiceLabel, getServiceDisplayName, getSourceLabel, hasPredefinedSuffix, resolveChannelAuthDomain } from "../config/services.ts";
+import { getAuthDomainForChannel, getChannelServiceLabel, getServiceDisplayName, getSourceLabel, hasPredefinedSuffix } from "../config/services.ts";
 import { getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
@@ -31,7 +31,11 @@ import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
+import type { SourceAttemptStatus } from "./statusEmitter.ts";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import { TuneFailureError } from "../browser/tuneFailure.ts";
+import type { TuneFailureReason } from "../browser/tuneFailure.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { getCachedEncryption } from "../native/probe.ts";
@@ -158,6 +162,19 @@ class PageClosedDuringTurnError extends Error {
 }
 
 /**
+ * Thrown by createPageWithCapture when the page was found closed at its capture turn more times than MAX_PAGE_CLOSED_RETRIES allows. The turn is granted before
+ * any navigation, so every page that closed had loaded no site, and the failure is the browser's instability rather than anything about the tune's source.
+ */
+export class PageClosedRetriesExhaustedError extends Error {
+
+  public constructor() {
+
+    super("Browser crashed too many times during capture initialization.");
+    this.name = "PageClosedRetriesExhaustedError";
+  }
+}
+
+/**
  * Thrown by createPageWithCapture when an establishment that navigated to a resolved direct watch URL failed on evidence against that URL - the coordinator's own
  * verdict, read from invalidateDirectUrl, never re-derived here. It says one thing to the caller: the hint has already been evicted, and a fresh attempt down the
  * guide path is worth making. setupStream is the one caller that acts on it; every other caller sees an ordinary establishment failure carrying the original
@@ -208,6 +225,9 @@ export type TabReplacementHandlerFactory = (
  */
 export interface StreamSetupOptions {
 
+  // The instant the attempt this setup runs began, which the attempt's row in the stream's status reports.
+  attemptStartedAt: number;
+
   // The bitrate mode the stream asks its captures for, as its pending registry entry carries it.
   bitrateMode: VideoBitrateMode;
 
@@ -230,7 +250,7 @@ export interface StreamSetupOptions {
   // The stream's capture codec string, as its pending registry entry carries it.
   codecString: string;
 
-  // The pending registry entry's numeric id, so the abort controller, health monitor, and other internal state reference the stream the registry holds.
+  // The pending registry entry's numeric id, so the health monitor and other internal state reference the stream the registry holds.
   numericStreamId: number;
 
   /* The recorder the stream's health monitor reports its first-minute observation to: the size its channel delivered once the first healthy minute closes, and
@@ -242,6 +262,9 @@ export interface StreamSetupOptions {
   // profile. If not provided, tab replacement recovery is disabled.
   onTabReplacementFactory?: TabReplacementHandlerFactory;
 
+  // Whether the factory's handler closes the stream's tab before it tunes the replacement, which the stream's health monitor is told through its callbacks.
+  replacementClosesFirst?: boolean;
+
   // The probe-cache identity this stream resolves under, built by completeStreamSetup - the one caller holding both the true per-stream key and the binding it
   // is stamped from on every entry path. Required, because a stream without one could only look the cache up under a partial identity.
   probeIdentity: ProbeCacheIdentity;
@@ -251,6 +274,15 @@ export interface StreamSetupOptions {
 
   // The stream's settings, which its captures and its health monitor read for the stream's whole life.
   settings: StreamSettings;
+
+  // The rows of the attempts the stream's tune settled before this one, which the stream's status lists ahead of this attempt's.
+  settledAttempts: readonly SourceAttemptStatus[];
+
+  /* The stream's termination signal, from the controller registered under the stream's string id when its pending entry was registered, which terminateStream
+   * aborts. Each establishment carries it, and the evaluate calls inside read the same controller through the stream context, so each stops the moment the stream
+   * ends, however many establishments the setup has made by then.
+   */
+  signal: AbortSignal;
 
   // The key of the source the tune reaches, which a resolved selector is written back to. Undefined for ad-hoc URL streams.
   sourceKey?: string;
@@ -315,6 +347,9 @@ export interface StreamSetupResult {
   // otherwise (e.g., "Hulu" for hulu.com). Used for SSE status display.
   serviceName: string;
 
+  // Every source the stream's tune tried, as its status lists them, the attempt this setup ran last, so the stream's first status carries the list its monitor reports.
+  sourceAttempts: readonly SourceAttemptStatus[];
+
   // The playback health monitor handle. Exposes the live recovery metrics (read in the termination prologue) and a self-contained dispose that stops the monitor.
   monitor: MonitorHandle;
 
@@ -362,26 +397,143 @@ export function isBrowserRefusal(error: unknown): boolean {
 }
 
 /**
- * Prepends sign-in guidance to a user-facing failure message when the failing channel's service domain is currently marked needs-sign-in. A confirmed login
- * wall on the service is the most likely cause of a failed tune there, and the message gives the remedy, the login alert at the top of PrismCast's web page
- * first and the channel's login icon in the channel table beside it - the underlying error stays in the message so the original failure remains identifiable.
- * Returns the message unchanged for ad-hoc URL streams without a channel identity, for channels whose domain cannot be resolved, and for domains not marked
- * needs-sign-in.
+ * How a walk over a channel's sources reads one source's failed tune: whether the walk ends on it or tries the next source, whether it marks the channel's health,
+ * and the phrase that follows the source's label wherever the failure is named.
+ */
+export interface TuneFailureReading {
+
+  // "stop" ends the walk on this failure, and "next" tries the channel's next source.
+  readonly kind: "next" | "stop";
+
+  // Whether the failure marks the channel's health failed.
+  readonly marks: boolean;
+
+  // The phrase that follows the source's label, as in "Hulu did not find the channel".
+  readonly phrase: string;
+}
+
+// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit and a
+// profile selection screen, and the failures setupStream raises with no page to read.
+type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "profilePicker" | "unplayed" | "verification";
+
+// The phrase that follows a source's label for each failure a tune can name, and "did not start playing" for a failure none of them names.
+const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>> = {
+
+  consent: "showed a consent prompt",
+  invalidUrl: "has an invalid URL",
+  limit: "is at its stream limit",
+  notFound: "did not find the channel",
+  playerPage: "did not open its player page",
+  profilePicker: "stayed on its profile selection screen",
+  signIn: "needs login",
+  unplayed: "did not start playing",
+  verification: "failed tune verification"
+};
+
+/**
+ * Names a failed tune by the phrase that follows its source's label: what the source's page showed where the failure carries it, a playback wall by its own
+ * declared reason, and the tune check and an invalid URL by the status setupStream raises each with, which carry no cause and which no other failure it raises
+ * answers with.
+ * @param error - The setup failure.
+ * @returns The phrase.
+ */
+function tuneFailurePhrase(error: StreamSetupError): string {
+
+  const { cause } = error;
+
+  if(cause instanceof TuneFailureError) {
+
+    return (cause.reason.kind === "refused") ? cause.reason.wall : TUNE_FAILURE_PHRASES[cause.reason.kind];
+  }
+
+  if(cause instanceof StreamLimitError) {
+
+    return TUNE_FAILURE_PHRASES.limit;
+  }
+
+  if(cause instanceof ProfilePickerError) {
+
+    return TUNE_FAILURE_PHRASES.profilePicker;
+  }
+
+  switch(error.statusCode) {
+
+    case 400: {
+
+      return TUNE_FAILURE_PHRASES.invalidUrl;
+    }
+
+    case 502: {
+
+      return TUNE_FAILURE_PHRASES.verification;
+    }
+
+    default: {
+
+      return TUNE_FAILURE_PHRASES.unplayed;
+    }
+  }
+}
+
+/**
+ * Reads a failed tune as a walk over a channel's sources does, the one reading of a failure the walk takes. A failure that is the browser's or the capture
+ * system's, which the next source would meet as well, ends the walk: a failure setupStream did not shape, which stands as an unexpected error, a browser
+ * refusal, a capture turn or capture deadline that lapsed, a launch gate that failed, a page found closed at every capture turn, and a capture start Chrome
+ * refused again, which no type carries and its text names. Every other failure tries the next source. Every failure marks the channel's health except a browser
+ * refusal and a service's stream limit, which say nothing about the channel.
+ * @param error - The failure the tune raised.
+ * @returns How the walk reads the failure.
+ */
+export function classifyTuneFailure(error: unknown): TuneFailureReading {
+
+  if(!(error instanceof StreamSetupError)) {
+
+    return { kind: "stop", marks: true, phrase: TUNE_FAILURE_PHRASES.unplayed };
+  }
+
+  const { cause } = error;
+  const refused = isBrowserRefusal(error);
+  const captureFailed = [ CaptureDeadlineError, CaptureLaunchError, CaptureTurnTimeoutError, PageClosedRetriesExhaustedError ].some((type) => cause instanceof type) ||
+    formatError(cause).includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
+
+  return { kind: (refused || captureFailed) ? "stop" : "next", marks: !refused && !(cause instanceof StreamLimitError), phrase: tuneFailurePhrase(error) };
+}
+
+/**
+ * Names the source a channel's tune tries, as every surface names it: the label its channel's list gives the source's key, as the Sources cell shows it, and the
+ * channel's own label for a key the list does not hold, which its profile sets and the URL alone cannot name. setupStream's service name and the walk's fallback
+ * line read this, so a source reads alike wherever a tune names it.
+ * @param channel - The channel as the source resolves it.
+ * @param sourceKey - The source's key, when the tune has one.
+ * @returns The source's label.
+ */
+export function labelTuneSource(channel: Pick<ResolvedChannel, "profile" | "service" | "url">, sourceKey: string | undefined): string {
+
+  return (sourceKey ? getSourceLabel(sourceKey) : null) ?? getChannelServiceLabel(channel);
+}
+
+/**
+ * Prepends sign-in guidance to a user-facing failure message when the domain of the source the failing attempt tuned is currently marked needs-sign-in. A
+ * confirmed login wall on the service is the most likely cause of a failed tune there, and the message gives the remedy, the login alert at the top of PrismCast's
+ * web page first and the channel's login icon in the channel table beside it - the underlying error stays in the message so the original failure remains
+ * identifiable. The domain is the attempt's own source's, the service the message names, so an attempt that falls back from a source marked needs-sign-in is
+ * never told that another one needs it. Returns the message unchanged for ad-hoc URL streams, which tune no source, for sources whose domain cannot be resolved,
+ * and for domains not marked needs-sign-in.
  *
  * Exported for unit-test coverage of the guidance composition. Production callers reach this only through setupStream's failure paths, never directly.
  * @param userMessage - The user-facing failure message being composed.
- * @param channelKey - The failing channel's key, or null/undefined for ad-hoc URL streams.
+ * @param sourceKey - The key of the source the failing attempt tuned, or null/undefined for ad-hoc URL streams.
  * @param serviceName - The service's display name, used to name who needs the sign-in.
- * @returns The user message, led by sign-in guidance when the channel's domain is marked needs-sign-in.
+ * @returns The user message, led by sign-in guidance when the source's domain is marked needs-sign-in.
  */
-export function withSignInGuidance(userMessage: string, channelKey: Nullable<string> | undefined, serviceName: string): string {
+export function withSignInGuidance(userMessage: string, sourceKey: Nullable<string> | undefined, serviceName: string): string {
 
-  if(!channelKey) {
+  if(!sourceKey) {
 
     return userMessage;
   }
 
-  const domain = resolveChannelAuthDomain(channelKey);
+  const domain = getAuthDomainForChannel(sourceKey);
 
   if(!domain || (getDomainAuthState(domain)?.status !== "needsLogin")) {
 
@@ -417,7 +569,7 @@ export interface CreatePageWithCaptureOptions {
   // replacements included, runs at the values the stream started with.
   settings: StreamSettings;
 
-  // The stream's termination signal, the one setupStream registers for the stream and terminateStream aborts. The capture verdict's wait ends at it and the
+  // The stream's termination signal, the one registered with its pending entry and aborted by terminateStream. The capture verdict's wait ends at it and the
   // closed-page recursion checks it before re-entering, so an establishment whose stream was terminated mid-tune stops rather than starting another page and
   // capture for a stream nobody holds. A replacement's tune itself ends at it too, so a replacement whose stream is terminated mid-tune stops tuning at once.
   readonly signal: AbortSignal;
@@ -665,9 +817,9 @@ export function firstTuneReload(options: Pick<CreatePageWithCaptureOptions, "sig
  * function without a live Chrome.
  * @returns The page, context, and capture session (which owns the capture stream).
  * @throws DirectUrlEstablishmentError when a resolved direct watch URL failed on evidence against it (the hint is already evicted); the browser supervisor's own
- *   refusal errors from the browser accessor unchanged; a plain Error when Chrome crashed during capture initialization more times than the retry cap allows; for
- *   a replacement whose tune was ended, the stream signal's reason when its stream was terminated mid-tune, or the capture session's end reason when its fresh
- *   recording died mid-tune; otherwise the page-creation, capture-initialization, or navigation failure as it was raised.
+ *   refusal errors from the browser accessor unchanged; a PageClosedRetriesExhaustedError when Chrome crashed during capture initialization more times than the
+ *   retry cap allows; for a replacement whose tune was ended, the stream signal's reason when its stream was terminated mid-tune, or the capture session's end
+ *   reason when its fresh recording died mid-tune; otherwise the page-creation, capture-initialization, or navigation failure as it was raised.
  */
 export async function createPageWithCapture(options: CreatePageWithCaptureOptions,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
@@ -875,7 +1027,7 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
 
       if(retryCount >= MAX_PAGE_CLOSED_RETRIES) {
 
-        throw new Error("Browser crashed too many times during capture initialization.");
+        throw new PageClosedRetriesExhaustedError();
       }
 
       return await establishPageWithCapture({ ...options, _pageClosedRetries: retryCount + 1 }, deps, answered);
@@ -1431,18 +1583,13 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
 export async function setupStream(options: StreamSetupOptions, onCircuitBreak: MonitorCallbacks["onCircuitBreak"],
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory,
-    probeIdentity, profileOverride, settings, sourceKey, staticCapture, streamId, surface, url } = options;
+  const { attemptStartedAt, bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize,
+    onTabReplacementFactory, probeIdentity, profileOverride, replacementClosesFirst, settings, settledAttempts, signal, sourceKey, staticCapture, streamId, surface,
+    url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
   const { startTime } = options;
-
-  // Create and register the AbortController for this stream. Pending evaluate calls read it through the stream context and the establishment below is handed its
-  // signal directly, so each stops the moment the stream is terminated.
-  const abortController = new AbortController();
-
-  registerAbortController(streamId, abortController);
 
   // Resolve the profile for this stream. If the original URL's domain has no mapping (profileName === "default"), try following HTTP redirects to discover the
   // actual destination domain. This supports indirection services like FruitDeepLinks that use redirect URLs to route to the actual streaming site.
@@ -1527,9 +1674,9 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
     // The stream's name for log lines: the friendly channel name, then the channel key, then the URL's domain.
     const streamLabel = channel?.name ?? channelName ?? extractDomain(url);
 
-    // Compute the friendly service display name once for use in the monitor and the setup result. A tuned channel's source reads the label its channel's list gives
-    // it, as the Sources cell names it, and a key the list does not hold reads the channel's own label, which its profile sets and the URL alone cannot name.
-    const serviceName = channel ? ((sourceKey ? getSourceLabel(sourceKey) : null) ?? getChannelServiceLabel(channel)) : getServiceDisplayName(url);
+    // Compute the friendly service display name once for use in the monitor and the setup result: a tuned channel's source by the label every surface names it with,
+    // and an ad-hoc URL by its domain's service.
+    const serviceName = channel ? labelTuneSource(channel, sourceKey) : getServiceDisplayName(url);
 
     // Create the tab replacement handler if a factory was provided. This is done after profile resolution so the handler has access to the final profile.
     const onTabReplacement = onTabReplacementFactory ? onTabReplacementFactory(numericStreamId, streamId, profile) : undefined;
@@ -1578,7 +1725,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
         persistResolution,
         profile,
         settings,
-        signal: abortController.signal,
+        signal,
         skipManifestInterception: skipInterception,
         surface,
         url
@@ -1608,7 +1755,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
 
           // The first attempt's typed failure can still arrive after the stream was terminated, from a step the stream's signal does not end, so the signal is
           // read here and a terminated stream stops rather than tuning again through the guide.
-          abortController.signal.throwIfAborted();
+          signal.throwIfAborted();
 
           LOG.warn("The direct watch URL for %s did not establish playback. Retrying once through the provider's guide.", streamLabel);
 
@@ -1641,12 +1788,21 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
           "as soon as nothing is using it. Please retry shortly.", { cause: error });
       }
 
+      /* A service's stream limit screen stopped the tune, and the service plays nothing more for the account until one of its streams ends, so the client is
+       * backed off with a 503 naming the limit. It is quiet like the refusals above: the screen is no failure of the channel or of its sign-in, so it carries no
+       * sign-in guidance and writes no error line, and the one line it takes is the warning its caller writes as the tune's failure is reported.
+       */
+      if(error instanceof StreamLimitError) {
+
+        throw new StreamSetupError(error.message, 503, serviceName + " is at its stream limit. Try again once a stream on it ends.", { cause: error });
+      }
+
       /* createPageWithCapture disposes everything it acquired on failure (the capture session, the interceptor, and the page), so nothing is left here to clean
        * up. Whether the failure is logged is read from the stream's own state rather than from the failure's wording: a stream stopped while it tuned has nobody
        * waiting on its failure, whatever the failure says, while a failure on a stream still live is logged whatever it says, a swapped frame, a redirect or a
        * crashed session among them.
        */
-      if(!abortController.signal.aborted) {
+      if(!signal.aborted) {
 
         LOG.error("Stream setup failed for %s: %s.", url, formatError(error));
       }
@@ -1660,7 +1816,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       const isCaptureError = isCaptureFailure(error);
 
       // A failed tune on a service currently marked needs-sign-in most likely failed AT the auth wall, so the user-facing message leads with the remedy.
-      throw new StreamSetupError("Stream error.", isCaptureError ? 503 : 500, withSignInGuidance("Failed to start stream.", channelName, serviceName), { cause: error });
+      throw new StreamSetupError("Stream error.", isCaptureError ? 503 : 500, withSignInGuidance("Failed to start stream.", sourceKey, serviceName), { cause: error });
     }
 
     const { captureSession, context, directTune, manifestInterception, page } = captureResult;
@@ -1696,9 +1852,15 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
         const failureLabel = channel?.name ?? channelName ?? url;
 
         throw new StreamSetupError("Tune verification failed: " + verifyError, 502,
-          withSignInGuidance("Tune verification failed for " + failureLabel + ". " + verifyError, channelName, serviceName));
+          withSignInGuidance("Tune verification failed for " + failureLabel + ". " + verifyError, sourceKey, serviceName));
       }
     }
+
+    /* The sources the tune tried, as the stream's status lists them: the attempts settled before this one, then this one, which played the moment its tune
+     * verified, named by the service name the status shows. An ad-hoc stream tried no source, so its status lists none.
+     */
+    const sourceAttempts: readonly SourceAttemptStatus[] = channel ? [ ...settledAttempts, { label: serviceName, phrase: null, settledAt: systemClock.now(),
+      startedAt: attemptStartedAt } ] : [];
 
     // Monitor stream info for status updates.
     const monitorStreamInfo: MonitorStreamInfo = {
@@ -1707,11 +1869,13 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       numericStreamId,
       serviceName,
       settings,
+      sourceAttempts,
       startTime
     };
 
     // Start the health monitor for this stream.
-    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, { onCircuitBreak, onDeliveredSize, onTabReplacement });
+    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, { onCircuitBreak, onDeliveredSize, onTabReplacement,
+      replacementClosesFirst });
 
     // Cleanup function. Releases all resources associated with the stream. Safe to call more than once. completeStreamSetup uses it as the fallback teardown
     // when the pending entry is terminated before the capture session is installed on it; once installed, terminateStream disposes the same session (safe to
@@ -1755,6 +1919,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       profile,
       profileName,
       serviceName,
+      sourceAttempts,
       streamId,
       url
     };

@@ -295,34 +295,41 @@ describe("deriveStreamHealth", () => {
   test("an error state reports 'error', outranking every lower signal", () => {
 
     // hasError takes top precedence: even with a buffering signal and a stall count also present, the health is "error".
-    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: true, isBuffering: true, stallCount: 5 }), "error");
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: true, isBuffering: true, stallCount: 5, stuckRounds: 0 }), "error");
   });
 
   test("a page-reload-level escalation (>= 3) reports 'error' even without an error flag", () => {
 
     // Escalation level 3 is the page-reload tier - treated as equally severe as an error state.
-    assert.equal(deriveStreamHealth({ escalationLevel: 3, hasError: false, isBuffering: true, stallCount: 5 }), "error");
+    assert.equal(deriveStreamHealth({ escalationLevel: 3, hasError: false, isBuffering: true, stallCount: 5, stuckRounds: 0 }), "error");
+  });
+
+  test("a tab a failed replacement round left stuck reports 'error' while the tally stands, outranking every lower signal", () => {
+
+    // The tally reads on its own: a page whose video looks healthy over a capture that delivers nothing still reports the error.
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: true, stallCount: 5, stuckRounds: 1 }), "error");
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: false, stallCount: 0, stuckRounds: 1 }), "error");
   });
 
   test("an active escalation of 1-2 reports 'recovering', outranking buffering and stalls", () => {
 
-    assert.equal(deriveStreamHealth({ escalationLevel: 1, hasError: false, isBuffering: true, stallCount: 5 }), "recovering");
-    assert.equal(deriveStreamHealth({ escalationLevel: 2, hasError: false, isBuffering: false, stallCount: 0 }), "recovering");
+    assert.equal(deriveStreamHealth({ escalationLevel: 1, hasError: false, isBuffering: true, stallCount: 5, stuckRounds: 0 }), "recovering");
+    assert.equal(deriveStreamHealth({ escalationLevel: 2, hasError: false, isBuffering: false, stallCount: 0, stuckRounds: 0 }), "recovering");
   });
 
   test("buffering reports 'buffering' once error and escalation are clear, outranking a stall count", () => {
 
-    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: true, stallCount: 5 }), "buffering");
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: true, stallCount: 5, stuckRounds: 0 }), "buffering");
   });
 
   test("a positive stall count reports 'stalled' when nothing higher applies", () => {
 
-    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: false, stallCount: 1 }), "stalled");
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: false, stallCount: 1, stuckRounds: 0 }), "stalled");
   });
 
   test("a clean slate reports 'healthy'", () => {
 
-    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: false, stallCount: 0 }), "healthy");
+    assert.equal(deriveStreamHealth({ escalationLevel: 0, hasError: false, isBuffering: false, stallCount: 0, stuckRounds: 0 }), "healthy");
   });
 });
 

@@ -9,6 +9,7 @@ import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
+import { StreamLimitError, streamLimitShows, watchForStreamLimit } from "./streamLimit.ts";
 import { classifyBlockedPage, isDeclaredMarkerRendered } from "./blockedPage.ts";
 import { composeSignals, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
@@ -21,6 +22,7 @@ import type { DeclaredProfilePicker } from "../config/services.ts";
 import type { DocumentReadiness } from "./navigation.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { ProfilePickerOutcome } from "./profilePicker.ts";
+import { TuneFailureError } from "./tuneFailure.ts";
 import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { markDomainAuthRequired } from "../config/health.ts";
@@ -2479,18 +2481,31 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * viewer's channel does not play, so a shown wall answers its reason and marks nothing, while the rest of such a page can carry what the classifier reads as a
  * sign-in form, as a shown PIN prompt is. A wall shows only once a tune has switched to its channel, so it is read here rather than by the
  * classifier, which the discovery walks and the session renewal read as well.
+ *
+ * Each answer is a TuneFailureError whose reason names what the page showed, so a caller judging the failure reads the reason and the message stays the sentence
+ * the client and the log read.
+ *
+ * A stream limit screen the provider declares is read ahead of everything else and answers a StreamLimitError, marking nothing and warning nothing: the screen
+ * says the account plays as many streams as the service allows, which no sign-in or wall describes, and the setup that reads the error writes the one line the
+ * failure takes.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
  * @param deps - The injected tune collaborators used to resolve the provider and classify the blocked page.
- * @returns The actionable error for a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page.
+ * @returns The actionable error for a stream limit screen, a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page.
  */
-export async function classifyBlockedTune(page: Page, requestedUrl: string, deps: VideoTuneDeps): Promise<Nullable<Error>> {
+export async function classifyBlockedTune(page: Page, requestedUrl: string, deps: VideoTuneDeps): Promise<Nullable<StreamLimitError | TuneFailureError>> {
 
   const domain = extractDomain(requestedUrl);
 
   // Resolve the provider whose guide lives on this domain, when one is registered. Its declared auth wall indicators (when defined) sharpen the classification,
   // and a provider match is what authorizes the needs-sign-in mark below.
   const provider = deps.getProvidersForDomain(domain)[0];
+  const limitScreen = provider?.streamLimit?.screenText;
+
+  if(provider && (limitScreen !== undefined) && (await streamLimitShows(page, limitScreen, deps.clock))) {
+
+    return new StreamLimitError(provider.label);
+  }
 
   /* The provider's playback walls, read in declared order with one declared-marker read each, the first wall shown answering. A read that fails ends the wall
    * reads, since a page that could not answer one read is no likelier to answer the next, and the classification goes on as it would have, so a hung renderer
@@ -2516,7 +2531,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
     LOG.warn("The tune failed because %s %s.", provider.label, wall.reason);
 
-    return new Error("Tune failed: " + provider.label + " " + wall.reason + ".");
+    return new TuneFailureError({ kind: "refused", wall: wall.reason }, "Tune failed: " + provider.label + " " + wall.reason + ".");
   }
 
   // classifyBlockedPage is never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies
@@ -2536,19 +2551,19 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
         LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
           "icon in the channel table.", provider.label, classification.evidence);
 
-        return new Error("Tune failed: " + provider.label + " needs you to log in (" + classification.evidence + "). Log in from the alert at the top of " +
-          "PrismCast's web page, or from this channel's login icon in the channel table.");
+        return new TuneFailureError({ kind: "signIn" }, "Tune failed: " + provider.label + " needs you to log in (" + classification.evidence + "). Log in from " +
+          "the alert at the top of PrismCast's web page, or from this channel's login icon in the channel table.");
       }
 
-      return new Error("Tune failed: " + domain + " needs you to log in (" + classification.evidence + ").");
+      return new TuneFailureError({ kind: "signIn" }, "Tune failed: " + domain + " needs you to log in (" + classification.evidence + ").");
     }
 
     case "consentOverlay": {
 
       // A consent or cookie prompt is blocking the page. Surface actionable guidance in place of the cryptic underlying failure - the viewer dismisses it once in
       // setup or login mode and the choice persists.
-      return new Error("This site is displaying a consent or cookie prompt that is blocking playback. Open it once in setup or login mode and dismiss the prompt - " +
-        "your choice is remembered.");
+      return new TuneFailureError({ kind: "consent" }, "This site is displaying a consent or cookie prompt that is blocking playback. Open it once in setup or " +
+        "login mode and dismiss the prompt - your choice is remembered.");
     }
 
     default: {
@@ -2560,8 +2575,8 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 }
 
 /**
- * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a playback wall, a sign-in wall or a consent
- * overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
+ * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a stream limit screen, a playback wall, a
+ * sign-in wall or a consent overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
  * @param originalError - The failure that triggered the diagnosis, rethrown as-is when the page classifies as unknown.
@@ -2651,10 +2666,12 @@ export function firstTuneReloadFits({ boundMs, elapsedMs, iframe, iframeInitDela
   return (elapsedMs + firstTuneSecondPassMs({ iframe, iframeInitDelayMs, iframeWaitMs, reloadCeilingMs, videoTimeoutMs })) <= boundMs;
 }
 
-// The outcome of the video wait's race: the wait resolved, an embed gate was accepted, a first tune's first manifest was refused and the grace ran out, or the
-// requested site's profile selection screen showed, carrying the declared screen and the address to load back once it is passed.
-type VideoWaitOutcome = { readonly kind: "gate" } | { readonly declared: DeclaredProfilePicker; readonly kind: "picker"; readonly returnTo: string } |
-  { readonly kind: "refused"; readonly status: number } | { readonly kind: "video" };
+// The outcome of the video wait's race: the wait resolved, an embed gate was accepted, a first tune's first manifest was refused and the grace ran out, the
+// requested site's profile selection screen showed, carrying the declared screen and the address to load back once it is passed, or the requested site's stream
+// limit screen showed, carrying the error that ends the tune.
+type VideoWaitOutcome = { readonly kind: "gate" } | { readonly error: StreamLimitError; readonly kind: "limit" } |
+  { readonly declared: DeclaredProfilePicker; readonly kind: "picker"; readonly returnTo: string } | { readonly kind: "refused"; readonly status: number } |
+  { readonly kind: "video" };
 
 /**
  * Optional behaviors for initializePlayback(). All fields are optional; an empty options object preserves the default tune flow.
@@ -2864,7 +2881,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
         if(!channelResult.success) {
 
-          const selectionError = new Error("Channel selection failed: " + (channelResult.reason ?? "Unknown reason."), { cause: channelResult.cause });
+          const selectionError = new TuneFailureError({ kind: "notFound" }, "Channel selection failed: " + (channelResult.reason ?? "Unknown reason."),
+            { cause: channelResult.cause });
 
           // With the requested URL in hand, diagnose the still-open page before failing - the selection may have failed because a sign-in wall or consent prompt is
           // where the guide should be. An unknown classification rethrows this same error, so the undiagnosed outcome is identical to the plain throw below.
@@ -3053,8 +3071,18 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       url: picker.url }).then(async (returnTo): Promise<VideoWaitOutcome> => (returnTo === null) ? Promise.withResolvers<never>().promise :
       { declared: picker.declared, kind: "picker", returnTo });
 
-    // The entries every race holds: the wait, the gate and, on a site that declares a profile selection screen, the watch for it.
-    const racers = (screen === null) ? [ firstWait, gate ] : [ firstWait, gate, screen ];
+    /* The watch for the stream limit screen the requested site's provider declares runs under the wait's controller as well, and answers the tune's error once
+     * the screen shows, so a tune at the service's limit fails within a cadence of the screen rather than at the end of the wait. Its false answer comes only
+     * once the controller has ended it, so it too becomes a promise that never settles.
+     */
+    const limitProvider = (requestedUrl === undefined) ? undefined : deps.getProvidersForDomain(extractDomain(requestedUrl))[0];
+    const limitScreen = limitProvider?.streamLimit?.screenText;
+    const limit = ((limitProvider === undefined) || (limitScreen === undefined)) ? null : watchForStreamLimit(page, { clock: deps.clock, screenText: limitScreen,
+      signal: waitController.signal }).then(async (shown): Promise<VideoWaitOutcome> => shown ? { error: new StreamLimitError(limitProvider.label), kind: "limit" } :
+      Promise.withResolvers<never>().promise);
+
+    // The entries every race holds: the wait, the gate and, on a site that declares them, the watches for its profile selection screen and its stream limit screen.
+    const racers = [ firstWait, gate, screen, limit ].filter((racer): racer is Promise<VideoWaitOutcome> => racer !== null);
 
     // A first tune whose first manifest the server refused gives its player the grace to recover on its own, then answers "refused" with the status. The grace
     // runs under the wait's controller, so it ends with the race rather than outliving it.
@@ -3065,16 +3093,15 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       return { kind: "refused", status };
     }) : null;
 
-    /* Race the video wait against an embed-gate acceptance, the requested site's profile selection screen and a first tune's refused first manifest. A present
-     * gate is accepted within a few seconds, so it reliably wins against the much longer video timeout, and a screen wins as soon as the watch reads it; a plain
-     * successful tune resolves "video" with the overlay poll and the watch cheap no-ops, and a video that plays within the refusal's grace wins as well. A
-     * rejection of the wait - a lapse, a closed page - rejects the race, and the catch below diagnoses it and, for a first tune's lapse on an unrecognized page,
-     * reloads.
+    /* Race the video wait against an embed-gate acceptance, the requested site's profile selection and stream limit screens and a first tune's refused first
+     * manifest. A present gate is accepted within a few seconds, so it reliably wins against the much longer video timeout, and a screen wins as soon as its watch
+     * reads it; a plain successful tune resolves "video" with the overlay poll and the watches cheap no-ops, and a video that plays within the refusal's grace
+     * wins as well. A rejection of the wait - a lapse, a closed page - rejects the race, and the catch below diagnoses it and, for a first tune's lapse on an
+     * unrecognized page, reloads.
      */
     let outcome = await Promise.race(refusal ? [ ...racers, refusal ] : racers);
 
-    // A refusal that may not reload drops out of the race, and the tune waits on as a plain tune would, an accepted embed gate and a profile selection screen
-    // included.
+    // A refusal that may not reload drops out of the race, and the tune waits on as a plain tune would, an accepted embed gate and each screen's watch included.
     if((outcome.kind === "refused") && !reloadPermitted()) {
 
       outcome = await Promise.race(racers);
@@ -3113,6 +3140,12 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         break;
       }
 
+      case "limit": {
+
+        // The service shows it plays no more streams for the account, which no reload, diagnosis or second wait changes, so the tune ends on the limit.
+        throw outcome.error;
+      }
+
       case "refused": {
 
         LOG.warn("The service refused this tune's first stream manifest with HTTP %s, and the video is still not playing %s later, so the page is " +
@@ -3147,8 +3180,9 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     };
 
     // A profile selection screen the pass could not answer, met by the video wait's own pass or by a reload's navigator, is the tune's answer as it stands,
-    // because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
-    if(videoError instanceof ProfilePickerError) {
+    // because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall. A stream limit screen the watch read stands the same way,
+    // since nothing the classification or a reload could do changes it.
+    if((videoError instanceof ProfilePickerError) || (videoError instanceof StreamLimitError)) {
 
       throw videoError;
     }
@@ -3204,8 +3238,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       } catch(reloadError) {
 
         // The reload re-enters the strategy's navigator, which can meet a profile screen (Hulu's hub). A pass that could not answer it is the tune's answer as it
-        // stands, because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
-        if(reloadError instanceof ProfilePickerError) {
+        // stands, because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall, and a stream limit screen stands the same way.
+        if((reloadError instanceof ProfilePickerError) || (reloadError instanceof StreamLimitError)) {
 
           throw reloadError;
         }
@@ -3238,7 +3272,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       LOG.warn("The tune failed because %s did not open its player page.", provider.label);
 
-      throw new Error("Tune failed: " + provider.label + " did not open its player page.");
+      throw new TuneFailureError({ kind: "playerPage" }, "Tune failed: " + provider.label + " did not open its player page.");
     }
   }
 
@@ -3265,8 +3299,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
  *
  * The tuning process:
  * 0. Check cache: If a direct watch URL is cached, navigate to it and skip channel selection. On failure, let the cache coordinator classify the cause to
- *    decide whether the entry survives, and fall through - unless a profile screen the pass could not answer stopped the attempt, which ends the tune, because
- *    the guide route enters through the same navigator and would meet the same screen.
+ *    decide whether the entry survives, and fall through - unless a profile screen the pass could not answer, or a service's stream limit screen, stopped the
+ *    attempt, which ends the tune, because the guide route would meet the same screen.
  * 1. Navigate: Load the target URL using site-appropriate wait conditions
  * 2. Select channel: For multi-channel players, click the desired channel in the UI
  * 3. Find video: Locate the video element (which may be in an iframe)
@@ -3289,7 +3323,7 @@ export async function tuneToChannel(page: Page, url: string, profile: ResolvedSi
 
   // Check for a direct watch URL. If available, navigate directly to it and skip channel selection, avoiding guide page navigation entirely. On failure, hand the
   // cause to the cache coordinator - which keeps the entry when the failure says nothing about the URL - and fall through to the normal guide-based flow, unless
-  // a profile screen the pass could not answer stopped the attempt.
+  // a profile screen the pass could not answer, or a stream limit screen, stopped the attempt.
   const cachedUrl = await resolveDirectUrl(profile, page);
 
   if(cachedUrl) {
@@ -3314,8 +3348,9 @@ export async function tuneToChannel(page: Page, url: string, profile: ResolvedSi
 
       invalidateDirectUrl(profile, error);
 
-      // The guide route enters the site through the same navigator, so a profile screen the pass could not answer here would stop the fallback as well.
-      if(error instanceof ProfilePickerError) {
+      // The guide route enters the site through the same navigator, so a profile screen the pass could not answer here would stop the fallback as well, and a
+      // service's stream limit screen stands in front of the guide route as it does in front of the cached URL.
+      if((error instanceof ProfilePickerError) || (error instanceof StreamLimitError)) {
 
         throw error;
       }

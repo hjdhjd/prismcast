@@ -14,15 +14,17 @@
  *
  * The tests below cover tier 1 exhaustively. A third group - the thin state and delegation wrappers hasChannelsParseError, getChannelsParseErrorMessage, and
  * getUserChannelsFilePath - is contract-tested directly here: their shape (boolean, string-or-undefined, and throw-or-resolve) holds regardless of bring-up state,
- * so we assert the contract without standing up the bootstrap. getDefinedChannelKeys is tested directly on its predefined half, which getChannelListing()
- * enumerates from the catalog without bring-up; its user-channel half reaches the integration tier through the harness boot that hands the set to the health
- * load. The remaining tier-2 accessors are documented at each function's describe block as a deliberate transitive-coverage decision.
+ * so we assert the contract without standing up the bootstrap. getDefinedChannelKeys and getDefinedSourceKeys are tested directly on their predefined half,
+ * which getChannelListing() enumerates from the catalog without bring-up; the source set's user-channel half reaches the integration tier through the harness
+ * boot that hands it to the health load. The remaining tier-2 accessors are documented at each function's describe block as a deliberate transitive-coverage decision.
  */
 import type { ChannelListingEntry, ResolvedChannel } from "../types/index.ts";
+import { buildServiceGroups, listChannelSources } from "./services.ts";
 import { describe, test } from "node:test";
-import { getChannelListing, getChannelsParseErrorMessage, getDefinedChannelKeys, getEastCanonicalKey, getEffectiveHdhrEnabled, getUserChannelsFilePath,
-  hasChannelsParseError, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
+import { getChannelListing, getChannelsParseErrorMessage, getDefinedChannelKeys, getDefinedSourceKeys, getEastCanonicalKey, getEffectiveHdhrEnabled,
+  getUserChannelsFilePath, hasChannelsParseError, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
 import { CONFIG } from "./index.ts";
+import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
 
@@ -240,7 +242,7 @@ describe("isVisibleChannel", () => {
 
 describe("getDefinedChannelKeys", () => {
 
-  /* The set the boot's delivered-size sweep keeps: the canonical key of every channel the listing holds. A disabled channel is still defined, so it stays in the
+  /* The set an import's key diff reads: the canonical key of every channel the listing holds. A disabled channel is still defined, so it stays in the
    * set. Which keys the listing holds is getChannelListing()'s own contract - it leaves service variants out once bring-up has built the service groups, which
    * this suite does not - so the row holds the set to the listing rather than to the catalog.
    */
@@ -263,6 +265,39 @@ describe("getDefinedChannelKeys", () => {
     } finally {
 
       CONFIG.channels.disabledPredefined = savedDisabled;
+    }
+  });
+});
+
+describe("getDefinedSourceKeys", () => {
+
+  /* The set the boot's delivered-size sweep keeps, because sizes are learned per source: every source each listed channel lists. The catalog's service groups
+   * are built for the row, so a channel's variants are sources its list names while the listing itself leaves them out.
+   */
+
+  test("names every source the listed channels list, a disabled channel's and a service variant included", () => {
+
+    const savedDisabled = [...CONFIG.channels.disabledPredefined];
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      CONFIG.channels.disabledPredefined = ["abc"];
+
+      const keys = getDefinedSourceKeys();
+      const listing = getChannelListing();
+
+      assert.equal(listing.some((entry) => entry.key === "abc-hulu"), false, "precondition: the listing leaves the service variant out");
+      assert.ok(keys.has("abc"), "the disabled channel's own entry is a defined source");
+      assert.ok(keys.has("abc-hulu"), "and so is its service variant");
+      assert.equal(keys.has("nonexistent-channel-key"), false, "a key no channel lists is not");
+      assert.deepEqual(keys, new Set(listing.flatMap((entry) => listChannelSources(entry.key).map(({ key }) => key))),
+        "the set holds exactly the sources the listed channels list");
+    } finally {
+
+      CONFIG.channels.disabledPredefined = savedDisabled;
+      buildServiceGroups({});
     }
   });
 });

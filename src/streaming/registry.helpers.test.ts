@@ -2,12 +2,14 @@
  *
  * registry.helpers.test.ts: Tests for the makeRegistryEntry factory in registry.helpers.ts. The factory is consumed across streaming/ and hdhr/ test files;
  * a bug in defaults or override-merging here would silently affect every dependent suite. Tests assert: default-shape correctness, id auto-allocation, streamIdStr
- * derivation, override merge semantics, hls always being a fresh HLSState (not a shared mutable reference), and the pending-capture identity default.
+ * derivation, override merge semantics, hls always being a fresh HLSState (not a shared mutable reference), and the pending-capture identity default. The
+ * stream controller handle beside it registers under the stream's id until it is disposed.
  */
-import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry, registerStreamController } from "./registry.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { assertSameShape } from "../testing.helpers.ts";
+import { getAbortController } from "../utils/index.ts";
 import { makePendingCaptureIdentity } from "./registry.ts";
 
 describe("makeRegistryEntry", () => {
@@ -89,7 +91,7 @@ describe("makeRegistryEntry", () => {
     assert.equal(entry.mpegTsClientCount, 0);
     assert.equal(entry.page, null);
     assert.equal(entry.preTuned, false);
-    assert.equal(entry.profile, null);
+    assert.deepEqual(entry.sourceAttempts, [], "a stream with no channel tried no source");
   });
 
   test("defaults to the pending capture identity and a stable test URL", () => {
@@ -143,5 +145,25 @@ describe("makeRegistryEntry", () => {
     a.identity = { ...makePendingCaptureIdentity(), captureCodec: "h264" };
 
     assert.equal(b.identity.captureCodec, null, "mutating one entry does not affect another");
+  });
+});
+
+describe("registerStreamController", () => {
+
+  test("registers the controller under the stream's id until the handle is disposed", () => {
+
+    let registered: AbortController | undefined;
+
+    {
+
+      using stream = registerStreamController("registered-controller-stream");
+
+      registered = getAbortController("registered-controller-stream");
+
+      assert.equal(registered, stream.controller, "the handle's controller is the one registered under the id");
+    }
+
+    assert.equal(getAbortController("registered-controller-stream"), undefined, "and disposal releases it");
+    assert.equal(registered.signal.aborted, false, "without aborting it, which is terminateStream's to do");
   });
 });

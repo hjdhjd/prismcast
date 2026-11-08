@@ -170,10 +170,10 @@ export interface MakeReqResResult {
 }
 
 /**
- * Builds a synthetic Express req/res pair for direct-handler tests. The req carries body/params/query/headers/ip/protocol/get/socket wired from the input; the
- * res exposes mock.fn-based spies for the Response surface enumerated in MakeReqResResult. status() returns the same res so res.status(400).json({...}) chains
- * correctly. The req's get(name) lookup lowercases the queried name before matching, but the headers object's keys are compared as given, so callers must
- * supply header keys already in lowercase for the lookup to fully match Express semantics.
+ * Builds a synthetic Express req/res pair for direct-handler tests. The req carries body/params/query/headers/ip/protocol/get/socket wired from the input and
+ * a settable destroyed flag that starts false; the res exposes mock.fn-based spies for the Response surface enumerated in MakeReqResResult. status() returns
+ * the same res so res.status(400).json({...}) chains correctly. The req's get(name) lookup lowercases the queried name before matching, but the headers
+ * object's keys are compared as given, so callers must supply header keys already in lowercase for the lookup to fully match Express semantics.
  *
  * This is the single source of truth for "fake an Express req/res in a unit test." Tests that only need the request part (e.g., tests of route-detection logic
  * that read req.protocol or req.headers) destructure { req }; tests that need handler-response inspection destructure { req, res, json, status, send,
@@ -217,9 +217,11 @@ export function makeReqRes(input: MakeReqResInput = {}): MakeReqResResult {
     return req;
   });
 
+  // The request starts live, and a row sets destroyed to stand in for a client whose socket closed before the handler read it.
   const req = {
 
     body: input.body ?? {},
+    destroyed: false,
     get: (name: string): string | undefined => headers[name.toLowerCase()],
     headers,
     ip,

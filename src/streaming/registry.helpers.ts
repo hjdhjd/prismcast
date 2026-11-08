@@ -10,10 +10,14 @@
  * The streamIdStr default uses the production formatter (generateStreamId in setup.ts) so the fixture shape stays in lockstep with what production actually
  * writes. If production changes the format - e.g., a different request-id length or prefix shape - tests pick up the change automatically rather than asserting
  * against a stale "test-stream-NN" placeholder that no real stream ever carries.
+ *
+ * Beside the entry, a stream's termination controller is registered here for the suites that drive setupStream, which takes the stream's signal from its
+ * registration rather than registering one of its own.
  */
 import type { NativeProxy, NativeProxyStats } from "../native/proxy.ts";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./registry.ts";
+import { registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import { DEFAULTS } from "../config/userConfig.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
@@ -50,8 +54,8 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
   "page",
   "preTuned",
   "probeIdentity",
-  "profile",
   "settings",
+  "sourceAttempts",
   "startTime",
   "streamIdStr",
   "surface",
@@ -131,12 +135,38 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     page: null,
     preTuned: false,
     probeIdentity: null,
-    profile: null,
     settings,
+    sourceAttempts: [],
     startTime: Date.now(),
     streamIdStr,
     surface: { ...viewport, reason: "preset" },
     url,
     ...overrides
   };
+}
+
+/**
+ * A stream's termination controller, registered under the stream's string id until the handle is disposed.
+ */
+export interface RegisteredStreamController extends Disposable {
+
+  // The controller registered for the stream. A row aborts it to stand in for terminateStream, and hands its signal to the setup it drives.
+  readonly controller: AbortController;
+}
+
+/**
+ * Registers a stream's termination controller under its string id, as a stream's registration registers it, until the handle is disposed, which releases it as
+ * terminateStream does. A row that drives setupStream hands it the controller's signal, while the evaluate calls inside read the registered controller through
+ * the stream context, so the one controller reaches the setup and those calls alike, and a row holds the handle with a using declaration so no later row meets
+ * the controller registered.
+ * @param streamIdStr - The stream's string id, the one the row's setup runs under.
+ * @returns The handle carrying the registered controller.
+ */
+export function registerStreamController(streamIdStr: string): RegisteredStreamController {
+
+  const controller = new AbortController();
+
+  registerAbortController(streamIdStr, controller);
+
+  return { controller, [Symbol.dispose]: (): void => { unregisterAbortController(streamIdStr); } };
 }

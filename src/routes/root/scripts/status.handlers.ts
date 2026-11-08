@@ -39,7 +39,7 @@ import { generateBadge } from "../../components.ts";
 
 /**
  * The shape of a single stream as carried over the SSE wire and stored in the client state. This is the script-side projection - only the fields the renderers
- * and handlers actually read are declared. The server-side StreamListItem and statusEmitter payloads are richer; the script consumes a subset.
+ * and handlers actually read are declared. The server-side statusEmitter payload is richer; the script consumes a subset.
  */
 export interface StreamSummary {
 
@@ -67,6 +67,7 @@ export interface StreamSummary {
   readonly recoveryAttempts: number;
   readonly serviceName?: string;
   readonly showName?: string;
+  readonly sourceAttempts?: readonly { readonly label: string; readonly phrase: string | null; readonly settledAt: number; readonly startedAt: number }[];
   readonly sourceFrameRate?: number;
   readonly sourceResolution?: string;
   readonly startTime: string;
@@ -307,19 +308,22 @@ function formatBytes(bytes: number): string {
   return (bytes / 1048576).toFixed(1) + " MB";
 }
 
-// Format an absolute time (e.g., "6:54 AM" same-day, or "Jan 14, 6:54 AM" cross-day). 12-hour clock; no seconds.
-function formatTime(isoString: string): string {
+// Format an absolute time (e.g., "6:54 AM" same-day, or "Jan 14, 6:54 AM" cross-day) on a 12-hour clock, with its seconds when asked (e.g., "6:54:02 AM"), as the
+// list of the sources a stream tried reads them, a few seconds apart.
+function formatTime(isoString: string, withSeconds = false): string {
 
   const date = new Date(isoString);
   const now = new Date();
   let hours = date.getHours();
   const minutes = date.getMinutes();
+  const seconds = date.getSeconds();
   const ampm = hours >= 12 ? "PM" : "AM";
 
   hours = hours % 12;
   hours = hours ? hours : 12;
 
-  let timeStr = String(hours) + ":" + (minutes < 10 ? "0" : "") + String(minutes) + " " + ampm;
+  let timeStr = String(hours) + ":" + (minutes < 10 ? "0" : "") + String(minutes) + (withSeconds ? (":" + (seconds < 10 ? "0" : "") + String(seconds)) : "") + " " +
+    ampm;
 
   if(date.toDateString() !== now.toDateString()) {
 
@@ -393,6 +397,25 @@ function getDomain(url: string): string {
 function streamChannelText(s: StreamSummary): string {
 
   return (s.channel ?? "") || (s.serviceName ?? "") || getDomain(s.url);
+}
+
+// The source a channel stream plays from, as its stream-info cell draws it: "via" the label of the attempt that played. An ad-hoc stream tried no source, so its
+// cell draws no source line, and the health handler compares this text, as it compares the channel text, to decide whether an event changes that cell.
+function streamSourceText(s: StreamSummary): string {
+
+  const played = (s.sourceAttempts ?? []).find((attempt) => attempt.phrase === null);
+
+  return played ? ("via " + played.label) : "";
+}
+
+// The fallback a channel stream took, as its stream-info cell draws it: the first source that failed, and why. A stream reports a status only once a source played,
+// so a failed attempt means more than one source was tried, and a stream that tuned its first source draws none. The health handler compares this text beside
+// the source line.
+function streamFallbackText(s: StreamSummary): string {
+
+  const failed = (s.sourceAttempts ?? []).find((attempt) => attempt.phrase !== null);
+
+  return ((failed !== undefined) && (failed.phrase !== null)) ? ("Fell back from " + failed.label + ", which " + failed.phrase + ".") : "";
 }
 
 // Resolve the recovery-level label for a stream in the recovering state. Kept as a dedicated helper because the mapping is level-based, not string-based, so it
@@ -777,7 +800,14 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
 
-    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + "</td>";
+    // A channel stream names the source it plays from beneath its channel, and the source it fell back from when the first it tried failed. The fallback line can
+    // outrun the cell, so its title carries the whole sentence.
+    const sourceText = streamSourceText(s);
+    const fallbackText = streamFallbackText(s);
+    const sourceLine = sourceText ? ("<div class=\"stream-via\">" + escapeHtml(sourceText) + "</div>") : "";
+    const fallbackLine = fallbackText ? ("<div class=\"stream-fallback\" title=\"" + escapeHtml(fallbackText) + "\">" + escapeHtml(fallbackText) + "</div>") : "";
+
+    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + sourceLine + fallbackLine + "</td>";
 
     const showDisplay = escapeHtml(s.showName ?? "");
 
@@ -800,6 +830,27 @@ function renderStreamsTable(ctx: HandlerContext): void {
       html += "<div class=\"details-recovery\"><strong>Recovery:</strong> " + formatAutoRecovery(s) + "</div>";
       html += "<div class=\"details-memory\"><strong>Memory:</strong> " + formatBytes(s.memoryBytes) + "</div>";
       html += "</div>";
+
+      // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's label, and the phrase its failure reads or how
+      // long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its "via" line. The list is composed once, as the
+      // stream's tune verifies, so the targeted row update has nothing of it to redraw.
+      const attempts = s.sourceAttempts ?? [];
+
+      if(attempts.length > 1) {
+
+        html += "<div class=\"details-sources\"><strong>Sources tried:</strong>";
+
+        for(const attempt of attempts) {
+
+          const outcome = attempt.phrase ?? ("tuned in " + formatDuration(Math.round((attempt.settledAt - attempt.startedAt) / 1000)));
+
+          html += "<div class=\"details-source\">" + formatTime(new Date(attempt.settledAt).toISOString(), true) + " " + escapeHtml(attempt.label + " " + outcome + ".") +
+            "</div>";
+        }
+
+        html += "</div>";
+      }
+
       html += "</div>";
       html += "</td></tr>";
     }
@@ -1019,10 +1070,12 @@ function handleStreamHealthChanged(data: StreamSummary, ctx: HandlerContext): vo
     return;
   }
 
-  // The fields compared below are drawn in the stream-info cell (the channel text, the logo, and the native or hardware badge with its codec label), which
-  // updateStreamRow's targeted-update path does not touch, so a change to any of them requires the full table rebuild rather than the cheap per-cell update. The
-  // channel text is compared as drawn rather than field by field, so a URL change that resolves to the same text keeps the cheap path and the logo images.
-  const structuralChange = (streamChannelText(prev) !== streamChannelText(data)) || (prev.logoUrl !== data.logoUrl) ||
+  // The fields compared below are drawn in the stream-info cell (the channel text, the source and fallback lines, the logo, and the native or hardware badge with
+  // its codec label), which updateStreamRow's targeted-update path does not touch, so a change to any of them requires the full table rebuild rather than the cheap
+  // per-cell update. The channel text and the source lines are compared as drawn rather than field by field, so a URL change that resolves to the same text keeps
+  // the cheap path and the logo images, and so does an unchanged list of the sources tried, which every event carries as a fresh array.
+  const structuralChange = (streamChannelText(prev) !== streamChannelText(data)) || (streamSourceText(prev) !== streamSourceText(data)) ||
+    (streamFallbackText(prev) !== streamFallbackText(data)) || (prev.logoUrl !== data.logoUrl) ||
     (prev.streamingMode !== data.streamingMode) || (prev.hardwareAccelerated !== data.hardwareAccelerated) || (prev.captureCodec !== data.captureCodec);
 
   ctx.state.streamData[data.id] = data;
@@ -1329,6 +1382,8 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   formatTimeAgo,
   getDomain,
   streamChannelText,
+  streamSourceText,
+  streamFallbackText,
   getRecoveringLabel,
   getHealthBadge,
   formatLastIssue,

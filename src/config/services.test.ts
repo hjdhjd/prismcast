@@ -1223,6 +1223,16 @@ describe("a channel's source order", () => {
 
       assert.deepEqual(getTuneWalk("chan"), []);
     });
+
+    test("a variant key walks itself alone while it is eligible, and the head of the rank alone while the list leaves it out", () => {
+
+      setServiceOrder([ "direct", "yttv", "hulu" ]);
+
+      assert.deepEqual(getTuneWalk("chan-yttv"), ["chan-yttv"], "a URL naming an eligible source tunes it alone");
+      assert.deepEqual(getEffectiveOrder("chan-yttv"), [ "chan-yttv", "chan" ], "while its effective order keeps the channel's other sources");
+      assert.deepEqual(getTuneWalk("chan-sling"), ["chan-yttv"], "a URL naming a source the list leaves out tunes the head alone");
+      assert.deepEqual(getTuneWalk("chan"), [ "chan-yttv", "chan" ], "and the canonical key walks the whole order");
+    });
   });
 
   describe("getChannelAvailability", () => {

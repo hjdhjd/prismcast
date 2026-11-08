@@ -774,16 +774,24 @@ export function isCaptureInfrastructureError(error: unknown): boolean {
 
 /**
  * Derives the reported health status for a capture stream from its recovery and playback state. This is the single source of truth for the health precedence
- * ladder the monitor emits over SSE: an error state - or a page-reload-level escalation (>= 3), which is equally severe - reports "error"; an active escalation
- * (levels 1-2) reports "recovering"; buffering within the grace window reports "buffering"; consecutive stalls that have not yet crossed the recovery trigger
- * report "stalled"; otherwise "healthy". Deterministic and side-effect free over its inputs, so the precedence lives in exactly one place and is directly testable.
- * @param inputs - The recovery escalation level, error flag, buffering flag, and consecutive stall count read from the monitor's state.
+ * ladder the monitor emits over SSE: an error state - a page-reload-level escalation (>= 3), or a tab still stuck after a failed tab replacement round, each equally
+ * severe - reports "error"; an active escalation (levels 1-2) reports "recovering"; buffering within the grace window reports "buffering"; consecutive stalls that
+ * have not yet crossed the recovery trigger report "stalled"; otherwise "healthy". Deterministic and side-effect free over its inputs, so the precedence lives in
+ * exactly one place and is directly testable.
+ * @param inputs - The recovery escalation level, error flag, buffering flag, consecutive stall count and stuck-round tally read from the monitor's state.
  * @returns The stream health status to report.
  */
-export function deriveStreamHealth(inputs: { escalationLevel: number; hasError: boolean; isBuffering: boolean; stallCount: number }): StreamHealthStatus {
+export function deriveStreamHealth(inputs: {
+  escalationLevel: number;
+  hasError: boolean;
+  isBuffering: boolean;
+  stallCount: number;
+  stuckRounds: number;
+}): StreamHealthStatus {
 
-  // An error state and a page-reload-level escalation (>= 3) are equally severe - both report as an error.
-  if(inputs.hasError || (inputs.escalationLevel >= 3)) {
+  // An error state, a page-reload-level escalation (>= 3) and a tab that a failed replacement round left stuck are equally severe - each reports as an error. A
+  // stuck tab's page can keep answering with a healthy-looking video while its capture delivers nothing, so the tally is read on its own.
+  if(inputs.hasError || (inputs.escalationLevel >= 3) || (inputs.stuckRounds > 0)) {
 
     return "error";
   }

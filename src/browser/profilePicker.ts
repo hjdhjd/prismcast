@@ -36,8 +36,9 @@ import { systemClock } from "homebridge-plugin-utils";
  * would have taken, so the stopped tune's own failure answers for it.
  */
 
-// How often the watch a consumer's wait races reads the page for the screen. It reads for as long as the wait runs, so it is the slower cadence.
-const WATCH_CADENCE_MS = 250;
+// How often a screen watch a consumer's wait races reads the page: the profile selection screen watch here and the stream limit screen watch in streamLimit.ts,
+// which reads this one. Each reads for as long as the wait it races runs, so each reads at the slower cadence.
+export const WATCH_CADENCE_MS = 250;
 
 // How often a pass reads the screen while it answers it: for its first profile, for the site's "Don't Ask Again" control and its confirmation, and for the clear.
 const PASS_CADENCE_MS = 100;

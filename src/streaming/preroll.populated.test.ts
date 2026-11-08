@@ -30,7 +30,7 @@ import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, compute
   setupPrerollRoutes } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved, getStreamStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
-import { listDeliveredSizeChannels, recordDeliveredSize } from "../config/health.ts";
+import { listDeliveredSizeSources, recordDeliveredSize } from "../config/health.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
@@ -45,12 +45,12 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
+import { getAuthDomainForChannel } from "../config/services.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { hasConfigChangeHandler } from "../config/reactivity.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { resolveChannelAuthDomain } from "../config/services.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
@@ -189,7 +189,7 @@ function removeStream(entry: StreamRegistryEntry): void {
 
 /**
  * Establishes the health store on a test clock for a row that records learned sizes, and answers the disposal that also clears them. The store's records live for
- * the process, and the settings handler asks for every learned channel's fitted variant, so a record a row left behind would add an ask to every later handler
+ * the process, and the settings handler asks for every learned source's fitted variant, so a record a row left behind would add an ask to every later handler
  * row. The disposal reloads the store from a fresh, empty data directory before tearing it down, which clears the records.
  * @returns The disposal.
  */
@@ -292,8 +292,8 @@ describe("generatePreroll and the populated variant", () => {
     assert.equal(getPrerollSegmentCount(key), FRAGMENT_DURATIONS.length, "one media segment per fragment");
     assert.deepEqual(FRAGMENT_DURATIONS.map((_duration, index) => getPrerollSegmentDuration(key, index)), FRAGMENT_DURATIONS,
       "each segment carries its own fragment's duration, the short one included");
-    assert.equal(getPrerollTotalDurationSec(key), 11.5, "the total sums the stored durations");
-    assert.equal(getPrerollMaxDuration(key), 2, "the maximum is the longest stored duration, rounded up");
+    assert.equal(getPrerollTotalDurationSec(key), 11.5, "the total through one pass is the pass span, the one track's summed durations");
+    assert.equal(getPrerollMaxDuration(key), 2, "the maximum is the longest stored duration, rounded to the nearest second");
     assert.equal(computeProgressiveReveal({ now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS, variant: key }), 4, "the initial window is revealed at once");
     assert.equal(computeProgressiveReveal({ now: BASE_TIME_MS + 3500, prerollStartTime: BASE_TIME_MS, variant: key }), 5,
       "and the next segment once the elapsed time covers it");
@@ -365,8 +365,19 @@ describe("generatePreroll and the populated variant", () => {
 
     void segmentRoute.handler(beyond.req, beyond.res);
 
-    assert.equal(beyond.status.mock.calls[0]?.arguments[0], 404, "an index past the stored segments answers 404");
-    assert.equal(beyond.send.mock.calls[0]?.arguments[0], "Preroll segment not found.", "with the index-range body");
+    const firstFragment = fragmentBytes(makeSyntheticFmp4(FRAGMENT_DURATIONS), 0);
+    const looped = beyond.send.mock.calls[0]?.arguments[0] as Buffer;
+
+    assert.equal(beyond.status.mock.calls.length, 0, "an index past the stored segments is served, as the loop's next pass");
+    assert.ok((looped.length === firstFragment.length) && !looped.equals(firstFragment), "as the first fragment's copy with its timestamps moved");
+
+    const unsafe = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: "segment" + String(Number.MAX_SAFE_INTEGER) +
+      "0.m4s", surface: presetSurface() } });
+
+    void segmentRoute.handler(unsafe.req, unsafe.res);
+
+    assert.equal(unsafe.status.mock.calls[0]?.arguments[0], 404, "an index past the safe integers answers 404");
+    assert.equal(unsafe.send.mock.calls[0]?.arguments[0], "Preroll segment not found.", "with the index-range body");
   });
 });
 
@@ -574,7 +585,7 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("a preset save asks for a learned channel's fitted variant beside the candidate preset's, the fit capped by the candidate's preset", async (t) => {
+  test("a preset save asks for a learned source's fitted variant beside the candidate preset's, the fit capped by the candidate's preset", async (t) => {
 
     /* nbc has learned 1500x844, which the running configuration's 720p-class preset caps to the preset itself, so only the candidate's 4K preset makes it a fitted
      * surface. The candidate preset's baseline variant is one no earlier row readied, so each ask runs an encode the gated encoder records. The row fails the 4K
@@ -590,7 +601,7 @@ describe("the variant scheduler and the chooser", () => {
 
     try {
 
-      recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), { height: 844, width: 1500 });
+      recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), { height: 844, width: 1500 });
 
       assert.ok((getPresetViewport(CONFIG).width < 1500) && (getPresetViewport(CONFIG).height < 844), "precondition: the running preset caps 1500x844 to itself");
       assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
@@ -601,7 +612,7 @@ describe("the variant scheduler and the chooser", () => {
 
       assert.deepEqual(rejections, [], "the handler refuses nothing");
       assert.deepEqual(startedKeys(encoder).toSorted((a, b) => a.width - b.width), [ fitted, preset ],
-        "the save asked for the learned channel's variant at its fit beneath the candidate's preset, beside that preset's own");
+        "the save asked for the learned source's variant at its fit beneath the candidate's preset, beside that preset's own");
 
       encoder.runs.find((run) => run.key.width === preset.width)?.release(new Error("The row fails this encode."));
       encoder.releaseAll();
@@ -617,7 +628,7 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("a preset save beside a settled capture starts the candidate preset's variant first, and a learned channel's fitted variant waits behind it", async (t) => {
+  test("a preset save beside a settled capture starts the candidate preset's variant first, and a learned source's fitted variant waits behind it", async (t) => {
 
     /* A settled capture stream holds the scheduler to one encode at a time, so the order the save's asks reach the scheduler decides which encode takes the slot.
      * cbs has learned 1700x956, which only the candidate's 4K preset leaves fitted. The 4K baseline variant is one no earlier row readied, and the row fails that
@@ -636,10 +647,10 @@ describe("the variant scheduler and the chooser", () => {
 
     try {
 
-      recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), { height: 956, width: 1700 });
+      recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), { height: 956, width: 1700 });
 
       assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
-      assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned channel's fitted variant");
+      assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned source's fitted variant");
 
       await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
       await flushMicrotasks();
@@ -809,7 +820,7 @@ describe("the variant scheduler and the chooser", () => {
       }
     });
 
-  test("a variant's encode declares the capture's profile and the key's level, and a group of pictures as long as the key's cadence", async () => {
+  test("a variant's encode declares the capture's profile and the key's level, no B-frames, and keyframes at the key's cadence alone", async () => {
 
     // The source runs at a constant 30 frames a second, so a group as long as the cadence is thirty frames a second of it.
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
@@ -825,8 +836,10 @@ describe("the variant scheduler and the chooser", () => {
     assert.deepEqual([ after(h264Args, "-profile:v"), after(h264Args, "-level") ], [ [ "-profile:v", "high" ], [ "-level", h264.level ] ],
       "H.264 declares High at the key's level");
     assert.deepEqual([ after(hevcArgs, "-profile:v"), after(hevcArgs, "-x265-params") ],
-      [ [ "-profile:v", "main" ], [ "-x265-params", "level-idc=" + hevc.level + ":high-tier=0" ] ], "HEVC declares Main at the key's level in the Main tier");
+      [ [ "-profile:v", "main" ], [ "-x265-params", "level-idc=" + hevc.level + ":high-tier=0:scenecut=0" ] ],
+      "HEVC declares Main at the key's level in the Main tier, and cuts no keyframe of its own at a scene change");
     assert.deepEqual([ after(h264Args, "-g"), after(hevcArgs, "-g") ], [ [ "-g", "90" ], [ "-g", "150" ] ], "each group is its key's cadence in frames");
+    assert.deepEqual([ after(h264Args, "-bf"), after(hevcArgs, "-bf") ], [ [ "-bf", "0" ], [ "-bf", "0" ] ], "and neither codec encodes B-frames");
   });
 
   test("two cadences of one codec and surface are two variants, and each route serves its own", async () => {
@@ -1412,7 +1425,7 @@ describe("the settle gate", () => {
 
 describe("the learned-size asks", () => {
 
-  // The fitted surface the learned channels share in the row "ensureLearnedPrerollVariants asks once for a fitted surface channels share", beneath the 720p preset
+  // The fitted surface the learned sources share in the row "ensureLearnedPrerollVariants asks once for a fitted surface sources share", beneath the 720p preset
   // and above the smallest preset. No other row readies a variant at this size, so that row reads the fitted variant unready at its start.
   const SHARED_FIT = { height: 562, width: 1000 };
 
@@ -1434,7 +1447,7 @@ describe("the learned-size asks", () => {
     }
   });
 
-  test("ensureLearnedPrerollVariants asks once for a fitted surface channels share, and for nothing where a channel's surface is the preset's or forced",
+  test("ensureLearnedPrerollVariants asks once for a fitted surface sources share, and for nothing where a source's surface is the preset's or forced",
     async () => {
 
       /* The exclusions are read under the 480p preset with HEVC effective, whose HEVC variant no row before this one readies: every learned size fills that
@@ -1448,11 +1461,11 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), SHARED_FIT);
-        recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), SHARED_FIT);
-        recordDeliveredSize("abc", resolveChannelAuthDomain("abc"), { height: 720, width: 1280 });
+        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), SHARED_FIT);
+        recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), SHARED_FIT);
+        recordDeliveredSize("abc", getAuthDomainForChannel("abc"), { height: 720, width: 1280 });
 
-        assert.deepEqual(listDeliveredSizeChannels().toSorted(), [ "abc", "cbs", "nbc" ], "precondition: the recorded channels hold records");
+        assert.deepEqual(listDeliveredSizeSources().toSorted(), [ "abc", "cbs", "nbc" ], "precondition: the recorded sources hold records");
 
         setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
@@ -1471,7 +1484,7 @@ describe("the learned-size asks", () => {
 
           await flushMicrotasks();
 
-          assert.equal(excluded.runs.length, 0, "under the capture-at-preset setting every learned channel is forced, so nothing is asked");
+          assert.equal(excluded.runs.length, 0, "under the capture-at-preset setting every learned source is forced, so nothing is asked");
 
           await Promise.all([ presetAsks, forcedAsks ]);
         } finally {
@@ -1486,7 +1499,7 @@ describe("the learned-size asks", () => {
         await flushMicrotasks();
 
         assert.deepEqual(startedKeys(encoder), [keyAt("h264", SHARED_FIT)],
-          "the fit the channels share is asked for once, and the channel whose learned size fills the preset asks for nothing");
+          "the fit the sources share is asked for once, and the source whose learned size fills the preset asks for nothing");
 
         encoder.releaseAll();
         await asked;
@@ -1516,7 +1529,7 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), { height: 360, width: 640 });
+        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), { height: 360, width: 640 });
 
         assert.ok(isPrerollReady(keyAt("h264", floor)), "precondition: the floor's baseline variant is ready, so an ask for it runs no encode");
         assert.equal(isPrerollReady(keyAt("hevc", floor)), false, "precondition: the floor's HEVC variant is not ready");
@@ -1558,8 +1571,8 @@ describe("the learned-size asks", () => {
 
     try {
 
-      recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fullWidth);
-      recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), fullHeight);
+      recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), fullWidth);
+      recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), fullHeight);
 
       assert.equal(isPrerollReady(keyAt("h264", fullWidth)), false, "precondition: the variant of the surface as wide as the preset is not ready");
       assert.equal(isPrerollReady(keyAt("h264", fullHeight)), false, "precondition: the variant of the surface as tall as the preset is not ready");
@@ -1580,7 +1593,7 @@ describe("the learned-size asks", () => {
     }
   });
 
-  test("a save of the capture-at-preset setting alone asks for each learned channel's fitted variant when it turns the setting off, and none when it turns it on",
+  test("a save of the capture-at-preset setting alone asks for each learned source's fitted variant when it turns the setting off, and none when it turns it on",
     async () => {
 
       const disposeHealth = await useLearnedSizeStore();
@@ -1590,7 +1603,7 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fit);
+        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), fit);
 
         assert.ok(isPrerollReady(presetVariantKey("h264")), "precondition: the running preset's baseline variant is ready, so the preset ask runs no encode");
         assert.equal(isPrerollReady(keyAt("h264", fit)), false, "precondition: the learned fit's variant is not ready");
@@ -1600,14 +1613,14 @@ describe("the learned-size asks", () => {
         await createPrerollSettingsHandler(onEncoder)([{ current: true, path: "streaming.captureAtPreset", previous: false }], on);
         await flushMicrotasks();
 
-        assert.equal(onEncoder.runs.length, 0, "turning the setting on forces every learned channel, so no fitted variant is asked for");
+        assert.equal(onEncoder.runs.length, 0, "turning the setting on forces every learned source, so no fitted variant is asked for");
 
         const off = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"] });
 
         await createPrerollSettingsHandler(offEncoder)([{ current: false, path: "streaming.captureAtPreset", previous: true }], off);
         await flushMicrotasks();
 
-        assert.deepEqual(startedKeys(offEncoder), [keyAt("h264", fit)], "turning it off asks for the learned channel's fitted variant");
+        assert.deepEqual(startedKeys(offEncoder), [keyAt("h264", fit)], "turning it off asks for the learned source's fitted variant");
 
         offEncoder.releaseAll();
         await flushMicrotasks();

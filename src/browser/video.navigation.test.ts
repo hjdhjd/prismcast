@@ -26,6 +26,7 @@ import type { FakePage } from "../testing.helpers.ts";
 import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
+import { StreamLimitError } from "./streamLimit.ts";
 import assert from "node:assert/strict";
 import { huluProvider } from "./tuning/hulu.ts";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -326,6 +327,37 @@ describe("tuneToChannel - a profile screen on the cached-direct attempt", () => 
     const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, channelSelector: "zulu", waitForNetworkIdle: false });
 
     await assert.rejects(tuneToChannel(fake.page, HULU_LIVE_URL, profile), (error: unknown) => error === screenError, "the pass's error leaves the tune");
+
+    assert.equal(navigate.mock.calls.length, 1, "one navigation, the cached-direct attempt's");
+    assert.deepEqual(loadedUrlsOf(fake), [], "no fallback load through the guide");
+    assert.ok(!warn.mock.calls.some((call) => String(call.arguments[0]).startsWith("Cached direct URL failed")), "and no fallback warning");
+  });
+});
+
+describe("tuneToChannel - a stream limit screen on the cached-direct attempt", () => {
+
+  test("rethrows the limit raw after one navigation, with no fallback through the guide", async (t) => {
+
+    /* A service at its stream limit shows the screen in front of every URL on the site, the guide's included, so the limit leaves the tune as it stands. The
+     * registry entry's direct-URL resolver and navigator are replaced for the row's duration, as in the profile screen's row, the navigator raising the limit.
+     */
+    const strategy = huluProvider.strategy as Required<Pick<ChannelStrategyEntry, "navigate" | "resolveDirectUrl">>;
+    const limitError = new StreamLimitError("Hulu");
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    t.mock.method(strategy, "resolveDirectUrl", async (): Promise<string> => Promise.resolve("https://www.hulu.com/watch/cached"));
+
+    const navigate = t.mock.method(strategy, "navigate", async (): Promise<void> => {
+
+      await Promise.resolve();
+
+      throw limitError;
+    });
+
+    const fake = makeRoutedPage();
+    const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, channelSelector: "zulu", waitForNetworkIdle: false });
+
+    await assert.rejects(tuneToChannel(fake.page, HULU_LIVE_URL, profile), (error: unknown) => error === limitError, "the limit leaves the tune raw");
 
     assert.equal(navigate.mock.calls.length, 1, "one navigation, the cached-direct attempt's");
     assert.deepEqual(loadedUrlsOf(fake), [], "no fallback load through the guide");

@@ -20,11 +20,13 @@ import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureStream } from "../browser/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createTabReplacementHandler } from "./hls.ts";
@@ -160,8 +162,8 @@ let outgoingIndex: number;
 // The pages the injected unregisterManagedPage was asked to release, in call order.
 let unregistered: Page[];
 
-// The stream's termination controller, registered under the entry the handler serves when the handler is built, the way setupStream registers a stream's before it
-// builds its replacement handler. A row aborts it to stand in for terminateStream.
+// The stream's termination controller, registered under the entry the handler serves when the handler is built, the way a stream's registration registers it
+// before its setup builds the replacement handler. A row aborts it to stand in for terminateStream.
 let streamTermination: AbortController;
 
 beforeEach(() => {
@@ -190,16 +192,24 @@ afterEach(() => {
   unregisterStream(entry.id);
 });
 
+// The page-call bound withEvaluateBound arms when its caller names none, a copy of the evaluate wrapper's default, which a close-first release's close lapses at.
+const PAGE_CALL_BOUND_MS = 15000;
+
 /**
  * Builds the handler under test with a substituted establishment, registering the stream's termination controller under the entry the handler serves, because the
  * handler reads the stream's signal at its entry and treats a stream without one as ended.
  * @param establish - Stands in for createPageWithCapture; receives the same options the real one would.
+ * @param options - How the handler replaces.
+ * @param options.clock - The clock a close-first release's bounded close arms on. A fresh TestClock unless a row drives its own, so no close arms a platform timer.
+ * @param options.closeFirst - Whether the handler closes the stream's tab before it tunes, as it does for a service declaring a limit of one stream.
  * @returns The handler.
  */
-function makeHandler(establish: TabReplacementDeps["createPageWithCapture"]): () => Promise<Nullable<unknown>> {
+function makeHandler(establish: TabReplacementDeps["createPageWithCapture"], { clock = new TestClock(), closeFirst = false }: { clock?: Clock; closeFirst?: boolean } =
+  {}): () => Promise<Nullable<unknown>> {
 
   const deps: TabReplacementDeps = {
 
+    clock,
     createPageWithCapture: establish,
     unregisterManagedPage: (page: Page): void => { unregistered.push(page); }
   };
@@ -207,7 +217,7 @@ function makeHandler(establish: TabReplacementDeps["createPageWithCapture"]): ()
   streamTermination = new AbortController();
   registerAbortController(entry.streamIdStr, streamTermination);
 
-  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), deps);
+  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), { closeFirst, deps });
 }
 
 /**
@@ -538,6 +548,235 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
 
     assert.equal(observedMode, "capture", "the earliest interleaving point already sees a capture identity");
     assert.equal(observedAtMicrotask, establishment.newSession, "and already sees the new pipeline installed - the swap never yielded midway");
+  });
+});
+
+describe("createTabReplacementHandler: on a service holding one stream, the replacement closes the tab first", () => {
+
+  test("the establishment finds the outgoing session disposed and then its page closed, and the new segmenter seeds from the read before the close", async () => {
+
+    /* A one-stream service shows the fresh tab its limit screen while the stream's own tab is open, so that tab goes before the establishment runs: the session is
+     * disposed first so chrome.tabCapture releases, then the page closes. The fixture advances the outgoing index while the establishment runs, which a read at the
+     * swap would seed from, while the stream's last segment is the one read before the close.
+     */
+    const establishment = makeEstablishment();
+    const close = oldPage.page.close.bind(oldPage.page);
+
+    let disposalsAtClose = -1;
+    let atEstablishment = { closes: -1, disposals: -1, unregistered: -1 };
+
+    Object.assign(oldPage.page, { close: async (): Promise<void> => {
+
+      disposalsAtClose = oldSession.disposals();
+
+      await close();
+    } });
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      atEstablishment = { closes: oldPage.closes(), disposals: oldSession.disposals(), unregistered: unregistered.length };
+      outgoingIndex = 114;
+
+      return establishment.result;
+    }, { closeFirst: true });
+
+    assert.notEqual(await handler(), null, "the replacement succeeds");
+    assert.equal(disposalsAtClose, 1, "the outgoing session was disposed before the page's close began");
+    assert.deepEqual(atEstablishment, { closes: 1, disposals: 1, unregistered: 1 }, "and each was done, the page unregistered too, before the establishment ran");
+    assert.equal(outgoing.snapshots(), 1, "the continuity was read once");
+    assert.equal(establishment.newSession.attached()?.getSegmentIndex(), 100, "the new segmenter seeds from the read taken before the close");
+    assert.equal(oldSession.disposals(), 1, "the swap disposes nothing more");
+    assert.equal(oldPage.closes(), 1, "closes nothing more");
+    assert.deepEqual(unregistered, [oldPage.page], "and unregisters nothing more");
+    assert.equal((getStream(entry.id)?.identity as { captureSession: unknown }).captureSession, establishment.newSession, "the entry points at the new pipeline");
+  });
+
+  test("a second attempt after a failed one finds the page closed, closes nothing more, and establishes", async () => {
+
+    /* The monitor's retry re-enters the handler with the outgoing page already closed by the first attempt's release. The release's steps are safe to repeat and
+     * the close runs only on an open page, so the retry goes straight to its establishment, and its seed is still the stream's last segment.
+     */
+    const establishment = makeEstablishment();
+
+    let attempts = 0;
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      attempts++;
+
+      if(attempts === 1) {
+
+        throw new Error("The first attempt could not establish.");
+      }
+
+      return establishment.result;
+    }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "the first attempt reports the miss");
+    assert.equal(oldPage.page.isClosed(), true, "and leaves the outgoing page closed");
+
+    assert.notEqual(await handler(), null, "the second attempt establishes");
+    assert.equal(attempts, 2, "through its own establishment");
+    assert.equal(oldPage.closes(), 1, "with no second close of the closed page");
+    assert.equal(establishment.newSession.attached()?.getSegmentIndex(), 100, "and seeds from the stream's last segment");
+    assert.equal((getStream(entry.id)?.identity as { captureSession: unknown }).captureSession, establishment.newSession, "the entry points at the new pipeline");
+  });
+
+  test("a close that rejects is noted at debug and the establishment runs with the page still open, its second attempt awaiting no second close", async (t) => {
+
+    /* A close the browser refuses leaves the page reading open. The release notes the refusal and tunes all the same, because a tab still holding the service's
+     * stream fails that tune at its limit screen within a second, and the retry finds the page whose close the first release awaited and closes it no more.
+     */
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const establishment = makeEstablishment();
+    const openAtEstablishment: boolean[] = [];
+
+    let attempts = 0;
+    let closes = 0;
+
+    Object.assign(oldPage.page, { close: async (): Promise<void> => {
+
+      closes++;
+
+      throw new Error("Protocol error (Target.closeTarget): Target closed.");
+    } });
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      attempts++;
+      openAtEstablishment.push(!oldPage.page.isClosed());
+
+      if(attempts === 1) {
+
+        throw new Error("The first attempt could not establish.");
+      }
+
+      return establishment.result;
+    }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "the first attempt reports the miss");
+
+    const refusals = debug.mock.calls.filter((call) => (call.arguments[0] === "recovery:tab") &&
+      String(call.arguments[1]).startsWith("The outgoing page's close did not settle"));
+
+    assert.equal(refusals.length, 1, "the refused close is noted once, at debug");
+    assert.notEqual(await handler(), null, "the second attempt establishes");
+    assert.deepEqual(openAtEstablishment, [ true, true ], "each establishment ran with the page still reading open");
+    assert.equal(closes, 1, "and the second attempt awaited no second close");
+  });
+
+  test("a close that never settles holds the establishment until its bound lapses on the deps' clock, and the second attempt establishes with no wait", async () => {
+
+    // A paused renderer answers no close, so the release's bound decides when the tune goes ahead. The bound arms on the clock the deps hand the release.
+    const clock = new TestClock();
+    const establishment = makeEstablishment();
+
+    let attempts = 0;
+    let closes = 0;
+
+    Object.assign(oldPage.page, { close: async (): Promise<void> => {
+
+      closes++;
+
+      await Promise.withResolvers<undefined>().promise;
+    } });
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      attempts++;
+
+      if(attempts === 1) {
+
+        throw new Error("The first attempt could not establish.");
+      }
+
+      return establishment.result;
+    }, { clock, closeFirst: true });
+
+    const first = handler();
+
+    await settle();
+
+    assert.equal(closes, 1, "the release began the close");
+    assert.equal(clock.pending, 1, "under one bound armed on the deps' clock");
+
+    clock.advance(PAGE_CALL_BOUND_MS - 1);
+    await settle();
+
+    assert.equal(attempts, 0, "and holds the establishment while the bound runs");
+
+    clock.advance(1);
+
+    assert.equal(await first, null, "the bound lapses, and the first attempt's establishment runs and misses");
+    assert.equal(attempts, 1, "precondition: the first establishment ran");
+
+    const second = handler();
+
+    await settle();
+
+    assert.equal(attempts, 2, "the second attempt establishes at once");
+    assert.equal(clock.pending, 0, "arming no second bound");
+    assert.equal(closes, 1, "on no second close");
+    assert.notEqual(await second, null, "and the replacement succeeds");
+  });
+
+  test("a page a crash already closed is closed by nothing more, and the replacement establishes", async () => {
+
+    // A renderer crash's close took the page ahead of the replacement, so the release disposes and unregisters and goes straight to its tune.
+    await oldPage.page.close();
+
+    const establishment = makeEstablishment();
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result, { closeFirst: true });
+
+    assert.notEqual(await handler(), null, "the replacement establishes");
+    assert.equal(oldPage.closes(), 1, "with no close of the page the crash closed");
+    assert.equal(oldSession.disposals(), 1, "the release disposed the outgoing session once");
+    assert.deepEqual(unregistered, [oldPage.page], "and unregistered the outgoing page once");
+  });
+
+  test("a stream that ends while its tab closes answers null and establishes nothing", async () => {
+
+    // The stream's termination lands while the release awaits the close, so the registry has dropped it and nothing is left to replace.
+    const close = oldPage.page.close.bind(oldPage.page);
+
+    let establishments = 0;
+
+    Object.assign(oldPage.page, { close: async (): Promise<void> => {
+
+      unregisterStream(entry.id);
+
+      await close();
+    } });
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      establishments++;
+
+      return makeEstablishment().result;
+    }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "the handler answers that there is nothing to replace");
+    assert.equal(establishments, 0, "and tunes no fresh tab");
+  });
+});
+
+describe("createTabReplacementHandler: the establishment it reaches is a replacement's", () => {
+
+  test("hands its establishment the replacement's mark, whether it builds before its swap or closes first", async () => {
+
+    // The mark keeps the establishment from taking a first tune's reload and has it install no manifest interceptor, so a replacement hands it whichever way it replaces.
+    const marks: (boolean | undefined)[] = [];
+    const establish = async (options: CreatePageWithCaptureOptions): Promise<CreatePageWithCaptureResult> => {
+
+      marks.push(options.tabReplacement);
+
+      throw new Error("The row reads the options alone.");
+    };
+
+    await makeHandler(establish)();
+    await makeHandler(establish, { closeFirst: true })();
+
+    assert.deepEqual(marks, [ true, true ], "the handler building before its swap and the one closing first each hand the mark");
   });
 });
 

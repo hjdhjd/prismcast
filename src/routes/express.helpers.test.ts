@@ -4,8 +4,9 @@
  * misleading results in every dependent suite. The tests below cover every claim makeExpressStub makes: route registrations are captured in order, the handler is
  * taken as the last argument so middleware chains work, the stub returns itself for chaining, invoke() resolves a route by exact method+path and hands the handler an
  * empty headers map beneath the caller's fields, status() is chainable with json(), and the default status code is 200 when the handler doesn't call res.status.
- * Coverage of makeReqRes focuses on the req side (defaults, get() case handling, on()/triggerReqEvent) plus the status/json/send/setHeader response spies; the end,
- * flushHeaders, sendStatus, and write spies are exercised only through construction, not through dedicated assertions.
+ * Coverage of makeReqRes focuses on the req side (defaults, get() case handling, on()/triggerReqEvent, the settable destroyed flag) plus the
+ * status/json/send/setHeader response spies; the end, flushHeaders, sendStatus, and write spies are exercised only through construction, not through dedicated
+ * assertions.
  */
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
@@ -342,6 +343,18 @@ describe("makeReqRes", () => {
     assert.ok(firstCall, "first call should be present after callCount() === 1");
     assert.equal(firstCall.arguments[0], "close", "first argument is the event name");
     assert.equal(typeof firstCall.arguments[1], "function", "second argument is the listener");
+  });
+
+  test("the request's destroyed flag starts false, and a row sets it to stand in for a closed socket", () => {
+
+    // A handler that reads req.destroyed after an await, to tell a client gone during the wait, is driven by setting the flag before the wait settles.
+    const { req } = makeReqRes();
+
+    assert.equal(req.destroyed, false, "a fresh request is live");
+
+    req.destroyed = true;
+
+    assert.equal(req.destroyed, true, "and the flag a row sets is the one the handler reads");
   });
 
   test("triggerReqEvent invokes every captured listener for the named event and returns the count", () => {

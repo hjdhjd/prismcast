@@ -7,12 +7,12 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildSnapshotChannelPatch, installHealthBridge, resolveAffectedKeys } from "./healthBridge.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels } from "../../../config/userChannels.ts";
+import { getAuthDomainForChannel, mutateServiceOrder, setChannelSources } from "../../../config/services.ts";
 import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../config/paths.ts";
-import { mutateServiceOrder } from "../../../config/services.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
@@ -67,6 +67,27 @@ describe("resolveAffectedKeys", () => {
     assert.equal(new Set(keys).size, keys.length, "no duplicates");
     assert.ok(keys.includes("abc"), "channelKey present");
   });
+
+  test("includes a row whose standing record names a source on the event's domain, which its login icon reads, though its first source is elsewhere", () => {
+
+    setChannelSources({ abc: { first: ["abc-hulu"] } });
+
+    try {
+
+      const played = getAuthDomainForChannel("abc-yttv");
+      const event = { channelKey: "", domain: played, status: "needsLogin", timestamp: 0 } as const;
+
+      assert.notEqual(getAuthDomainForChannel("abc-hulu"), played, "precondition: the first source is on another domain");
+      assert.equal(resolveAffectedKeys(event).includes("abc"), false, "precondition: with no record standing, the row reads nothing of that domain");
+
+      markChannelSuccess("abc", { domain: played, firstSource: "abc-hulu", source: "abc-yttv" });
+
+      assert.ok(resolveAffectedKeys(event).includes("abc"), "the row whose record names a source on the domain is re-rendered");
+    } finally {
+
+      setChannelSources({});
+    }
+  });
 });
 
 describe("installHealthBridge", () => {
@@ -97,7 +118,7 @@ describe("installHealthBridge", () => {
 
     try {
 
-      markChannelSuccess("nbc", "nbc.com");
+      markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
 
       const channelUpdates = captured.filter((e) => e.event === "channelUpdate");
 
@@ -123,7 +144,7 @@ describe("installHealthBridge", () => {
 
     try {
 
-      markChannelFailure("nbc", "nbc.com");
+      markChannelFailure("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
 
       const channelUpdates = captured.filter((e) => e.event === "channelUpdate");
 
@@ -164,14 +185,14 @@ describe("installHealthBridge", () => {
     const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
     const unsubscribeBridge = installHealthBridge();
 
-    markChannelSuccess("nbc", "nbc.com");
+    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
     unsubscribeBridge();
 
     const beforeUnsubscribe = captured.filter((e) => e.event === "channelUpdate").length;
 
     try {
 
-      markChannelSuccess("abc", "abc.com");
+      markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
 
       const afterUnsubscribe = captured.filter((e) => e.event === "channelUpdate").length;
 
@@ -214,7 +235,7 @@ describe("buildSnapshotChannelPatch", () => {
 
   test("returns a patch covering every channel touched by the in-memory health state (channel entries + domain siblings)", () => {
 
-    markChannelSuccess("nbc", "nbc.com");
+    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
     markDomainAuth("abc.com");
 
     const patch = buildSnapshotChannelPatch();
@@ -226,7 +247,7 @@ describe("buildSnapshotChannelPatch", () => {
   test("the snapshot patch carries display rows and no edit form", () => {
 
     // The snapshot reaches every page that connects, so its rows carry display rows only, and the server builds a channel's edit form when the user opens Edit.
-    markChannelSuccess("nbc", "nbc.com");
+    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
 
     const row = buildSnapshotChannelPatch().rows.find((r) => r.key === "nbc");
 

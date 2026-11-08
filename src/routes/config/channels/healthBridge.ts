@@ -8,18 +8,39 @@
  * Client code never composes channel row HTML, classes, or titles imperatively; every change flows through
  * buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
+import { buildChannelTablePatch, readChannelRecord } from "./table.ts";
+import { getAuthDomainForChannel, getFirstSource } from "../../../config/services.ts";
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
 import type { ChannelTablePatch } from "./table.ts";
 import type { HealthEvent } from "../../../config/health.ts";
-import { buildChannelTablePatch } from "./table.ts";
 import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
 import { getChannelListing } from "../../../config/userChannels.ts";
-import { resolveChannelAuthDomain } from "../../../config/services.ts";
+
+/**
+ * Reads whether a channel's row reads a domain's state: its first source's domain, which its Sources cell and, with no record standing, its login icon read, or the
+ * domain of the source its standing record names, which its login icon reads then.
+ * @param key - The channel key.
+ * @param domain - The domain.
+ * @returns True when the row reads the domain.
+ */
+function rowReadsDomain(key: string, domain: string): boolean {
+
+  const firstSource = getFirstSource(key);
+
+  if(getAuthDomainForChannel(firstSource) === domain) {
+
+    return true;
+  }
+
+  const record = readChannelRecord(key, firstSource);
+
+  return (record !== null) && (getAuthDomainForChannel(record.source) === domain);
+}
 
 /**
  * Resolves the channel keys whose rendered state would change as a consequence of a health event. The event's channelKey is included when present (it is empty
- * for markDomainAuth which has no channel context). Every channel whose currently-selected service variant resolves to the event's domain is also included, since
- * the domain auth indicator on those rows reflects shared state across the service.
+ * for markDomainAuth which has no channel context). Every channel whose row reads the event's domain is also included, its first source's or the source its record
+ * names, since the domain auth indicator on those rows reflects shared state across the service.
  *
  * The domain sweep walks the whole channel listing rather than the visible subset. A channel the listing hides - disabled, or excluded by the service list -
  * still has a row in the rendered table, hidden by a class rather than absent from the DOM, and the client applies an update to it in place. Skipping those
@@ -40,7 +61,7 @@ export function resolveAffectedKeys(event: HealthEvent): string[] {
 
     for(const { key } of getChannelListing()) {
 
-      if(resolveChannelAuthDomain(key) === event.domain) {
+      if(rowReadsDomain(key, event.domain)) {
 
         keys.add(key);
       }
@@ -85,7 +106,7 @@ export function buildSnapshotChannelPatch(): ChannelTablePatch {
 
     for(const { key } of getChannelListing()) {
 
-      if(resolveChannelAuthDomain(key) === domain) {
+      if(rowReadsDomain(key, domain)) {
 
         keys.add(key);
       }

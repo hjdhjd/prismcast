@@ -20,6 +20,10 @@
  * The check that closes the video wait is held here as well: a channel's tune must read its ready video on the page its provider's channels play on. Those rows hand the
  * deps a provider of the row's own and sit the page double on the address the row names. So is a tune whose playable video is optional, whose lapse on a page
  * the classification does not recognize keeps the channel its selection reached while the classification and the player-path check still apply.
+ *
+ * So is the stream limit screen a provider declares: shown during the video wait, standing when an optional tune's wait lapses, or met by the lapse's reload, it
+ * ends the tune on the limit's own error with no diagnosis and no further wait, and a provider that declares none costs the wait no read of one. Those rows hand
+ * the deps a provider declaring the row's screen, or the reload's navigator the provider's limit.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
 import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
@@ -33,7 +37,9 @@ import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
 import { PageWaitError } from "./pageWait.ts";
 import { ProfilePickerError } from "./profilePicker.ts";
+import { StreamLimitError } from "./streamLimit.ts";
 import type { TestContext } from "node:test";
+import { TuneFailureError } from "./tuneFailure.ts";
 import assert from "node:assert/strict";
 import { huluProvider } from "./tuning/hulu.ts";
 import { invalidateDirectUrl } from "./channelSelection.ts";
@@ -180,6 +186,10 @@ interface TuneSite {
   // Where a pointer click on the first profile lands the page.
   readonly landing: string;
 
+  // Whether the page shows a stream limit screen, and how many times the page was read for one. A site that names neither shows none.
+  limitReads?: number;
+  limitShown?: boolean;
+
   // Whether a document load settles. One that does not pends forever, leaving the page where it was.
   readonly loadSettles: boolean;
 
@@ -226,6 +236,13 @@ function makeTunePage(script: WaitAnswer[],
         case "locateSelectorCoordinate": {
 
           return { x: 10, y: 10 };
+        }
+
+        case "readStreamLimitScreen": {
+
+          site.limitReads = (site.limitReads ?? 0) + 1;
+
+          return { present: site.limitShown === true };
         }
 
         default: {
@@ -492,6 +509,35 @@ describe("initializePlayback - a first tune's reload", () => {
 
     await assert.rejects(initializePlayback(page, makeTuneProfile({ channelSelection: { strategy: "guideGrid" } }), { firstTune,
       requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)), (error: unknown) => error === screenError, "the pass's error leaves the tune");
+
+    assert.deepEqual(events, ["classify"], "the lapse was classified before the reload, and the reload's failure was not");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+  });
+
+  test("rethrows a stream limit screen's error from the lapse's reload with no diagnosis", async (t) => {
+
+    /* The reload's navigator can also meet the provider's stream limit screen, which no diagnosis or further wait changes, so its error is the tune's answer as it
+     * stands, the error the walk reads to fall back at once. For the row's duration the mock stands a navigator raising the provider's limit in the registry
+     * entry's own place, and it restores the entry's navigator on the way out.
+     */
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const limitError = new StreamLimitError("Hulu");
+
+    t.mock.method(huluProvider.strategy as Required<Pick<ChannelStrategyEntry, "navigate">>, "navigate", async (): Promise<void> => {
+
+      await Promise.resolve();
+
+      throw limitError;
+    });
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page, videoWaits } = makeTunePage([lapseAfterTimeout(clock)]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile({ channelSelection: { strategy: "guideGrid" } }), { firstTune,
+      requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)), (error: unknown) => error === limitError, "the limit's error leaves the tune");
 
     assert.deepEqual(events, ["classify"], "the lapse was classified before the reload, and the reload's failure was not");
     assert.equal(videoWaits.length, 1, "no second wait runs");
@@ -797,7 +843,7 @@ describe("initializePlayback - a first tune's reload", () => {
     const { page } = makeTunePage([lapseAfterTimeout(clock)]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
-      { constructor: Error, message: /needs you to log in/ }, "the wall's actionable error is thrown");
+      { constructor: TuneFailureError, message: /needs you to log in/, reason: { kind: "signIn" } }, "the wall's actionable error is thrown, typed");
 
     assert.deepEqual(events, [ "classify", "readiness" ], "the page is classified, never reloaded, and the readiness warning follows the classification");
     assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, formatProseDuration(VIDEO_TIMEOUT), ELEMENT_PHRASE ]], "written once");
@@ -815,7 +861,8 @@ describe("initializePlayback - a first tune's reload", () => {
     const { page } = makeTunePage([lapseAfterTimeout(clock)]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
-      { constructor: Error, message: /is displaying a consent or cookie prompt/ }, "the overlay's actionable error is thrown");
+      { constructor: TuneFailureError, message: /is displaying a consent or cookie prompt/, reason: { kind: "consent" } },
+      "the overlay's actionable error is thrown, typed");
 
     assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
   });
@@ -1023,7 +1070,8 @@ describe("initializePlayback - a channel tune's player page", () => {
       const debug = t.mock.method(LOG, "debug", () => undefined);
       const warn = t.mock.method(LOG, "warn", () => undefined);
       const { clock, tune } = tuneOn("/dashboard/home", PATTERNED, SELECTOR, options);
-      const rejection = assert.rejects(tune, { message: PLAYER_FAILURE }, "the tune fails on the player page's own error");
+      const rejection = assert.rejects(tune, { constructor: TuneFailureError, message: PLAYER_FAILURE, reason: { kind: "playerPage" } },
+        "the tune fails on the player page's own error, typed");
 
       await finish(clock);
       await rejection;
@@ -1083,6 +1131,97 @@ describe("initializePlayback - a channel tune's player page", () => {
   });
 });
 
+describe("initializePlayback - a stream limit screen during the video wait", () => {
+
+  // The sentence the row provider's limit screen renders, and a provider that declares it.
+  const LIMIT_TEXT = "You can only stream video in one browser tab at a time";
+  const LIMITED = { label: "Stub TV", streamLimit: { known: 1, screenText: LIMIT_TEXT } } as ProviderModule;
+
+  beforeEach(async () => {
+
+    classifyResult = { kind: "unknown" };
+    events = [];
+    phases = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  /**
+   * Starts a guide tune whose first video wait pends until it is abandoned, on a site whose provider the row names.
+   * @param provider - The provider the lookup answers.
+   * @returns The clock, the site the page plays, the page's video waits, and the tune's failure with the clock's time when it failed.
+   */
+  function tuneLimited(provider: ProviderModule): { clock: TestClock; failed: Promise<{ at: number; error: unknown }>; site: TuneSite; videoWaits: unknown[] } {
+
+    const clock = new TestClock();
+    const site: TuneSite = { address: STUB_URL, landing: STUB_URL, limitShown: false, loadSettles: true, screen: "" };
+    const { page, videoWaits } = makeTunePage([pendUntilAborted], site);
+    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [provider] };
+    const failed = initializePlayback(page, makeTuneProfile(), { requestedUrl: STUB_URL }, deps).then(() => ({ at: -1, error: null as unknown }),
+      (error: unknown) => ({ at: clock.now(), error }));
+
+    return { clock, failed, site, videoWaits };
+  }
+
+  test("ends the video wait within a cadence of the screen showing, on the limit's own error, with no diagnosis and no reload", async (t) => {
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const { clock, failed, site, videoWaits } = tuneLimited(LIMITED);
+
+    clock.schedule(() => { site.limitShown = true; }, 1000);
+    await finish(clock);
+
+    const { at, error } = await failed;
+
+    assert.ok(error instanceof StreamLimitError, "the tune fails on the limit's error");
+    assert.equal(error.message, "Tune failed: Stub TV is at its stream limit.", "naming the service");
+    assert.ok((at >= 1000) && (at <= 1250), "within one cadence of the screen showing, rather than at the end of the video wait");
+    assert.deepEqual(events, [], "the page is never classified or reloaded");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+    assert.equal(warn.mock.callCount(), 0, "and the tune writes no line of its own");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+
+  test("a provider that declares no screen costs the video wait no read of one", async (t) => {
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const { clock, failed, site } = tuneLimited({ label: "Stub TV" } as ProviderModule);
+
+    clock.schedule(() => { site.limitShown = true; }, 1000);
+    await finish(clock);
+    await failed;
+
+    assert.equal(site.limitReads ?? 0, 0, "the page was never read for a screen its provider does not declare");
+  });
+
+  test("ends a tune whose playable video is optional on the limit's own error when the screen stands as the wait lapses, keeping no channel", async (t) => {
+
+    // A tune whose playable video is optional keeps its selection's channel through a lapse only on a page nothing explains, and a limit screen explains it, so
+    // the tune fails on the limit rather than resolving with the lapse, and the blocked-page classifier never runs past the screen.
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const site: TuneSite = { address: STUB_URL, landing: STUB_URL, limitShown: true, loadSettles: true, screen: "" };
+    const { page } = makeTunePage([lapseAfterTimeout(clock)], site);
+    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [LIMITED] };
+    const outcome = await initializePlayback(page, makeTuneProfile(), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps).then((result) => result as unknown,
+      (error: unknown) => error);
+
+    assert.ok(outcome instanceof StreamLimitError, "the tune fails on the limit's error rather than keeping its channel");
+    assert.ok((site.limitReads ?? 0) >= 1, "the page was read for the screen");
+    assert.deepEqual(events, [], "the page is never classified or reloaded");
+  });
+});
+
 describe("initializePlayback - a tune whose playable video is optional", () => {
 
   // The format string of the debug line a lapse the tune keeps its channel through writes, in place of the readiness warning.
@@ -1136,7 +1275,7 @@ describe("initializePlayback - a tune whose playable video is optional", () => {
     const { page } = makeTunePage([lapseAfterTimeout(clock)]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { playableVideoOptional: true, requestedUrl: STUB_URL }, makeDeps(clock)),
-      { constructor: Error, message: /needs you to log in/ }, "the wall's actionable error is thrown");
+      { constructor: TuneFailureError, message: /needs you to log in/, reason: { kind: "signIn" } }, "the wall's actionable error is thrown, typed");
 
     assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
   });
@@ -1154,7 +1293,7 @@ describe("initializePlayback - a tune whose playable video is optional", () => {
     const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [PATTERNED] };
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(SELECTOR), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps),
-      { message: PLAYER_FAILURE }, "the tune fails on the player page's own error");
+      { constructor: TuneFailureError, message: PLAYER_FAILURE, reason: { kind: "playerPage" } }, "the tune fails on the player page's own error, typed");
   });
 });
 

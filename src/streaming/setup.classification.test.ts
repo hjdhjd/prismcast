@@ -11,7 +11,8 @@
  * failure came from the one navigation the establishment made.
  *
  * Whether a setup failure is logged is read from the stream's own state, so the log rows stop the stream, or leave it live, around failures whose wording
- * would have read either way, and assert the error line from that state alone.
+ * would have read either way, and assert the error line from that state alone. A URL the validator refuses is answered before any phase runs, with its own
+ * status and reason, and its row reads that no tab opened.
  *
  * The hand-off's own contract has rows of its own: a failure at a page-setup step ahead of the capture lock is handed off like any other, a re-entry's failure is
  * handed off once, by the re-entry's own failure, and the failures the establishment answers itself - a refusal whose verdict it waited on, the stream's own
@@ -32,6 +33,7 @@ import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortControl
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, driveProtocolTimeout, settleOnMockTimers } from "../testing.helpers.ts";
+import { loadHealthState, markDomainAuthRequired } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
@@ -39,16 +41,20 @@ import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
+import { StreamLimitError } from "../browser/streamLimit.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { initializeUserChannels } from "../config/userChannels.ts";
 import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { persistProviderLineup } from "../config/providerLineups.ts";
+import { registerStreamController } from "./registry.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
@@ -223,16 +229,20 @@ const deps: CreatePageWithCaptureDeps = {
 };
 
 /**
- * Runs a tune that is expected to fail, and hands back the setup error it produced.
+ * Runs a tune that is expected to fail, and hands back the setup error it produced. The tune runs under its stream's own registered controller, which a row
+ * aborts to stop the stream and which is released when the tune ends.
  * @param overrides - The stream options a row changes, such as the profile its page loads under. The tune runs a static capture unless a row says otherwise.
  * @returns The StreamSetupError the tune raised.
  */
 async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Promise<StreamSetupError> {
 
+  using stream = registerStreamController(STREAM_ID);
+
   try {
 
-    await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL, ...overrides },
+    await setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal, startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID,
+      surface: SURFACE, url: STREAM_URL, ...overrides },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 
@@ -337,6 +347,30 @@ describe("setupStream - capture-infrastructure classification across each establ
     assert.equal(navigations, 1, "after the one navigation the establishment made, so the failure is the site's own");
   });
 
+  test("a channel URL the validator refuses answers 400 with the validator's reason and one error line, before any tab opens", async (t) => {
+
+    const errorLine = t.mock.method(LOG, "error", () => { /* Read below. */ });
+    const url = "ftp://refused.example.test/live";
+    let opened = 0;
+
+    // A tab open fails this tune another way, so a 400 can come only from the check setup makes before any tab opens.
+    openFailure = (): Error => {
+
+      opened++;
+
+      return new Error("No tab opens for a URL the validator refuses.");
+    };
+
+    // The channel names its profile, which settles the profile from the channel alone, with no redirect probe of the URL ahead of the check.
+    const error = await runFailingTune({ channel: { name: "Refused", profile: "staticPage", url }, channelName: "refused", url });
+
+    assert.equal(error.statusCode, 400, "the refused URL answers 400");
+    assert.equal(error.userMessage, "URL must be a web address.", "with the validator's reason");
+    assert.deepEqual(errorLine.mock.calls.map((call) => call.arguments), [[ "Invalid URL requested: %s - %s.", url, "URL must be a web address." ]],
+      "and one error line naming the URL and the reason");
+    assert.equal(opened, 0, "and no tab is opened for it");
+  });
+
   test("a navigate step whose page wait gives up leaves with the navigate lapse, backs the client off and hands the capture verdict its failure", async (t) => {
 
     /* The plain load's page shows no progress, so its page wait gives up as stalled inside the one attempt this suite allows. The step leaves with the navigate
@@ -405,6 +439,37 @@ describe("setupStream - capture-infrastructure classification across each establ
 
     assert.deepEqual(error.mock.calls.map((call) => call.arguments), failures.map((failure) => [ "Stream setup failed for %s: %s.", STREAM_URL,
       formatError(failure) ]), "each failure on a live stream wrote the setup failure line once, with its own words");
+  });
+
+  test("a stream limit backs the client off with the limit's own message, writing no error line and leading with no sign-in guidance", async (t) => {
+
+    /* The service plays no more streams for the account, which is no failure of the channel or of its sign-in. The row marks the domain of the source the tune
+     * tries needs-login, so a failure that read the guidance would lead with it, as the control failure on the same state does.
+     */
+    const errorLine = t.mock.method(LOG, "error", () => { /* Read below. */ });
+
+    await initializeUserChannels();
+    await loadHealthState(null, new TestClock(STREAM_START_TIME));
+    markDomainAuthRequired("abc.com");
+
+    const limitError = new StreamLimitError("HBO Max");
+
+    navigationFailure = limitError;
+
+    const limited = await runFailingTune({ channelName: "abc", sourceKey: "abc" });
+
+    assert.equal(limited.statusCode, 503, "the limit backs the client off");
+    assert.equal(limited.cause, limitError, "carrying the limit as its cause");
+    assert.equal(limited.message, "Tune failed: HBO Max is at its stream limit.", "naming the limit");
+    assert.equal(limited.userMessage, "HBO Max is at its stream limit. Try again once a stream on it ends.", "and telling the client when to try again");
+    assert.equal(errorLine.mock.callCount(), 0, "with no error line");
+
+    navigationFailure = new Error("The site returned an unexpected page.");
+
+    const control = await runFailingTune({ channelName: "abc", sourceKey: "abc" });
+
+    assert.match(control.userMessage, /^HBO Max needs login\./, "the control failure on the same state leads with the guidance");
+    assert.equal(errorLine.mock.callCount(), 1, "and writes its error line");
   });
 
   test("a launch-gate failure reaches the client as a back-off by its type, with its cause kept", async () => {

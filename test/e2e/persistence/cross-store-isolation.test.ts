@@ -244,7 +244,7 @@ describe("health.json cross-store isolation", () => {
 
     await initializePersistence(ctx);
 
-    markChannelSuccess("abc", "abc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
     markDomainAuth("hulu.com");
 
     await waitForHealthFlush();
@@ -282,7 +282,7 @@ describe("health.json cross-store isolation", () => {
     const configBefore = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
     const profilesBefore = await readFile(pathInDataDir(ctx, "profiles.json"), "utf8");
 
-    markChannelSuccess("abc", "abc.com");
+    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
 
     await waitForHealthFlush();
 

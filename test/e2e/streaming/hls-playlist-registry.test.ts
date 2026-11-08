@@ -33,7 +33,7 @@ import { cleanupIdleStreams, fillPendingEntry, handleHLSSegment } from "../../..
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
-import { ensurePrerollVariant, generatePreroll, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
+import { ensurePrerollVariant, generatePreroll, getPrerollSegmentCount, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, getStreamCount, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
@@ -46,7 +46,6 @@ import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { createRecoveryMetrics } from "../../../src/streaming/recovery.ts";
-import { makeProfile } from "../../../src/config/profiles.helpers.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
@@ -244,6 +243,8 @@ describe("HLS playlist served from registry-backed state", () => {
     entry.hls.prerollBaseUrl = baseUrl;
     entry.hls.prerollStartTime = Date.now();
     entry.hls.prerollVariant = prerollVariant;
+    entry.hls.prerollSegmentCount = getPrerollSegmentCount(prerollVariant);
+    entry.hls.prerollLooping = true;
     entry.hls.resumePosition = resumePosition;
 
     registerStream(entry);
@@ -555,6 +556,30 @@ describe("cleanupIdleStreams idle reclamation", () => {
     assert.equal(getStream(hung.id), undefined, "a setup that never ends is reaped as an idle stream is");
   });
 
+  test("keeps a stream a second inside SETUP_CEILING_MS and reaps one whose setup has run exactly that long", async (t) => {
+
+    // The clock is frozen, so each stream's setup has run exactly as long as the row seeds and the sweep reads the ceiling's own instant.
+    const frozenMs = Date.UTC(2026, 0, 1);
+
+    t.mock.timers.enable({ apis: ["Date"], now: frozenMs });
+
+    await using ctx = await createIntegrationContext();
+
+    // The setup ceiling, measured from a stream's registration, at the value the row holds.
+    const ceilingMs = 300000;
+    const staleTs = frozenMs - (CONFIG.hls.idleTimeout + 60000);
+    const inside = makeRegistryEntry({ channelName: "ceiling-inside", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-inside" },
+      startTime: frozenMs - ceilingMs + 1000 });
+    const reached = makeRegistryEntry({ channelName: "ceiling-reached", info: { lastPlaylistRequest: staleTs, storeKey: "ceiling-reached" },
+      startTime: frozenMs - ceilingMs });
+
+    registerAll(ctx, [ inside, reached ]);
+    cleanupIdleStreams();
+
+    assert.notEqual(getStream(inside.id), undefined, "a setup a second inside the ceiling is still the client's to wait on");
+    assert.equal(getStream(reached.id), undefined, "and one that has run the whole ceiling is reaped");
+  });
+
   test("keeps an established stream whose last access is fresh, however long its setup ran", async () => {
 
     await using ctx = await createIntegrationContext();
@@ -587,7 +612,7 @@ describe("cleanupIdleStreams idle reclamation", () => {
     const completedAt = Date.now();
 
     fillPendingEntry({ now: completedAt, setup: { captureSession, monitor, page: ESTABLISHED_PAGE, probeIdentity: { key: "setup-filled", stamp: "" },
-      profile: makeProfile(), url: pending.url }, stream: pending });
+      url: pending.url }, stream: pending });
 
     assert.equal(getStream(pending.id)?.info.lastPlaylistRequest, completedAt, "the entry's last access reads the completion instant");
 

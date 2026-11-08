@@ -8,37 +8,41 @@
  *      which has no channel. The entry's codec is the codec decision.
  *
  *   2. The preroll variant stamped on the stream's HLS state is the one at the entry's surface in the entry's codec when that variant is ready, and otherwise the
- *      nearest ready one, with no encode asked for by the registration.
+ *      nearest ready one, with no encode asked for by the registration. A request joining a pretuned stream while its tune runs arms the placeholder the stream
+ *      registered without, from that request's host and seeded at once, and a request joining once its setup has returned arms nothing.
  *
  *   3. The delivered-size recorder a channel stream's monitor reports to records a learned size and raises the newest record on a raised one, each under the
- *      domain it was built with, and asks for the channel's fitted variants once per event, after the record is written. A record or a raise writes the learned
- *      line at info only when it moves the channel's learned size, naming the learned size it moved to, a learned event that leaves it standing is noted at
- *      debug, and every line names a standard size by its label.
+ *      source and the domain it was built with, and asks for the source's fitted variants once per event, after the record is written. A record or a raise
+ *      writes the learned line at info only when it moves the source's learned size, naming the learned size it moved to, a learned event that leaves it
+ *      standing is noted at debug, and every line names a standard size by its label.
  *
  * registerPendingStream is synchronous and touches no browser, so the rows drive it directly with a stubbed request, on a health store established on a test
  * clock and a variant cache readied through the synthetic encoder. The variant cache lives for the process and has no reset, so every variant is readied once,
  * before the first row, and each row reads it. The ad-hoc row drives createPendingEntry, because no exported registration path reaches an entry with no channel
- * without a browser. Every row unwinds what its registration armed and registered: the preroll timer, the registry entry and the channel's stream mapping.
+ * without a browser. Every row unwinds what its registration armed and registered: the preroll timer, the stream's termination controller, the registry entry
+ * and the channel's stream mapping.
  * The recorder rows hand the recorder an ask that records its calls, so no encode runs, and reload the health store empty when they end, because a settings
- * save and the boot ask for every learned channel's variant.
+ * save and the boot ask for every learned source's variant.
  */
-import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
+import { LOG, unregisterAbortController } from "../utils/index.ts";
+import type { Nullable, PixelSize } from "../types/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "../config/services.ts";
+import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "../config/services.ts";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
-import { createDeliveredSizeRecorder, createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
+import { createDeliveredSizeRecorder, createPendingEntry, ensureChannelStream, handleHLSPlaylist, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { DeliveredSizeEvent } from "./recovery.ts";
-import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
+import type { Page } from "puppeteer-core";
 import type { PrerollVariantKey } from "./preroll.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { clearClients } from "./clients.ts";
 import { deleteChannelStreamId } from "./lifecycle.ts";
 import { flushMicrotasks } from "../testing.helpers.ts";
 import { getPresetViewport } from "../config/presets.ts";
@@ -48,9 +52,10 @@ import { setGpuCapabilities } from "../browser/display.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
-// The predefined channel every channel row registers, and the host its stubbed request names.
+// The predefined channel every channel row registers, the host its stubbed request names, and the host a request joining a pretuned stream names.
 const CHANNEL_KEY = "abc";
 const HOST = "example.test:5589";
+const JOINING_HOST = "recorder.example.test:5589";
 
 // The fragment durations every readied variant answers with.
 const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
@@ -68,44 +73,46 @@ function presetSurface(): PixelSize {
 }
 
 /**
- * Returns the predefined channel the rows register, resolved as the playlist handler resolves it.
- * @returns The resolved channel.
- */
-function resolveChannel(): ResolvedChannel {
-
-  const validation = validateChannel(CHANNEL_KEY);
-
-  assert.ok(validation.valid, "precondition: the channel validates");
-
-  return validation.channel;
-}
-
-/**
- * Returns the auth domain the channel resolves to, the domain its learned size is held to.
+ * Returns the auth domain a source's own URL names, the domain its learned size is held to.
+ * @param sourceKey - The source's key. Defaults to the channel's own entry, the source the rows' tune reaches first while no selection moves it.
  * @returns The domain.
  */
-function channelDomain(): string {
+function sourceDomain(sourceKey = CHANNEL_KEY): string {
 
-  const domain = resolveChannelAuthDomain(CHANNEL_KEY);
+  const domain = getAuthDomainForChannel(sourceKey);
 
-  assert.ok(domain, "precondition: the channel resolves to an auth domain");
+  assert.ok(domain, "precondition: the source resolves to an auth domain");
 
   return domain;
 }
 
 /**
- * Registers a pending stream for the channel through the stubbed request.
+ * Registers a pending stream for the channel through the stubbed request, on the sources validation read, as the playlist handler registers it.
  * @returns The registered entry.
  */
 function register(): StreamRegistryEntry {
 
-  return registerPendingStream({ channel: resolveChannel(), channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req });
+  const validation = validateChannel(CHANNEL_KEY);
+
+  assert.ok(validation.valid, "precondition: the channel validates");
+
+  return registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 }
 
 /**
- * Releases what a registration armed and registered: the preroll timer, the registry entry, and the channel's stream mapping.
- * @param entry - The registered entry.
+ * Registers a pretuned stream for the channel, as initializeStream registers one ahead of a recording: with no preroll armed and no page, its setup still running.
+ * @returns The registered entry.
  */
+function registerPretuned(): StreamRegistryEntry {
+
+  const validation = validateChannel(CHANNEL_KEY);
+
+  assert.ok(validation.valid, "precondition: the channel validates");
+
+  return createPendingEntry({ channelName: CHANNEL_KEY, clientAddress: null, hls: createHLSState(), numericStreamId: getNextStreamId(), preTuned: true,
+    sources: validation.sources, streamIdStr: "registration-pretune" });
+}
+
 /**
  * Returns the key of a codec's variant at a surface under the running configuration's settings, the settings a pending entry registers with, so the cadence and
  * the level are the ones the registration's own key carries.
@@ -118,9 +125,14 @@ function keyAt(surface: PixelSize, codec: CaptureCodec): PrerollVariantKey {
   return prerollKeyFor({ codec, settings: snapshotStreamSettings(CONFIG), surface });
 }
 
+/**
+ * Releases what a registration armed and registered: the preroll timer, the registry entry, and the channel's stream mapping.
+ * @param entry - The registered entry.
+ */
 function unwind(entry: StreamRegistryEntry): void {
 
   cancelPrerollTimer(entry.hls);
+  unregisterAbortController(entry.streamIdStr);
   unregisterStream(entry.id);
   deleteChannelStreamId(entry.info.storeKey);
 }
@@ -163,9 +175,9 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     await disposeHealth();
   });
 
-  test("a channel with a learned size registers at the fitted surface and serves the variant at that surface", () => {
+  test("a channel whose first source has a learned size registers at the fitted surface and serves the variant at that surface", () => {
 
-    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+    recordDeliveredSize(CHANNEL_KEY, sourceDomain(), DELIVERED);
 
     const entry = register();
 
@@ -190,7 +202,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
   test("the entry's codec is the codec decision, and the variant is chosen in it", () => {
 
     CONFIG.streaming.captureCodecs = [ "h264", "hevc" ];
-    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+    recordDeliveredSize(CHANNEL_KEY, sourceDomain(), DELIVERED);
 
     const entry = register();
 
@@ -204,7 +216,42 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     }
   });
 
-  test("a channel with nothing learned registers at the preset and serves the preset's variant", () => {
+  test("a channel whose first source is a service variant registers at the size that variant learned, and its own entry's record stands", () => {
+
+    /* abc's Hulu variant is on hulu.com and its own entry on abc.com, and the selection names the variant first, so the registration fits the surface to the
+     * variant's record. The own entry's record on abc.com is another source's and stands, where a registration that read the channel's key under the selected
+     * source's domain would delete it and capture at the preset.
+     */
+    const originalSelections = getChannelSources();
+    const ownRecord: PixelSize = { height: 540, width: 960 };
+
+    // A selection ranks only a source its group lists, so the catalog's groups stand behind this row.
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      setChannelSources({ abc: { first: ["abc-hulu"] } });
+      recordDeliveredSize("abc-hulu", sourceDomain("abc-hulu"), DELIVERED);
+      recordDeliveredSize(CHANNEL_KEY, sourceDomain(), ownRecord);
+
+      const entry = register();
+
+      try {
+
+        assert.deepEqual(entry.surface, { ...DELIVERED, reason: "fitted" }, "the entry carries the surface fitted to the variant's learned size");
+        assert.deepEqual(getLearnedSize(CHANNEL_KEY, sourceDomain()), ownRecord, "and the channel's own entry keeps its record");
+      } finally {
+
+        unwind(entry);
+      }
+    } finally {
+
+      setChannelSources(originalSelections);
+      buildServiceGroups({});
+    }
+  });
+
+  test("a channel whose first source has nothing learned registers at the preset and serves the preset's variant", () => {
 
     const entry = register();
 
@@ -218,10 +265,10 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     }
   });
 
-  test("the capture-at-preset setting holds a channel with a learned size at the preset, forced", () => {
+  test("the capture-at-preset setting holds a channel whose first source has a learned size at the preset, forced", () => {
 
     CONFIG.streaming.captureAtPreset = true;
-    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+    recordDeliveredSize(CHANNEL_KEY, sourceDomain(), DELIVERED);
 
     const entry = register();
 
@@ -247,7 +294,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     const exact = keyAt(learned, "h264");
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
 
-    recordDeliveredSize(CHANNEL_KEY, channelDomain(), learned);
+    recordDeliveredSize(CHANNEL_KEY, sourceDomain(), learned);
 
     const entry = register();
 
@@ -279,12 +326,12 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
   test("an ad-hoc stream, which has no channel, registers at the preset whatever a size recorded under its key says", () => {
 
-    /* The size is recorded under the domain the registration computes for the key, the auth domain of its resolved service key, which answers "" for a key no
-     * channel holds. The capture-surface decision reads a record only on the domain it is handed and deletes one on any other, so a record under this domain is
-     * the one it would fit to if the registration handed it the ad-hoc key, and the row fails when the registration's channel guards are dropped.
+    /* The size is recorded under the domain the capture-surface decision computes for the key, its own URL's, which answers "" for a key no channel holds. The
+     * decision reads a record only on the domain it computes and deletes one on any other, so a record under this domain is the one it would fit to if the
+     * registration handed it the ad-hoc key as a source, and the row fails when the registration's source guard is dropped.
      */
     const channelName = "play-registration-test";
-    const domain = resolveChannelAuthDomain(channelName);
+    const domain = getAuthDomainForChannel(channelName);
 
     recordDeliveredSize(channelName, domain, DELIVERED);
 
@@ -301,11 +348,61 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
       unwind(entry);
     }
   });
+
+  test("a request that joins a pretuned stream still tuning arms its placeholder from that request's host and is served it at once", async () => {
+
+    const entry = registerPretuned();
+
+    try {
+
+      assert.equal(entry.hls.prerollVariant, null, "precondition: a pretuned stream registers with no placeholder");
+
+      const joined = makeReqRes({ headers: { host: JOINING_HOST }, ip: "192.168.1.50", params: { name: CHANNEL_KEY } });
+
+      assert.equal(await ensureChannelStream(CHANNEL_KEY, joined.req, joined.res), entry.id, "the request joins the pretuned stream");
+      assert.deepEqual(entry.hls.prerollVariant, keyAt(presetSurface(), "h264"), "the request arms the variant at the entry's surface in its codec");
+      assert.equal(entry.hls.prerollBaseUrl, "http://" + JOINING_HOST, "on the joining request's host");
+      assert.equal(entry.hls.prerollSegmentCount, FRAGMENT_DURATIONS.length, "with one pass as its count");
+      assert.equal(entry.hls.prerollLooping, true, "looping while the tune runs");
+      assert.equal(entry.hls.prerollTimer, null, "and seeded at once, with no deferral armed");
+      assert.ok(entry.hls.playlist.includes("http://" + JOINING_HOST + "/preroll/"), "the seeded playlist lists the placeholder's segments");
+
+      await handleHLSPlaylist(joined.req, joined.res);
+
+      assert.equal(joined.status.mock.calls.length, 0, "the request is answered with no error status");
+      assert.ok(String(joined.send.mock.calls[0]?.arguments[0]).includes("http://" + JOINING_HOST + "/preroll/"), "and served the placeholder at once");
+    } finally {
+
+      clearClients(entry.id);
+      unwind(entry);
+    }
+  });
+
+  test("a request that joins a pretuned stream whose setup has returned arms nothing", async () => {
+
+    const entry = registerPretuned();
+
+    try {
+
+      // The setup's return fills the entry's page, which is what tells a joining request the tune has returned.
+      entry.page = {} as unknown as Page;
+
+      const joined = makeReqRes({ headers: { host: JOINING_HOST }, params: { name: CHANNEL_KEY } });
+
+      assert.equal(await ensureChannelStream(CHANNEL_KEY, joined.req, joined.res), entry.id, "the request joins the pretuned stream");
+      assert.equal(entry.hls.prerollVariant, null, "and arms no placeholder");
+      assert.equal(entry.hls.prerollLooping, false, "and starts no loop");
+      assert.equal(entry.hls.playlist, "", "and seeds no playlist");
+    } finally {
+
+      unwind(entry);
+    }
+  });
 });
 
-describe("createDeliveredSizeRecorder: an observation event records under the stream's domain and asks for the channel's variants", () => {
+describe("createDeliveredSizeRecorder: an observation event records under the stream's source and domain and asks for the source's variants", () => {
 
-  // The lines the recorder writes: the learned line at info for an event that moves the channel's learned size, and the repeat's line and the raise's under the
+  // The lines the recorder writes: the learned line at info for an event that moves the source's learned size, and the repeat's line and the raise's under the
   // resolution debug category.
   const LEARNED_LINE = "Learned that this channel delivers %s.";
   const RAISED_LINE = "Raised the size %s delivers to %s.";
@@ -315,16 +412,17 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
   // A standard size, which every line names by its label, "720p", where DELIVERED has no label and keeps its dimensions.
   const STANDARD: PixelSize = { height: 720, width: 1280 };
 
-  // The asks the recorder made, each with the learned size the store answered for the channel at the moment of the ask.
+  // The asks the recorder made, each with the learned size the store answered for the source at the moment of the ask.
   let asks: { learned: Nullable<PixelSize>; name: string }[];
   let disposeHealth: () => Promise<void>;
 
   /**
    * Builds the recorder under test over an ask that records its calls.
-   * @param domain - The domain the recorder files the channel's records under.
+   * @param domain - The domain the recorder files the source's records under.
+   * @param sourceKey - The source the recorder files under. Defaults to the channel's own entry.
    * @returns The recorder.
    */
-  function makeRecorder(domain: string): (event: DeliveredSizeEvent) => void {
+  function makeRecorder(domain: string, sourceKey = CHANNEL_KEY): (event: DeliveredSizeEvent) => void {
 
     return createDeliveredSizeRecorder({
 
@@ -332,8 +430,8 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
         asks.push({ learned: getLearnedSize(name, domain), name });
       },
-      channelName: CHANNEL_KEY,
-      domain
+      domain,
+      sourceKey
     });
   }
 
@@ -366,12 +464,12 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
   test("a learned event records the size under the stream's domain and asks once, after the record is written", (t) => {
 
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     makeRecorder(domain)({ kind: "learned", size: DELIVERED });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), DELIVERED, "the size is learned under the domain");
-    assert.deepEqual(asks, [{ learned: DELIVERED, name: CHANNEL_KEY }], "one ask for the channel, which found the record already written");
+    assert.deepEqual(asks, [{ learned: DELIVERED, name: CHANNEL_KEY }], "one ask for the source, which found the record already written");
 
     /* The learned line names a size with no standard label by its dimensions, width first, the form every resolution in the codebase takes, so a size rendered
      * height first fails here.
@@ -379,31 +477,32 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "1024x576" ]], "the learned line names the delivered size once");
   });
 
-  test("a learned event on a domain the channel holds no record on writes the learned line once, naming a standard size by its label", (t) => {
+  test("a learned event on a domain the source holds no record on writes the learned line once, naming a standard size by its label", (t) => {
 
-    // The channel's record is on another domain, a different source, so the stream's domain holds no learned size and the size learned there moves it.
+    // The source's record is on another domain, the service its URL named before, so the stream's domain holds no learned size and the size learned there moves
+    // it.
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     recordDeliveredSize(CHANNEL_KEY, "elsewhere.test", STANDARD);
 
     makeRecorder(domain)({ kind: "learned", size: STANDARD });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the size is learned under the stream's domain");
-    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the source followed");
     assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "720p" ]], "the learned line names 1280x720 by its label, once");
     assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
   });
 
-  test("a learned event below the channel's learned size is noted at debug rather than info, alternating or repeating, and is still recorded and asks", (t) => {
+  test("a learned event below the source's learned size is noted at debug rather than info, alternating or repeating, and is still recorded and asks", (t) => {
 
     /* The learned size is the larger record, so a stream that delivers the standard size alternates below it and the next one repeats it, and neither moves the
      * size the capture surface reads. Each is recorded all the same, because every healthy stream adds to the history, and each asks once.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
     const largest: PixelSize = { height: 1080, width: 1920 };
     const recorder = makeRecorder(domain);
     const repeat = [ RESOLUTION_CATEGORY, REPEAT_LINE, "720p" ];
@@ -427,7 +526,7 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     for(const size of [ { height: 1080, width: 1920 }, { height: 360, width: 640 }, STANDARD ]) {
 
@@ -437,34 +536,34 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     makeRecorder(domain)({ kind: "learned", size: STANDARD });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the repeat is recorded, so the oldest, largest record fell out");
-    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the source followed");
     assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "720p" ]], "the learned line names the learned size by its label, once");
     assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
   });
 
-  test("a learned event above the channel's learned size writes the learned line naming it", (t) => {
+  test("a learned event above the source's learned size writes the learned line naming it", (t) => {
 
     // The newest record is the learned size, and the standard size covers more pixels, so the learn's own record moves the learned size to it.
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     recordDeliveredSize(CHANNEL_KEY, domain, DELIVERED);
 
     makeRecorder(domain)({ kind: "learned", size: STANDARD });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the size is recorded as the learned size");
-    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the source followed");
     assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "720p" ]], "the learned line names the new size by its label, once");
     assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
   });
 
   test("a learned event opens a record of its own, so the oldest of a full history falls out", () => {
 
-    /* A learned size is a new stream's record, appended beside the channel's recent ones, so with the history full the oldest - here the largest - is dropped
-     * and the channel's learned size becomes the largest of what remains. A learn that lifted the newest record instead would keep the oldest standing.
+    /* A learned size is a new stream's record, appended beside the source's recent ones, so with the history full the oldest - here the largest - is dropped
+     * and the source's learned size becomes the largest of what remains. A learn that lifted the newest record instead would keep the oldest standing.
      */
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     for(const size of [ { height: 1080, width: 1920 }, { height: 360, width: 640 }, { height: 480, width: 854 } ]) {
 
@@ -483,7 +582,7 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
      * push the oldest out of the store's history and leave the raised size as the largest. The learned size stands, so the raise writes its debug line alone.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const domain = channelDomain();
+    const domain = sourceDomain();
     const largest: PixelSize = { height: 1080, width: 1920 };
 
     for(const size of [ largest, { height: 360, width: 640 }, { height: 480, width: 854 } ]) {
@@ -494,11 +593,11 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     makeRecorder(domain)({ kind: "raised", size: { height: 540, width: 960 } });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), largest, "the oldest, largest record still stands");
-    assert.deepEqual(asks, [{ learned: largest, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.deepEqual(asks, [{ learned: largest, name: CHANNEL_KEY }], "and one ask for the source followed");
     assert.equal(info.mock.calls.length, 0, "with nothing written at info");
   });
 
-  test("a raised event past the channel's learned size writes its debug line and then the learned line, each naming a standard size by its label", (t) => {
+  test("a raised event past the source's learned size writes its debug line and then the learned line, each naming a standard size by its label", (t) => {
 
     // The debug and info loggers write into one sequence, so the row reads the order the recorder wrote its lines in as well as their words.
     const lines: unknown[][] = [];
@@ -506,22 +605,23 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push([ "debug", ...args ]); });
     t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push([ "info", ...args ]); });
 
-    const domain = channelDomain();
+    const domain = sourceDomain();
 
     recordDeliveredSize(CHANNEL_KEY, domain, DELIVERED);
 
     makeRecorder(domain)({ kind: "raised", size: STANDARD });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the raise lifted the record to the size");
-    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the source followed");
     assert.deepEqual(lines, [ [ "debug", RESOLUTION_CATEGORY, RAISED_LINE, CHANNEL_KEY, "720p" ], [ "info", LEARNED_LINE, "720p" ] ],
       "the raised line, then the learned line, each naming 1280x720 by its label, once");
   });
 
-  test("a recorder files under the domain it was built with, a selected service variant's, whatever the selection reads when the event arrives", () => {
+  test("a recorder files under the source and domain it was built with, whatever the selection reads when the event arrives, leaving other sources' records", () => {
 
-    /* abc's Hulu variant is on hulu.com, so a recorder built while that variant is selected files under hulu.com. The selection then moves back to abc's own
-     * domain before the event arrives, and the record still lands under hulu.com, the source the stream was delivered from.
+    /* abc's Hulu variant is on hulu.com, so a recorder built for a stream tuning that variant files under the variant and hulu.com. The selection then moves
+     * back to abc's own entry before the event arrives, and the record still lands under the variant, the source the stream was delivered from, while the
+     * record abc's own entry holds on its own domain stands beside it.
      */
     const originalSelections = getChannelSources();
 
@@ -536,7 +636,9 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
       assert.equal(domain, "hulu.com", "precondition: the selection resolves the channel to the Hulu variant's domain");
 
-      const recorder = makeRecorder(domain);
+      recordDeliveredSize(CHANNEL_KEY, sourceDomain(), STANDARD);
+
+      const recorder = makeRecorder(domain, "abc-hulu");
 
       setChannelSources(originalSelections);
 
@@ -544,7 +646,9 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
       recorder({ kind: "learned", size: DELIVERED });
 
-      assert.deepEqual(getLearnedSize(CHANNEL_KEY, "hulu.com"), DELIVERED, "the size is learned under the domain the recorder was built with");
+      assert.deepEqual(getLearnedSize("abc-hulu", "hulu.com"), DELIVERED, "the size is learned under the source and the domain the recorder was built with");
+      assert.deepEqual(getLearnedSize(CHANNEL_KEY, sourceDomain()), STANDARD, "and the channel's own entry keeps the record it learned on its own domain");
+      assert.deepEqual(asks.map(({ name }) => name), ["abc-hulu"], "and the ask names the source");
     } finally {
 
       setChannelSources(originalSelections);
