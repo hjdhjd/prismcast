@@ -5,11 +5,11 @@
 import type { BuiltinDomainConfig, Channel, ChannelMap, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
+import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import { getDomainConfig } from "./profiles.ts";
-import { getUserDomains } from "./userProfiles.ts";
 import { pickIdentity } from "./channelIdentity.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
 import { writeProcessFields } from "./index.ts";
@@ -77,10 +77,10 @@ let enabledServices: string[] = [];
 /**
  * Derives the service tag for a channel from its URL domain, falling back to "direct" if no service tag is configured. Checks the channel's explicit profile
  * first (for user-defined profiles with custom serviceTag), then the URL domain via getDomainConfig().
- * @param channel - The channel to derive a tag for.
+ * @param channel - The channel's profile and URL.
  * @returns The service tag string.
  */
-function resolveServiceTag(channel: Channel): string {
+export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): string {
 
   // If the channel specifies a user-defined profile, use that profile's serviceTag rather than deriving from the URL. This ensures channels with explicit profile
   // assignments are grouped under the correct service filter even when their URL domain has a different builtin serviceTag.
@@ -202,6 +202,29 @@ export function getChannelServiceTags(canonicalKey: string): string[] {
 
   // Standalone channel - derive tag from the channel directly.
   return [getServiceTagForChannel(canonicalKey)];
+}
+
+/**
+ * Finds a channel's entry on a service: the first of its group's entries with the service's tag, in group order, the canonical and then its variants sorted by key.
+ * The answer is the group's order and never the key convention a Browse switch composes, so a user's variant that sorts ahead of the catalog's answers for the
+ * service. The :predefined entry is the path back to the original service and answers for none. A channel with no group answers by its own tag, and a group with
+ * no entry on the tag answers none.
+ * @param canonicalKey - The canonical channel key.
+ * @param serviceTag - The service tag.
+ * @returns The entry's key, or undefined when the channel holds no entry on the service.
+ */
+export function findServiceEntry(canonicalKey: string, serviceTag: string): string | undefined {
+
+  const group = serviceGroups.get(canonicalKey);
+
+  if(group) {
+
+    return group.variants.find((variant) => !hasPredefinedSuffix(variant.key) && (variant.tag === serviceTag))?.key;
+  }
+
+  const channel = resolveLookupChannel(canonicalKey);
+
+  return (channel && (resolveServiceTag(channel) === serviceTag)) ? canonicalKey : undefined;
 }
 
 /**
@@ -690,6 +713,13 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
   return staleKeys;
 }
 
+// Module-load side effect: a profile or domain write moves the tags and labels a group holds and leaves its keys alone, so the rebuild reads the last merged map and
+// finds no selection stale.
+subscribeToProfileWrites(() => {
+
+  buildServiceGroups(channelsRef);
+});
+
 // Summary of a predefined channel for the domain-to-channel reverse index. Used by the inline hint in the manual add form and by the embedded client-side data.
 interface PredefinedChannelSummary {
 
@@ -824,10 +854,10 @@ function resolveUserProfileService(profileKey: string): { service?: string; serv
  * Resolves the service display label for a channel. Checks in order: explicit `service` field on the channel, the channel's explicit profile resolved via
  * user domain mappings, then URL-based builtin display name. This ensures channels assigned to user-defined profiles show the profile's service name rather
  * than the builtin name for the URL domain.
- * @param channel - The channel to resolve a label for.
+ * @param channel - The channel's service field, profile and URL.
  * @returns The service display label.
  */
-export function getChannelServiceLabel(channel: ResolvedChannel): string {
+export function getChannelServiceLabel(channel: Pick<ResolvedChannel, "profile" | "service" | "url">): string {
 
   if(channel.service) {
 

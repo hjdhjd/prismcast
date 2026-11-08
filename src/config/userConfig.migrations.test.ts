@@ -16,8 +16,11 @@
 import { CURRENT_CONFIG_SCHEMA_VERSION, applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration, applyPrecacheListRetirementMigration,
   getSettingByPath } from "./userConfig.ts";
 import { describe, test } from "node:test";
+import type { LogEntry } from "../utils/logEmitter.ts";
+import type { MigrationNote } from "./persistence.ts";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
+import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 // makePreV3 builds the on-disk shape a v2 config carries: the legacy top-level dvrHost field plus whatever channelsDvr state already exists. The return-type
 // widening to UserConfig accommodates dvrHost, which is no longer declared on the current type; on disk it predates the v3 namespace move. Excess-property
@@ -84,18 +87,25 @@ describe("v3 dvrHost namespace migration - host:port splitting", () => {
   test("a host:port value with a user-set port splits the host but preserves the user-set port", () => {
 
     /* The collision case: the legacy file has dvrHost: "host:8089" AND channelsDvr.port already set to a non-default value. The user's explicit choice wins
-     * over the legacy embedded value - the host is still split out, but the embedded port is discarded. A warning belongs to operator-visible logs (we do not
-     * assert on that here; the behavioural contract is that channelsDvr.port stays at its explicit value).
+     * over the legacy embedded value - the host is still split out, but the embedded port is discarded. The conflict is a warning on the notes list, which the
+     * write that persists the change logs, and the migration itself logs nothing, so a peek and a failed write claim nothing.
      */
     const data = makePreV3({ channelsDvr: { port: 9999 }, dvrHost: "192.168.1.5:8089" });
+    const notes: MigrationNote[] = [];
+    const logged: LogEntry[] = [];
+    const unsubscribe = subscribeToLogs((entry) => { logged.push(entry); });
 
-    applyDvrHostNamespaceMigration(data);
+    applyDvrHostNamespaceMigration(data, notes);
+    unsubscribe();
 
     const channelsDvr = requireChannelsDvr(data);
 
     assert.equal(channelsDvr.host, "192.168.1.5", "host portion lands at channelsDvr.host even when port collides");
     assert.equal(channelsDvr.port, 9999, "the user-set port wins; embedded port is discarded");
     assert.equal((data as { dvrHost?: string }).dvrHost, undefined, "the legacy top-level field is removed");
+    assert.deepEqual(notes.map((note) => note.level), ["warn"], "the conflict is one warn note");
+    assert.match(notes[0]?.message ?? "", /embedded port 8089 but channelsDvr\.port is already set to 9999/, "the note names both ports");
+    assert.deepEqual(logged, [], "the migration itself logs nothing");
   });
 
   test("a bracketed IPv6 host:port form splits at the LAST colon so the brackets survive on the host portion", () => {

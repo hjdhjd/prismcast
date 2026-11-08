@@ -578,7 +578,7 @@ export function registerCrudRoutes(app: Express): void {
       data: { isNew: true, key },
       message: "Channel '" + key + "' added successfully.",
       playlistHint: true,
-      serviceWarning: buildServiceFilterWarning(formValues.url)
+      serviceWarning: buildServiceFilterWarning(channel)
     });
   }));
 

@@ -8,6 +8,8 @@ import { bootApp, createIntegrationContext, initializePersistence, readPersisted
 import { describe, test } from "node:test";
 import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
 import assert from "node:assert/strict";
+import { mutateProfiles } from "../../../src/config/userProfiles.ts";
+import { setEnabledServices } from "../../../src/config/services.ts";
 
 /**
  * Builds a complete form-shape body for the channel CRUD endpoints. Defaults to the abc canonical shape; callers override fields they want to test. The keys
@@ -58,6 +60,44 @@ describe("POST /config/channels - create user channel", () => {
 
     assert.equal(entry.name, "Custom");
     assert.equal(entry.url, "https://example.test/custom");
+  });
+
+  test("an add on a user profile answers the warning for the profile's service when the list leaves it out", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    /* The channel's URL sits on a domain no mapping answers, so it reads the direct tag and would warn of nothing. Its profile maps to a service the list leaves out,
+     * so the add's answer carries that service.
+     */
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+    });
+
+    setEnabledServices(["hulu"]);
+
+    try {
+
+      const response = await fetch(urlFor("/config/channels"), {
+
+        body: JSON.stringify(makeFormBody({ key: "profile-bound", name: "Profile Bound", profile: "fullscreenApi", url: "https://unmapped.example.test/watch" })),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
+
+      assert.equal(response.status, 200, "POST should succeed; body: " + (await response.clone().text()).slice(0, 200));
+
+      const body = await response.json() as { serviceWarning?: unknown };
+
+      assert.deepEqual(body.serviceWarning, { serviceLabel: "Mapped Service", serviceTag: "mappedservice" });
+    } finally {
+
+      setEnabledServices([]);
+    }
   });
 
   test("rejects creation without a key", async () => {

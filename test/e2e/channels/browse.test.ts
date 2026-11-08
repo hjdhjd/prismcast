@@ -14,7 +14,8 @@
  * predefined channel by adding it to disabledPredefined. (4) A batch's enables and disables of predefined channels land as one configuration write,
  * dispatched once, which leaves the disabled list sorted. (5) A switch or an enable on the canonical's own service clears the selection and writes no variant,
  * so a user override's custom URL survives the channel store's normalizer, while a switch to any other service selects the variant keyed by that service,
- * writing it as a user channel when no entry holds it.
+ * writing it as a user channel when no entry holds it. (6) An add for a channel that already holds the browsed service through any entry writes nothing, read
+ * from the service groups for a committed channel and from the draft entry for a channel the batch added.
  *
  * Fixtures are real predefined channels from src/channels/index.ts, with the user entries a row stores beside them: "abc" (multi-service, canonical is its own
  * "site" so the canonical tag is "direct"), "bloombergoriginals" (single-service - only YouTube TV, so its canonical tag is "yttv" and removing "yttv" leaves no
@@ -22,10 +23,11 @@
  * the removed service, and once overridden on hulu.com its group carries a :predefined entry for the sling service).
  */
 import { PREDEFINED_SUFFIX, getServiceGroup, getServiceSelection, getServiceTagForChannel } from "../../../src/config/services.ts";
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { disablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
+import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { registerConfigChangeHandler } from "../../../src/config/reactivity.ts";
 
 /**
@@ -159,6 +161,174 @@ describe("POST /config/channels/modify - add builds variant vs standalone record
     assert.ok(good && (typeof good === "object"), "the good sibling must apply even though it followed a skipped entry");
     assert.equal((good as Record<string, unknown>)["stationId"], "555555", "the good sibling must carry its submitted stationId");
     assert.equal("" in persisted, false, "the empty-key bad entry must not be persisted under an empty key");
+  });
+});
+
+describe("POST /config/channels/modify - an add for a channel already on the service adds nothing", () => {
+
+  const SLING_GUIDE_URL = "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z";
+
+  interface PersistedAdds {
+
+    channels: Record<string, { canonicalKey?: string; url?: string } | undefined>;
+    message: string;
+  }
+
+  /**
+   * Builds a browse add on the catalog's amcthrillers, whose name generates the catalog key.
+   * @param serviceSlug - The browsed service.
+   * @param url - The service's guide URL.
+   * @returns The batch entry.
+   */
+  function addAmcThrillers(serviceSlug: string, url: string): Record<string, string> {
+
+    return { action: "add", channelSelector: "AMC Thrillers", name: "AMCThrillers", serviceSlug, url };
+  }
+
+  /**
+   * Posts a batch of browse adds to the modify endpoint, asserts the request succeeds, and reads the response's message and the channels.json the write leaves on disk.
+   * @param ctx - The integration context whose data directory holds channels.json.
+   * @param entries - The batch's entries.
+   * @returns The response's message and the persisted channel records.
+   */
+  async function postAdds(ctx: Parameters<typeof bootApp>[0], entries: Record<string, string>[]): Promise<PersistedAdds> {
+
+    const { body, status } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: entries });
+
+    assert.equal(status, 200, "the request should succeed");
+
+    return { channels: await readPersistedJson(ctx, "channels.json") as PersistedAdds["channels"], message: String(body["message"]) };
+  }
+
+  test("an add on the canonical's own service writes nothing and answers that no change was made", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The canonical is on the sling service, and no entry holds the amcthrillers-sling key the add would compose.
+    const { channels, message } = await postAdds(ctx, [addAmcThrillers("sling", SLING_GUIDE_URL)]);
+
+    assert.equal(message, "No changes made.");
+    assert.equal("amcthrillers-sling" in channels, false, "no copy of the canonical is written");
+  });
+
+  test("an add on a single-service catalog channel's service writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal(getServiceGroup("bloombergoriginals"), undefined, "precondition: the catalog's bloombergoriginals has no group");
+
+    const { channels, message } = await postAdds(ctx, [{ action: "add", name: "BloombergOriginals", serviceSlug: "yttv", url: "https://tv.youtube.com/live" }]);
+
+    assert.equal(message, "No changes made.");
+    assert.equal("bloombergoriginals-yttv" in channels, false, "no variant is written");
+  });
+
+  test("an add on a service a variant under another key holds writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+      data.channels["mine-custom"] = { canonicalKey: "mine", url: "https://www.hulu.com/watch/mine" };
+    });
+
+    const { channels, message } = await postAdds(ctx, [{ action: "add", name: "Mine", serviceSlug: "hulu", url: "https://www.hulu.com/live" }]);
+
+    assert.equal(message, "No changes made.");
+    assert.equal("mine-hulu" in channels, false, "the variant the key convention names is not written beside the one on the service");
+  });
+
+  test("an add on a service the channel holds through its profile writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+    });
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", profile: "fullscreenApi", url: "https://example.test/mine" };
+    });
+
+    const { channels, message } = await postAdds(ctx, [{ action: "add", name: "Mine", serviceSlug: "mappedservice", url: "https://example.test/other" }]);
+
+    assert.equal(message, "No changes made.");
+    assert.equal("mine-mappedservice" in channels, false, "no variant is written");
+  });
+
+  test("an add on a service the channel's group holds no entry on writes the variant", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { channels, message } = await postAdds(ctx, [addAmcThrillers("hulu", "https://www.hulu.com/live")]);
+
+    assert.ok(message.includes("Added 1 channel."), "the response should report one added channel: " + message);
+    assert.equal(channels["amcthrillers-hulu"]?.canonicalKey, "amcthrillers", "the variant binds to its canonical");
+  });
+
+  test("an add on the service of a user override's original writes a variant, because the original is no entry on it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { url: "https://www.hulu.com/watch/amc-thrillers" };
+    });
+
+    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
+      [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the user override group");
+
+    const { channels, message } = await postAdds(ctx, [addAmcThrillers("sling", SLING_GUIDE_URL)]);
+
+    assert.ok(message.includes("Added 1 channel."), "the response should report one added channel: " + message);
+    assert.equal(channels["amcthrillers-sling"]?.url, SLING_GUIDE_URL, "the variant is written");
+  });
+
+  test("a second add of a channel the batch added on its own service writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The committed service groups hold neither entry yet, so the second add reads the first's draft entry, which is already on the service.
+    const entry = { action: "add", name: "Batch Twin", serviceSlug: "hulu", url: "https://www.hulu.com/live" };
+    const { channels, message } = await postAdds(ctx, [ entry, entry ]);
+
+    assert.ok(message.includes("Added 1 channel."), "the response should report one added channel: " + message);
+    assert.equal(channels["batch-twin"]?.url, "https://www.hulu.com/live", "the first add writes the channel");
+    assert.equal("batch-twin-hulu" in channels, false, "the second add writes no variant");
+  });
+
+  test("a second add of a channel the batch added on another service writes the variant", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The first add's URL sits on an untagged domain, so its draft entry reads the direct tag and holds nothing on the batch's service.
+    const { channels, message } = await postAdds(ctx, [
+      { action: "add", name: "Batch Twin", serviceSlug: "sling", url: "https://example.test/first" },
+      { action: "add", name: "Batch Twin", serviceSlug: "sling", url: "https://example.test/second" }
+    ]);
+
+    assert.ok(message.includes("Added 2 channels."), "the response should report two added channels: " + message);
+    assert.equal(channels["batch-twin"]?.url, "https://example.test/first", "the first add writes the channel");
+    assert.equal(channels["batch-twin-sling"]?.url, "https://example.test/second", "the second add writes the variant");
   });
 });
 

@@ -1,7 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * userChannels.migration.test.ts: Tests for collectLegacyVariantStamps (the classifier behind the schemaVersion 2 migration, channelsMigrations[2]) and
- * end-to-end regression scenarios tying directly to user-reported bugs.
+ * userChannels.migration.test.ts: Tests for collectLegacyVariantStamps (the classifier behind the schemaVersion 2 migration, channelsMigrations[2]),
+ * collectDuplicateVariants (the classifier behind the schemaVersion 4 migration, channelsMigrations[4]) and end-to-end regression scenarios tying directly to
+ * user-reported bugs.
  *
  * The migration classifier prevents data loss from over-eager stamping. Tests here lock in the contract: stamp shape-compatible legacy
  * variants (safe to normalize as variants), leave user standalones alone (would lose per-variant identity if misclassified). Regression tests lock in
@@ -9,12 +10,14 @@
  */
 import type { CanonicalChannel, StoredChannelMap } from "../types/index.ts";
 import { describe, test } from "node:test";
+import { makeChannelsData, normalize } from "./userChannels.helpers.ts";
+import type { ChannelsFileData } from "./userChannels.ts";
+import type { MigrationNote } from "./persistence.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { __internalForTests } from "./userChannels.ts";
 import assert from "node:assert/strict";
-import { normalize } from "./userChannels.helpers.ts";
 
-const { buildResolvedCanonicals, channelsMigrations, classifyEntry, collectLegacyVariantStamps, resolveVariant } = __internalForTests;
+const { buildResolvedCanonicals, channelsMigrations, classifyEntry, collectDuplicateVariants, collectLegacyVariantStamps, resolveVariant } = __internalForTests;
 
 describe("collectLegacyVariantStamps", () => {
 
@@ -418,5 +421,128 @@ describe("channelsMigrations.3 (apply): foxcom -> foxone rename", () => {
 
     assert.ok(data.channels["abc-hulu"], "non-foxcom key preserved");
     assert.equal(data.serviceSelections["abc"], "abc-hulu", "non-foxcom selection preserved");
+  });
+});
+
+describe("collectDuplicateVariants", () => {
+
+  /* The classifier behind the schemaVersion 4 migration, channelsMigrations[4]: it reads a stored map against the catalog and answers what the migration removes. The
+   * migration suite at the integration tier drives the same rules through a real file; these rows hold the classifier's own contract.
+   */
+  const COPY_URL = "https://example.test/copy";
+  const OWN_URL = "https://example.test/own";
+
+  test("answers nothing when no variant is stored, so the catalog alone holds no duplicate", () => {
+
+    assert.deepEqual(collectDuplicateVariants({}), []);
+  });
+
+  test("answers each removal with the channel it belongs to and the key it duplicates, keeping the first of each tuning", () => {
+
+    const channels: StoredChannelMap = {
+
+      own: { name: "Own", url: OWN_URL },
+      "own-a": { canonicalKey: "own", url: COPY_URL },
+      "own-b": { canonicalKey: "own", url: COPY_URL },
+      "own-c": { canonicalKey: "own", url: OWN_URL }
+    };
+
+    assert.deepEqual(collectDuplicateVariants(channels), [
+      { canonicalKey: "own", kept: "own-a", removed: "own-b" },
+      { canonicalKey: "own", kept: "own", removed: "own-c" }
+    ]);
+  });
+
+  test("compares a stored override of a catalog variant as the catalog's binding underlies it", () => {
+
+    // amcthrillers-yttv stores only a selector, so it resolves on the catalog's yttv URL, and a user key with that selector on another URL tunes elsewhere.
+    const canonical = PREDEFINED_CHANNELS["amcthrillers"] as CanonicalChannel;
+    const channels: StoredChannelMap = {
+
+      "amcthrillers-custom": { canonicalKey: "amcthrillers", channelSelector: "Own Selector", url: canonical.url },
+      "amcthrillers-yttv": { channelSelector: "Own Selector" }
+    };
+
+    assert.deepEqual(collectDuplicateVariants(channels), []);
+  });
+
+  test("leaves the stored map as it found it", () => {
+
+    const channels: StoredChannelMap = {
+
+      own: { name: "Own", url: OWN_URL },
+      "own-a": { canonicalKey: "own", url: OWN_URL }
+    };
+    const before = structuredClone(channels);
+
+    collectDuplicateVariants(channels);
+
+    assert.deepEqual(channels, before);
+  });
+});
+
+describe("channelsMigrations.4 (apply): duplicate removal", () => {
+
+  const COPY_URL = "https://example.test/copy";
+  const OWN_URL = "https://example.test/own";
+
+  /**
+   * Builds the envelope of a channel with two equal stored variants, the later one selected.
+   * @returns The channels file data.
+   */
+  function makeSelectedCopy(): ChannelsFileData {
+
+    return makeChannelsData({
+
+      own: { name: "Own", url: OWN_URL },
+      "own-a": { canonicalKey: "own", url: COPY_URL },
+      "own-b": { canonicalKey: "own", url: COPY_URL }
+    }, { schemaVersion: 3, serviceSelections: { own: "own-b" } });
+  }
+
+  test("removes the duplicate, moves the selection to the kept entry and writes one note", () => {
+
+    const data = makeSelectedCopy();
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[4]?.apply(data, notes);
+
+    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "own", "own-a" ]);
+    assert.deepEqual(data.serviceSelections, { own: "own-a" });
+    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'own-b', which tunes exactly as 'own-a'." }]);
+  });
+
+  test("applies with no notes list", () => {
+
+    const data = makeSelectedCopy();
+
+    channelsMigrations[4]?.apply(data);
+
+    assert.equal("own-b" in data.channels, false);
+  });
+
+  test("clears a selection whose kept entry is the canonical, because selecting the canonical is stored as no selection", () => {
+
+    const data = makeChannelsData({
+
+      own: { name: "Own", url: OWN_URL },
+      "own-a": { canonicalKey: "own", url: OWN_URL }
+    }, { schemaVersion: 3, serviceSelections: { other: "other-a", own: "own-a" } });
+
+    channelsMigrations[4]?.apply(data);
+
+    assert.deepEqual(data.serviceSelections, { other: "other-a" }, "another channel's selection stands");
+  });
+
+  test("a second apply finds nothing left to remove", () => {
+
+    const data = makeSelectedCopy();
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[4]?.apply(data);
+    channelsMigrations[4]?.apply(data, notes);
+
+    assert.deepEqual(notes, []);
+    assert.deepEqual(data.serviceSelections, { own: "own-a" });
   });
 });

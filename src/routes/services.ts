@@ -8,9 +8,9 @@ import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, d
 import type { Express, Request, Response } from "express";
 import type { GuideRead, LoginVerdict, PrecachingDeps } from "../browser/precaching.ts";
 import { LOG, formatError, formatProseDuration } from "../utils/index.ts";
-import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
-import { getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceTagForChannel, hasAlternativeService, hasPredefinedSuffix,
+import { findServiceEntry, getChannelServiceLabel, getResolvedChannel, getServiceTagForChannel, hasAlternativeService,
   resolveServiceKey } from "../config/services.ts";
+import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
 import { getProviderBySlug, normalizeChannelName, providerNeedsLogin } from "../browser/channelSelection.ts";
 import { sendError, sendNotFoundError } from "./config/http/envelope.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
@@ -421,8 +421,8 @@ interface AnnotatedChannel extends DiscoveredChannel {
  * uses the existing service group system to find which canonical channel each discovered channel corresponds to, avoiding fragile name-to-key normalization
  * (predefined keys are hand-crafted and may not match generateChannelKey output).
  *
- * For each canonical in the listing, we check for a variant matching the browsed service (via getServiceGroup) and extract its channelSelector via
- * getResolvedChannel. This builds a channelSelector -> lineup state map that the discovered channels are matched against.
+ * For each canonical in the listing, we find every real entry it holds on the browsed service, and its original only when nothing else is on the service, and extract
+ * each one's channelSelector via getResolvedChannel. This builds a channelSelector -> lineup state map that the discovered channels are matched against.
  *
  * @param channels - The raw discovered channels from the service.
  * @param serviceSlug - The slug of the service being browsed (e.g., "spectrum", "hulu").
@@ -464,9 +464,6 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
     const displayName = entry.channel.name ?? canonicalKey;
     const source = isPredefinedChannel(canonicalKey) ? "predefined" : "user";
 
-    // Check the service group for variants, which the channelSelector matching below reads.
-    const group = getServiceGroup(canonicalKey);
-
     // Whether the channel keeps a service other than the browsed one once the browsed service is removed, the decision the browse remove handler acts on.
     const hasAlternatives = hasAlternativeService(canonicalKey, serviceSlug);
 
@@ -477,35 +474,18 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
       source, stationId: entry.channel.stationId
     };
 
-    // Find the variant matching the browsed service and store by its channelSelector.
-    if(group) {
+    // Find the channel's entry on the browsed service and store by its channelSelector. findServiceEntry never answers with the :predefined entry...a stored
+    // :predefined selection that resolveServiceKey keeps matches below instead, through the listing entry getChannelListing resolves to that channel.
+    const serviceEntry = findServiceEntry(canonicalKey, serviceSlug);
+    const serviceEntryChannel = serviceEntry ? getResolvedChannel(serviceEntry) : undefined;
 
-      for(const variant of group.variants) {
+    if(serviceEntryChannel?.channelSelector) {
 
-        // The :predefined entry is the path back to the original service rather than a service the channel offers, so this loop never matches the browsed
-        // service through it...a stored :predefined selection that resolveServiceKey keeps matches below instead, through the listing entry getChannelListing
-        // resolves to that channel.
-        if(hasPredefinedSuffix(variant.key)) {
-
-          continue;
-        }
-
-        if(getServiceTagForChannel(variant.key) === serviceSlug) {
-
-          const variantChannel = getResolvedChannel(variant.key);
-
-          if(variantChannel?.channelSelector) {
-
-            indexState(variantChannel.channelSelector, state);
-          }
-
-          break;
-        }
-      }
+      indexState(serviceEntryChannel.channelSelector, state);
     }
 
     // Also match the channel's active entry - the canonical, or the variant its selection or the filter fallback resolves to - when its service tag is the
-    // browsed one. This is how a stored :predefined selection, which the variant loop skips, still annotates the predefined service's lineup.
+    // browsed one. This is how a stored :predefined selection, which findServiceEntry skips, still annotates the predefined service's lineup.
     if((currentTag === serviceSlug) && entry.channel.channelSelector) {
 
       indexState(entry.channel.channelSelector, state);

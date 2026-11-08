@@ -6,17 +6,17 @@
  * warning payload tells the client to show a toast with a one-click enable action. Both the browse endpoint (bulk add) and the CRUD endpoint (single add) use this
  * helper so the warning policy is defined exactly once.
  */
-import { getEnabledServices, getServiceDisplayName, isServiceTagEnabled } from "../../../../config/services.ts";
-import { getDomainConfig } from "../../../../config/profiles.ts";
+import { getChannelServiceLabel, getEnabledServices, isServiceTagEnabled, resolveServiceTag } from "../../../../config/services.ts";
+import type { ResolvedChannel } from "../../../../types/index.ts";
 
 /**
- * Builds a service filter warning payload when a URL's service tag is not in the active filter. Returns undefined when no filter is active, when the resolved
- * domain has no configured service tag, or when the tag is already enabled. The literal "direct" comparison only matters for a user-supplied domain mapping
- * that explicitly sets serviceTag: "direct" - built-in mappings never do, since network-owned sites are left untagged rather than tagged "direct".
- * @param url - The channel URL to derive the service tag from.
+ * Builds a service filter warning payload when a channel's service tag is not in the active filter. The tag and the label read the channel's profile first and
+ * then its URL, as a service group's entries read them, so the warning names the service the filter hides. Returns undefined when no filter is active or when the
+ * tag is enabled, which the "direct" tag of a channel on no service always is.
+ * @param channel - The channel's profile and URL.
  * @returns The warning with display label and tag, or undefined when no warning is needed.
  */
-export function buildServiceFilterWarning(url: string): { serviceLabel: string; serviceTag: string } | undefined {
+export function buildServiceFilterWarning(channel: Pick<ResolvedChannel, "profile" | "url">): { serviceLabel: string; serviceTag: string } | undefined {
 
   // No active filter means every service is visible - no warning needed.
   if(getEnabledServices().length === 0) {
@@ -24,12 +24,12 @@ export function buildServiceFilterWarning(url: string): { serviceLabel: string; 
     return undefined;
   }
 
-  const tag = getDomainConfig(url)?.serviceTag;
+  const tag = resolveServiceTag(channel);
 
-  if(tag && (tag !== "direct") && !isServiceTagEnabled(tag)) {
+  if(isServiceTagEnabled(tag)) {
 
-    return { serviceLabel: getServiceDisplayName(url), serviceTag: tag };
+    return undefined;
   }
 
-  return undefined;
+  return { serviceLabel: getChannelServiceLabel(channel), serviceTag: tag };
 }

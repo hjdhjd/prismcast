@@ -3,12 +3,13 @@
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
  * getCanonicalKey, isServiceTagEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain, resolvePredefinedVariant,
  * findPredefinedByDomain, getChannelServiceLabel, isServiceVariant, hasMultipleServices, getEnabledServices defensive copy, and getServiceTagForChannel,
- * getChannelServiceTags and hasAlternativeService over user override groups, plus the in-memory cache mutators (setEnabledServices, setServiceSelections), the
- * restriction rule that makes a persisted service list the running filter (applyServiceFilter), and the persisting mutator mutateEnabledServices against a temp
- * data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in channelSort.test.ts.
+ * getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators (setEnabledServices,
+ * setServiceSelections), the restriction rule that makes a persisted service list the running filter (applyServiceFilter), and the persisting mutator
+ * mutateEnabledServices against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in
+ * channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
-import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
+import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, findServiceEntry, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
   getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceSelections,
   getServiceTagForChannel, hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant,
   mutateEnabledServices, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceFilterObserver,
@@ -894,5 +895,116 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
   test("getServiceTagForChannel resolves a :predefined key whose base is a variant to no channel", () => {
 
     assert.equal(getServiceTagForChannel("amcthrillers-yttv" + PREDEFINED_SUFFIX), "direct", "only a catalog canonical's key resolves through the suffix");
+  });
+});
+
+describe("findServiceEntry", () => {
+
+  /* Each row builds the groups it reads in memory, so an entry's tag comes from its URL's domain. The user channel's fixtures sit on an untagged domain, where they read
+   * the "direct" tag, and on a builtin service's domain, where they read that service's tag.
+   */
+  const HULU_URL = "https://www.hulu.com/live";
+  const UNTAGGED_URL = "https://example.test/mine";
+
+  let originalSelections: Record<string, string>;
+
+  beforeEach(() => {
+
+    originalSelections = getServiceSelections();
+    setServiceSelections({});
+  });
+
+  afterEach(() => {
+
+    setServiceSelections(originalSelections);
+  });
+
+  test("a group answers with its first entry on the tag in group order, ahead of the variant its key convention names", () => {
+
+    buildServiceGroups({
+
+      mine: makeChannel({ name: "Mine", url: UNTAGGED_URL }),
+      "mine-custom": makeChannel({ canonicalKey: "mine", url: "https://www.hulu.com/watch/mine" }),
+      "mine-hulu": makeChannel({ canonicalKey: "mine", url: HULU_URL })
+    });
+
+    assert.equal(findServiceEntry("mine", "hulu"), "mine-custom", "the variant that sorts first answers for the service");
+    assert.equal(findServiceEntry("mine", "direct"), "mine", "the canonical answers for its own tag");
+  });
+
+  test("the canonical answers ahead of a variant on its own tag", () => {
+
+    buildServiceGroups({
+
+      mine: makeChannel({ name: "Mine", url: HULU_URL }),
+      "mine-a": makeChannel({ canonicalKey: "mine", url: "https://www.hulu.com/watch/mine" })
+    });
+
+    assert.equal(findServiceEntry("mine", "hulu"), "mine");
+  });
+
+  test("the :predefined entry answers for no service, and the walk goes on past it to a later entry", () => {
+
+    const predefined = PREDEFINED_CHANNELS["amcthrillers"];
+
+    assert.ok(predefined, "precondition: amcthrillers is a predefined channel");
+
+    buildServiceGroups({
+
+      amcthrillers: makeChannel({ ...predefined, url: HULU_URL }),
+      "amcthrillers-yttv": makeChannel({ canonicalKey: "amcthrillers", url: "https://tv.youtube.com/live" })
+    });
+
+    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
+      [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the user override group");
+    assert.equal(findServiceEntry("amcthrillers", "sling"), undefined, "the original's tag finds no entry");
+    assert.equal(findServiceEntry("amcthrillers", "hulu"), "amcthrillers", "the custom canonical answers for its own tag");
+    assert.equal(findServiceEntry("amcthrillers", "yttv"), "amcthrillers-yttv", "the walk reaches the variant past the :predefined entry");
+  });
+
+  test("a variant on the original's tag answers for that tag, past the :predefined entry ahead of it", () => {
+
+    const predefined = PREDEFINED_CHANNELS["amcthrillers"];
+
+    assert.ok(predefined, "precondition: amcthrillers is a predefined channel");
+
+    buildServiceGroups({
+
+      amcthrillers: makeChannel({ ...predefined, url: HULU_URL }),
+      "amcthrillers-own": makeChannel({ canonicalKey: "amcthrillers", url: predefined.url })
+    });
+
+    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
+      [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-own", "sling" ] ],
+      "precondition: the :predefined entry leads on the tag");
+    assert.equal(findServiceEntry("amcthrillers", "sling"), "amcthrillers-own");
+  });
+
+  test("a group with no entry on the tag answers none", () => {
+
+    buildServiceGroups({
+
+      mine: makeChannel({ name: "Mine", url: UNTAGGED_URL }),
+      "mine-hulu": makeChannel({ canonicalKey: "mine", url: HULU_URL })
+    });
+
+    assert.equal(findServiceEntry("mine", "sling"), undefined);
+  });
+
+  test("a channel with no group answers by its own tag", () => {
+
+    buildServiceGroups({ mine: makeChannel({ name: "Mine", url: HULU_URL }) });
+
+    assert.equal(getServiceGroup("mine"), undefined, "precondition: a single-service user channel has no group");
+    assert.equal(findServiceEntry("mine", "hulu"), "mine");
+    assert.equal(findServiceEntry("mine", "sling"), undefined);
+  });
+
+  test("a key the groups, the resolved map and the catalog all lack answers none, on the direct tag too", () => {
+
+    buildServiceGroups({});
+
+    assert.equal(getServiceTagForChannel("no-such-channel"), "direct", "precondition: such a key reads the direct tag");
+    assert.equal(findServiceEntry("no-such-channel", "direct"), undefined);
   });
 });

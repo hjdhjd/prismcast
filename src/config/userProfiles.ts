@@ -4,7 +4,7 @@
  */
 import { DOMAIN_CONFIG, getBuiltinProfile, isProviderProfile } from "./sites.ts";
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
-import { LOG, containsNonPrintable, ownEntry } from "../utils/index.ts";
+import { LOG, containsNonPrintable, formatError, ownEntry } from "../utils/index.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
 import type { Migration } from "./persistence.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
@@ -369,9 +369,29 @@ export async function readProfiles(): Promise<UserProfilesLoadResult> {
   };
 }
 
+// The listeners a landed profile write calls. A higher layer registers here at module load, so this module imports nothing above it.
+const profileWriteListeners = new Set<() => void>();
+
+/**
+ * Registers a listener called after each landed profile write, once the in-memory caches hold what it wrote. A throwing listener is contained and logged, because
+ * the write has landed and its caller must not read a failure, and the listeners after it still run.
+ * @param listener - The function to call after each landed write.
+ * @returns A function to unsubscribe the listener.
+ */
+export function subscribeToProfileWrites(listener: () => void): () => void {
+
+  profileWriteListeners.add(listener);
+
+  return (): void => {
+
+    profileWriteListeners.delete(listener);
+  };
+}
+
 /**
  * Serialized read-modify-write operation on profiles.json. The mutation function receives the current profiles and domains as a compound object and can modify
- * them in place. The store handles atomicity, serialization, corruption guard, and backup. After a successful write, the in-memory cache is updated.
+ * them in place. The store handles atomicity, serialization, corruption guard, and backup. After a successful write, the in-memory cache is updated and the
+ * profile write listeners are called.
  * @param fn - Mutation function. Receives current `{ profiles, domains }`. Modify in place (void return).
  * @throws FileStoreParseError if profiles.json contains invalid JSON.
  */
@@ -395,6 +415,17 @@ export async function mutateProfiles(fn: (data: ProfilesFileData) => void): Prom
     loadedUserDomains = capDomainWaits(finalData.domains).domains;
     userProfilesParseError = false;
     userProfilesParseErrorMessage = undefined;
+
+    for(const listener of profileWriteListeners) {
+
+      try {
+
+        listener();
+      } catch(error) {
+
+        LOG.warn("A profile write listener failed: %s.", formatError(error));
+      }
+    }
   }
 }
 
@@ -421,22 +452,6 @@ export async function deleteUserProfile(key: string): Promise<void> {
   });
 
   LOG.info("User profile '%s' deleted.", key);
-}
-
-/**
- * Deletes a single user domain mapping.
- * @param domain - The domain hostname to remove.
- * @throws FileStoreParseError if the profiles file contains invalid JSON.
- * @throws If the file cannot be written.
- */
-export async function deleteUserDomain(domain: string): Promise<void> {
-
-  await mutateProfiles((data) => {
-
-    Reflect.deleteProperty(data.domains, domain);
-  });
-
-  LOG.info("User domain mapping '%s' deleted.", domain);
 }
 
 /**

@@ -9,14 +9,16 @@
  *   - No-op middle path (file already at currentSchemaVersion with migrations declared): zero migrations applied.
  *   - Migration-map gap (file at v1, current at v3, no v2 migration): runner throws.
  *   - ensureMigrated empty when current; ensureMigrated persists upgrade when stale.
+ *   - A migration's notes: logged by the write that persists its change, once and at the note's level, and by no read and no failed write.
  */
+import type { Migration, MigrationNote } from "./persistence.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { makeMemoryStorageBackend, makeMemoryStore, makeStore } from "./persistence.helpers.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import type { LogEntry } from "../utils/logEmitter.ts";
-import type { Migration } from "./persistence.ts";
 import assert from "node:assert/strict";
-import { makeStore } from "./persistence.helpers.ts";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
@@ -244,5 +246,202 @@ describe("FileStore.ensureMigrated", () => {
 
       assert.equal(written.schemaVersion, 2, "the upgrade the line describes is the one that landed on disk");
     });
+  });
+});
+
+describe("FileStore - a migration's notes", () => {
+
+  /* A migration writes a line about what it changed on the notes list it is handed, and the write that persists the change logs it. A boot step applies the migration
+   * at its peek and again at its write, so these rows read the line's count across the whole step, and its absence from every path where the file did not change.
+   */
+  interface NotedData {
+
+    schemaVersion?: number;
+    upgraded?: boolean;
+  }
+
+  const NOTE = "The migration changed the file.";
+  const NOTE_FILE_PATH = "/data/noted.json";
+  const STALE_CONTENT = JSON.stringify({ schemaVersion: 1 });
+  const notedOptions = {
+
+    currentSchemaVersion: 2,
+    defaultValue: (): NotedData => ({ schemaVersion: 2 }),
+    migrations: {
+
+      2: {
+
+        apply: (data: NotedData, notes: MigrationNote[] = []): void => {
+
+          data.upgraded = true;
+          notes.push({ level: "info", message: NOTE });
+        },
+        description: "v2 upgrade"
+      }
+    }
+  };
+
+  /**
+   * Reads how many times the note was logged, each at the info level.
+   * @returns The count of the note's lines.
+   */
+  function noteLines(): number {
+
+    return captured.filter((line) => ((line.level === "info") && (line.message === NOTE))).length;
+  }
+
+  test("the boot step's write logs the line once, with the file already holding the change", async () => {
+
+    await withTempDir(async (dir) => {
+
+      const filePath = path.join(dir, "noted.json");
+
+      await writeFile(filePath, STALE_CONTENT);
+
+      // The line is read as it arrives, so this reads the file the line's claim is about at the moment the line is logged.
+      const fileAtLine: NotedData[] = [];
+      const stop = subscribeToLogs((entry) => {
+
+        if(entry.message === NOTE) {
+
+          fileAtLine.push(JSON.parse(readFileSync(filePath, "utf8")) as NotedData);
+        }
+      });
+      const store = makeStore<NotedData>(dir, "noted.json", notedOptions);
+
+      await store.ensureMigrated();
+      stop();
+
+      assert.equal(noteLines(), 1, "one line across the peek and the write");
+      assert.deepEqual(fileAtLine, [{ schemaVersion: 2, upgraded: true }], "the file held the change when the line was logged");
+
+      await store.ensureMigrated();
+
+      assert.equal(noteLines(), 1, "a repeat with the file current logs nothing");
+    });
+  });
+
+  test("a mutate that carries the upgrade to disk logs the line once", async () => {
+
+    await withTempDir(async (dir) => {
+
+      await writeFile(path.join(dir, "noted.json"), STALE_CONTENT);
+
+      const store = makeStore<NotedData>(dir, "noted.json", notedOptions);
+
+      await store.mutate(() => undefined);
+
+      assert.equal(noteLines(), 1);
+    });
+  });
+
+  test("a warn note logs once at the warn level and at no other, after the file holds the change", async () => {
+
+    const WARNING = "The migration wants the operator's attention.";
+    const warningOptions = {
+
+      currentSchemaVersion: 2,
+      defaultValue: (): NotedData => ({ schemaVersion: 2 }),
+      migrations: {
+
+        2: {
+
+          apply: (data: NotedData, notes: MigrationNote[] = []): void => {
+
+            data.upgraded = true;
+            notes.push({ level: "warn", message: WARNING });
+          },
+          description: "v2 upgrade with a warning"
+        }
+      }
+    };
+
+    await withTempDir(async (dir) => {
+
+      const filePath = path.join(dir, "noted.json");
+
+      await writeFile(filePath, STALE_CONTENT);
+
+      const fileAtLine: NotedData[] = [];
+      const stop = subscribeToLogs((entry) => {
+
+        if(entry.message === WARNING) {
+
+          fileAtLine.push(JSON.parse(readFileSync(filePath, "utf8")) as NotedData);
+        }
+      });
+
+      await makeStore<NotedData>(dir, "noted.json", warningOptions).ensureMigrated();
+      stop();
+
+      assert.deepEqual(captured.filter((line) => line.message === WARNING).map((line) => line.level), ["warn"], "one line, at the note's level");
+      assert.deepEqual(fileAtLine, [{ schemaVersion: 2, upgraded: true }], "the file held the change when the line was logged");
+    });
+  });
+
+  test("a read that runs the migration in memory logs no line, answers no notes and leaves the file", async () => {
+
+    await withTempDir(async (dir) => {
+
+      await writeFile(path.join(dir, "noted.json"), STALE_CONTENT);
+
+      const store = makeStore<NotedData>(dir, "noted.json", notedOptions);
+      const result = await store.read();
+
+      assert.equal(result.data.upgraded, true, "the read's data holds the change in memory");
+      assert.equal(noteLines(), 0, "the read claims nothing");
+      assert.equal(Object.hasOwn(result, "migrationNotes"), false, "the notes stay inside the store");
+      assert.equal(await readFile(path.join(dir, "noted.json"), "utf-8"), STALE_CONTENT, "the file stands as it was");
+    });
+  });
+
+  test("a write that fails logs no line and rejects, and the next write that lands logs it", async () => {
+
+    const backend = makeMemoryStorageBackend();
+    const realWriteFile = backend.writeFile;
+    const store = makeMemoryStore<NotedData>(backend, NOTE_FILE_PATH, notedOptions);
+
+    backend.files.set(NOTE_FILE_PATH, STALE_CONTENT);
+
+    backend.writeFile = async (): Promise<void> => {
+
+      throw new Error("Injected write failure");
+    };
+
+    await assert.rejects(async () => store.ensureMigrated(), /Injected write failure/);
+
+    assert.equal(noteLines(), 0, "the write that failed claims nothing");
+    assert.equal(backend.files.get(NOTE_FILE_PATH), STALE_CONTENT, "the file stands as it was");
+
+    backend.writeFile = realWriteFile;
+
+    await store.ensureMigrated();
+
+    assert.equal(noteLines(), 1, "the write that lands logs the line");
+  });
+
+  test("a write whose readback does not match logs no line", async () => {
+
+    const backend = makeMemoryStorageBackend();
+    const store = makeMemoryStore<NotedData>(backend, NOTE_FILE_PATH, notedOptions);
+
+    backend.files.set(NOTE_FILE_PATH, STALE_CONTENT);
+
+    // The mutate's own write lands bytes the readback will not match, and the restore's later write goes through unchanged.
+    let tamperedOnce = false;
+    const realWriteFile = backend.writeFile;
+
+    backend.writeFile = async (filePath: string, content: string): Promise<void> => {
+
+      const bytes = tamperedOnce ? content : "TAMPERED-PAYLOAD-NOT-VALID-JSON";
+
+      tamperedOnce = true;
+
+      return realWriteFile(filePath, bytes);
+    };
+
+    await assert.rejects(async () => store.ensureMigrated(), /Post-write integrity check failed/);
+
+    assert.equal(noteLines(), 0);
   });
 });

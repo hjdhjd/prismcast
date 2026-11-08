@@ -132,6 +132,18 @@ export class FileStoreReadError extends FileStoreRefusalError {
 }
 
 /**
+ * A line a schema migration writes about what it changed, at the level the write logs it.
+ */
+export interface MigrationNote {
+
+  // The level the line logs at: info for a change an operator can read past, and warn for one they should act on.
+  level: "info" | "warn";
+
+  // The line itself, a complete sentence.
+  message: string;
+}
+
+/**
  * A single declarative schema migration. Migrations are keyed by their target schema version inside FileStoreOptions.migrations - the framework runs them in
  * order from the file's current version up to the store's currentSchemaVersion, mutating the in-memory data in place and stamping the new version after each
  * application.
@@ -142,8 +154,9 @@ export interface Migration<T> {
   description: string;
 
   // Mutates the data in place to upgrade it to this migration's target schema version. Must be safe to call more than once across boots when paired with the
-  // version stamp - once the target version is recorded, the framework will not invoke this migration again.
-  apply: (data: T) => void;
+  // version stamp - once the target version is recorded, the framework will not invoke this migration again. A migrating boot applies it at its peek and again at
+  // its write, so a line about what it changed goes on the notes list, which the write logs once the file holds that change.
+  apply: (data: T, notes?: MigrationNote[]) => void;
 }
 
 /**
@@ -206,6 +219,9 @@ export interface FileStoreReadResult<T> {
  * refuses with that error as its cause, neither of which leaves the store, so this type stays inside the module and read() answers with the public shape.
  */
 interface FileStoreLoadResult<T> extends FileStoreReadResult<T> {
+
+  // The lines the applied migrations wrote about what they changed, for the write that persists those changes to log.
+  migrationNotes: MigrationNote[];
 
   // What a main-file read that failed for some reason other than the file being absent threw. Present only when readError is true.
   readFailure?: unknown;
@@ -382,7 +398,7 @@ export async function ensureAllMigrated(): Promise<void> {
  * - **Declarative migrations:** when `migrations` and `currentSchemaVersion` are provided, `read()` runs any pending migrations in memory and returns the
  *   upgraded data, announcing the upgrade from the read that ran it. `ensureMigrated()` persists the upgrade if any were applied, deciding through `load()` so
  *   the boot step's peek does not announce an upgrade its own write is about to make. Migrations are version-keyed and safe to call more than once across
- *   boots.
+ *   boots. The lines a migration writes about what it changed are logged by the write that persists it, after the readback, so a line means the file changed.
  * - **Pre-write validation:** when `validate` is provided, `mutate()` invokes it with the pre-mutation snapshot and post-mutation state, surfacing integrity
  *   issues via the log.
  * - **Post-write integrity check:** after every successful rename, the file is read back and byte-compared against what was written. On mismatch, the .bak is
@@ -414,9 +430,10 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
 
   /**
    * Runs every pending migration on the in-memory data, mutating it in place. Returns the result so callers can decide whether to persist. Throws when a
-   * version gap appears in the migration map (indicates a programmer error - every intermediate version must have a migration).
+   * version gap appears in the migration map (indicates a programmer error - every intermediate version must have a migration). Each migration writes its lines
+   * about what it changed on the notes list it is handed.
    */
-  function runMigrations(data: T): MigrationResult {
+  function runMigrations(data: T, notes: MigrationNote[]): MigrationResult {
 
     if(!options.migrations || (options.currentSchemaVersion === undefined) || !options.getSchemaVersion || !options.setSchemaVersion) {
 
@@ -445,7 +462,7 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
         throw new Error("Store '" + options.label + "' is missing a migration to schema version " + String(targetVersion) + ".");
       }
 
-      migration.apply(data);
+      migration.apply(data, notes);
       options.setSchemaVersion(data, targetVersion);
 
       if(options.recordMigration) {
@@ -637,6 +654,7 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
       return {
 
         data: options.defaultValue(),
+        migrationNotes: [],
         migrationResult: { applied: [], fromVersion: 0, toVersion: 0 },
         parseError: true,
         parseErrorMessage: parseError?.message,
@@ -646,11 +664,13 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
     }
 
     // Run migrations in-memory. The data returned is always at currentSchemaVersion (or higher in the forward-compat case).
-    const migrationResult = runMigrations(parsed.data);
+    const migrationNotes: MigrationNote[] = [];
+    const migrationResult = runMigrations(parsed.data, migrationNotes);
 
     return {
 
       data: parsed.data,
+      migrationNotes,
       migrationResult,
       parseError: false,
       readError: readFailure !== null,
@@ -970,6 +990,12 @@ export function createFileStore<T>(options: FileStoreOptions<T>): FileStore<T> {
       }
 
       throw new Error("Post-write integrity check failed for " + options.label + " (" + filePath + "): on-disk content does not match the intended write.");
+    }
+
+    // The file holds what the migrations changed, so their lines are true here. Neither a read nor a write that failed reaches this point, so neither claims a change.
+    for(const note of result.migrationNotes) {
+
+      LOG[note.level]("%s", note.message);
     }
 
     LOG.debug("persistence:write", "Saved %s to %s.", options.label, filePath);

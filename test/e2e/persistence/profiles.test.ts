@@ -10,17 +10,19 @@
  */
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { deleteUserProfile, getProfilesParseErrorMessage, getUserDomains, getUserProfiles, hasProfilesParseError, initializeUserProfiles,
-  mutateProfiles, validateProfile, validateProfileKey } from "../../../src/config/userProfiles.ts";
+  mutateProfiles, subscribeToProfileWrites, validateProfile, validateProfileKey } from "../../../src/config/userProfiles.ts";
 import { describe, test } from "node:test";
-import { getAllServiceTags, getChannelServiceLabel, getResolvedChannel, getServiceTagForChannel } from "../../../src/config/services.ts";
+import { getAllServiceTags, getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceSelection,
+  getServiceTagForChannel } from "../../../src/config/services.ts";
 import { getProfiles, resolveProfile } from "../../../src/config/profiles.ts";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { FileStoreParseError } from "../../../src/config/persistence.ts";
 import { LOG } from "../../../src/utils/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
 import { format } from "node:util";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
-import { writeFile } from "node:fs/promises";
 
 describe("user profiles persistence", () => {
 
@@ -576,5 +578,199 @@ describe("a domain's video timeout over the page wait limit", () => {
 
     assert.equal(getUserDomains()["example.com"]?.videoTimeout, PAGE_WAIT_LIMIT_MS, "the untouched mapping still holds the limit after the write");
     assert.equal(file.domains["example.com"]?.videoTimeout, 90000, "the file keeps its value until that mapping is saved");
+  });
+});
+
+describe("the service groups on a profile write", () => {
+
+  /* A grouped channel's tag and label are held by its group's entries, so only a rebuild moves them, where an ungrouped channel reads its tag live. "mine" carries a
+   * profile and sits on a domain no mapping answers until a row writes one, beside a variant that gives it a group, so its entry shows whether the write rebuilt.
+   */
+  const MAPPED_ENTRY = { label: "Mapped Service", tag: "mappedservice" };
+  const UNMAPPED_ENTRY = { label: "example.test", tag: "direct" };
+
+  /**
+   * Reads the tag and the label the group holds for the channel's own entry.
+   * @returns The entry's tag and label.
+   */
+  function readMineEntry(): { label?: string; tag?: string } {
+
+    const entry = getServiceGroup("mine")?.variants.find((variant) => (variant.key === "mine"));
+
+    return { label: entry?.label, tag: entry?.tag };
+  }
+
+  /**
+   * Stores the grouped channel, with its variant selected, and asserts the entry it reads before any domain mapping names its profile.
+   */
+  async function storeGroupedChannel(): Promise<void> {
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", profile: "mappedProfile", url: "https://unmapped.example.test/watch" };
+      data.channels["mine-other"] = { canonicalKey: "mine", url: "https://other.example.test/watch" };
+      data.serviceSelections["mine"] = "mine-other";
+    });
+
+    assert.deepEqual(readMineEntry(), UNMAPPED_ENTRY, "precondition: no mapping names the channel's profile");
+  }
+
+  /**
+   * Writes the domain mapping that names the channel's profile.
+   */
+  async function writeMapping(): Promise<void> {
+
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "mappedProfile", service: "Mapped Service", serviceTag: "mappedservice" };
+    });
+  }
+
+  test("a grouped channel's tag and label move on a landed write", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeGroupedChannel();
+    await writeMapping();
+
+    assert.deepEqual(readMineEntry(), MAPPED_ENTRY);
+    assert.equal(getServiceTagForChannel("mine"), "mappedservice", "the key lookup reads the entry the rebuild moved");
+  });
+
+  test("a grouped channel's tag and label move back when deleting the profile removes its mapping", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeGroupedChannel();
+    await writeMapping();
+
+    assert.deepEqual(readMineEntry(), MAPPED_ENTRY, "precondition: the mapping moved the entry");
+
+    await deleteUserProfile("mappedProfile");
+
+    assert.deepEqual(readMineEntry(), UNMAPPED_ENTRY);
+  });
+
+  test("a write that fails after its mutation ran moves nothing and calls no listener", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeGroupedChannel();
+    await writeMapping();
+
+    const listener = t.mock.fn();
+    const otherMapping = { profile: "mappedProfile", service: "Other Service", serviceTag: "otherservice" };
+    const tmpPath = pathInDataDir(ctx, "profiles.json.tmp");
+    const writeOtherMapping = async (): Promise<void> => mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = otherMapping;
+    });
+
+    t.after(subscribeToProfileWrites(listener));
+
+    // A directory standing at the store's temp path fails the atomic write before the rename, once the mutation has run, whichever user runs the suite.
+    await mkdir(tmpPath);
+
+    await assert.rejects(writeOtherMapping, { code: "EISDIR" });
+
+    assert.deepEqual(readMineEntry(), MAPPED_ENTRY, "the entry reads as before");
+    assert.equal(getUserDomains()["mapped.example.test"]?.serviceTag, "mappedservice", "the cache reads as before");
+    assert.equal(listener.mock.callCount(), 0, "the failed write calls no listener");
+
+    await rm(tmpPath, { recursive: true });
+    await writeOtherMapping();
+
+    const file = await readPersistedJson(ctx, "profiles.json") as { domains: Record<string, unknown> };
+
+    assert.deepEqual(file.domains["mapped.example.test"], otherMapping, "the next write lands");
+    assert.equal(listener.mock.callCount(), 1, "the landed write calls the listener once");
+  });
+
+  test("a rebuild keeps a stored selection, because a write moves no key", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeGroupedChannel();
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    await writeMapping();
+
+    assert.equal(getServiceSelection("mine"), "mine-other", "the selection stays");
+    assert.equal(warn.mock.callCount(), 0, "no selection reads as stale");
+  });
+});
+
+describe("subscribeToProfileWrites", () => {
+
+  test("a listener runs once for each landed write, after the caches hold what the write stored, and stops when unsubscribed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const seen: boolean[] = [];
+    const unsubscribe = subscribeToProfileWrites(() => { seen.push("mapped.example.test" in getUserDomains()); });
+
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "mappedProfile" };
+    });
+
+    assert.deepEqual(seen, [true], "the one write called the listener once, with the mapping already in the cache");
+
+    unsubscribe();
+
+    await mutateProfiles((data) => {
+
+      data.profiles["another"] = { description: "Another write." };
+    });
+
+    assert.deepEqual(seen, [true], "a write after the unsubscribe calls nothing");
+  });
+
+  test("a refused write calls no listener", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const listener = t.mock.fn();
+
+    t.after(subscribeToProfileWrites(listener));
+
+    await writeFile(pathInDataDir(ctx, "profiles.json"), "this-is-not-valid-json", "utf-8");
+
+    await assert.rejects(async () => mutateProfiles(() => undefined), FileStoreParseError);
+
+    assert.equal(listener.mock.callCount(), 0);
+  });
+
+  test("a throwing listener is logged, the write's caller reads success, and the listeners after it still run", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const later = t.mock.fn();
+
+    t.after(subscribeToProfileWrites(() => { throw new Error("Listener failure"); }));
+    t.after(subscribeToProfileWrites(later));
+
+    await mutateProfiles((data) => {
+
+      data.profiles["landed"] = { description: "A write that lands." };
+    });
+
+    const file = await readPersistedJson(ctx, "profiles.json") as { profiles: Record<string, unknown> };
+
+    assert.ok("landed" in file.profiles, "the write landed");
+    assert.equal(later.mock.callCount(), 1, "the listener after the throwing one ran");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "A profile write listener failed: %s.", "Listener failure" ]], "the throw is logged once");
   });
 });

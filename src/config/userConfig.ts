@@ -6,8 +6,8 @@ import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
+import type { Migration, MigrationNote } from "./persistence.ts";
 import type { CliOverrides } from "./index.ts";
-import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getConfigFilePath } from "./paths.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -1063,7 +1063,7 @@ export function applyChannelsProviderRenameMigration(data: UserConfig): void {
  * Splits a legacy `dvrHost` value into the new `channelsDvr.host` / `channelsDvr.port` namespace. The host portion is always host-only, never host:port;
  * legacy values carrying an embedded port (e.g., `192.168.1.5:8089`) are split so the host lands at `channelsDvr.host` and the port lands at
  * `channelsDvr.port` IFF the user has not already customized the port. When both an embedded port and an explicit user-set port exist, the explicit port
- * wins (a warning is logged) and the embedded port is discarded - the user's deliberate choice takes precedence over implicit legacy data.
+ * wins (with a warning on the notes list) and the embedded port is discarded - the user's deliberate choice takes precedence over implicit legacy data.
  *
  * Splits at the LAST colon so bracket-wrapped IPv6 forms like `[::1]:8089` survive (the production setDvrHost function always rejects bare-colon values,
  * but disk files may carry hand-edited content the framework cannot vet). When the trailing portion does not parse as a valid port number (1..65535), the
@@ -1073,8 +1073,9 @@ export function applyChannelsProviderRenameMigration(data: UserConfig): void {
  * through the schema migration runner, never directly.
  *
  * @param data - The pre-migration UserConfig data, mutated in place.
+ * @param notes - The list a line about what the migration changed goes on, which the write that persists the change logs.
  */
-export function applyDvrHostNamespaceMigration(data: UserConfig): void {
+export function applyDvrHostNamespaceMigration(data: UserConfig, notes: MigrationNote[] = []): void {
 
   // The legacy field is not declared on the current UserConfig; we read it through a permissive cast to access the on-disk pre-migration shape. After migration
   // the field is deleted so it cannot leak into the post-migration write path.
@@ -1109,7 +1110,7 @@ export function applyDvrHostNamespaceMigration(data: UserConfig): void {
   data.channelsDvr.host = host;
 
   // Migrate the embedded port only when the user has not customized the port already. A user-set port reflects an explicit choice that overrides whatever the
-  // legacy host:port string encoded - prefer the explicit value and log the conflict so it is auditable.
+  // legacy host:port string encoded - prefer the explicit value and note the conflict so it is auditable.
   if(embeddedPort !== undefined) {
 
     const userPort = data.channelsDvr.port;
@@ -1119,8 +1120,8 @@ export function applyDvrHostNamespaceMigration(data: UserConfig): void {
       data.channelsDvr.port = embeddedPort;
     } else if(userPort !== embeddedPort) {
 
-      LOG.warn("Schema migration v3: legacy dvrHost \"%s\" carried embedded port %d but channelsDvr.port is already set to %d. " +
-        "Keeping the explicit port; embedded port discarded.", dvrHost, embeddedPort, userPort);
+      notes.push({ level: "warn", message: "Schema migration v3: legacy dvrHost \"" + dvrHost + "\" carried embedded port " + String(embeddedPort) +
+        " but channelsDvr.port is already set to " + String(userPort) + ". Keeping the explicit port; embedded port discarded." });
     }
   }
 

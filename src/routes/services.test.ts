@@ -777,4 +777,51 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
     assert.equal(sling[0]?.lineup, undefined, "the sling tag on the :predefined entry annotates nothing without a selection");
     assert.equal(yttv[0]?.lineup?.canonicalKey, "amcthrillers", "the loop goes on past the :predefined entry to the yttv variant");
   });
+
+  test("the selector match annotates a discovered channel through a variant past the :predefined entry on the same service", async () => {
+
+    await overrideOnHulu();
+
+    // The channel's active entry is the custom canonical on hulu, so the variant's selector is the one path into the sling lineup.
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers-own"] = { canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers",
+        url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" };
+    });
+
+    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
+      [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-own", "sling" ], [ "amcthrillers-yttv", "yttv" ] ],
+      "precondition: the :predefined entry leads on the tag");
+
+    const sling = await fetchLineup("sling");
+
+    assert.equal(sling[0]?.lineup?.canonicalKey, "amcthrillers");
+  });
+
+  test("the selector match reads the channel's first entry on the browsed service, in group order", async () => {
+
+    // A user's variant on the yttv service sorts ahead of the catalog's amcthrillers-yttv and carries a selector of its own, so the lineup matches that selector alone.
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers-aaa"] = { canonicalKey: "amcthrillers", channelSelector: "Own Spelling", url: "https://tv.youtube.com/live" };
+    });
+
+    const yttv = await fetchLineup("yttv");
+
+    assert.equal(yttv[0]?.lineup, undefined, "the catalog variant's selector is not read past the first entry on the service");
+  });
+
+  test("a channel with no group annotates the lineup of its own service", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["single-service"] = { channelSelector: "AMC Thrillers", name: "Single Service", url: "https://www.hulu.com/live" };
+    });
+
+    assert.equal(getServiceGroup("single-service"), undefined, "precondition: a single-service user channel has no group");
+
+    const hulu = await fetchLineup("hulu");
+
+    assert.equal(hulu[0]?.lineup?.canonicalKey, "single-service");
+  });
 });

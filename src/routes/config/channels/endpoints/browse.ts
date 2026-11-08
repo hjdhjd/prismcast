@@ -9,7 +9,7 @@
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, isPlainObject, sanitizeString } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { getServiceTagForChannel, hasAlternativeService } from "../../../../config/services.ts";
+import { findServiceEntry, getServiceTagForChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
 import { isHeldChannel, isPredefinedChannel, mutateChannels, updatePredefinedChannels, validateChannelKey, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
@@ -149,8 +149,11 @@ export function registerBrowseRoutes(app: Express): void {
     let removed = 0;
     let switched = 0;
 
-    // The sanitized URL of the first add the loop applies, which the service-filter warning reads once the write has landed.
-    let firstAddedUrl: string | undefined;
+    // The first channel the loop adds, which the service-filter warning reads once the write has landed.
+    let firstAddedChannel: UserChannel | undefined;
+
+    // The channels the loop adds, by key. The service groups hold only what is committed, so a later add of a key this batch added reads the draft entry here.
+    const addedChannels = new Map<string, UserChannel>();
 
     // Process all entries inside a single transactional mutation. Channel changes and service-selection changes go through data.* directly, so that portion of the
     // batch lands as one atomic write - the framework persists exactly what the fn produced. Atomicity covers only the channel and service-selection writes made
@@ -364,14 +367,28 @@ export function registerBrowseRoutes(app: Express): void {
           continue;
         }
 
+        // The channel already holds the service, which is the same nothing-new case as the key collision above: an add answers by the channel's entries on the service
+        // and never by the key it would compose, so a canonical on the service, or a variant on it under another key, skips the entry without an error message.
+        if(canonicalExists) {
+
+          const draftEntry = addedChannels.get(baseKey);
+          const holdsService = draftEntry ? (resolveServiceTag(draftEntry) === serviceSlug) : (findServiceEntry(baseKey, serviceSlug) !== undefined);
+
+          if(holdsService) {
+
+            continue;
+          }
+        }
+
         // When the key differs from baseKey, this is a service variant - pass baseKey as canonicalKey so buildUserChannel produces a variant with only service-
         // specific fields. Standalone channels (key === baseKey) get the full channel object with identity fields.
         const newChannel = buildUserChannel(entry, name, url, channelSelector, (key !== baseKey) ? baseKey : undefined);
 
         data.channels[key] = newChannel;
         allKeys.add(key);
+        addedChannels.set(key, newChannel);
         added++;
-        firstAddedUrl ??= url;
+        firstAddedChannel ??= newChannel;
 
         // Variants are not rendered as separate rows in the channel table (getChannelListing() skips them), so when this add created a variant, the key the
         // UI needs to refresh is the canonical baseKey, not the variant key that was actually written to data.channels.
@@ -412,9 +429,8 @@ export function registerBrowseRoutes(app: Express): void {
 
     LOG.info("Browse channels completed: %d added, %d switched, %d removed.", added, switched, removed);
 
-    // Check if the browsed service isn't in the active filter. All channels in a browse batch share the same service - derive the tag from the sanitized URL of
-    // the first add the batch applied.
-    const serviceWarning = firstAddedUrl ? buildServiceFilterWarning(firstAddedUrl) : undefined;
+    // Check if the browsed service isn't in the active filter. All channels in a browse batch share the same service - read it from the first add the batch applied.
+    const serviceWarning = firstAddedChannel ? buildServiceFilterWarning(firstAddedChannel) : undefined;
 
     sendSuccess(res, {
 

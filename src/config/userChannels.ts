@@ -7,7 +7,7 @@ import { CONFIG, writeProcessFields } from "./index.ts";
 import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, CustomizableField, ResolvedChannel, ResolvedChannelMap,
   SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
 import { LOG, containsNonPrintable, extractDomain, ownEntry, sanitizeString } from "../utils/index.ts";
-import type { Migration, ValidationIssue } from "./persistence.ts";
+import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
 import { applyServiceFilter, buildServiceGroups, getResolvedChannel, isChannelAvailableByService, isServiceVariant, resolveServiceKey,
   setServiceSelections } from "./services.ts";
@@ -141,8 +141,10 @@ export function getChannelsParseErrorMessage(): string | undefined {
  *   3 - Foxone-era service naming. The v2 -> v3 migration renames "foxcom" -> "foxone" in service selections and channel keys, and the special-case
  *       "fox-site" -> "fox-foxone" rename for the FoxOne variant stored under the "fox-site" key. Bumping this version also flushes parser-side legacy field
  *       cleanups (provider -> service field, providerSelections -> serviceSelections key) to disk on the same write that lands the foxone rename.
+ *   4 - Provable duplicates removed. The v3 -> v4 migration removes each user-keyed variant that tunes exactly as another entry of its channel, and moves a selection
+ *       naming it to the entry that stays.
  */
-const CURRENT_CHANNELS_SCHEMA_VERSION = 3;
+const CURRENT_CHANNELS_SCHEMA_VERSION = 4;
 
 /**
  * Compound data type for the channels file store. Carries channel entries alongside the metadata keys that are stored in the same JSON file. The framework
@@ -1035,6 +1037,31 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
       }
     },
     description: "Rename foxcom service references to foxone and persist legacy field name cleanup"
+  },
+  4: {
+
+    apply: (data: ChannelsFileData, notes: MigrationNote[] = []): void => {
+
+      for(const { canonicalKey, kept, removed } of collectDuplicateVariants(data.channels)) {
+
+        Reflect.deleteProperty(data.channels, removed);
+
+        if(data.serviceSelections[canonicalKey] === removed) {
+
+          // Selecting the canonical is stored as no selection, as setServiceSelection stores it.
+          if(kept === canonicalKey) {
+
+            Reflect.deleteProperty(data.serviceSelections, canonicalKey);
+          } else {
+
+            data.serviceSelections[canonicalKey] = kept;
+          }
+        }
+
+        notes.push({ level: "info", message: "Removed the duplicate channel variant '" + removed + "', which tunes exactly as '" + kept + "'." });
+      }
+    },
+    description: "Remove duplicate channel variants and repoint their selections"
   }
 };
 
@@ -1475,6 +1502,91 @@ function collectLegacyVariantStamps(channels: StoredChannelMap): string[] {
   }
 
   return stamps;
+}
+
+/**
+ * A stored variant the channels schema step removes, with what it needs to report the removal and move a selection naming it.
+ */
+interface DuplicateVariant {
+
+  // The canonical key of the channel the entries belong to, under which a selection is stored.
+  canonicalKey: string;
+
+  // The key of the entry that stays, which tunes exactly as the removed one.
+  kept: string;
+
+  // The key of the stored variant to remove.
+  removed: string;
+}
+
+/**
+ * Finds the stored variants that tune exactly as another entry of their channel: equal effective url, channelSelector and profile, an absent field equal to an absent
+ * one. Each entry is the canonical or a catalog or stored variant, resolved as the merged map resolves it. Between equal entries the canonical is kept, then a builtin
+ * key, then the lexically first key, and only a user-keyed stored variant is removed, so a catalog entry and a canonical always stay. A key another entry's
+ * canonicalKey names stays, because that entry depends on it, and so does a variant storing a field past its canonicalKey and the fields compared, which may be a
+ * customization. A :predefined original is no entry here: it exists only in a service group's custom-URL scenario, which this read would have to restate, so a copy
+ * beside it stays.
+ *
+ * Pure function of the stored map. The user domains are not loaded when a schema step runs, and equal url and profile give equal service tags under any domains.
+ * @param channels - The stored channels map.
+ * @returns Each removal, with the entry it duplicates. Empty when nothing is provably a duplicate.
+ */
+function collectDuplicateVariants(channels: StoredChannelMap): DuplicateVariant[] {
+
+  const canonicals = buildResolvedCanonicals(channels);
+  const variantKeysByCanonical = new Map<string, string[]>();
+
+  for(const key of new Set(Object.keys(PREDEFINED_CHANNELS)).union(new Set(Object.keys(channels)))) {
+
+    const classification = classifyEntry(key, ownEntry(channels, key));
+
+    if(classification.kind === "variant") {
+
+      variantKeysByCanonical.set(classification.canonicalKey, [ ...(variantKeysByCanonical.get(classification.canonicalKey) ?? []), key ]);
+    }
+  }
+
+  // What an entry tunes, as a comparable value: the binding fields a stored entry can carry, an absent field reading as null.
+  const tuningOf = (channel: ResolvedChannel): string => JSON.stringify(DELTA_ELIGIBLE_BINDING_KEYS.map((field) => channel[field] ?? null));
+
+  // Between equal variants a builtin key comes first, so it is the one kept.
+  const keyRank = (key: string): number => (Object.hasOwn(PREDEFINED_CHANNELS, key) ? 0 : 1);
+  const duplicates: DuplicateVariant[] = [];
+
+  for(const [ canonicalKey, variantKeys ] of variantKeysByCanonical) {
+
+    const canonical = ownEntry(canonicals, canonicalKey);
+
+    // A variant whose canonical is missing has no channel to duplicate an entry of.
+    if(!canonical) {
+
+      continue;
+    }
+
+    const keptByTuning = new Map([[ tuningOf(canonical), canonicalKey ]]);
+
+    for(const key of variantKeys.toSorted((a, b) => (keyRank(a) - keyRank(b)) || ((a < b) ? -1 : 1))) {
+
+      const predefined = ownEntry(PREDEFINED_CHANNELS, key);
+      const stored = ownEntry(channels, key);
+      const tuning = tuningOf(resolveVariant(canonical, predefined, stored));
+      const kept = keptByTuning.get(tuning);
+
+      if(!kept) {
+
+        keptByTuning.set(tuning, key);
+
+        continue;
+      }
+
+      if(!predefined && stored && !variantKeysByCanonical.has(key) && (filterToDeltaSurface(key, stored).stripped.length === 0)) {
+
+        duplicates.push({ canonicalKey, kept, removed: key });
+      }
+    }
+  }
+
+  return duplicates;
 }
 
 /**
@@ -3132,6 +3244,7 @@ export const __internalForTests = {
   buildResolvedCanonicals,
   channelsMigrations,
   classifyEntry,
+  collectDuplicateVariants,
   collectLegacyVariantStamps,
   detectIdentityFieldLoss,
   filterToDeltaSurface,

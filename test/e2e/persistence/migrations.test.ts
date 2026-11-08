@@ -3,28 +3,36 @@
  * migrations.test.ts: Integration coverage for the channel-store schema migration runner against real on-disk fixtures. Unit tests in persistence.test.ts
  * exercise the migration FRAMEWORK (run-in-order, gap detection, forward-compat, re-running safely) against synthetic stores; this suite exercises the actual
  * production migrations declared in userChannels.ts against canonical historical fixtures, catching regressions where a future migration breaks an older
- * shape's upgrade path. The two production migrations are:
+ * shape's upgrade path. The production migrations are:
  *
  *   - schema v1 -> v2: stamp canonicalKey on hyphenated user channel entries whose identity matches a predefined canonical.
  *   - schema v2 -> v3: rename foxcom service references to foxone (and the special case fox-site -> fox-foxone).
+ *   - schema v3 -> v4: remove each user-keyed variant that tunes exactly as another entry of its channel, and move a selection naming it to the entry that stays.
  *
  * Each test seeds a fresh data directory with a v1 channels.json (no schemaVersion field, treated as version 1 by the framework), then drives the migration
  * runner through the initializePersistence helper. That helper calls ensureAllMigrated() first, which runs each store's ensureMigrated() and persists the
  * upgrade to disk; only afterward does it call the load functions (initializeUserChannels) to hydrate module state from the already-migrated, already-persisted
  * content. After ensureAllMigrated has run, the on-disk file is re-read to verify the upgrade landed durably (not just in memory).
  */
-import { createIntegrationContext, initializePersistence, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
+import type { CanonicalChannel, VariantChannel } from "../../../src/types/index.ts";
+import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import { ensureAllMigrated, snapshotAllForRelease } from "../../../src/config/persistence.ts";
+import { getServiceGroup, getServiceSelection } from "../../../src/config/services.ts";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mutateChannels, readChannels } from "../../../src/config/userChannels.ts";
 import { CURRENT_CONFIG_SCHEMA_VERSION } from "../../../src/config/userConfig.ts";
+import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
+import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 describe("persistence migrations", () => {
 
-  test("v1 channels file with no schemaVersion field migrates to v3 and records the audit trail", async () => {
+  test("v1 channels file with no schemaVersion field migrates to v4 and records the audit trail", async () => {
 
-    /* Seed: a v1-shape channels.json (no schemaVersion key). The framework's parser treats absent schemaVersion as 1, so the runner must apply v2 and v3
-     * sequentially. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 3 and a migrationsApplied
-     * audit list with both descriptions in order.
+    /* Seed: a v1-shape channels.json (no schemaVersion key). The framework's parser treats absent schemaVersion as 1, so the runner must apply every migration
+     * in sequence. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 4 and a migrationsApplied
+     * audit list with every description in order.
      */
     await using ctx = await createIntegrationContext();
 
@@ -38,14 +46,15 @@ describe("persistence migrations", () => {
     const persisted = await readPersistedJson(ctx, "channels.json");
 
     assert.ok((typeof persisted === "object") && (persisted !== null), "channels.json should be a JSON object");
-    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 3, "schemaVersion should be at the current version");
+    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 4, "schemaVersion should be at the current version");
 
     const migrationsApplied = (persisted as { migrationsApplied?: unknown }).migrationsApplied;
 
     assert.ok(Array.isArray(migrationsApplied), "migrationsApplied audit trail should be present");
-    assert.equal(migrationsApplied.length, 2, "two migrations should have been applied (v1->v2 and v2->v3)");
+    assert.equal(migrationsApplied.length, 3, "every migration should have been applied (v1->v2, v2->v3 and v3->v4)");
     assert.match(migrationsApplied[0] as string, /canonicalKey/i, "first migration should be the canonicalKey stamping");
     assert.match(migrationsApplied[1] as string, /foxcom|foxone/i, "second migration should be the foxcom rename");
+    assert.match(migrationsApplied[2] as string, /duplicate/i, "third migration should be the duplicate removal");
   });
 
   test("v2 channels with foxcom service selection rename to foxone after migration", async () => {
@@ -98,7 +107,7 @@ describe("persistence migrations", () => {
 
   test("a file already at the current schema version is a no-op (repeat-safe)", async () => {
 
-    /* Seed a file that already declares schemaVersion: 3. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
+    /* Seed a file that already declares schemaVersion: 4. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
      * also re-call initializePersistence a second time to prove no migrations are re-applied even after a full reload cycle.
      */
     await using ctx = await createIntegrationContext();
@@ -106,14 +115,14 @@ describe("persistence migrations", () => {
     await writePersistedJson(ctx, "channels.json", {
 
       migrationsApplied: ["seeded-historical-entry"],
-      schemaVersion: 3
+      schemaVersion: 4
     });
 
     await initializePersistence(ctx);
 
     const after = await readPersistedJson(ctx, "channels.json") as { migrationsApplied: unknown[]; schemaVersion: number };
 
-    assert.equal(after.schemaVersion, 3, "schemaVersion should still be 3");
+    assert.equal(after.schemaVersion, 4, "schemaVersion should still be 4");
     assert.deepEqual(after.migrationsApplied, ["seeded-historical-entry"], "no new migrations should be appended when already at current");
   });
 
@@ -144,13 +153,13 @@ describe("persistence migrations - chain ordering and repeat safety across store
 
   /* This suite asserts the runner's behavior across two regimes that the per-step tests above did not directly exercise:
    *
-   *   1. Chain coverage: a v1-fixture boot must apply v2 AND v3 in chronological order, with each step's transformation visible in the final on-disk state. The
-   *      per-step tests in the prior describe block cover individual steps; these tests exercise both ends of the chain together. We exercise the chain on both
-   *      stores that carry migrations (config.json's enabledProviders/foxcom/dvrHost migrations and channels.json's canonicalKey/foxcom-rename migrations) so the
-   *      runner's contract holds independent of which store registers it.
+   *   1. Chain coverage: a v1-fixture boot must apply every migration in chronological order, with each step's transformation visible in the final on-disk state.
+   *      The per-step tests in the prior describe block cover individual steps; these tests exercise the whole chain together. We exercise the chain on each store
+   *      that carries migrations (config.json's enabledProviders/foxcom/dvrHost migrations and channels.json's canonicalKey/foxcom-rename/duplicate-removal
+   *      migrations) so the runner's contract holds independent of which store registers it.
    *
-   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v3 channels.json must skip both. The skip-fully-current case
-   *      is covered by the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the
+   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v4 channels.json must skip every one. The skip-fully-current
+   *      case is covered by the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the
    *      runner's version-walking loop is asserted end-to-end.
    *
    * Migration descriptions are hard-coded constants in production (configMigrations and channelsMigrations registries). Tests reference them via inline string
@@ -167,6 +176,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
   const CONFIG_V5_DESCRIPTION = "Drop the retired channel lineup precaching list";
   const CHANNELS_V2_DESCRIPTION = "Stamp canonicalKey on legacy user channel variant entries";
   const CHANNELS_V3_DESCRIPTION = "Rename foxcom service references to foxone and persist legacy field name cleanup";
+  const CHANNELS_V4_DESCRIPTION = "Remove duplicate channel variants and repoint their selections";
 
   test("v1 config.json with v2 + v3 legacy fields chains both transformations and records descriptions in version order", async () => {
 
@@ -240,7 +250,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
       serviceSelections?: Record<string, string>;
     };
 
-    assert.equal(persisted.schemaVersion, 3, "channels.json should be at the current schema version after the chain");
+    assert.equal(persisted.schemaVersion, 4, "channels.json should be at the current schema version after the chain");
 
     // v2's transformation: canonicalKey stamped on the hyphenated entry whose prefix matches a predefined canonical.
     const abcEntry = persisted["abc-custom"] as { canonicalKey?: string; url?: string } | undefined;
@@ -251,8 +261,9 @@ describe("persistence migrations - chain ordering and repeat safety across store
     // v3's transformation: foxcom selection renamed to foxone.
     assert.equal(persisted.serviceSelections?.["fox"], "fox-foxone", "v3 should rename fox-foxcom to fox-foxone");
 
-    // Application order: v2 description before v3 description in migrationsApplied.
-    assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION ], "migrationsApplied should list v2 before v3");
+    // Application order: each description in version order in migrationsApplied.
+    assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION, CHANNELS_V4_DESCRIPTION ],
+      "migrationsApplied should list every migration in version order");
   });
 
   test("v2 config.json skips v2 and applies every later migration (partial-chain repeat safety)", async () => {
@@ -293,19 +304,21 @@ describe("persistence migrations - chain ordering and repeat safety across store
       "v2 was already declared as applied; its description must not be re-appended");
   });
 
-  test("v3 channels.json skips both migrations (full-chain repeat safety)", async () => {
+  test("v4 channels.json skips every migration (full-chain repeat safety)", async () => {
 
     /* A file already at the current schema version must not have any migration re-applied. The existing no-op-on-repeat test in the prior describe block covers an
-     * empty fixture; here we use a richer fixture whose contents would be visibly mutated if either migration ran erroneously. We seed a -foxcom-suffixed key
-     * (which v3 would rename if executed) and assert it survives byte-for-byte. The negative observation (no rename) is the structural assertion.
+     * empty fixture; here we use a richer fixture whose contents would be visibly mutated if a migration ran erroneously. We seed a -foxcom-suffixed key (which v3
+     * would rename if executed) and a copy of its own sibling (which v4 would remove) and assert each survives byte-for-byte. The negative observation is the
+     * structural assertion.
      */
     await using ctx = await createIntegrationContext();
 
     await writePersistedJson(ctx, "channels.json", {
 
+      "abc-copy": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       "abc-foxcom": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       migrationsApplied: ["seeded-historical"],
-      schemaVersion: 3
+      schemaVersion: 4
     });
 
     await initializePersistence(ctx);
@@ -315,11 +328,428 @@ describe("persistence migrations - chain ordering and repeat safety across store
       schemaVersion?: number;
     };
 
-    assert.equal(persisted.schemaVersion, 3, "schemaVersion should still be 3 (no migration ran)");
+    assert.equal(persisted.schemaVersion, 4, "schemaVersion should still be 4 (no migration ran)");
     assert.deepEqual(persisted.migrationsApplied, ["seeded-historical"], "no new migration entries should be appended when already at current");
 
-    // The negative case: v3 was skipped. The -foxcom-suffixed key survives.
+    // The negative case: v3 and v4 were skipped. The -foxcom-suffixed key and the copy survive.
     assert.ok("abc-foxcom" in persisted, "v3 was skipped; the -foxcom-suffixed key must survive byte-for-byte");
     assert.equal("abc-foxone" in persisted, false, "v3 was skipped; no foxone-renamed shadow entry should be created");
+    assert.ok("abc-copy" in persisted, "v4 was skipped; the copy must survive byte-for-byte");
+  });
+});
+
+describe("persistence migrations - a config step's warning logs through the write", () => {
+
+  /* A boot's step applies a migration at its peek and again at its write, so a warning logged inside the migration would read twice on a boot that lands and once on a
+   * boot that fails. Each row reads the warning of the dvrHost conflict across the whole step, as an operator reads the log.
+   */
+  const CONFLICT_SEED = JSON.stringify({ channelsDvr: { port: 9999 }, dvrHost: "192.168.1.5:8089", schemaVersion: 2 });
+  const CONFLICT_LINE = "Schema migration v3: legacy dvrHost \"192.168.1.5:8089\" carried embedded port 8089 but channelsDvr.port is already set to 9999. " +
+    "Keeping the explicit port; embedded port discarded.";
+
+  /**
+   * Runs a step and collects the conflict's lines, each with its level.
+   * @param step - The step to run. A rejection is the row's to expect.
+   * @returns The lines' levels, in the order they were logged.
+   */
+  async function collectConflictLevels(step: () => Promise<unknown>): Promise<string[]> {
+
+    const levels: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.message === CONFLICT_LINE) {
+
+        levels.push(entry.level);
+      }
+    });
+
+    try {
+
+      await step();
+    } finally {
+
+      unsubscribe();
+    }
+
+    return levels;
+  }
+
+  test("the boot step logs one warning across its peek and its write", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writeFile(pathInDataDir(ctx, "config.json"), CONFLICT_SEED, "utf-8");
+
+    assert.deepEqual(await collectConflictLevels(ensureAllMigrated), ["warn"]);
+    assert.deepEqual(await collectConflictLevels(ensureAllMigrated), [], "a restart logs nothing");
+  });
+
+  test("a failed write logs no warning, and the next boot's landing write logs it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const main = pathInDataDir(ctx, "config.json");
+
+    await writeFile(main, CONFLICT_SEED, "utf-8");
+
+    // A directory standing at the store's temp path fails the atomic write before the rename, whichever user runs the suite.
+    await mkdir(main + ".tmp");
+
+    assert.deepEqual(await collectConflictLevels(async () => assert.rejects(ensureAllMigrated, { code: "EISDIR" })), [], "the write that failed claims nothing");
+    assert.equal(await readFile(main, "utf-8"), CONFLICT_SEED, "the file stands as seeded");
+
+    await rm(main + ".tmp", { recursive: true });
+
+    assert.deepEqual(await collectConflictLevels(ensureAllMigrated), ["warn"], "the next boot's write lands and logs");
+  });
+});
+
+describe("persistence migrations - schema v3 -> v4 removes provable duplicate variants", () => {
+
+  /* A row seeds a v3 channels.json and runs the boot's migration step, ensureAllMigrated, alone, so the file it reads holds what the step wrote: the load functions
+   * that follow in a boot can rewrite it through the normalizer. A row's channels are the catalog's amcthrillers, read from the catalog, where the catalog's entries
+   * are what it compares against, and otherwise a user channel on an invented domain. Each removal is one line, read off the log as an operator reads it.
+   */
+  const CATALOG_CANONICAL = PREDEFINED_CHANNELS["amcthrillers"] as CanonicalChannel;
+  const CATALOG_VARIANT = PREDEFINED_CHANNELS["amcthrillers-yttv"] as VariantChannel;
+  const COPY_OF_CANONICAL = { canonicalKey: "amcthrillers", channelSelector: CATALOG_CANONICAL.channelSelector, url: CATALOG_CANONICAL.url };
+  const COPY_OF_VARIANT = { canonicalKey: "amcthrillers", channelSelector: CATALOG_VARIANT.channelSelector, url: CATALOG_VARIANT.url };
+  const MINE = { name: "Mine", url: "https://example.test/mine" };
+  const MINE_URL = "https://example.test/copy";
+  const OVERRIDE_URL = "https://example.test/override";
+  const REMOVAL_LINE_OPENING = "Removed the duplicate channel variant";
+  const SELECTED_COPY_SEED = JSON.stringify({ "amcthrillers-sling": COPY_OF_CANONICAL, schemaVersion: 3, serviceSelections: { amcthrillers: "amcthrillers-sling" } });
+  const Z_URL = "https://example.test/z";
+
+  // The file's metadata, every other top-level key of the file being a channel entry.
+  interface UpgradedFile extends Record<string, unknown> {
+
+    migrationsApplied?: string[];
+    schemaVersion?: number;
+    serviceSelections?: Record<string, string>;
+  }
+
+  /* What a row seeds and what the step leaves. A row names its removals as [ removed, kept ] pairs, and every other entry the seed holds must stay as the seed holds
+   * it, so each row also reads as a check that the step touched nothing else. A row with a selection names the selections it expects after the step.
+   */
+  interface DuplicateRow {
+
+    channels: Record<string, unknown>;
+    expectedSelections?: Record<string, string>;
+    removals: readonly (readonly [ string, string ])[];
+    selections?: Record<string, string>;
+    title: string;
+  }
+
+  /**
+   * Runs a step of a row and collects the removal lines logged while it runs.
+   * @param step - The step to run. A rejection is the row's to expect.
+   * @returns The lines, in the order they were logged.
+   */
+  async function collectRemovalLines(step: () => Promise<unknown>): Promise<string[]> {
+
+    const lines: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.message.startsWith(REMOVAL_LINE_OPENING)) {
+
+        lines.push(entry.message);
+      }
+    });
+
+    try {
+
+      await step();
+    } finally {
+
+      unsubscribe();
+    }
+
+    return lines;
+  }
+
+  /**
+   * The line a removal logs.
+   * @param removed - The removed key.
+   * @param kept - The key that stays.
+   * @returns The line.
+   */
+  function removalLine(removed: string, kept: string): string {
+
+    return "Removed the duplicate channel variant '" + removed + "', which tunes exactly as '" + kept + "'.";
+  }
+
+  const ROWS: readonly DuplicateRow[] = [
+
+    {
+
+      channels: { "amcthrillers-sling": COPY_OF_CANONICAL, other: { name: "Other", url: "https://example.test/other" } },
+      removals: [[ "amcthrillers-sling", "amcthrillers" ]],
+      title: "a copy of the catalog's canonical under a user key goes"
+    },
+    {
+
+      channels: { "amcthrillers-sling": COPY_OF_CANONICAL },
+      expectedSelections: {},
+      removals: [[ "amcthrillers-sling", "amcthrillers" ]],
+      selections: { amcthrillers: "amcthrillers-sling" },
+      title: "a selection on a removed copy clears when the canonical is kept"
+    },
+    {
+
+      channels: { "amcthrillers-sling": COPY_OF_CANONICAL },
+      expectedSelections: { amcthrillers: "amcthrillers-yttv" },
+      removals: [[ "amcthrillers-sling", "amcthrillers" ]],
+      selections: { amcthrillers: "amcthrillers-yttv" },
+      title: "a selection on another entry stays when a copy goes"
+    },
+    {
+
+      channels: { mine: MINE, "mine-a": { canonicalKey: "mine", url: MINE_URL }, "mine-b": { canonicalKey: "mine", url: MINE_URL } },
+      expectedSelections: { mine: "mine-a" },
+      removals: [[ "mine-b", "mine-a" ]],
+      selections: { mine: "mine-b" },
+      title: "two equal user variants leave the lexically first, and a selection on the later moves to it"
+    },
+    {
+
+      channels: { "amcthrillers-aaa": COPY_OF_VARIANT },
+      expectedSelections: { amcthrillers: "amcthrillers-yttv" },
+      removals: [[ "amcthrillers-aaa", "amcthrillers-yttv" ]],
+      selections: { amcthrillers: "amcthrillers-aaa" },
+      title: "a user key goes for a catalog variant it equals though the user key sorts first, and a selection on it moves to the catalog's"
+    },
+    {
+
+      channels: { aa: { canonicalKey: "zz", url: Z_URL }, zz: { name: "Z", url: Z_URL } },
+      expectedSelections: {},
+      removals: [[ "aa", "zz" ]],
+      selections: { zz: "aa" },
+      title: "a user canonical stays and its equal variant goes though the variant's key sorts first"
+    },
+    {
+
+      channels: { aa: { canonicalKey: "zz", url: Z_URL }, bb: { canonicalKey: "aa", url: "https://example.test/b" }, zz: { name: "Z", url: Z_URL } },
+      removals: [],
+      title: "a variant another entry's canonicalKey names stays"
+    },
+    {
+
+      channels: { "amcthrillers-custom": { ...COPY_OF_CANONICAL, url: CATALOG_CANONICAL.url + "?other=1" } },
+      removals: [],
+      title: "a variant differing by url stays"
+    },
+    {
+
+      channels: { "amcthrillers-custom": { ...COPY_OF_CANONICAL, channelSelector: "Another Selector" } },
+      removals: [],
+      title: "a variant differing by channelSelector stays"
+    },
+    {
+
+      channels: { "amcthrillers-custom": { ...COPY_OF_CANONICAL, profile: "fullscreenApi" } },
+      removals: [],
+      title: "a variant differing by profile stays"
+    },
+    {
+
+      channels: { mine: MINE, "mine-a": { canonicalKey: "mine", channelSelector: "A Selector", url: MINE.url } },
+      removals: [],
+      title: "a variant with a channelSelector its canonical lacks stays"
+    },
+    {
+
+      channels: { mine: MINE, "mine-a": { canonicalKey: "mine", url: MINE.url } },
+      removals: [[ "mine-a", "mine" ]],
+      title: "a field absent from each entry reads as equal, so such a variant goes"
+    },
+    {
+
+      channels: { mine: MINE, "mine-a": { canonicalKey: "mine", channelSelector: null, url: MINE.url } },
+      removals: [[ "mine-a", "mine" ]],
+      title: "an explicit null reads as absent, so such a variant goes"
+    },
+    {
+
+      channels: { "amcthrillers-yttv": { channelSelector: CATALOG_CANONICAL.channelSelector, url: CATALOG_CANONICAL.url } },
+      expectedSelections: { amcthrillers: "amcthrillers-yttv" },
+      removals: [],
+      selections: { amcthrillers: "amcthrillers-yttv" },
+      title: "a builtin variant's stored override equal to the canonical stays"
+    },
+    {
+
+      channels: { amcthrillers: { url: OVERRIDE_URL }, "amcthrillers-sling": COPY_OF_CANONICAL },
+      removals: [],
+      title: "a copy beside its original stays, because the original is no entry"
+    },
+    {
+
+      channels: { amcthrillers: { url: OVERRIDE_URL }, "amcthrillers-copy": { ...COPY_OF_CANONICAL, url: OVERRIDE_URL } },
+      removals: [[ "amcthrillers-copy", "amcthrillers" ]],
+      title: "a copy of a user override's own binding goes, because the canonical compares as the override resolves"
+    },
+    {
+
+      channels: { "amcthrillers-sling": { ...COPY_OF_CANONICAL, service: "My Label" } },
+      removals: [],
+      title: "a copy storing a field past canonicalKey and the compared fields stays"
+    },
+    {
+
+      channels: { mine: MINE, "mine-a": { canonicalKey: "mine", url: MINE_URL }, other: { name: "Other", url: MINE_URL } },
+      removals: [],
+      title: "a variant equal to another channel's entry stays"
+    },
+    {
+
+      channels: { "dangling-a": { canonicalKey: "no-such-channel", url: MINE_URL }, "dangling-b": { canonicalKey: "no-such-channel", url: MINE_URL } },
+      removals: [],
+      title: "equal variants of a missing canonical stay"
+    }
+  ];
+
+  for(const { channels, expectedSelections, removals, selections, title } of ROWS) {
+
+    test(title, async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await writePersistedJson(ctx, "channels.json", { ...channels, migrationsApplied: ["seeded-historical"], schemaVersion: 3, serviceSelections: selections ?? {} });
+
+      const lines = await collectRemovalLines(ensureAllMigrated);
+      const { migrationsApplied, schemaVersion, serviceSelections, ...entries } = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
+      const removedKeys = new Set(removals.map(([removed]) => removed));
+
+      assert.equal(schemaVersion, 4, "the step stamps the file");
+      assert.deepEqual(migrationsApplied, [ "seeded-historical", "Remove duplicate channel variants and repoint their selections" ], "the audit trail gains one entry");
+      assert.deepEqual(entries, Object.fromEntries(Object.entries(channels).filter(([key]) => !removedKeys.has(key))), "every entry but the removals stands as seeded");
+      assert.deepEqual(serviceSelections ?? {}, expectedSelections ?? {}, "the selections read as the row names");
+      assert.deepEqual(lines, removals.map(([ removed, kept ]) => removalLine(removed, kept)), "each removal logs one line");
+    });
+  }
+
+  test("a boot leaves no removed key for a selection to name, so no selection reads as stale", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "channels.json", {
+
+      mine: MINE,
+      "mine-a": { canonicalKey: "mine", url: MINE_URL },
+      "mine-b": { canonicalKey: "mine", url: MINE_URL },
+      schemaVersion: 3,
+      serviceSelections: { mine: "mine-b" }
+    });
+
+    const warnings: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.level === "warn") {
+
+        warnings.push(entry.message);
+      }
+    });
+
+    await initializePersistence(ctx);
+    unsubscribe();
+
+    assert.equal(getServiceSelection("mine"), "mine-a", "the selection reads the entry that stays");
+    assert.deepEqual(warnings.filter((line) => line.includes("no longer valid")), [], "the group's check finds nothing stale");
+    assert.deepEqual(getServiceGroup("mine")?.variants.map((variant) => variant.key), [ "mine", "mine-a" ], "the group holds the entries that stay");
+  });
+
+  test("a restart writes nothing and logs nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writeFile(pathInDataDir(ctx, "channels.json"), SELECTED_COPY_SEED, "utf-8");
+
+    assert.equal((await collectRemovalLines(ensureAllMigrated)).length, 1, "precondition: the first boot's step removes the copy");
+
+    const main = pathInDataDir(ctx, "channels.json");
+    const before = { bak: await readFile(main + ".bak", "utf-8"), bytes: await readFile(main, "utf-8"), mtimeMs: (await stat(main)).mtimeMs };
+
+    assert.deepEqual(await collectRemovalLines(ensureAllMigrated), [], "the stamped file logs no line");
+    assert.deepEqual({ bak: await readFile(main + ".bak", "utf-8"), bytes: await readFile(main, "utf-8"), mtimeMs: (await stat(main)).mtimeMs }, before,
+      "neither the main file nor its backup moved");
+  });
+
+  test("a corrupt main with a v3 backup repairs through the step, one line for the write that lands it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const main = pathInDataDir(ctx, "channels.json");
+
+    await writeFile(main, "{ this is not JSON", "utf-8");
+    await writeFile(main + ".bak", SELECTED_COPY_SEED, "utf-8");
+
+    const lines = await collectRemovalLines(ensureAllMigrated);
+    const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
+
+    assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
+    assert.equal(file.schemaVersion, 4, "the main file is at the current version");
+    assert.equal("amcthrillers-sling" in file, false, "the backup's copy is gone from the main file");
+    assert.equal(file.serviceSelections, undefined, "the backup's selection on the copy cleared");
+  });
+
+  test("a read claims no removal and writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writeFile(pathInDataDir(ctx, "channels.json"), SELECTED_COPY_SEED, "utf-8");
+
+    let channels: Record<string, unknown> = {};
+    const lines = await collectRemovalLines(async () => { channels = (await readChannels()).channels; });
+
+    assert.equal("amcthrillers-sling" in channels, false, "the read's data holds the removal in memory");
+    assert.deepEqual(lines, [], "the read logs no removal");
+    assert.equal(await readFile(pathInDataDir(ctx, "channels.json"), "utf-8"), SELECTED_COPY_SEED, "the file stands as seeded");
+  });
+
+  test("a failed write logs no removal and leaves the file to the next boot, whose landing write logs it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const main = pathInDataDir(ctx, "channels.json");
+
+    await writeFile(main, SELECTED_COPY_SEED, "utf-8");
+
+    // A directory standing at the store's temp path fails the atomic write before the rename, whichever user runs the suite.
+    await mkdir(main + ".tmp");
+
+    const failed = await collectRemovalLines(async () => assert.rejects(ensureAllMigrated, { code: "EISDIR" }));
+
+    assert.deepEqual(failed, [], "the write that failed claims nothing");
+    assert.equal(await readFile(main, "utf-8"), SELECTED_COPY_SEED, "the file stands as seeded");
+
+    await rm(main + ".tmp", { recursive: true });
+
+    assert.deepEqual(await collectRemovalLines(ensureAllMigrated), [removalLine("amcthrillers-sling", "amcthrillers")], "the next boot's write lands and logs");
+  });
+
+  test("a write that reaches a v3 file through mutateChannels logs each removal once", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writeFile(pathInDataDir(ctx, "channels.json"), SELECTED_COPY_SEED, "utf-8");
+
+    const lines = await collectRemovalLines(async () => mutateChannels(() => undefined));
+    const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
+
+    assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
+    assert.equal(file.schemaVersion, 4);
+    assert.equal("amcthrillers-sling" in file, false);
+  });
+
+  test("the release snapshot taken before the step holds the file as the older build left it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writeFile(pathInDataDir(ctx, "channels.json"), SELECTED_COPY_SEED, "utf-8");
+    await snapshotAllForRelease("pre-vtest");
+    await ensureAllMigrated();
+
+    assert.equal(await readFile(pathInDataDir(ctx, "snapshots", "channels.json.pre-vtest"), "utf-8"), SELECTED_COPY_SEED);
   });
 });
