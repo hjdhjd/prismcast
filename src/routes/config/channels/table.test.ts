@@ -2,16 +2,16 @@
  *
  * table.test.ts: Tests for the channel-table rendering helpers. Coverage focuses on the public surface that other modules consume - the column-definition
  * constants, the buildChannelTableState aggregator, and the buildChannelTablePatch builder. The HTML-generating helpers (generateChannelRowHtml,
- * generateChannelEditRow, generateChannelsPanel, generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody) emit large strings that are
+ * generateChannelEditor, generateChannelsPanel, generateTagFilterContent, generateTagManagerBody) emit large strings that are
  * exercised end-to-end by the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing
  * the full markup.
  */
-import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, setTagRegistry,
-  transformChannelTags } from "../../../config/userChannels.ts";
-import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelEditRow, generateChannelRowHtml,
-  generateChannelsPanel, generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
+import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, mutateChannels,
+  setTagRegistry, transformChannelTags } from "../../../config/userChannels.ts";
+import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
+  generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { loadHealthState, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
+import { loadHealthState, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -20,6 +20,7 @@ import { VALID_SORT_FIELDS } from "../../../config/channelSort.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../testing.helpers.ts";
 import { generateBadge } from "../../components.ts";
+import { generateChannelEditor } from "./editor.ts";
 import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
@@ -194,15 +195,16 @@ describe("buildChannelTablePatch", () => {
     assert.deepEqual(Object.keys(row).toSorted(), [ "action", "displayRow", "key" ], "the row carries no field beside its action, key and display row");
     assert.ok(row.action === "update", "the row is an update");
     assert.ok(row.displayRow.includes("id=\"display-row-abc\""), "the row's HTML is abc's display row");
-    assert.equal(row.displayRow.includes("edit-row-"), false, "the row's HTML holds no edit form");
+    assert.equal(row.displayRow.includes("edit-channel-form-"), false, "the row's HTML holds no edit form");
   });
 });
 
 describe("login icon tri-state rendering", () => {
 
-  /* The login icon on service-bound channel rows renders one of three domain auth states: verified (health-success, green), needs-sign-in (health-failed, red),
-   * or unknown (no color class). We render through buildChannelTablePatch - the same primitive the health bridge uses for reactive row patches - and assert on
-   * the login button's class and title. The predefined "abc" channel resolves to the abc.com auth domain, which is what the marks below key on.
+  /* The login icon reads the login panel's answer for the source the next tune tries first. On a source a service stands behind it renders one of three domain auth
+   * states: verified (health-success, green), needs-login (health-failed, red), or unknown (no color class). We render through buildChannelTablePatch - the same
+   * primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The predefined "abc" channel resolves to the abc.com
+   * auth domain, which is what the marks below key on.
    */
   let clock: TestClock;
   let dir: string;
@@ -254,24 +256,42 @@ describe("login icon tri-state rendering", () => {
     const html = renderAbcRow();
 
     assert.match(html, /class="btn-icon btn-icon-login health-success"/, "login button carries the verified green class");
-    assert.match(html, /Click to open this channel in PrismCast&#39;s Chrome to log in or test\. /, "title leads with the login or test action");
+    assert.match(html, /Click to log in to this channel&#39;s sources\. /, "title leads with the login action");
     assert.match(html, / verified /, "title reports the verified state");
   });
 
-  test("renders the needs-sign-in state (health-failed, actionable title) when the domain is flagged", () => {
+  test("renders the needs-login state (health-failed, actionable title) when the domain is flagged", () => {
 
     /* Regression assertion for the needsLogin branch in generateChannelRowHtml's login icon block: the scenario seeds a needsLogin entry for abc.com, so the
-     * rendering enters the needsLogin arm - the appended health-failed class and the sign-in title are the mutations under test. The title must lead with the
-     * click action (the icon IS the remedy) and carry the detection timestamp.
+     * rendering enters the needsLogin arm - the appended health-failed class and the login title are the mutations under test. The title must lead with the
+     * click action (the panel it opens holds the remedy) and carry the detection timestamp.
      */
     markDomainAuthRequired("abc.com");
 
     const html = renderAbcRow();
 
-    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "login button carries the needs-sign-in red class");
-    assert.match(html, /Click to open this channel in PrismCast&#39;s Chrome to log in\./, "title leads with the login action");
+    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "login button carries the needs-login red class");
+    assert.match(html, /Click to log in to this channel&#39;s sources\. /, "title leads with the login action");
     assert.match(html, /needs login \(detected /, "title reports the detection state and timestamp");
-    assert.match(html, /aria-label="Log in"/, "the icon's accessible name is its action");
+    assert.match(html, /aria-label="Login status for [^"]+"/, "the icon's accessible name says what it opens and for which channel");
+    assert.match(html, /<button[^>]*btn-icon-login[^>]*aria-haspopup="dialog"/, "the icon says it opens a panel");
+  });
+
+  test("the login icon and the health icon read the source the walk names first, so a channel led by another service shows that service's state", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    markDomainAuth("abc.com");
+    markDomainAuthRequired("hulu.com");
+    markChannelSuccess("abc", "hulu.com", false);
+
+    const html = renderAbcRow();
+
+    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "the login icon reads the leading source's domain, whatever the channel's own domain holds");
+    assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the result filed under that domain");
   });
 
   test("returns to the neutral state after the flag is cleared by a fresh health reload", async () => {
@@ -288,13 +308,13 @@ describe("login icon tri-state rendering", () => {
   });
 });
 
-describe("generateServiceFilterToolbar", () => {
+describe("generateChannelsPanel - the Services link", () => {
 
   let dir: string;
 
   beforeEach(async () => {
 
-    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-toolbar-test-"));
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-link-test-"));
     initializeDataDir(dir);
     await initializeUserChannels();
   });
@@ -304,13 +324,12 @@ describe("generateServiceFilterToolbar", () => {
     await rm(dir, { force: true, recursive: true });
   });
 
-  test("returns a non-empty HTML string for the service filter toolbar", () => {
+  test("the panel holds the link to the Services tab, in the place an answer's link replaces", () => {
 
-    const html = generateServiceFilterToolbar();
+    const html = generateChannelsPanel();
 
-    assert.equal(typeof html, "string");
-    assert.ok(html.length > 0, "toolbar HTML must not be empty");
-    assert.match(html, /provider-toolbar/, "contains the toolbar root class");
+    assert.match(html, /<div class="services-link-row" id="services-link-row"><a class="services-link" href="#channels\/services" title="Rank your streaming services">/);
+    assert.doesNotMatch(html, /provider-toolbar|provider-filter-btn|provider-chips/, "the filter toolbar is gone");
   });
 });
 
@@ -468,13 +487,13 @@ describe("tag pills draw through the badge builder", () => {
   test("a row's tags column and the edit form's checkbox labels carry the builder's tag badge, escaped", () => {
 
     const displayRow = generateChannelRowHtml("abc");
-    const editRow = generateChannelEditRow("abc", []);
+    const editor = generateChannelEditor("abc", []);
     const badge = generateBadge(MARKUP_TAG, { variant: "tag" });
 
     assert.ok(badge.includes(">news &lt;b&gt; &amp; &quot;hot&quot;<"), "precondition: the builder escapes the tag");
     assert.ok(displayRow.includes(badge), "the tags column carries the builder's badge");
-    assert.ok(editRow.includes(badge + "</label>"), "the edit form's checkbox label carries the builder's badge");
-    assert.equal((displayRow + editRow).includes(MARKUP_TAG), false, "the raw tag appears nowhere in the row");
+    assert.ok(editor.includes(badge + "</label>"), "the edit form's checkbox label carries the builder's badge");
+    assert.equal((displayRow + editor).includes(MARKUP_TAG), false, "the raw tag appears nowhere in the row");
   });
 
   test("the tag manager's editable item carries the builder's rename badge, and its deleted item the plain tag badge", () => {
@@ -544,7 +563,7 @@ describe("getTagCounts (via buildChannelTablePatch tagCounts)", () => {
     assert.deepEqual(Object.keys(tagCounts).toSorted(), [...vocabulary].toSorted());
 
     // The per-tag denominator is the number of enabled, service-available channels. buildChannelTableState derives that same figure independently as
-    // counts.enabled, so a regression that changes the denominator (for example, dropping the availableByService filter) breaks this cross-check.
+    // counts.enabled, so a regression that changes the denominator (for example, dropping the availableByService check) breaks this cross-check.
     const enabledCount = buildChannelTableState().counts.enabled;
 
     // Iterate the entries rather than index the record by tag: Object.entries yields the concrete value type, so each denominator/count check reads a defined

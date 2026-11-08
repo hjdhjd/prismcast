@@ -46,6 +46,26 @@ describe("GET /config/channels/export", () => {
   });
 });
 
+describe("the import's answer", () => {
+
+  test("it names the channels alone when the file holds no orders, and the channels and the orders when it does", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const channel = { name: "Mine", url: "https://example.test/mine" };
+    const message = async (file: Record<string, unknown>): Promise<unknown> => (await postJson(app, "/config/channels/import", file)).body["message"];
+
+    assert.equal(await message({ mine: channel }), "Imported 1 channel successfully.");
+    assert.equal(await message({ another: channel, mine: channel }), "Imported 2 channels successfully.");
+    assert.equal(await message({ channelSources: { abc: { off: ["abc-hulu"] } }, mine: channel }), "Imported 1 channel and the source orders of 1 channel.");
+    assert.equal(await message({ another: channel, channelSources: { abc: { off: ["abc-hulu"] }, cnn: { off: ["cnn-hulu"] } }, mine: channel }),
+      "Imported 2 channels and the source orders of 2 channels.");
+  });
+});
+
 describe("the export's source choices and user variants", () => {
 
   // The URL the user channel's variant tunes.

@@ -2,11 +2,11 @@
  *
  * bulk.ts: Cross-channel bulk operations on the currently visible channel set.
  *
- * These endpoints operate on "visible" channels - entries that are both enabled and available under the current service filter. They reuse the same listing
+ * These endpoints operate on "visible" channels - entries that are both enabled and available under the current service list. They reuse the same listing
  * snapshot semantics so a bulk action targets exactly what the user sees in the table.
  */
 import type { Express, Request, Response } from "express";
-import { UNKNOWN_SORT_FIELD_MESSAGE, compareChannelSort, isChannelSortField } from "../../../../config/channelSort.ts";
+import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channelSort.ts";
 import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannels, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
@@ -49,10 +49,7 @@ export function registerBulkRoutes(app: Express): void {
       return;
     }
 
-    const listing = getVisibleChannels();
-
-    listing.sort((a, b) => compareChannelSort(a.channel, a.key, b.channel, b.key, sortField, sortDir));
-
+    const listing = sortChannels(getVisibleChannels(), { direction: sortDir, field: sortField, read: (entry) => entry });
     const affectedKeys: string[] = [];
 
     await mutateChannels((data) => {

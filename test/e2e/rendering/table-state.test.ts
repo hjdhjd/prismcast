@@ -5,7 +5,7 @@
  * harness rather than against synthetic listings. The unit tier (src/routes/config/channels/table.test.ts) covers each function's local guarantees in
  * isolation: counts.total = predefined+user, counts.enabled+counts.disabled = total, the patch shape carries counts/hdhrCounts/rows/scopeCounts, the tag
  * markers' wrapper classes appear, etc. Those are stable guarantees that hold regardless of state. This suite tests the independent surface: how the helpers
- * RESPOND to mutations through real production write paths - disabling a predefined channel, applying a service filter, customizing a field, requesting a
+ * RESPOND to mutations through real production write paths - disabling a predefined channel, applying a service list, customizing a field, requesting a
  * patch for multiple keys at once. The bug class this catches is patch-shape regressions (too few or too many rows in the response) and state-class drift
  * (a row missing the disabled/unavailable class even though the underlying state is correct).
  *
@@ -18,7 +18,7 @@ import { buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
-import { getServiceTagForChannel, setServiceOrder } from "../../../src/config/services.ts";
+import { getServiceGroup, getServiceTagForChannel, setServiceOrder } from "../../../src/config/services.ts";
 import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
@@ -37,7 +37,7 @@ describe("buildChannelTablePatch - composition against real channel state", () =
 
   afterEach(() => {
 
-    // Reset the service filter to the no-filter state. Disabled-predefined state is per-test - each test that disables a channel re-enables it before
+    // Reset the service list to the no-list state. Disabled-predefined state is per-test - each test that disables a channel re-enables it before
     // exiting because the process write to config.json lands in the per-test tmp data dir, but the in-memory CONFIG.channels.disabledPredefined list is
     // process-wide.
     setServiceOrder([]);
@@ -117,40 +117,90 @@ describe("buildChannelTablePatch - composition against real channel state", () =
     assert.match(displayRowOf(afterRow), /\bclass="[^"]*\bchannel-disabled\b/, "disabled predefined rows MUST carry the channel-disabled class");
 
     // Re-enable the predefined channel before exiting. The disabledPredefined list is process-wide in-memory state, and the suite-level afterEach intentionally
-    // resets only the service filter, not this list, so leaving the channel disabled would leak into later tests.
+    // resets only the service list, not this list, so leaving the channel disabled would leak into later tests.
     await enablePredefinedChannels([PREDEFINED_KEY]);
   });
 
-  test("a service-filtered channel renders with the channel-unavailable class in the patch row HTML", async () => {
+  test("a channel off the service list renders with the channel-unavailable class in the patch row HTML", async () => {
 
-    /* The running service filter, which setServiceOrder sets below, hides channels whose service tag is not in the enabled list. Production keeps the row in the DOM
-     * with reduced visibility CSS (channel-unavailable) rather than removing it - the row stays sortable and the count totals stay consistent across filter
-     * toggles. We use "amcthrillers" because it carries only sling and yttv variants - no "direct" tag. The "direct" tag is structurally always enabled
-     * (isServiceTagEnabled returns true for "direct" regardless of the filter), so a channel like "abc" that has a direct/network-owned variant can never be
-     * service-filtered. Any test asserting the channel-unavailable class must use a channel without a direct variant.
+    /* The running service list, which setServiceOrder sets below, hides channels whose service tag is not in the enabled list. Production keeps the row in the DOM
+     * with reduced visibility CSS (channel-unavailable) rather than removing it - the row stays sortable and the count totals stay consistent across list
+     * changes. We use "amcthrillers" because it carries only sling and yttv variants - no "direct" tag. The "direct" tag is structurally always enabled
+     * (isServiceTagEnabled returns true for "direct" regardless of the list), so a channel like "abc" that has a direct/network-owned variant can never be
+     * off the list. Any test asserting the channel-unavailable class must use a channel without a direct variant.
      */
-    const FILTERABLE_KEY = "amcthrillers";
+    const ONE_SERVICE_KEY = "amcthrillers";
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const tag = getServiceTagForChannel(FILTERABLE_KEY);
+    const tag = getServiceTagForChannel(ONE_SERVICE_KEY);
 
     assert.ok(tag && (tag.length > 0), "predefined channel must have a resolvable service tag for this scenario to be valid");
     assert.notEqual(tag, "direct", "the channel must NOT have a direct tag - direct is always enabled, defeating the test");
 
-    // Baseline assertion before applying the filter.
-    const beforeRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY]).rows, "row before filter");
+    // Baseline assertion before applying the list.
+    const beforeRow = firstOf(buildChannelTablePatch([ONE_SERVICE_KEY]).rows, "row before the list");
 
-    assert.doesNotMatch(displayRowOf(beforeRow), /\bclass="[^"]*\bchannel-unavailable\b/, "rows with no filter applied must NOT carry channel-unavailable");
+    assert.doesNotMatch(displayRowOf(beforeRow), /\bclass="[^"]*\bchannel-unavailable\b/, "rows with no list applied must NOT carry channel-unavailable");
 
-    // Apply a filter that includes a deliberately unmatching tag - none of amcthrillers' service tags match "this-tag-matches-nothing".
+    // Apply a list that includes a deliberately unmatching tag - none of amcthrillers' service tags match "this-tag-matches-nothing".
     setServiceOrder(["this-tag-matches-nothing"]);
 
-    const afterRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY]).rows, "row after filter");
+    const afterRow = firstOf(buildChannelTablePatch([ONE_SERVICE_KEY]).rows, "row after the list");
 
-    assert.match(displayRowOf(afterRow), /\bclass="[^"]*\bchannel-unavailable\b/, "service-filtered rows MUST carry the channel-unavailable class");
+    assert.match(displayRowOf(afterRow), /\bclass="[^"]*\bchannel-unavailable\b/, "rows off the service list MUST carry the channel-unavailable class");
+  });
+
+  test("a channel with every source off renders with its own class in the patch row, and the summary counts it as disabled as it does one off the list", async () => {
+
+    /* A channel with every source switched off stays in view where one the list leaves out hides, so each row carries its own class, but neither can tune and the
+     * playlist leaves each out, so the summary counts each as disabled. We use "amcthrillers" for each shape because it carries no "direct" source: first with its every
+     * source off under no list, then under a list naming none of its services.
+     */
+    const KEY = "amcthrillers";
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const baseline = buildChannelTableState().counts.disabled;
+    const sources = getServiceGroup(KEY)?.variants.map((variant) => variant.key) ?? [];
+
+    assert.ok(sources.length > 0, "precondition: the channel holds sources");
+
+    await mutateChannels((data) => {
+
+      data.channelSources[KEY] = { off: sources };
+    });
+
+    const off = displayRowOf(firstOf(buildChannelTablePatch([KEY]).rows, "row with every source off"));
+
+    assert.match(off, /\bclass="[^"]*\bchannel-sources-off\b/, "the row carries the class that stays in view");
+    assert.doesNotMatch(off, /\bclass="[^"]*\bchannel-unavailable\b/, "and not the class that hides");
+    assert.equal(buildChannelTableState().counts.disabled, baseline + 1, "the summary counts it as disabled");
+
+    await mutateChannels((data) => {
+
+      Reflect.deleteProperty(data.channelSources, KEY);
+    });
+    setServiceOrder(["this-tag-matches-nothing"]);
+
+    const unlisted = displayRowOf(firstOf(buildChannelTablePatch([KEY]).rows, "row the list leaves out"));
+
+    assert.match(unlisted, /\bclass="[^"]*\bchannel-unavailable\b/, "the row the list leaves out carries the class that hides");
+    assert.doesNotMatch(unlisted, /\bclass="[^"]*\bchannel-sources-off\b/, "and not the class that stays in view");
+    assert.ok(buildChannelTableState().counts.disabled > baseline, "the summary counts it as disabled too");
+  });
+
+  test("a row holds no service tag attribute for the page to read, because the server renders each row's state", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.doesNotMatch(displayRowOf(firstOf(buildChannelTablePatch([PREDEFINED_KEY]).rows, "row")), /data-provider-tags/);
   });
 });
 
@@ -226,7 +276,7 @@ describe("tag vocabulary renderers", () => {
     assert.match(html, /tag-manager-input/, "the input field is present so operators can add new tags");
   });
 
-  test("generateTagFilterContent emits a filter checkbox for every tag in the active vocabulary", async () => {
+  test("generateTagFilterContent emits a list checkbox for every tag in the active vocabulary", async () => {
 
     /* The tag filter dropdown drives the channels-table tag column filter. Every active vocabulary tag must appear as a tag-filter-checkbox so operators can
      * toggle column visibility per-tag. The renderer also emits a "Show None" toggle below the divider when the vocabulary is non-empty - we assert that

@@ -6,7 +6,6 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import type { ChannelSourceChoice } from "../../../src/types/index.ts";
 import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
@@ -258,7 +257,7 @@ describe("POST /config/channels/:key/revert - revert override to predefined", ()
     /* Seed a channelNumber override via PUT, then revert. The on-disk file should no longer carry the override entry. */
     await fetch(urlFor("/config/channels/abc"), {
 
-      body: JSON.stringify(makeFormBody({ channelNumber: "7", channelSelector: "ABC", name: "ABC", url: "https://abc.com/watch-live" })),
+      body: JSON.stringify({ channelNumber: "7", name: "ABC", sources: [{ channelSelector: "ABC", key: "abc", url: "https://abc.com/watch-live" }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });
@@ -305,7 +304,7 @@ describe("PUT /config/channels/:key - user-only channel full replace", () => {
     // Edit: rename the channel and clear both the stationId and channelNumber by submitting them empty. The rebuilt record should carry only name and url.
     const response = await fetch(urlFor("/config/channels/my-custom"), {
 
-      body: JSON.stringify(makeFormBody({ name: "Renamed", url: "https://example.test/custom" })),
+      body: JSON.stringify({ name: "Renamed", sources: [{ key: "my-custom", url: "https://example.test/custom" }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });
@@ -348,7 +347,7 @@ describe("PUT /config/channels/:key - user-only channel full replace", () => {
     // so the response must NOT carry the reload hint even though the record genuinely changed.
     const response = await fetch(urlFor("/config/channels/my-custom"), {
 
-      body: JSON.stringify(makeFormBody({ channelSelector: "NEW", name: "Custom", url: "https://example.test/b" })),
+      body: JSON.stringify({ name: "Custom", sources: [{ channelSelector: "NEW", key: "my-custom", url: "https://example.test/b" }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });
@@ -461,118 +460,5 @@ describe("PATCH /config/channels/:key - inline cell edits", () => {
     const entry = persisted["abcnews"] as { tags?: unknown };
 
     assert.deepEqual(entry.tags, [ "Documentary", "News", "Sports" ], "tags must be persisted in canonical sorted order");
-  });
-});
-
-describe("PUT /config/channels/:key - edit that matches a sibling variant", () => {
-
-  /* handlePredefinedEdit's findMatchingVariant branch: when a stored canonical override is edited so its submitted values exactly match a sibling service
-   * variant's predefined definition, the edit is an implicit revert-to-that-variant. The canonical override is deleted and channelSources is switched to the
-   * matched variant rather than storing a redundant custom override. abc is a real predefined channel whose canonical service is its own site; abc-hulu is a
-   * sibling variant (channelSelector "ABC", the Hulu Live URL) that inherits identity from the canonical. We first create a canonical override via an inline
-   * channelNumber edit, then PUT values matching the Hulu variant and assert the canonical override is gone and the service selection points at abc-hulu.
-   */
-
-  test("deletes the canonical override and names the matched variant first", async () => {
-
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    // Create a canonical override on abc via an inline channelNumber edit so isUserChannel("abc") is true when the sibling-match branch is evaluated.
-    const seedResponse = await fetch(urlFor("/config/channels/abc"), {
-
-      body: JSON.stringify({ channelNumber: 999 }),
-      headers: { "content-type": "application/json" },
-      method: "PATCH"
-    });
-
-    assert.equal(seedResponse.status, 200, "seeding the canonical override should succeed; body: " + (await seedResponse.clone().text()).slice(0, 200));
-
-    const seeded = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
-
-    assert.ok("abc" in seeded, "the canonical override should be on disk before the variant-matching edit");
-
-    // Edit abc so every submitted value matches the abc-hulu variant's predefined definition exactly: the Hulu channelSelector and URL, the inherited name and
-    // tags, and an empty channelNumber (the variant inherits no channelNumber from the canonical).
-    const response = await fetch(urlFor("/config/channels/abc"), {
-
-      body: JSON.stringify(makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" })),
-      headers: { "content-type": "application/json" },
-      method: "PUT"
-    });
-
-    assert.equal(response.status, 200, "the variant-matching PUT should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const body = await response.json() as { success: boolean };
-
-    assert.equal(body.success, true, "the response envelope should report success");
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown> & { channelSources?: Record<string, ChannelSourceChoice> };
-
-    assert.equal("abc" in persisted, false, "the canonical override must be deleted by the implicit variant revert");
-    assert.ok(persisted.channelSources, "channelSources should be present after switching the active variant");
-    assert.deepEqual(persisted.channelSources["abc"], { first: ["abc-hulu"] }, "the matched sibling variant must lead the channel's choice");
-  });
-
-  test("drops the names the revert made stale and keeps the rest of the choice, so the file stops carrying them", async () => {
-
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    // A custom URL with its original named ahead of it: their names go with the override, and the catalog variant switched off is the user's own and stays.
-    await mutateChannels((data) => {
-
-      data.channels["abc"] = { url: "https://example.test/custom" };
-      data.channelSources["abc"] = { first: [ "abc:predefined", "abc" ], off: ["abc-yttv"] };
-    });
-
-    const response = await fetch(urlFor("/config/channels/abc"), {
-
-      body: JSON.stringify(makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" })),
-      headers: { "content-type": "application/json" },
-      method: "PUT"
-    });
-
-    assert.equal(response.status, 200, "the variant-matching PUT should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown> & { channelSources?: Record<string, ChannelSourceChoice> };
-
-    assert.equal("abc" in persisted, false, "the custom URL is gone");
-    assert.deepEqual(persisted.channelSources?.["abc"], { first: ["abc-hulu"], off: ["abc-yttv"] }, "the file names the match and the user's own switch alone");
-  });
-
-  test("drops the name of a user-keyed variant the revert deleted", async () => {
-
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    await mutateChannels((data) => {
-
-      data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "Own Spelling", url: "https://www.hulu.com/watch/abc" };
-      data.channelSources["abc"] = { first: ["abc-mine"] };
-    });
-
-    const response = await fetch(urlFor("/config/channels/abc"), {
-
-      body: JSON.stringify(makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" })),
-      headers: { "content-type": "application/json" },
-      method: "PUT"
-    });
-
-    assert.equal(response.status, 200, "the variant-matching PUT should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown> & { channelSources?: Record<string, ChannelSourceChoice> };
-
-    assert.equal("abc-mine" in persisted, false, "the variant that led is gone");
-    assert.deepEqual(persisted.channelSources?.["abc"], { first: ["abc-hulu"] }, "and so is its name");
   });
 });

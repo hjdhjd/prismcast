@@ -9,9 +9,9 @@ import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSor
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, defaultServiceOrder, getChannelSources, getFirstSource, getResolvedChannel,
-  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, pruneChoice, rankListedSources, setChannelSources,
-  shortestFirst } from "./services.ts";
+import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getChannelSources, getFirstSource, getResolvedChannel, hasPredefinedSuffix,
+  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, pruneChoice, rankListedSources, setChannelSources, shortestFirst,
+  wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -243,17 +243,16 @@ export interface SourceOrderWrite {
 }
 
 /**
- * Writes a channel's own order and switches over a draft, the one helper each write of them shares. The order is stored as the shortest `first` that reproduces it, so a
- * channel following the list stores nothing and a service checked later still moves through the rest. The rank reads the caller's entries, which the write has just left,
- * so a changed URL names nothing on its own. A source the running list leaves out cannot take a place in the order, so a stored name of one stands beside what is asked,
- * ready for the service's return, and only a reset clears it. The channel's automatic-ranking choice stands in every case.
- * @param data - The channels file data, mutated in place.
- * @param canonicalKey - The canonical channel key.
+ * Reads what a write of a channel's own order and switches leaves of its choice. The order is stored as the shortest `first` that reproduces it, so a channel following
+ * the list stores nothing and a service checked later still moves through the rest. The rank reads the caller's entries, which the write has just left, so a changed URL
+ * names nothing on its own. A source the running list leaves out cannot take a place in the order, so a stored name of one stands beside what is asked, ready for the
+ * service's return, and only a reset clears it. The channel's automatic-ranking choice stands in every case.
+ * @param stored - The choice the channel holds.
  * @param write - What the write changes, and the channel's entries.
+ * @returns The choice the write leaves.
  */
-export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, { off, order, reset = false, sources }: SourceOrderWrite): void {
+export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | undefined, { off, order, reset = false, sources }: SourceOrderWrite): ChannelSourceChoice {
 
-  const stored = ownEntry(data.channelSources, canonicalKey);
   const storedFirst = reset ? [] : (stored?.first ?? []);
   const storedOff = reset ? [] : (stored?.off ?? []);
   const unlisted = new Set(sources.filter((source) => !isServiceTagEnabled(source.listTag)).map((source) => source.key));
@@ -261,7 +260,7 @@ export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, {
     storedFirst;
   const switchedOff = off ? [...new Set([ ...off, ...storedOff.filter((key) => unlisted.has(key)) ])] : storedOff;
 
-  data.channelSources[canonicalKey] = {
+  return {
 
     ...((stored?.automaticRanking === undefined) ? {} : { automaticRanking: stored.automaticRanking }),
     ...((first.length > 0) ? { first } : {}),
@@ -270,22 +269,14 @@ export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, {
 }
 
 /**
- * Takes a custom URL into a channel's choices. The rank already leads with a custom source, so it is named only when the channel has an order of its own to lead, and a
- * channel with no order follows the service list as it moves. Either way it comes back on.
+ * Writes a channel's own order and switches over a draft, the one helper each write of them shares.
  * @param data - The channels file data, mutated in place.
  * @param canonicalKey - The canonical channel key.
+ * @param write - What the write changes, and the channel's entries.
  */
-export function admitCustomSource(data: ChannelsFileData, canonicalKey: string): void {
+export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, write: SourceOrderWrite): void {
 
-  const choice = ownEntry(data.channelSources, canonicalKey);
-
-  if(choice?.first?.length) {
-
-    promoteSource(data, canonicalKey, canonicalKey);
-  } else if(choice?.off?.includes(canonicalKey)) {
-
-    data.channelSources[canonicalKey] = { ...choice, off: choice.off.filter((key) => key !== canonicalKey) };
-  }
+  data.channelSources[canonicalKey] = readSourceOrderWrite(ownEntry(data.channelSources, canonicalKey), write);
 }
 
 /**
@@ -316,16 +307,33 @@ export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, na
 }
 
 /**
- * Drops the names a revert made stale: the custom URL and the original it stood beside, and a user-keyed variant the revert deleted.
+ * Reads a list of source names through a rename.
+ * @param names - The source keys.
+ * @param renames - The new key of each name that changes.
+ * @returns The names as the rename leaves them, each keeping its place.
+ */
+export function renamedSourceKeys(names: readonly string[], renames: ReadonlyMap<string, string>): string[] {
+
+  return names.map((name) => renames.get(name) ?? name);
+}
+
+/**
+ * Renames sources in a channel's choice wherever it holds them, as a custom source's add or removal moves the channel's own key to another source.
  * @param data - The channels file data, mutated in place.
  * @param canonicalKey - The canonical channel key.
- * @param deletedVariantKey - The active variant whose stored entry the revert cleared, when it had one.
+ * @param renames - The new key of each name that changes.
  */
-export function dropRevertedSources(data: ChannelsFileData, canonicalKey: string, deletedVariantKey: string | undefined): void {
+export function renameSourceNames(data: ChannelsFileData, canonicalKey: string, renames: ReadonlyMap<string, string>): void {
 
-  const deletedVariant = (deletedVariantKey && !Object.hasOwn(PREDEFINED_CHANNELS, deletedVariantKey)) ? [deletedVariantKey] : [];
+  const choice = ownEntry(data.channelSources, canonicalKey);
 
-  dropSourceNames(data, canonicalKey, [ canonicalKey, canonicalKey + PREDEFINED_SUFFIX, ...deletedVariant ]);
+  if(!choice) {
+
+    return;
+  }
+
+  data.channelSources[canonicalKey] = { ...choice, ...(choice.first ? { first: renamedSourceKeys(choice.first, renames) } : {}),
+    ...(choice.off ? { off: renamedSourceKeys(choice.off, renames) } : {}) };
 }
 
 /**
@@ -418,8 +426,8 @@ function parseChannelsFile(raw: string): ChannelsFileData {
     }
   }
 
-  // Structural normalization: rename legacy "provider" field to "service" on channel entries. The old field was used as a display name override for the
-  // service selection dropdown; new installs always write "service". The schema migration to v3 stamps the version after this normalization is in memory,
+  // Structural normalization: rename legacy "provider" field to "service" on channel entries. The legacy field holds the display name override for a
+  // source; new installs always write "service". The schema migration to v3 stamps the version after this normalization is in memory,
   // ensuring the persist on next write drops the legacy field from disk.
   for(const channel of Object.values(channels)) {
 
@@ -779,7 +787,7 @@ function stripNulls(stored: StoredChannel): StoredChannel {
  * new delta's binding fields are applied. Non-binding fields (notably canonicalKey) on the existing entry are preserved. Returns null when the resulting
  * entry would be empty.
  *
- * Used by the producer (handlePredefinedEdit) when the user submits a form with explicit values - the form values are the authoritative declaration of the
+ * Used by the producer (the save in routes/config/channels/endpoints/crud.ts) when the user submits explicit values - they are the authoritative declaration of the
  * variant's binding state, so any pre-existing binding override on the variant entry is wiped.
  *
  * Pair with mergeVariantBinding (preserve-existing semantics) below. The two functions name the precedence rule explicitly so future callers pick the right
@@ -860,7 +868,7 @@ export function intersectBindingDeltas(primary: ChannelDelta, criterion: Channel
  * service. Returns undefined when no sibling matches - that is the legitimate "Custom URL" case where the user genuinely has a non-predefined URL, and an override
  * whose profile puts it on a service of its own is one, whatever domain its URL shares with a sibling.
  *
- * Used by both the producer (handlePredefinedEdit in routes/config/channels/endpoints/crud.ts) and the storage normalizer (normalizeChannelDeltas) to enforce
+ * Used by both the producer (the save in routes/config/channels/endpoints/crud.ts) and the storage normalizer (normalizeChannelDeltas) to enforce
  * the rule that a canonical override's binding fields must not duplicate a sibling variant's service. When a sibling matches, the user's intent is "default this
  * channel to the sibling's service" - architecturally expressed via channelSources, not via overriding the canonical URL. Both call sites share this single
  * helper so the inference rule lives in exactly one place.
@@ -980,8 +988,8 @@ function hasCanonicalBindingOverlap(channels: StoredChannelMap): boolean {
  *
  * - Canonical (predefined with user override): base is the predefined channel. Before delta minimization, any binding fields whose URL extracts to a sibling
  *   variant's domain and reads its service are healed by routing them to the matching variant entry and naming it first in channelSources - the same per-field routing
- *   the producer (handlePredefinedEdit) performs at write time. This makes the rule "canonical overrides only carry canonical-service binding" structurally
- *   self-healing for any data path that misses the producer (legacy data, hand-edited files, future producers).
+ *   the producer (the save in routes/config/channels/endpoints/crud.ts) performs at write time. This makes the rule "canonical overrides only carry canonical-service
+ *   binding" structurally self-healing for any data path that misses the producer (legacy data, hand-edited files, future producers).
  * - Variant: base is the resolved canonical layered with the predefined variant's service fields (the view the user sees in the form/table, so the delta
  *   records only what differs from that).
  * - Standalone: no base, null values are stripped as a storage convention.
@@ -1254,7 +1262,7 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
       if(resetCount > 0) {
 
         notes.push({ level: "warn", message: "The upgrade to channel sources reset the service choice of " + String(resetCount) +
-          ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Channels tab." });
+          ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Services tab." });
       }
     },
     description: "Reset every channel's service selection to the new source order"
@@ -1352,7 +1360,7 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
 
     const afterEntry = ownEntry(after, key);
 
-    // Whole entry removed - this is intentional deletion (removeUserChannel, clearChannelOverrides), not a silent drop.
+    // Whole entry removed - this is intentional deletion (removeUserChannel, clearSourceOverrides), not a silent drop.
     if(!afterEntry) {
 
       continue;
@@ -1493,25 +1501,6 @@ export async function runStartupChannelsCleanup(staleSelections: readonly string
   });
 }
 
-/* Source choices persist inside the channels.json envelope, so the writer that changes one belongs with the store that owns it. It routes through mutateChannels, which
- * hydrates the service-group module's choices cache from the data it just wrote.
- */
-
-/**
- * Names a source first for a channel through the file store. Goes through mutateChannels so the file write, integrity validation, and post-mutate cache hydration all
- * run uniformly - after the call returns, both disk and the choices cache reflect the new value.
- * @param canonicalKey - The canonical channel key.
- * @param serviceKey - The source to name first.
- * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
- */
-export async function setFirstSource(canonicalKey: string, serviceKey: string): Promise<void> {
-
-  await mutateChannels((data) => {
-
-    promoteSource(data, canonicalKey, serviceKey);
-  });
-}
-
 /**
  * Removes a channel the user added: its key and every stored entry whose canonicalKey names it, a copy its group folds included, so no entry is left naming a channel
  * that is gone. The caller holds the key to such a channel, because on a catalog key this would take the user's variants of a channel that stands.
@@ -1531,36 +1520,65 @@ export function removeUserChannel(channels: StoredChannelMap, key: string): void
   }
 }
 
+// A channel's stored entries on the catalog's variants, each holding the user's change to a source the catalog gave the channel.
+function storedCatalogVariants(channels: StoredChannelMap, canonicalKey: string): string[] {
+
+  return Object.keys(channels).filter((key) => ownEntry(PREDEFINED_CHANNELS, key)?.canonicalKey === canonicalKey);
+}
+
+// The binding fields of a catalog channel's stored entry that make the source the user added, which a revert keeps, or nothing when they sit on a service the channel
+// reaches.
+const addedSourceBinding = (canonicalKey: string, stored: StoredChannel): ChannelDelta => wouldBeCustomSource(canonicalKey, resolveStoredChannel(canonicalKey, stored)) ?
+  pickBindingFields(stored) : {};
+
 /**
- * Removes all user override entries for a canonical channel - both the canonical-stored entry and the active service variant's stored entry (when another source leads
- * the channel's effective order). Returns the stored entry that was deleted (canonical takes precedence; falls back to the variant entry when canonical is absent) so
- * callers can compute downstream effects like the playlist reload hint without duplicating the lookup.
+ * Reverts a catalog channel to the catalog's values, as far as those values reach: its identity fields and the catalog variants' stored bindings go, and what the user
+ * added stands, a custom binding on the channel's own entry and each user-keyed variant. The order and the switches stand too, because no source they can name goes, and
+ * a reset of them is its own act.
  *
- * Callers wrap the call in mutateChannels() and pass the resulting StoredChannelMap. The helper operates on the map directly; it does not own the mutation
- * lifecycle, allowing callers to combine the dual-delete with other operations (e.g., setting channelSources) in the same atomic write.
+ * Callers wrap the call in mutateChannels() and pass the resulting StoredChannelMap, so a revert stays one atomic write with anything beside it.
  * @param channels - The stored channels map to mutate in place.
- * @param canonicalKey - The canonical channel key. The active variant is its first source.
- * @returns The stored entry that existed pre-deletion (canonical first, variant fallback). Undefined when neither entry existed.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The channel's own stored entry as it stood before, which says what the playlist reload hint needs. Undefined when it held none.
  */
-export function clearChannelOverrides(channels: StoredChannelMap, canonicalKey: string): StoredChannel | undefined {
+export function clearSourceOverrides(channels: StoredChannelMap, canonicalKey: string): StoredChannel | undefined {
 
-  const resolvedKey = getFirstSource(canonicalKey);
-  const activeVariantKey = (resolvedKey === canonicalKey) ? undefined : resolvedKey;
+  const stored = ownEntry(channels, canonicalKey);
+  const added = stored ? addedSourceBinding(canonicalKey, stored) : {};
 
-  // Canonical takes precedence for the returned entry because the canonical entry is the editing target; the variant entry is secondary cleanup. Falls back
-  // to the variant entry only when canonical is absent so callers still see a non-undefined result for variant-only revert cases.
-  const canonicalStored = ownEntry(channels, canonicalKey);
-  const variantStored = activeVariantKey ? ownEntry(channels, activeVariantKey) : undefined;
-  const stored = canonicalStored ?? variantStored;
+  if(Object.keys(added).length > 0) {
 
-  Reflect.deleteProperty(channels, canonicalKey);
+    channels[canonicalKey] = added;
+  } else {
 
-  if(activeVariantKey) {
+    Reflect.deleteProperty(channels, canonicalKey);
+  }
 
-    Reflect.deleteProperty(channels, activeVariantKey);
+  for(const variantKey of storedCatalogVariants(channels, canonicalKey)) {
+
+    Reflect.deleteProperty(channels, variantKey);
   }
 
   return stored;
+}
+
+/**
+ * Reports whether a revert would change a channel: it is a catalog channel holding a stored field on any of its catalog sources, and a custom binding alone is no such
+ * field, because a revert keeps it.
+ * @param canonicalKey - The canonical channel key.
+ * @returns True when the channel holds something a revert clears.
+ */
+export function hasChannelOverrides(canonicalKey: string): boolean {
+
+  if(!isPredefinedChannel(canonicalKey)) {
+
+    return false;
+  }
+
+  const stored = ownEntry(loadedUserChannels, canonicalKey);
+  const added = stored ? addedSourceBinding(canonicalKey, stored) : {};
+
+  return Object.keys(stored ?? {}).some((field) => !Object.hasOwn(added, field)) || (storedCatalogVariants(loadedUserChannels, canonicalKey).length > 0);
 }
 
 /**
@@ -1827,7 +1845,7 @@ export async function initializeUserChannels(): Promise<void> {
     await runStartupChannelsCleanup(staleSelections);
   }
 
-  /* A file the config upgrade stamped holds the list in the order the filter kept it, and only here, with every store loaded and the groups built, is the name of every
+  /* A file the config upgrade stamped holds the list in the order it was stored, and only here, with every store loaded and the groups built, is the name of every
    * service known, so this is where the list takes the default order. The write dispatches the list's handler, which applies it, so this boot applies the list once. A
    * refused write leaves the state on disk for the next boot to repeat, unless a list write lands first and takes it off.
    */
@@ -1836,7 +1854,7 @@ export async function initializeUserChannels(): Promise<void> {
     await writeProcessFields((stored) => ({ "channels.serviceOrder": defaultServiceOrder(stored.channels?.serviceOrder ?? []), "channels.servicesUpgrade": "prompt" }));
   } else {
 
-    // The service groups are built, so the known tags are too: the running filter is the persisted list restricted to them, and the file keeps the list as saved.
+    // The service groups are built, so the known tags are too: the running list is the persisted list restricted to them, and the file keeps the list as saved.
     applyServiceOrder(CONFIG.channels.serviceOrder);
   }
 
@@ -2062,7 +2080,7 @@ function getMergedChannelMap(): ResolvedChannelMap {
  * The enabled field reflects whether the channel is available for streaming. A predefined channel, whether or not it carries an override, is disabled exactly
  * when its key is in disabledPredefined; standalone user channels are always enabled.
  *
- * Service variants (non-canonical keys in service groups) are filtered out from this listing - they are accessed via the service selection mechanism instead.
+ * Service variants (non-canonical keys in service groups) are filtered out from this listing - they are reached through their canonical's sources instead.
  *
  * Override entries produce a new resolved Channel object (via resolveStoredChannel()), which is a different reference from PREDEFINED_CHANNELS[key]. The service
  * system (services.ts) relies on this reference difference to detect user overrides via isUserOverride(). Predefined-only entries preserve the original reference.
@@ -2079,7 +2097,7 @@ export function getChannelListing(): ChannelListingEntry[] {
 
   for(const key of allKeys) {
 
-    // Skip service variants - they're accessed via service selection, not as separate channels.
+    // Skip service variants - they're reached as a canonical's sources, not as separate channels.
     if(isServiceVariant(key)) {
 
       continue;
@@ -2151,11 +2169,11 @@ export function getDefinedChannelKeys(): ReadonlySet<string> {
 }
 
 /**
- * Predicate for "visible" channels - entries that are both enabled and available under the current service filter. This is the single source of truth for what
+ * Predicate for "visible" channels - entries that are both enabled and available under the current service list. This is the single source of truth for what
  * "visible" means across bulk operations, the playlist, and the merged channel map. Every site that filters the listing by visibility routes through this
  * predicate so the definition lives in exactly one place.
  * @param entry - The listing entry to test.
- * @returns True when the channel is enabled and passes the service filter.
+ * @returns True when the channel is enabled and passes the service list.
  */
 export function isVisibleChannel(entry: ChannelListingEntry): boolean {
 
@@ -2163,7 +2181,7 @@ export function isVisibleChannel(entry: ChannelListingEntry): boolean {
 }
 
 /**
- * Returns the subset of getChannelListing() that is enabled and available under the current service filter. Built on top of isVisibleChannel so the visibility
+ * Returns the subset of getChannelListing() that is enabled and available under the current service list. Built on top of isVisibleChannel so the visibility
  * predicate lives in one place.
  * @returns Listing entries that pass the visibility predicate.
  */
@@ -2174,7 +2192,7 @@ export function getVisibleChannels(): ChannelListingEntry[] {
 
 /**
  * Returns the visible channels (predefined + user), with user channels taking precedence on key conflicts. A channel is visible when it is enabled and available
- * under the current service filter, as isVisibleChannel decides. Built on top of getChannelListing() to ensure a single merging code path.
+ * under the current service list, as isVisibleChannel decides. Built on top of getChannelListing() to ensure a single merging code path.
  * @returns The merged channel map holding only the visible channels.
  */
 export function getAllChannels(): ResolvedChannelMap {
@@ -2224,18 +2242,17 @@ export interface ChannelCustomizationEntry {
 }
 
 /**
- * Result of getChannelCustomizations. Carries the per-field provenance map and identifies the active service variant (if another source leads the channel's effective
- * order). Callers - the channel edit form's render and save paths - rely on both pieces to display the right "modified from default" indicators and to route saves to
- * the correct entry.
+ * Result of getChannelCustomizations. Carries the per-field provenance map and names the source its binding fields read when that is a variant. The channel editor's
+ * render relies on both pieces to display the right "modified from default" indicators.
  */
 export interface ChannelCustomizations {
 
-  // The variant key the canonical resolves to via the active service selection or service-filter fallback. Undefined when the canonical service is active
-  // (no selection, or selection points back at the canonical key, or canonical's service is enabled and no override is in play).
+  // The variant whose entry the binding fields read: the source named, or by default the first source of the channel's effective order. Undefined when that source is the
+  // canonical itself.
   activeVariantKey: string | undefined;
 
-  // Field-name keyed customization map. Includes only fields that the user has explicitly stored (in either the canonical or the active-variant entry).
-  // When the same field appears in both stored entries, the variant entry wins because variant resolution overlays the variant's value last.
+  // Field-name keyed customization map. Includes only fields that the user has explicitly stored: identity fields in the canonical's entry, and binding fields in the
+  // entry of the source named, one source's change never marking another's.
   //
   // Map keys are typed as CustomizableField so consumers cannot look up arbitrary strings - typos and unsupported fields are caught at compile time. Pass 2
   // (variant-stored fields) applies the variant binding-only allowlist via getAllowedFieldsForShape so identity fields encountered on a variant entry never
@@ -2306,26 +2323,21 @@ function computeResetValue(field: string, storedIn: CustomizationStoredIn, prede
  * customized (instead of comparing resolved values to predefined values, which produces false positives when a non-canonical service is active and the
  * resolved value legitimately differs from the canonical's predefined value).
  *
- * Resolution: for each field present in the user's canonical-stored entry, mark customized with storedIn="canonical" and resetValue from computeResetValue.
- * For each field present in the active variant's stored entry, mark customized with storedIn="variant" and resetValue from computeResetValue (which handles
- * variant-inheritance fallback). Variant entries override canonical entries on the same field name because variant resolution overlays the variant's value
- * last.
+ * Resolution: identity fields read the user's canonical-stored entry and binding fields read the stored entry of the source named alone, so a source shows no dot or
+ * reset for what the canonical or another source holds. Each field found is marked customized with its storedIn and the resetValue computeResetValue reads (which
+ * handles variant-inheritance fallback).
  *
- * Pass 2 (variant-stored fields) restricts the walked field set via getAllowedFieldsForShape so identity fields encountered on a variant entry are silently
- * dropped from the customization map, matching the resolver's behavior. The "canonicalKey" field is similarly excluded from both passes - structural metadata,
- * not user-customizable.
+ * The variant pass restricts the walked field set via getAllowedFieldsForShape so identity fields encountered on a variant entry are silently dropped from the
+ * customization map, matching the resolver's behavior. The "canonicalKey" field is similarly excluded from both passes - structural metadata, not user-customizable.
  * @param canonicalKey - The canonical channel key.
- * @returns The customization provenance map and the active variant key (when applicable).
+ * @param sourceKey - The source whose binding fields to read, by default the first source of the channel's effective order.
+ * @returns The customization provenance map and the variant its binding fields read (when applicable).
  */
-export function getChannelCustomizations(canonicalKey: string): ChannelCustomizations {
+export function getChannelCustomizations(canonicalKey: string, sourceKey: string = getFirstSource(canonicalKey)): ChannelCustomizations {
 
   const customizations = new Map<CustomizableField, ChannelCustomizationEntry>();
   const predefinedCanonical = ownEntry(PREDEFINED_CHANNELS, canonicalKey);
-
-  // Determine the active variant: the channel's first source, which is the canonical key itself when the canonical service leads (no override is needed) and the
-  // variant key otherwise.
-  const resolvedKey = getFirstSource(canonicalKey);
-  const activeVariantKey = (resolvedKey === canonicalKey) ? undefined : resolvedKey;
+  const activeVariantKey = (sourceKey === canonicalKey) ? undefined : sourceKey;
 
   // Walk a stored entry against its shape's allowed-field set, recording each customized field. The shape rule is computed via getAllowedFieldsForShape so
   // canonical-stored entries see the full delta surface and variant-stored entries see only the variant binding-only subset (identity-on-variants is dropped).
@@ -2356,16 +2368,16 @@ export function getChannelCustomizations(canonicalKey: string): ChannelCustomiza
     }
   };
 
-  // Pass 1: canonical-stored customizations. The canonical entry's allowed shape is the full delta surface (identity + binding delta-eligible).
+  // Pass 1: canonical-stored customizations. The canonical entry's allowed shape is the full delta surface (identity + binding delta-eligible), and its binding fields
+  // speak for the canonical's own source alone, so a variant named reads only its identity half.
   const canonicalStored = ownEntry(loadedUserChannels, canonicalKey);
 
   if(canonicalStored) {
 
-    recordCustomizations(canonicalKey, canonicalStored, "canonical", undefined);
+    recordCustomizations(canonicalKey, activeVariantKey ? pickIdentityFields(canonicalStored) : canonicalStored, "canonical", undefined);
   }
 
-  // Pass 2: variant-stored customizations. The variant entry's allowed shape is binding-only. Variant entries override canonical entries on the same field
-  // name (last-overlay-wins matches resolution semantics).
+  // Pass 2: variant-stored customizations. The variant entry's allowed shape is binding-only.
   if(activeVariantKey) {
 
     const variantStored = ownEntry(loadedUserChannels, activeVariantKey);
@@ -2639,6 +2651,18 @@ export function isPredefinedChannel(key: string): boolean {
 }
 
 /**
+ * Reports whether a source is one the user added, so a save can remove it: a channel's custom source, or a variant the user keyed. A catalog source and the original
+ * beside a custom source are not the user's, and the key of a channel the user added is the channel itself.
+ * @param canonicalKey - The canonical channel key.
+ * @param source - The source.
+ * @returns True when a save can remove the source.
+ */
+export function isRemovableSource(canonicalKey: string, { custom, key }: Pick<SourceEntry, "custom" | "key">): boolean {
+
+  return custom || ((key !== canonicalKey) && !hasPredefinedSuffix(key) && !isPredefinedChannel(key));
+}
+
+/**
  * Returns the East canonical key for a Pacific channel. Pacific canonicals are auto-generated by generatePacificDefinitions with a "p" suffix (e.g., "disneyp"
  * from "disney"). When a Pacific canonical's logo or other brand-level metadata is unavailable, the East counterpart provides a fallback. Returns undefined
  * when the key is not a Pacific canonical (doesn't end with "p" or the base key isn't predefined).
@@ -2904,6 +2928,22 @@ export async function markSetupCompleted(): Promise<ProcessWriteResult> {
 }
 
 /**
+ * Closes the upgrade's prompt through one process write, when the user keeps their setup: the state reads done and the list stands, in CONFIG before this resolves and in
+ * the file too unless the store refuses the write, which the answer reports while the state holds until the next restart, so a prompt whose close was refused opens once
+ * more. A boot whose write the store refused left the ordering owed on disk, and the state moving past it would leave that list unsorted for good, so this write orders
+ * it. The running list took that order at that boot, so nothing the page shows moves.
+ * @returns Whether the file took the write.
+ */
+export async function closeServicesPrompt(): Promise<ProcessWriteResult> {
+
+  return writeProcessFields((stored) => ({
+
+    ...((stored.channels?.servicesUpgrade === "order") ? { "channels.serviceOrder": defaultServiceOrder(stored.channels.serviceOrder ?? []) } : {}),
+    "channels.servicesUpgrade": "done"
+  }));
+}
+
+/**
  * Returns all predefined channels regardless of disabled state, excluding service variants. Used by the UI to show all predefined channels including disabled ones.
  * Service variants are internal implementation details of channel delivery and are not channels themselves.
  * @returns The predefined channel map with canonical entries only.
@@ -2990,8 +3030,8 @@ export function getEastWithPacificPredefinedKeys(): string[] {
 
 /**
  * Computes enabled/total counts for each predefined channel scope (all, east, pacific) against the current disabled set. Both the enabled count and
- * the total are filtered by service availability so that the displayed counts match the visible channel table. When no service filter is active,
- * all channels pass and the counts are unaffected. Used by the server-side HTML renderer and by buildChannelTableState, so every channel table patch carries them.
+ * the total take only the channels a tune could try, so a channel with every source off shows in the channel table while staying outside them. Used by the server-side
+ * HTML renderer and by buildChannelTableState, so every channel table patch carries them.
  * @returns An object with `all`, `east`, and `pacific` keys, each containing `{ enabled, total }`.
  */
 export function getPredefinedScopeCounts(): { all: { enabled: number; total: number }; east: { enabled: number; total: number };
@@ -3012,7 +3052,7 @@ export function getPredefinedScopeCounts(): { all: { enabled: number; total: num
 
 /**
  * Checks if a channel is available for streaming. A channel is available if it exists in the merged channel map returned by getAllChannels(), which holds only
- * the visible channels: enabled, and available under the current service filter.
+ * the visible channels: enabled, and available under the current service list.
  * @param key - The channel key to check.
  * @returns True if the channel can be streamed.
  */

@@ -341,8 +341,8 @@ export interface DomainConfig {
   // Omit for sites with no such overlay.
   hideSelector?: string;
 
-  // Optional URL to a service logo or icon. When specified, tried first before the domain-derived Apple touch icon and favicon fallbacks in the service filter
-  // dropdown, chips, and browse modal. Use for services whose favicon or touch icon is missing, low quality, or doesn't represent the brand well.
+  // Optional URL to a service logo or icon. When specified, tried first before the domain-derived Apple touch icon and favicon fallbacks in the service list, the
+  // Sources cell, and the browse modal. Use for services whose favicon or touch icon is missing, low quality, or doesn't represent the brand well.
   iconUrl?: string;
 
   // URL to navigate to for authentication. Some sites show different login options on their homepage vs their player page. When set, the auth route navigates to
@@ -357,12 +357,12 @@ export interface DomainConfig {
   // (fullscreen method, iframe handling, etc.). Omit for domains that only need a display name.
   profile?: string;
 
-  // Friendly service name shown in the UI source column, service dropdowns, and labels. When set, this name is used instead of the raw domain string (e.g.,
+  // Friendly service name shown in the Sources cell, the service list, and labels. When set, this name is used instead of the raw domain string (e.g.,
   // "Hulu" instead of "hulu.com"). Omit to fall back to the concise domain extracted from the URL.
   service?: string;
 
-  // Service filter tag for streaming services. Channels whose canonical URL matches a domain with this field are identified as belonging to this streaming
-  // service for filtering purposes. Domains that share a tag (e.g., "watch.sling.com" and a hypothetical "sling.com" variant) are treated as the same service.
+  // Service list tag for streaming services. Channels whose canonical URL matches a domain with this field are identified as belonging to this streaming
+  // service on the service list. Domains that share a tag (e.g., "watch.sling.com" and a hypothetical "sling.com" variant) are treated as the same service.
   // Omit for network-owned sites (abc.com, nbc.com, espn.com, etc.) - they are implicitly tagged "direct".
   serviceTag?: string;
 

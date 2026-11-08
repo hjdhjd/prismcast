@@ -172,12 +172,12 @@ describe("generateConfigSubtabScript", () => {
 
     assert.match(script, /window\.login\s*=\s*\{/);
 
-    for(const method of [ "startForChannel(channel)", "startForService(service)", "async dismiss(service)", "async end()" ]) {
+    for(const method of [ "startForService(service, opener)", "startForUrl(url, opener)", "async dismiss(service)", "async end()" ]) {
 
       assert.ok(script.includes("\n    " + method + " {"), "the namespace holds " + method);
     }
 
-    assert.doesNotMatch(script, /window\.(startChannelLogin|startServiceLogin|dismissServiceLogin|endLogin)\b/, "no login method stands on window alone");
+    assert.doesNotMatch(script, /window\.(startServiceLogin|startSourceLogin|dismissServiceLogin|endLogin)\b/, "no login method stands on window alone");
   });
 
   test("exposes the column-toggle and visibility handlers for the channel table", () => {

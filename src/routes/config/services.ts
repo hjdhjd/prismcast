@@ -11,6 +11,7 @@ import { deleteUserProfile, getUserDomains, getUserProfiles, isKnownProfile, isU
   validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
+import { generateServicesLink, generateServicesPanel } from "./channels/servicesPanel.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
 import { readRequestBody, readTextField, sendConflictError, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
@@ -18,6 +19,9 @@ import { FileStoreRefusalError } from "../../config/persistence.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
 import { generateWizardModal } from "../components.ts";
+
+// A profile or a domain mapping can change any channel's service tag and label, so the answer to a write re-renders every row, and the panels those tags feed follow it.
+const everyListedChannel = (): string[] => getChannelListing().map((entry) => entry.key);
 
 /**
  * One field the profile wizard renders and round-trips. The same descriptor shape types both the per-strategy field lists (WIZARD_STRATEGIES) and the flat
@@ -147,7 +151,7 @@ export function generateCustomProfilesPanel(): string {
 
     buttons: [
       { action: ACTIONS.closeImportModal, label: "Cancel", position: "right" },
-      { action: ACTIONS.executeImport, id: "import-btn", label: "Import", position: "right", size: "sm", variant: "primary" }
+      { action: ACTIONS.executeImport, id: "import-btn", label: "Import", position: "right", variant: "primary" }
     ],
     closeAction: ACTIONS.closeImportModal,
     contentId: "import-modal-body",
@@ -267,7 +271,7 @@ export function generateCustomProfilesPanel(): string {
     body: exportBody,
     buttons: [
       { action: ACTIONS.closeExportModal, label: "Cancel", position: "right" },
-      { action: ACTIONS.executeExport, id: "export-btn", label: "Export", position: "right", size: "sm", variant: "primary" }
+      { action: ACTIONS.executeExport, id: "export-btn", label: "Export", position: "right", variant: "primary" }
     ],
     closeAction: ACTIONS.closeExportModal,
     id: "export-modal",
@@ -597,7 +601,8 @@ export function setupProfileRoutes(app: Express): void {
 
       sendSuccess(res, {
 
-        data: { key, panelHtml: generateCustomProfilesPanel() },
+        affectedKeys: everyListedChannel(),
+        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() },
         message: "Profile '" + key + "' " + actionLabel + " successfully."
       });
     } catch(error) {
@@ -632,7 +637,8 @@ export function setupProfileRoutes(app: Express): void {
 
       sendSuccess(res, {
 
-        data: { key, panelHtml: generateCustomProfilesPanel() },
+        affectedKeys: everyListedChannel(),
+        data: { key, linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel() },
         message: "Profile '" + key + "' deleted successfully."
       });
     } catch(error) {
@@ -723,7 +729,9 @@ export function setupProfileRoutes(app: Express): void {
 
       sendSuccess(res, {
 
-        data: { panelHtml: generateCustomProfilesPanel(), summary: importResult, warnings: importResult.warnings },
+        affectedKeys: everyListedChannel(),
+        data: { linkHtml: generateServicesLink(), panelHtml: generateCustomProfilesPanel(), servicesPanelHtml: generateServicesPanel(), summary: importResult,
+          warnings: importResult.warnings },
         message: summary
       });
     } catch(error) {

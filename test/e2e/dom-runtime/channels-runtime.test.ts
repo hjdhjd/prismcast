@@ -40,6 +40,7 @@ usePageTestCatalog();
 const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { installHoldRig, pointerEvent, rowTop } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
@@ -138,6 +139,36 @@ interface CapturedFetchCall {
 function getDisplay(ctx: DisposableDomTestContext, id: string): string {
 
   return ctx.evaluate("(document.getElementById('" + id + "') && document.getElementById('" + id + "').style.display) || ''") as string;
+}
+
+/**
+ * Shows the Channels tab's panel, which the served page leaves hidden behind the Overview, so a modal inside it reads as rendered. The tab script does not run in this
+ * suite, so the row moves the classes switchTab moves.
+ * @param ctx - The DOM test context.
+ */
+function showChannelsPanel(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+}
+
+/**
+ * Dispatches a keydown from the focused element, or the body with none focused, as a key press reaches the document.
+ * @param ctx - The DOM test context.
+ * @param key - The key.
+ */
+function pressKey(ctx: DisposableDomTestContext, key: string): void {
+
+  ctx.evaluate("(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: '" + key + "' }));");
+}
+
+/**
+ * Plants a button in the page's body carrying a click action, the control a row opens a modal from.
+ * @param ctx - The DOM test context.
+ * @param action - The action the button dispatches.
+ */
+function plantOpener(ctx: DisposableDomTestContext, action: string): void {
+
+  ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"harness-opener\" data-click-action=\"" + action + "\">Open</button>');");
 }
 
 /**
@@ -247,15 +278,51 @@ async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, di
   await ctx.flushAsync();
 }
 
-// The services the Setup Wizard's login step rows offer, in the shape the server embeds. Each is enabled so the service selection step renders it checked, and
-// there is more than one so a row can watch the step advance to the next service and past the last one to the summary.
+// The services the Setup Wizard's login step rows offer, in the shape the server embeds, more than one so a row can watch the step advance to the next service and past
+// the last one to the summary.
 const LOGIN_STEP_SERVICES = [
-  { displayName: "Fios TV", domain: "tv.verizon.com", enabled: true, tag: "fios" },
-  { displayName: "Hulu", domain: "hulu.com", enabled: true, tag: "hulu" }
+  { displayName: "Fios TV", domain: "tv.verizon.com", tag: "fios" },
+  { displayName: "Hulu", domain: "hulu.com", tag: "hulu" }
 ];
 
 /**
- * Opens the Setup Wizard and advances to the login step through the Next button, the service filter save the service selection step makes answering a success,
+ * Presses Up or Down on a grip of the Setup Wizard's list.
+ * @param ctx - The DOM context, with the wizard open.
+ * @param tag - The row's service tag.
+ * @param key - The key.
+ */
+function pressSetupGrip(ctx: DisposableDomTestContext, tag: string, key: "ArrowDown" | "ArrowUp"): void {
+
+  ctx.evaluate("document.querySelector('#setup-service-list .service-row[data-tag=\"" + tag + "\"] [data-service-control=\"grip\"]').dispatchEvent(" +
+    "new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: '" + key + "' }));");
+}
+
+/**
+ * Checks services on the Setup Wizard's list, through their boxes as an operator's click reaches them, each going to the bottom of the list.
+ * @param ctx - The DOM context, with the wizard open.
+ * @param tags - The services to check.
+ */
+function checkSetupServices(ctx: DisposableDomTestContext, tags: readonly string[] = LOGIN_STEP_SERVICES.map(({ tag }) => tag)): void {
+
+  for(const tag of tags) {
+
+    ctx.evaluate("document.querySelector('#setup-service-list .service-row[data-tag=\"" + tag + "\"] [data-service-control=\"box\"]').click();");
+  }
+}
+
+/**
+ * Reads whether the Setup Wizard shows its service step, whose list stands beside the step's content, and no login step.
+ * @param ctx - The DOM context.
+ * @returns Whether the list shows and no login step is rendered.
+ */
+function onServiceStep(ctx: DisposableDomTestContext): boolean {
+
+  return (ctx.evaluate("document.getElementById('setup-service-list').hidden") === false) &&
+    (ctx.document.querySelector("#setup-content .wizard-step-provider-name") === null);
+}
+
+/**
+ * Opens the Setup Wizard and advances to the login step through the Next button, the service list save the service step makes answering a success,
  * then installs the fetch spy afresh, so a test reads only the requests the login step makes and every one of them answers responseBody.
  * @param ctx - The DOM context, booted with the services the test offers.
  * @param responseBody - The body every request the login step makes answers with.
@@ -263,6 +330,7 @@ const LOGIN_STEP_SERVICES = [
 async function openSetupLoginStep(ctx: DisposableDomTestContext, responseBody: Record<string, unknown> = { success: true }): Promise<void> {
 
   ctx.evaluate("window.openSetupWizard()");
+  checkSetupServices(ctx);
   installFetchSpy(ctx);
   clickWizardNext(ctx, "setup-modal");
   await ctx.flushAsync();
@@ -940,7 +1008,7 @@ describe("channels.ts: profile test flow handlers", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("document.getElementById('test-modal').style.display = 'flex';");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('test-modal'));");
 
     installFetchSpy(ctx, { success: true });
     ctx.evaluate("window.endProfileTest()");
@@ -971,7 +1039,7 @@ describe("channels.ts: import/export modal handlers", () => {
     await using ctx = await setupChannelsRuntime();
 
     // Show the modal first so we can assert it's hidden after close.
-    ctx.evaluate("document.getElementById('import-modal').style.display = 'flex';");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('import-modal'));");
 
     ctx.evaluate("window.closeImportModal()");
 
@@ -991,11 +1059,14 @@ describe("channels.ts: import/export modal handlers", () => {
 
     /* The production page only renders the export modal when at least one user profile exists (see generateCustomProfilesPanel - the modal is gated on user
      * profile count). For this isolated test we synthesize the element so we can assert the function's behavior independently of profile state. The handler reads
-     * the element by id and toggles display, so a synthetic fixture is structurally identical to the production-rendered one.
+     * the element by id and closes it through the modal stack, so a synthetic fixture opened on the stack is structurally identical to the production-rendered one.
      */
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"export-modal\" style=\"display:flex;\"></div>');");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"export-modal\" style=\"display:none;\"></div>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('export-modal'));");
+
+    assert.equal(getDisplay(ctx, "export-modal"), "flex", "precondition: the modal is open");
 
     ctx.evaluate("window.closeExportModal()");
 
@@ -1068,8 +1139,8 @@ describe("channels.ts: openBrowseModal", () => {
 
   test("opens the browse-modal and renders content (either a service grid for multi-service or the discovery spinner for single-service)", async () => {
 
-    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the service filter the configuration script records, which
-     * this harness runs without and so reads as the empty filter, and opens the wizard. We confirm the modal is visible and that browse-content is non-empty. We
+    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the service list the configuration script records, which
+     * this harness runs without and so reads as the empty list, and opens the wizard. We confirm the modal is visible and that browse-content is non-empty. We
      * do not assert specific service tags or grid count because the embedded data depends on the production provider registry which evolves over time.
      */
     await using ctx = await setupChannelsRuntime();
@@ -1717,6 +1788,330 @@ describe("channels.ts: submitBrowseChannels", () => {
   });
 });
 
+describe("channels.ts: Browse's words, counts and Select All", () => {
+
+  // A lineup field as the server annotates one, on another service unless a row says otherwise.
+  const lineupOf = (canonicalKey: string, fields: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> => {
+
+    return { canonicalKey, currentService: "Other", currentTag: "other", displayName: canonicalKey, enabled: true, hasAlternatives: true, source: "predefined",
+      ...fields };
+  };
+
+  // The service Browse opens on with no list saved, the first its picker offers, which a fixture names as the one browsed.
+  const browsedSlug = (ctx: DisposableDomTestContext): string => {
+
+    return (JSON.parse(ctx.evaluate("document.getElementById('browse-services-data').textContent") as string) as { slug: string }[])[0]?.slug ?? "";
+  };
+
+  // One row of each state the list draws.
+  const everyState = (slug: string): readonly Readonly<Record<string, unknown>>[] => [
+    { channelSelector: "ALLOFF", lineup: lineupOf("alloff", { currentService: "", currentTag: "" }), name: "All Off" },
+    { channelSelector: "DISABLED", lineup: lineupOf("disabled", { enabled: false }), name: "Disabled One" },
+    { channelSelector: "ELSEWHERE", lineup: lineupOf("elsewhere"), name: "Elsewhere" },
+    { channelSelector: "HERE", lineup: lineupOf("here", { currentService: "This", currentTag: slug }), name: "Here" },
+    { channelSelector: "NEW", name: "New One" }
+  ];
+
+  const box = (selector: string): string => "document.querySelector('.browse-channel-cb[data-selector=\"" + selector + "\"]')";
+  const selectAll = "document.getElementById('browse-select-all-cb')";
+  const apply = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.getElementById('browse-add-btn').textContent") as string;
+  const filterTo = (ctx: DisposableDomTestContext, text: string): void => {
+
+    ctx.evaluate("(() => { const input = document.getElementById('browse-search'); input.value = '" + text + "'; " +
+      "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
+  };
+
+  // Answers every confirm with the given word, recording the questions, so a row can read what was asked.
+  const answerConfirm = (ctx: DisposableDomTestContext, answer: boolean): void => {
+
+    ctx.evaluate("window.harnessAsked ??= []; window.confirm = (question) => { window.harnessAsked.push(question); return " + String(answer) + "; };");
+  };
+  const asked = (ctx: DisposableDomTestContext): string[] => (ctx.evaluateJson("window.harnessAsked") as string[]);
+  const sentEntries = (ctx: DisposableDomTestContext): { action: string; canonicalKey: string }[] => {
+
+    const [call] = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    return (JSON.parse(call?.body ?? "{}") as { channels: { action: string; canonicalKey: string }[] }).channels;
+  };
+  const toasts = (ctx: DisposableDomTestContext): string[] => {
+
+    return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => toast.firstChild.textContent)") as string[];
+  };
+
+  test("the description, the hint, the legend and each row's label name what a check means", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+
+    assert.ok((ctx.document.getElementById("browse-modal")?.textContent ?? "").includes("Choose which of a service's channels PrismCast may use. A check adds the " +
+      "service as a source for that channel. Unchecking turns that source off, and deletes a channel you added on only this service."));
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-hint")?.textContent,
+      "Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click Apply.");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-legend-item'), (item) => item.textContent.trim())"),
+      [ "New channel", "On another service", "Uses this service" ]);
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-item')).map((row) => [ row.querySelector('.browse-channel-cb')." +
+      "dataset.selector, row.querySelector('.browse-state-label')?.textContent ?? '' ])"),
+    [ [ "ALLOFF", "No available sources" ], [ "DISABLED", "Disabled" ], [ "ELSEWHERE", "via Other" ], [ "HERE", "Predefined" ], [ "NEW", "" ] ],
+    "a channel with nothing eligible reads as having no available sources, where every other channel on another service names it");
+  });
+
+  test("Apply names one count per kind of change, and stays disabled with nothing to send", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+
+    const disabled = (): boolean => ctx.evaluate("document.getElementById('browse-add-btn').disabled") as boolean;
+
+    assert.equal(apply(ctx), "Apply");
+    assert.equal(disabled(), true);
+
+    ctx.evaluate(box("NEW") + ".click();");
+    assert.equal(apply(ctx), "Apply (add 1)");
+    assert.equal(disabled(), false);
+
+    ctx.evaluate(box("DISABLED") + ".click();");
+    assert.equal(apply(ctx), "Apply (add 2)", "checking a disabled channel enables it and counts as an add");
+
+    ctx.evaluate(box("ELSEWHERE") + ".click();");
+    assert.equal(apply(ctx), "Apply (add 2, turn on 1)");
+
+    ctx.evaluate(box("HERE") + ".click();");
+    assert.equal(apply(ctx), "Apply (add 2, turn on 1, turn off 1)");
+
+    ctx.evaluate(box("ELSEWHERE") + ".click();");
+    assert.equal(ctx.evaluate(box("ELSEWHERE") + ".indeterminate"), true, "a channel on another service goes back to how it arrived");
+    assert.equal(apply(ctx), "Apply (add 2, turn off 1)");
+  });
+
+  test("a filter refreshes the count and Select All, because a row it hides is not sent", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+    ctx.evaluate(box("NEW") + ".click();");
+    ctx.evaluate(box("ELSEWHERE") + ".click();");
+
+    assert.equal(apply(ctx), "Apply (add 1, turn on 1)");
+    assert.equal(ctx.evaluate(selectAll + ".checked"), false);
+
+    filterTo(ctx, "elsewhere");
+
+    assert.equal(apply(ctx), "Apply (turn on 1)", "the count reads what a press would send");
+    assert.equal(ctx.evaluate(selectAll + ".checked"), true, "Select All reads the rows showing");
+
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [[ "switch", "elsewhere" ]]);
+  });
+
+  test("Select All's uncheck asks first, naming the channels it would turn off, and a decline leaves every row", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.equal(apply(ctx), "Apply (add 2, turn on 2)", "checking every row asks nothing");
+
+    answerConfirm(ctx, false);
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.deepEqual(asked(ctx), ["Turn this service off for 1 channel?"]);
+    assert.equal(ctx.evaluate(box("HERE") + ".checked"), true, "a decline leaves the row");
+    assert.equal(ctx.evaluate(box("NEW") + ".checked"), true, "and every other row");
+    assert.equal(ctx.evaluate(selectAll + ".checked"), true, "and Select All reads them again");
+    assert.equal(apply(ctx), "Apply (add 2, turn on 2)");
+
+    answerConfirm(ctx, true);
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.deepEqual(asked(ctx), [ "Turn this service off for 1 channel?", "Turn this service off for 1 channel?" ]);
+    assert.equal(ctx.evaluate(box("HERE") + ".checked"), false);
+    assert.equal(ctx.evaluate(selectAll + ".checked"), false);
+    assert.equal(apply(ctx), "Apply (turn off 1)");
+  });
+
+  test("Select All's uncheck counts the channels it would turn off among those showing, and asks nothing when there are none", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const slug = browsedSlug(ctx);
+    const here = (key: string): Readonly<Record<string, unknown>> => {
+
+      return { channelSelector: key.toUpperCase(), lineup: lineupOf(key, { currentService: "This", currentTag: slug }), name: key };
+    };
+
+    await openBrowseAndSelectFirstService(ctx, [ here("first"), here("second"), here("third"), { channelSelector: "NEW", name: "New One" } ]);
+    answerConfirm(ctx, true);
+    ctx.evaluate(box("NEW") + ".click();");
+    ctx.evaluate(box("THIRD") + ".click();");
+    filterTo(ctx, "new");
+
+    assert.equal(ctx.evaluate(selectAll + ".checked"), true, "precondition: the one row showing is checked");
+
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.deepEqual(asked(ctx), [], "a row showing that turns nothing off asks nothing");
+    assert.equal(ctx.evaluate(box("NEW") + ".checked"), false);
+
+    filterTo(ctx, "");
+    ctx.evaluate(box("NEW") + ".click();");
+    ctx.evaluate(box("THIRD") + ".click();");
+    filterTo(ctx, "");
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.deepEqual(asked(ctx), ["Turn this service off for 3 channels?"], "every channel showing that it would turn off counts");
+
+    ctx.evaluate(selectAll + ".click();");
+    ctx.evaluate("window.harnessAsked = [];");
+    ctx.evaluate(box("THIRD") + ".click();");
+    filterTo(ctx, "s");
+    ctx.evaluate(box("FIRST") + ".click();");
+    ctx.evaluate(box("FIRST") + ".click();");
+    ctx.evaluate(selectAll + ".click();");
+
+    assert.equal(ctx.evaluate(selectAll + ".checked"), false, "precondition: Select All reads the rows showing");
+    assert.deepEqual(asked(ctx), ["Turn this service off for 2 channels?"], "a box already off and a row hidden do not count");
+  });
+
+  test("a channel's two rows move as one, a press on either moving both, and the count and the send take the channel once", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const lineup = lineupOf("two", { currentService: "This", currentTag: browsedSlug(ctx) });
+
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "TWO-A", lineup, name: "Two A" }, { channelSelector: "TWO-B", lineup, name: "Two B" },
+      { channelSelector: "OTHER-A", lineup: lineupOf("otherkey"), name: "Other A" }, { channelSelector: "OTHER-B", lineup: lineupOf("otherkey"), name: "Other B" } ]);
+    ctx.evaluate(box("TWO-A") + ".click();");
+
+    assert.equal(ctx.evaluate(box("TWO-B") + ".checked"), false, "the channel's other row goes off with it");
+    assert.equal(ctx.evaluate(box("TWO-B") + ".indeterminate"), true, "and draws what it draws alone");
+    assert.equal(apply(ctx), "Apply (turn off 1)", "one channel counts once");
+
+    ctx.evaluate(box("OTHER-B") + ".click();");
+
+    assert.equal(ctx.evaluate(box("OTHER-A") + ".checked"), true, "a check moves the other row too");
+    assert.equal(ctx.evaluate(box("OTHER-A") + ".indeterminate"), false);
+    assert.equal(apply(ctx), "Apply (turn on 1, turn off 1)");
+
+    filterTo(ctx, "otherkey");
+    ctx.evaluate(selectAll + ".click();");
+    filterTo(ctx, "");
+
+    assert.equal(ctx.evaluate(box("TWO-A") + ".checked"), false, "a row out of the filter stays");
+    assert.equal(ctx.evaluate(box("OTHER-A") + ".indeterminate"), true, "and both rows the filter left follow Select All");
+    assert.equal(ctx.evaluate(box("OTHER-B") + ".indeterminate"), true);
+
+    ctx.evaluate(box("OTHER-A") + ".click();");
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(sentEntries(ctx).map(({ action, canonicalKey }) => [ action, canonicalKey ]), [ [ "remove", "two" ], [ "switch", "otherkey" ] ],
+      "the send holds each channel once");
+  });
+
+  test("Apply stays held while an apply is out, a filter or a box leaving it alone, and comes back on a refusal", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, everyState(browsedSlug(ctx)));
+    ctx.evaluate(box("NEW") + ".click();");
+    ctx.evaluate("window.harnessPosts = 0; window.fetch = () => { window.harnessPosts++; return new Promise((resolve) => { window.harnessAnswer = resolve; }); };");
+    ctx.evaluate("window.submitBrowseChannels()");
+
+    const held = (): boolean => ctx.evaluate("document.getElementById('browse-add-btn').disabled") as boolean;
+
+    assert.equal(apply(ctx), "Applying...");
+    assert.equal(held(), true);
+
+    filterTo(ctx, "new");
+    filterTo(ctx, "");
+    ctx.evaluate(box("ELSEWHERE") + ".click();");
+
+    assert.equal(apply(ctx), "Applying...", "a filter and a box leave the button as it stands");
+    assert.equal(held(), true, "so a press cannot send the same changes again");
+
+    ctx.evaluate("window.harnessAnswer({ ok: false, json: () => Promise.resolve({ error: 'No channels provided.', success: false }) });");
+    await ctx.flushAsync();
+
+    assert.equal(apply(ctx), "Apply (add 1, turn on 1)", "a refusal gives the button back, counting what the boxes hold now");
+    assert.equal(held(), false);
+    assert.equal(ctx.evaluate("window.harnessPosts"), 1);
+  });
+
+  test("a save toasts the server's words, its own with none, and says the changes failed on a refusal and a failed request", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const open = async (): Promise<void> => {
+
+      await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "NEW", name: "New One" }]);
+      ctx.evaluate(box("NEW") + ".click();");
+    };
+
+    await open();
+    installFetchSpy(ctx, { message: "Added 1 channel.", success: true });
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Added 1 channel."]);
+
+    ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
+    await open();
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Channels updated."]);
+
+    ctx.evaluate("document.getElementById('toast-container').innerHTML = '';");
+    await open();
+    installFetchSpy(ctx, { error: "No channels provided.", success: false });
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Failed to apply the changes: No channels provided."]);
+    assert.equal(apply(ctx), "Apply (add 1)", "the box stands, so a press can answer again");
+
+    ctx.evaluate("document.getElementById('toast-container').innerHTML = ''; window.fetch = () => Promise.reject(new Error('The request failed.'));");
+    ctx.evaluate("window.submitBrowseChannels()");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Failed to apply the changes."]);
+  });
+
+  test("a server exception's answer shows whole, the envelope having composed it, where a refusal takes the prefix", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const answer = (status: number, error: string): void => {
+
+      ctx.evaluate("document.getElementById('toast-container').innerHTML = ''; window.fetch = () => Promise.resolve({ json: () => Promise.resolve({ error: " +
+        JSON.stringify(error) + ", success: false }), ok: false, status: " + String(status) + " });");
+      ctx.evaluate("window.submitBrowseChannels()");
+    };
+
+    await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "NEW", name: "New One" }]);
+    ctx.evaluate(box("NEW") + ".click();");
+
+    answer(500, "Failed to apply the changes: The channel file could not be read");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Failed to apply the changes: The channel file could not be read"]);
+    assert.equal(apply(ctx), "Apply (add 1)", "the box stands, so a press can answer again");
+
+    answer(400, "No channels provided.");
+    await ctx.flushAsync();
+
+    assert.deepEqual(toasts(ctx), ["Failed to apply the changes: No channels provided."]);
+  });
+});
+
 describe("channels.ts: tag manager modal lifecycle", () => {
 
   test("openTagManager shows the tag-manager-modal element", async () => {
@@ -1737,11 +2132,96 @@ describe("channels.ts: tag manager modal lifecycle", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("document.getElementById('tag-manager-modal').style.display = 'flex';");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('tag-manager-modal'));");
 
     ctx.evaluate("window.closeTagManager()");
 
     assert.equal(getDisplay(ctx, "tag-manager-modal"), "none");
+  });
+});
+
+describe("channels.ts: the modals on the page's modal stack", () => {
+
+  test("the Tag Manager opens over the channels panel with the scroll lock, and Escape closes it and gives the focus back to its opener", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsPanel(ctx);
+    plantOpener(ctx, ACTIONS.openTagManager);
+    ctx.evaluate("document.getElementById('harness-opener').click();");
+
+    assert.equal(getDisplay(ctx, "tag-manager-modal"), "flex", "the action opens the modal");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the open modal holds the page's scroll");
+    assert.equal(ctx.evaluate("document.getElementById('tag-manager-modal').contains(document.activeElement)"), true, "the modal takes the focus");
+
+    pressKey(ctx, "Escape");
+
+    assert.equal(getDisplay(ctx, "tag-manager-modal"), "none", "Escape is the X");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the lock goes with the modal");
+    assert.equal(ctx.evaluate("document.activeElement.id"), "harness-opener", "the focus returns to the control the action passed");
+  });
+
+  test("Browse opens from its action with the opener the action passed, and its X gives the focus back", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    showChannelsPanel(ctx);
+    plantOpener(ctx, ACTIONS.openBrowseModal);
+    ctx.evaluate("document.getElementById('harness-opener').click();");
+
+    assert.equal(getDisplay(ctx, "browse-modal"), "flex");
+    assert.equal(ctx.evaluate("document.getElementById('browse-modal').contains(document.activeElement)"), true, "the focus is in the wizard");
+
+    ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
+
+    assert.equal(getDisplay(ctx, "browse-modal"), "none");
+    assert.equal(ctx.evaluate("document.activeElement.id"), "harness-opener");
+  });
+
+  test("the first visit's wizard, opened on the Overview, holds no scroll, keys or focus until the Channels tab shows it", async () => {
+
+    await using ctx = await setupChannelsRuntime({ leaveSetupIncomplete: true });
+
+    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the first visit opens the wizard");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the hidden modal holds no scroll lock");
+    assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), false, "and no focus");
+
+    pressKey(ctx, "Escape");
+
+    assert.equal(getDisplay(ctx, "setup-modal"), "flex", "Escape on the Overview leaves the pending wizard open");
+
+    showChannelsPanel(ctx);
+    ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
+
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the shown wizard takes the scroll lock");
+    assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), true, "and the focus");
+
+    pressKey(ctx, "Escape");
+
+    assert.equal(getDisplay(ctx, "setup-modal"), "none", "and Escape closes it once it shows");
+  });
+
+  test("the profile test box has no X, so it keeps Escape to itself and closes through its Done", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active');");
+    ctx.evaluate("document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.getElementById('channels-subtab-channels').classList.remove('active');");
+    ctx.evaluate("document.getElementById('channels-subtab-custom-profiles').classList.add('active');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('test-modal'));");
+
+    pressKey(ctx, "Escape");
+
+    assert.equal(getDisplay(ctx, "test-modal"), "flex", "Escape leaves the box open");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the box holds the scroll lock");
+
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.endProfileTest()");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "test-modal"), "none", "Done closes it");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "");
   });
 });
 
@@ -2161,19 +2641,112 @@ describe("channels.ts: the tag filter controls respond to clicks", () => {
 
 describe("channels.ts: setup wizard handlers", () => {
 
-  test("openSetupWizard opens the setup-modal and renders the step-1 service grid", async () => {
+  test("openSetupWizard opens the setup-modal on the first step: its words and the ranked list, by its grips, with Channel Website on it", async () => {
 
-    /* openSetupWizard initializes the wizard state and renders step 1 (service selection grid). We assert via DOM: the modal becomes visible, and the rendered
-     * content includes the wizard-provider-grid container that step 1 produces. Internal state (setupWizard.state.selectedServices, authIndex) is closure-scoped
-     * and not directly inspectable; the rendered grid is the proxy that proves step 1 fired.
-     */
     await using ctx = await setupChannelsRuntime();
 
     ctx.evaluate("window.openSetupWizard()");
 
     assert.equal(getDisplay(ctx, "setup-modal"), "flex", "setup-modal must be visible after openSetupWizard");
-    assert.notEqual(ctx.evaluate("(document.querySelector('#setup-content .wizard-provider-grid') !== null)"), false,
-      "step 1's wizard-provider-grid must render after openSetupWizard");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-hint")?.textContent,
+      "Check the streaming services you have and put them in the order you want. PrismCast tunes each channel from the first one that carries it.");
+    assert.equal(ctx.document.querySelector("#setup-modal .wizard-description")?.textContent,
+      "Set up your streaming services: rank the services you have, log in, and choose your channels.");
+    assert.equal(onServiceStep(ctx), true, "the list shows");
+    assert.ok(ctx.document.querySelector("#setup-service-list .service-list-ranked .service-row[data-tag=\"direct\"]"), "Channel Website is on it");
+    assert.equal(ctx.document.querySelector("#setup-service-list .service-list-ranked .service-grip")?.tagName, "BUTTON", "a ranked row holds a grip");
+    assert.equal(ctx.document.querySelector("#setup-service-list .service-arrow"), null, "and no arrow");
+    assert.equal(ctx.document.getElementById("setup-services-data")?.textContent.includes("enabled"), false, "the list says which services are on");
+  });
+
+  test("a row held in the wizard lands where it is let go, saves nothing, and scrolls the modal's content near its edges, never the page", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    installFetchSpy(ctx, { success: true });
+    checkSetupServices(ctx);
+    installHoldRig(ctx);
+
+    const list = "#setup-service-list .service-list-ranked";
+    const ranked = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('" + list + " .service-row')).map((row) => row.getAttribute('data-tag'))") as
+      string[];
+    const grip = "document.querySelector('" + list + " .service-row[data-tag=\"direct\"] .service-grip')";
+    const [ , ...rest ] = ranked();
+
+    pointerEvent(ctx, "pointerdown", rowTop(0), { target: grip });
+    pointerEvent(ctx, "pointerup", rowTop(rest.length + 1));
+
+    assert.deepEqual(ranked(), [ ...rest, "direct" ], "the row lands last");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "the wizard holds it until Next");
+
+    pointerEvent(ctx, "pointerdown", rowTop(rest.length), { target: grip });
+    pointerEvent(ctx, "pointermove", 800);
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.ok((ctx.evaluate(grip + ".closest('.wizard-content').scrollTop") as number) > 0, "the modal's content scrolls");
+    assert.equal(ctx.evaluate("document.scrollingElement.scrollTop"), 0, "the page stands");
+
+    pointerEvent(ctx, "pointercancel", 800);
+
+    assert.deepEqual(ranked(), [ ...rest, "direct" ], "the cancel leaves the order");
+  });
+
+  test("a move and a check save nothing until Next, which posts the whole list in its order, and the login steps count the services less Channel Website", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    installFetchSpy(ctx, { success: true });
+    checkSetupServices(ctx);
+    pressSetupGrip(ctx, "hulu", "ArrowUp");
+    pressSetupGrip(ctx, "direct", "ArrowDown");
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "the list saves nothing on its own");
+
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map((call) => call.method + " " + call.url), ["POST /config/service-order"]);
+    assert.deepEqual(JSON.parse(calls[0]?.body ?? "null"), { services: [ "hulu", "direct", "fios" ] }, "the whole list, Channel Website in the place the user gave it");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Hulu", "the login steps walk the list's order");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-count")?.textContent, "Service 1 of 2", "and count the services less Channel Website");
+  });
+
+  test("Channel Website alone is refused with no request, the step asking for a service", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    installFetchSpy(ctx, { success: true });
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Select at least one service.");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), []);
+    assert.equal(onServiceStep(ctx), true, "the service step stays");
+  });
+
+  test("the list shows on the first step alone, and Back finds it as the user left it", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    checkSetupServices(ctx);
+    installFetchSpy(ctx, { success: true });
+    pressSetupGrip(ctx, "hulu", "ArrowUp");
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), true, "the login step hides the list");
+
+    ctx.evaluate("document.querySelector('#setup-modal [data-wizard-role=\"back\"]').click();");
+
+    assert.equal(onServiceStep(ctx), true, "Back shows the list again");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#setup-service-list .service-list-ranked .service-row')).map((row) => " +
+      "row.getAttribute('data-tag'))"), [ "direct", "hulu", "fios" ], "as the user left it");
   });
 
   test("skipSetup POSTs /config/channels/setup-completed and closes the wizard", async () => {
@@ -2226,10 +2799,11 @@ describe("channels.ts: setup wizard handlers", () => {
 
   test("a service selection the server refuses keeps the service step and shows the refusal's reason", async () => {
 
-    // The service filter save answers 400 with its refusal, so the step's validation resolves to the server's reason rather than advancing to the login step.
+    // The list's save answers 400 with its refusal, so the step's validation resolves to the server's reason rather than advancing to the login step.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     ctx.evaluate("window.openSetupWizard()");
+    checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_SERVICE_MESSAGE, success: false }) +
       ") });");
     clickWizardNext(ctx, "setup-modal");
@@ -2237,40 +2811,39 @@ describe("channels.ts: setup wizard handlers", () => {
 
     assert.equal(ctx.document.getElementById("setup-error")?.textContent, UNKNOWN_SERVICE_MESSAGE, "the step shows the server's reason");
     assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
-    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
-    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+    assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
   test("a service selection the server refuses without a reason keeps the service step and shows the fallback reason", async () => {
 
-    // The service filter save answers with a refusal that carries no reason, so the step's validation resolves to the refusal path's own fallback sentence.
+    // The list's save answers with a refusal that carries no reason, so the step's validation resolves to the refusal path's own fallback sentence.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     ctx.evaluate("window.openSetupWizard()");
+    checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false }) });");
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
 
-    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save the service selection.", "the step shows the fallback reason");
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services.", "the step shows the fallback reason");
     assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
-    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
-    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+    assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
   test("a service selection whose save never reaches the server keeps the service step and shows the fallback reason", async () => {
 
-    // The service filter save rejects before any answer arrives, so the step's validation resolves to its own fallback sentence rather than advancing.
+    // The list's save rejects before any answer arrives, so the step's validation resolves to its own fallback sentence rather than advancing.
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     ctx.evaluate("window.openSetupWizard()");
+    checkSetupServices(ctx);
     ctx.evaluate("window.fetch = () => Promise.reject(new Error('Network down.'));");
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
 
-    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save the service selection.", "the step shows the fallback reason");
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save your services.", "the step shows the fallback reason");
     assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
-    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
-    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+    assert.equal(onServiceStep(ctx), true, "the service step stays, and the login step is not rendered");
   });
 
   test("a saved service selection with a persistence warning advances to the login step and toasts the warning", async () => {
@@ -2278,6 +2851,7 @@ describe("channels.ts: setup wizard handlers", () => {
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
     ctx.evaluate("window.openSetupWizard()");
+    checkSetupServices(ctx);
     installFetchSpy(ctx, { persistenceWarning: "The service selection could not be saved to disk.", success: true });
     clickWizardNext(ctx, "setup-modal");
     await ctx.flushAsync();
@@ -2372,6 +2946,22 @@ describe("channels.ts: the Setup Wizard's login step", () => {
       "Skip on the last service should advance to the summary step");
   });
 
+  test("Escape on the login step closes the wizard as its X does, posting /auth/done and leaving setup unfinished for the next load", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    showChannelsPanel(ctx);
+    await openSetupLoginStep(ctx);
+    pressKey(ctx, "Escape");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map((c) => c.method + " " + c.url), ["POST /auth/done"], "the close ends the login and marks nothing complete");
+    assert.equal(getDisplay(ctx, "setup-modal"), "none", "Escape closes the wizard");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the scroll lock goes with it");
+  });
+
   test("closing the wizard on the login step posts /auth/done", async () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
@@ -2388,10 +2978,18 @@ describe("channels.ts: the Setup Wizard's login step", () => {
 
   test("a service the list gives no domain is skipped without a request", async () => {
 
-    // A tag with no metadata in the service list carries its tag as its name and no domain, the shape the server embeds for it.
-    await using ctx = await setupChannelsRuntime({ setupServices: [ { displayName: "customtag", enabled: true, tag: "customtag" }, ...LOGIN_STEP_SERVICES ] });
+    // A tag with no metadata in the service list carries its tag as its name and no domain, the shape the server embeds for it, and its row in the list is one the server
+    // renders for a list naming it, which this one is made from.
+    await using ctx = await setupChannelsRuntime({ setupServices: [ { displayName: "customtag", tag: "customtag" }, ...LOGIN_STEP_SERVICES ] });
 
-    await openSetupLoginStep(ctx);
+    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("(() => { const row = document.querySelector('#setup-service-list .service-row[data-tag=\"hulu\"]').cloneNode(true); " +
+      "row.setAttribute('data-tag', 'customtag'); document.querySelector('#setup-service-list .service-list-other').prepend(row); })();");
+    checkSetupServices(ctx, [ "customtag", "fios", "hulu" ]);
+    installFetchSpy(ctx);
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+    installFetchSpy(ctx);
 
     assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "customtag");
 

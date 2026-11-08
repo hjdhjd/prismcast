@@ -78,7 +78,7 @@ describe("barrel re-exports", () => {
 
     assert.equal(typeof mod.generateChannelRowHtml, "function", "generateChannelRowHtml re-export");
     assert.equal(typeof mod.generateChannelsPanel, "function", "generateChannelsPanel re-export");
-    assert.equal(typeof mod.generateServiceFilterToolbar, "function", "generateServiceFilterToolbar re-export");
+    assert.equal(typeof mod.generateServicesLink, "function", "generateServicesLink re-export");
     assert.equal(typeof mod.generateAdvancedTabContent, "function", "generateAdvancedTabContent re-export");
     assert.equal(typeof mod.generateCollapsibleSection, "function", "generateCollapsibleSection re-export");
     assert.equal(typeof mod.generateSettingsFormFooter, "function", "generateSettingsFormFooter re-export");

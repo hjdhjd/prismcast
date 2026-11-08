@@ -138,7 +138,7 @@ export type ValidateChannelResult =
 const LOGIN_MODE_BODY: Record<string, string> = { error: "Login in progress", message: "Please finish logging in before starting new streams." };
 
 /**
- * Validates a channel name for streaming. Performs all fast, synchronous checks: disabled status, service resolution, channel lookup, service-filter availability,
+ * Validates a channel name for streaming. Performs all fast, synchronous checks: disabled status, service resolution, channel lookup, service-list availability,
  * and login mode. Returns a discriminated union so callers can handle success and failure without coupling to Express response objects.
  *
  * This is extracted from ensureChannelStream() so it can be called by both HLS and MPEG-TS code paths without duplicating the validation logic.
@@ -177,8 +177,8 @@ export function validateChannel(channelName: string): ValidateChannelResult {
   // getVisibleChannels), from the HDHomeRun lineup (iterates getAllChannels which filters through the same predicate), and from getAllChannels itself. Letting a stream
   // request through here would diverge from those views: capture a browser tab for a service the user explicitly excluded, increment recovery budget on that service, and
   // surface confusing logs for a channel the user cannot see. The predicate takes the canonical key (channelName here is the URL-supplied canonical, not the source it
-  // resolves to) and is the single source of truth for service-filter visibility - the same predicate already used by getVisibleChannels, the channel table renderer, and
-  // the bulk-action allowlist builders.
+  // resolves to) and is the single source of truth for service-list visibility - the same predicate already used by getVisibleChannels and the bulk-action allowlist
+  // builders.
   if(!isChannelAvailableByService(channelName)) {
 
     return { body: "Channel not available.", statusCode: 404, valid: false };

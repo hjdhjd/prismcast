@@ -257,7 +257,7 @@ export interface ComcastPolymerProviderConfig {
   // Profile summary text shown in profile selection.
   profileSummary: string;
 
-  // Provider slug for API endpoints and provider filter matching (e.g., "xfinity", "cox").
+  // Provider slug for API endpoints and service list matching (e.g., "xfinity", "cox").
   slug: string;
 
   // Channel selection strategy name for the site profile (e.g., "xfinityDirect", "coxDirect").

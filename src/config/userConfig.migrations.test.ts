@@ -8,7 +8,7 @@
  * v3 (applyDvrHostNamespaceMigration): moves top-level dvrHost into channelsDvr.host, splitting any embedded host:port form at the LAST colon so bracketed
  *   IPv6 ([::1]:8089) survives. Invalid trailing portion (non-numeric, out-of-range port) falls back to host-only handling rather than fabricating a port.
  * v5 (applyPrecacheListRetirementMigration): drops the retired channel lineup precaching list from the channels block and keeps everything beside it.
- * v6 (applyServiceOrderMigration): moves the service filter's list to the ordered list's name and marks the boot's one write of it in the default order; a settings
+ * v6 (applyServiceOrderMigration): moves the stored list to the ordered list's name and marks the boot's one write of it in the default order; a settings
  *   document at the import takes the same chain through migrateConfigDocument.
  *
  * Other migration framework behavior (audit-trail recording, schema-version stamping, version sequencing) is owned by the persistence framework and tested
@@ -210,8 +210,8 @@ describe("v2 channels provider->service rename migration", () => {
 
   test("remaps the legacy foxcom service tag to foxone inside enabledServices", () => {
 
-    /* Companion to the channels.json v3 migration that renamed foxcom in channel keys. The config's enabledServices array is the service-tag filter; any
-     * "foxcom" entry must be remapped to "foxone" so the filter continues to match the new tag. Other entries are unchanged.
+    /* Companion to the channels.json v3 migration that renamed foxcom in channel keys. The config's enabledServices array is the service list; any
+     * "foxcom" entry must be remapped to "foxone" so the list continues to match the new tag. Other entries are unchanged.
      */
     const data = { channels: { enabledServices: [ "hulu", "foxcom", "yttv" ] } } as unknown as UserConfig;
 

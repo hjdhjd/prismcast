@@ -3,9 +3,11 @@
  * shared.ts: Shared client-side utilities for all tabs. This script runs before any tab-specific script so that cross-tab functions (toast notifications,
  * dropdown menus, channel display rendering) are available during both initialization and event handling.
  */
+import { ROW_SLIDE_EASING, ROW_SLIDE_MS, generateRowLandingDeclaration } from "./rowLanding.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { generateClientEscapeAssignment } from "./clientEscape.ts";
 import { generateClientSafeUrlAssignment } from "./clientUrl.ts";
+import { generateOwnOrderLabelDeclaration } from "./ownOrderLabel.ts";
 
 /**
  * Generates the shared utilities script block containing cross-tab client-side functions. Runs before all tab-specific scripts to eliminate execution order
@@ -27,6 +29,9 @@ export function generateSharedUtilitiesScript(): string {
      */
     generateClientEscapeAssignment(),
     generateClientSafeUrlAssignment(),
+
+    // The own-order count's words, the same function the server renders the count card through, which the channel table's patch below reads.
+    generateOwnOrderLabelDeclaration(),
 
     /* Action dispatcher. The single project-wide primitive for event handling. Subsystems register named handlers via window.registerAction(name, handler), and
      * one document-level delegated listener routes click / change / keydown / submit events to the registered handler. Triggers declare their intent on the
@@ -235,6 +240,7 @@ export function generateSharedUtilitiesScript(): string {
     "        panel.classList.remove('active');",
     "        if(panel.id === (config.panelPrefix + subtab)) panel.classList.add('active');",
     "      }",
+    "      window.modalDialog.refresh();",
     "      if(config.onSwitch) config.onSwitch(subtab);",
     "      safeStorageSet(config.storageKey, subtab);",
     "      if(updateUrl !== false) {",
@@ -342,7 +348,8 @@ export function generateSharedUtilitiesScript(): string {
     "  };",
 
     // Image fallback handler. Reads pipe-separated fallback URLs from a data-fallbacks attribute and tries each in sequence on error. When all fallbacks are
-    // exhausted, hides the image and reveals the text sibling if it was hidden (logo mode).
+    // exhausted, hides the image and reveals the sibling logo mode hid, clearing its inline display so the sibling takes its own class's: a channel's text reads
+    // inline, and a service's initial tile keeps the icon's box.
     "  window.imgFallback = (img) => {",
     "    const fallbacks = (img.getAttribute('data-fallbacks') || '').split('|').filter(Boolean);",
     "    const idx = parseInt(img.getAttribute('data-fb-idx') || '0', 10);",
@@ -352,18 +359,25 @@ export function generateSharedUtilitiesScript(): string {
     "    } else {",
     "      img.style.display = 'none';",
     "      const sib = img.nextElementSibling;",
-    "      if(sib && (sib.style.display === 'none')) sib.style.display = 'inline';",
+    "      if(sib && (sib.style.display === 'none')) sib.style.display = '';",
     "    }",
     "  };",
 
     // Service icon renderer with three modes, mirroring channelDisplayHtml. The icon source chain is: iconUrl (if specified) -> Apple touch icon -> favicon.
     // Fallback URLs are stored in a data-fallbacks attribute and processed by the shared imgFallback handler. As with channelDisplayHtml, the name is escaped once
-    // through the shared escapeHtml SSOT and reused for the text span and the title/alt attributes, so callers pass raw service names.
+    // through the shared escapeHtml SSOT and reused for the text span and the title/alt attributes, so callers pass raw service names. The images load lazily, because
+    // the channel table draws one per row, those Show disabled hides among them.
     "  window.serviceIconHtml = (domain, name, iconClass, textClass, mode, iconUrl) => {",
     "    const m = mode || 'logo';",
     "    const safeName = escapeHtml(name);",
-    "    if((m === 'text') || !domain) {",
+    "    if((m === 'text') || ((m === 'both') && !domain)) {",
     "      return '<span class=\"' + textClass + '\">' + safeName + '</span>';",
+    "    }",
+    // Logo mode shows a service as its icon alone, so where no icon can show, the name's initial stands in a tile titled with the name: at once for a span with no
+    // domain to draw from, and as the hidden sibling imgFallback reveals once every fallback fails. The tile keeps an icon's box, so a run of icons keeps its spacing.
+    "    const tile = (style) => '<span class=\"provider-icon-tile\" title=\"' + safeName + '\"' + style + '>' + escapeHtml(name.charAt(0)) + '</span>';",
+    "    if(!domain) {",
+    "      return tile('');",
     "    }",
     "    const touchIcon = 'https://' + domain + '/apple-touch-icon.png';",
     "    const favicon = 'https://' + domain + '/favicon.ico';",
@@ -375,17 +389,16 @@ export function generateSharedUtilitiesScript(): string {
     "    const safeSrc = escapeHtml(safeUrl(src));",
     "    const safeFallbacks = escapeHtml(fallbacks);",
     "    if(m === 'both') {",
-    "      return '<img src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"\" title=\"' + safeName + '\" ' +",
+    "      return '<img loading=\"lazy\" src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"\" title=\"' + safeName + '\" ' +",
     "        'data-fallbacks=\"' + safeFallbacks + '\" onerror=\"imgFallback(this)\">' +",
     "        '<span class=\"' + textClass + '\">' + safeName + '</span>';",
     "    }",
-    "    return '<img src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"' + safeName + '\" title=\"' + safeName + '\" ' +",
-    "      'data-fallbacks=\"' + safeFallbacks + '\" onerror=\"imgFallback(this)\">' +",
-    "      '<span class=\"' + textClass + '\" style=\"display:none\">' + safeName + '</span>';",
+    "    return '<img loading=\"lazy\" src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"' + safeName + '\" title=\"' + safeName + '\" ' +",
+    "      'data-fallbacks=\"' + safeFallbacks + '\" onerror=\"imgFallback(this)\">' + tile(' style=\"display:none\"');",
     "  };",
 
-    // Process service display spans. Finds all .provider-display elements and renders them via serviceIconHtml in 'both' mode. Called on page load and after
-    // any DOM mutation that introduces new service display elements (chip rebuild, filter updates).
+    // Process service display spans. Finds all .provider-display elements and renders them via serviceIconHtml, in 'logo' mode for a span flagged logo-only and in 'both'
+    // mode for any other. Called on page load and after any DOM mutation that introduces new service display elements (a placed panel, a login panel's answer).
     "  window.processServiceDisplays = () => {",
     "    const els = document.querySelectorAll('.provider-display');",
     "    for(const el of els) {",
@@ -395,10 +408,407 @@ export function generateSharedUtilitiesScript(): string {
     "      const name = el.textContent || '';",
     "      const sm = el.hasAttribute('data-sm');",
     "      el.innerHTML = serviceIconHtml(domain, name, sm ? 'provider-icon-sm' : 'provider-icon',",
-    "        sm ? 'provider-chip-text' : 'provider-icon-text', 'both', iconUrl);",
+    "        sm ? 'provider-icon-text-sm' : 'provider-icon-text', el.hasAttribute('data-logo-only') ? 'logo' : 'both', iconUrl);",
     "      el.setAttribute('data-processed', '1');",
     "    }",
     "  };",
+
+    /* The page's modal dialogs, one namespace as the channel table's is, every method called as a method of window.modalDialog. The stack holds each open modal with
+     * the control that opened it, which the caller passes because the focused element cannot name it: a click on a menu item or a Safari button click focuses nothing.
+     * A modal is rendered when its display is not none and no inactive tab panel or channels subtab panel holds it, read from the structure because a fixed element has
+     * no offsetParent. The top rendered modal is the served one, and it alone takes the scroll lock, the first focus and the keys, so a modal open in a hidden tab, as a
+     * first visit's wizard on the Overview is, holds nothing until refresh finds it shown. A browser Back that hides a modal's tab lets go of it the same way.
+     */
+    "  window.modalDialog = {",
+
+    // Each open modal, lowest first, as { modal, opener }.
+    "    _open: [],",
+
+    // The modal holding the scroll lock and the keys, and null with none.
+    "    _served: null,",
+
+    "    _rendered(modal) {",
+    "      return (modal.style.display !== 'none') && !modal.closest('.tab-panel:not(.active), .channels-subtab-panel:not(.active)');",
+    "    },",
+
+    // The controls Tab reaches inside a modal, in document order: enabled, not taken out of the tab order, and shown, which a stylesheet can decide as well as the
+    // markup.
+    "    _tabStops(modal) {",
+    "      return Array.from(modal.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')).filter((control) => {",
+    "        if(control.disabled || (control.type === 'hidden') || (control.getAttribute('tabindex') === '-1')) return false;",
+    "        for(let node = control; node !== modal; node = node.parentElement) {",
+    "          if(window.getComputedStyle(node).display === 'none') return false;",
+    "        }",
+    "        return true;",
+    "      });",
+    "    },",
+
+    // Give a newly served modal the focus, unless it already holds it: the first control in its content, or with none there its first control.
+    "    _focusFirst(modal) {",
+    "      if(modal.contains(document.activeElement)) return;",
+    "      const stops = this._tabStops(modal);",
+    "      (stops.find((stop) => stop.closest('.wizard-content')) ?? stops[0])?.focus();",
+    "    },",
+
+    // Show a modal and put it on the stack with the control that opened it. A repeat open keeps the opener it has.
+    "    open(modal, opener) {",
+    "      if(this._open.some((entry) => entry.modal === modal)) return;",
+    "      modal.style.display = 'flex';",
+    "      this._open.push({ modal, opener });",
+    "      this.refresh();",
+    "    },",
+
+    // Hide a modal and take it off the stack. The focus goes back to its opener only when the modal was the served one, because a modal closing beneath or behind the
+    // served one has no focus to give back. The opener takes it before refresh reads the next served modal, so a modal beneath holding the opener keeps its scroll rather
+    // than first focusing its first control. An opener a rebuild took off the page gets no focus, and the next served modal takes the one refresh gives it.
+    "    close(modal) {",
+    "      const index = this._open.findIndex((entry) => entry.modal === modal);",
+    "      if(index === -1) return;",
+    "      const [entry] = this._open.splice(index, 1);",
+    "      const served = this._served === modal;",
+    "      modal.style.display = 'none';",
+    "      if(served && entry.opener?.isConnected) entry.opener.focus();",
+    "      this.refresh();",
+    "    },",
+
+    // Read which modal is served, on every change to the stack, on tabactivated and after a subtab switch, and move the scroll lock and the first focus with the
+    // answer.
+    "    refresh() {",
+    "      const served = this._open.findLast((entry) => this._rendered(entry.modal))?.modal ?? null;",
+    "      if(served === this._served) return;",
+    "      this._served = served;",
+    "      document.body.style.overflow = served ? 'hidden' : '';",
+    "      if(served) this._focusFirst(served);",
+    "    },",
+
+    // Tab and Shift+Tab wrap at the served modal's ends and bring back a focus that left it, leaving every step between the ends to the browser. Escape is the X: it
+    // clicks the modal's close button unless an input method is composing or a control already handled the key, and a modal with no X keeps Escape to itself.
+    "    _onKeydown(event) {",
+    "      const modal = this._served;",
+    "      if(!modal) return;",
+    "      if(event.key === 'Tab') {",
+    "        const stops = this._tabStops(modal);",
+    "        const [ from, to ] = event.shiftKey ? [ stops[0], stops.at(-1) ] : [ stops.at(-1), stops[0] ];",
+    "        if(modal.contains(document.activeElement) && (document.activeElement !== from)) return;",
+    "        event.preventDefault();",
+    "        to?.focus();",
+    "        return;",
+    "      }",
+    "      if((event.key !== 'Escape') || event.isComposing || event.defaultPrevented) return;",
+    "      const closeButton = modal.querySelector('.wizard-close');",
+    "      if(closeButton) {",
+    "        event.preventDefault();",
+    "        closeButton.click();",
+    "      }",
+    "    }",
+    "  };",
+    "  document.addEventListener('keydown', (event) => { window.modalDialog._onKeydown(event); });",
+    "  document.addEventListener('tabactivated', () => { window.modalDialog.refresh(); });",
+
+    /* The one reorder control, for every surface that ranks rows: the service lists and the channel editor's source rows. Each ranked row holds a grip, a real button,
+     * and only what a surface does once a move lands differs, which it passes as onMove, told the row, along with rowsOf, the rows that row moves among. The listeners
+     * are delegated on a root that outlives a panel or form the server replaces. A press on a grip moves no node until it lets go: the row lifts and follows the
+     * pointer, the rows between its home and its landing slide aside as their numbers follow, and the nearest scrolling ancestor scrolls near its edges once the pointer
+     * has travelled, because a row in a modal scrolls inside its content and a row on the Services tab with the page. Pointer events carry mouse and touch down the one
+     * path, the grip alone taking touch-action: none so a page still scrolls by its rows.
+     *
+     * The press measures every row, and the landing reads those homes and the pointer's own height for as long as the hold stands, so nothing the hold draws moves the
+     * answer. A release lands. A hold also ends on the pointer's cancel, on Escape, when the tab hides, when no button stays down, and on the next primary press
+     * anywhere, the buttonless move and the next press being how a release lost to a menu or another window shows itself, and when the rows or the list's height stop
+     * matching the press, which is what a surface replacing the rows, a removal, a closing modal or a rewrap each do. One check on every frame and at the release reads
+     * that last case, so a surface need not know a row is held, and one that waits for a hold before it places anything passes onHold, told true at the press and false
+     * at the hold's end. Every end goes through one exit, and only the release moves a node, so a Save right after it reads the new order. The glide is drawn afterward
+     * from the rows' old screen positions, which leaves no timer, flag or class for a missed event to strand. Each listener a hold adds is on one signal and the frame is
+     * cancelled with it, so nothing outlives the hold. This lives in the shared script because the wizard opens before the configuration script runs.
+     */
+    generateRowLandingDeclaration(),
+
+    // What a list scrolls in: the row's nearest ancestor that scrolls, or with none the page. An ancestor counts by its style, overflowing or not, so a row in a short
+    // modal never scrolls the locked page behind it.
+    "  function nearestScroller(row) {",
+    "    for(let node = row.parentElement; node !== document.body; node = node.parentElement) {",
+    "      if([ 'auto', 'scroll' ].includes(window.getComputedStyle(node).overflowY)) return node;",
+    "    }",
+    "    return document.scrollingElement;",
+    "  }",
+
+    // Say where a row went through a list's role=status node, the only thing that tells a screen reader, because the grip names no rank.
+    "  window.announceRowMove = (status, name, rows, row) => {",
+    "    status.textContent = name + ' moved to ' + String(rows.indexOf(row) + 1) + ' of ' + String(rows.length) + '.';",
+    "  };",
+
+    // Write each row's number from its place among the rows given.
+    "  function writeRowRanks(rows) {",
+    "    for(const [ index, row ] of rows.entries()) row.querySelector('.service-rank').textContent = String(index + 1);",
+    "  }",
+
+    "  function cancelRowGlides(rows) {",
+    "    for(const row of rows) {",
+    "      for(const animation of row.getAnimations()) animation.cancel();",
+    "    }",
+    "  }",
+
+    "  const readRowTops = (rows) => new Map(rows.map((row) => [ row, row.getBoundingClientRect().top ]));",
+
+    // What the row that moved wears for its glide, read off the stylesheet's lift rule, which stays the one home of the look, so a keyframe holds resolved values.
+    "  function readRowLift(row) {",
+    "    row.classList.add('service-row-lifted');",
+    "    const { backgroundColor, boxShadow, zIndex } = window.getComputedStyle(row);",
+    "    row.classList.remove('service-row-lifted');",
+    "    return { backgroundColor, boxShadow, zIndex };",
+    "  }",
+
+    // Draw each row from the top it stood at to the top it stands at, the row that moved above the others and opaque. The page already holds the final order, and
+    // an animation that runs out leaves nothing behind. A row with no old top, or standing where it stood, draws nothing, and neither does any row under a reduced-motion
+    // preference. A surface calls this too, for rows a save's panel replaced, so an old top is told by a function rather than kept on the row.
+    "  window.glideRows = ({ moved, rows, topOf }) => {",
+    "    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;",
+    "    for(const row of rows) {",
+    "      const { top } = row.getBoundingClientRect();",
+    "      const distance = (topOf(row) ?? top) - top;",
+    "      if(distance === 0) continue;",
+    "      const lift = (row === moved) ? readRowLift(row) : {};",
+    "      row.animate([ { ...lift, transform: 'translateY(' + String(distance) + 'px)' }, { ...lift, transform: 'none' } ],",
+    "        { duration: " + String(ROW_SLIDE_MS) + ", easing: '" + ROW_SLIDE_EASING + "' });",
+    "    }",
+    "  };",
+
+    "  window.createRowReorder = (root, { onHold = () => {}, onMove, rowsOf }) => {",
+    "    let held = null;",
+
+    // The row a grip moves, and none for a grip whose row is out of the rows that move.
+    "    function rowOfGrip(target) {",
+    "      const row = target.closest('.service-grip')?.closest('.service-row, .source-row');",
+    "      return (row && rowsOf(row).includes(row)) ? row : null;",
+    "    }",
+
+    // Whether the held row still stands where it was picked up: on the page, shown, in a list of the height it had, and among the same rows in the same order. A
+    // rotation, a resize that rewraps a row, or a row added or opened mid-hold each make the homes the press measured wrong. The row's own form is gone with the row, so
+    // this reads the page first.
+    "    function isHeldRowInPlace() {",
+    "      if(!held.row.checkVisibility() || (held.list.clientHeight !== held.listHeight)) return false;",
+    "      const rows = rowsOf(held.row);",
+    "      return (rows.length === held.rows.length) && rows.every((row, index) => row === held.rows[index]);",
+    "    }",
+
+    // How far the pointer has carried the held row since the press, the list's scroll among it.
+    "    const heldTravel = () => (held.y - held.pressY) + (held.scroller.scrollTop - held.pressScroll);",
+
+    "    function readLanding() {",
+    "      const edges = (held.scroller === document.scrollingElement) ? { bottom: window.innerHeight, top: 0 } : held.scroller.getBoundingClientRect();",
+    "      return readRowLanding({ edges, homes: held.homes, pointerInList: held.pressInList + heldTravel(), pointerInViewport: held.y });",
+    "    }",
+
+    // Draw the hold: the held row at the pointer, kept within the list so the list's overflow clips nothing, a clamp on the drawing alone, and with a new landing each
+    // row between its home and that landing aside by the held row's height, which the stylesheet slides, and every number at the place its row shows.
+    "    function drawHold(gap) {",
+    "      const { from, height, homeTop, listHeight, others, row } = held;",
+    "      row.style.transform = 'translateY(' + String(Math.min(Math.max(heldTravel(), -homeTop), listHeight - height - homeTop)) + 'px)';",
+    "      if(gap === held.gap) return;",
+    "      held.gap = gap;",
+    "      for(const [ index, other ] of others.entries()) {",
+    "        const isAside = (index < from) ? (index >= gap) : (index < gap);",
+    "        other.style.transform = isAside ? 'translateY(' + String((index < from) ? height : -height) + 'px)' : '';",
+    "      }",
+    "      writeRowRanks(others.toSpliced(gap, 0, row));",
+    "    }",
+
+    /* The one way out of a hold. It reads where each row stands on screen, which a slide still running counts in, ends the hold, moves the node on a landing and then
+     * draws the rows from where they stood. A move runs onMove after the hold has ended, since what a surface does with it can replace the rows, and before the glide,
+     * which reads where the rows stand once the surface has finished. Moving the row takes the focus out of its grip, so the grip takes it back. An end that moves no
+     * node writes the numbers back from the rows as they read then, and with the held row off the page leaves them to the surface or the server that took it. A row out
+     * of place has nothing to draw, because its tops describe a page that has changed. The surface hears the end last, because what it places then replaces the rows this
+     * has just finished with.
+     */
+    "    function endHold(lands = false) {",
+    "      const { frame, from, grip, list, listening, others, pointerId, row, rows } = held;",
+    "      const inPlace = isHeldRowInPlace();",
+    "      const gap = (lands && inPlace) ? readLanding().gap : from;",
+    "      const tops = inPlace ? readRowTops(rows) : null;",
+    "      held = null;",
+    "      cancelAnimationFrame(frame);",
+    "      listening.abort();",
+    "      if(grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);",
+    "      list.classList.remove('service-list-sliding');",
+    "      row.classList.remove('service-row-lifted');",
+    "      for(const each of rows) each.style.transform = '';",
+    "      if(gap !== from) {",
+    "        if(gap < others.length) { others[gap].before(row); }",
+    "        else { others.at(-1).after(row); }",
+    "        grip.focus({ preventScroll: true });",
+    "        onMove(row);",
+    "      } else if(row.isConnected) {",
+    "        writeRowRanks(rowsOf(row));",
+    "      }",
+    "      if(tops) window.glideRows({ moved: row, rows, topOf: (each) => tops.get(each) });",
+    "      onHold(false);",
+    "    }",
+
+    // The list scrolls only once the pointer has travelled from the press, so a still press or a tap on a grip near an edge never scrolls it.
+    "    function onFrame() {",
+    "      if(!isHeldRowInPlace()) { endHold(); return; }",
+    "      if((held.framesWithoutButton !== null) && (++held.framesWithoutButton > 6)) { endHold(); return; }",
+    "      const { gap, scroll } = readLanding();",
+    "      if(held.scrolls && (scroll !== 0)) held.scroller.scrollTop += scroll;",
+    "      drawHold(gap);",
+    "      held.frame = requestAnimationFrame(onFrame);",
+    "    }",
+
+    // A release reads its own height, because it can come with no frame between it and the press.
+    "    function drop(event) {",
+    "      held.y = event.clientY;",
+    "      endHold(true);",
+    "    }",
+
+    // A press during a glide cancels it first, so the homes it measures are true. A Control-click on a Mac opens a menu that swallows the release, so it holds nothing.
+    // The grip takes the focus at the press, which a Safari button click does not give it, so Up and Down work from where a drag ends and a landing's panel keeps it.
+    // Escape is held by the capture phase and marked handled, so a modal's Escape, which reads the mark, stays open beneath it. The next primary press is read in the
+    // capture phase too, so it ends a hold whose release went missing before it reaches this listener, and it goes on to start a clean hold of its own on a grip,
+    // unless what the surface places at that end replaces the grip.
+    "    root.addEventListener('pointerdown', (event) => {",
+    "      const row = rowOfGrip(event.target);",
+    "      if(!row || held || (event.button !== 0) || !event.isPrimary || event.ctrlKey) return;",
+    "      const grip = row.querySelector('.service-grip');",
+    "      const list = row.parentElement;",
+    "      const rows = rowsOf(row);",
+    "      cancelRowGlides(rows);",
+    "      const listTop = list.getBoundingClientRect().top + list.clientTop;",
+    "      const homes = rows.map((each) => {",
+    "        const { height, top } = each.getBoundingClientRect();",
+    "        return { bottom: (top - listTop) + height, height, top: top - listTop };",
+    "      });",
+    "      const from = rows.indexOf(row);",
+    "      const scroller = nearestScroller(row);",
+    "      const listening = new AbortController();",
+    "      const { signal } = listening;",
+    "      const ofHeldPointer = (handler) => (next) => { if(next.pointerId === held.pointerId) handler(next); };",
+    "      held = { frame: 0, framesWithoutButton: null, from, gap: from, grip, height: homes[from].height, homeTop: homes[from].top, homes: homes.toSpliced(from, 1),",
+    "        list, listHeight: list.clientHeight, listening, others: rows.toSpliced(from, 1), pointerId: event.pointerId, pressInList: event.clientY - listTop,",
+    "        pressScroll: scroller.scrollTop, pressY: event.clientY, row, rows, scroller, scrolls: false, y: event.clientY };",
+    "      grip.setPointerCapture(event.pointerId);",
+    "      grip.focus({ preventScroll: true });",
+    "      row.classList.add('service-row-lifted');",
+    "      list.classList.add('service-list-sliding');",
+
+    // A browser sends a move with no button as the button lifts, just before the release, so the release still lands the row. Only when none follows within a few frames,
+    // which the frame loop counts, has the release gone missing.
+    "      document.addEventListener('pointermove', ofHeldPointer((moved) => {",
+    "        held.framesWithoutButton = (moved.buttons === 0) ? (held.framesWithoutButton ?? 0) : null;",
+    "        held.y = moved.clientY;",
+    "        held.scrolls ||= Math.abs(moved.clientY - held.pressY) >= 10;",
+    "      }), { signal });",
+    "      document.addEventListener('pointerup', ofHeldPointer(drop), { signal });",
+    "      document.addEventListener('pointercancel', ofHeldPointer(() => { endHold(); }), { signal });",
+    "      document.addEventListener('pointerdown', (next) => { if(next.isPrimary) endHold(); }, { capture: true, signal });",
+    "      document.addEventListener('visibilitychange', () => { if(document.hidden) endHold(); }, { signal });",
+    "      document.addEventListener('keydown', (pressed) => {",
+    "        if(pressed.key !== 'Escape') return;",
+    "        pressed.preventDefault();",
+    "        endHold();",
+    "      }, { capture: true, signal });",
+    "      held.frame = requestAnimationFrame(onFrame);",
+    "      onHold(true);",
+    "    });",
+
+    // A focused grip moves its row one place with Up and Down. The neighbor is the node that moves, so the grip keeps the focus, and a press at an end moves nothing and
+    // leaves the page unscrolled. The tops are read first and a running glide cancelled before anything else reads the page, so a key held down carries each glide on
+    // from where the row stands.
+    "    root.addEventListener('keydown', (event) => {",
+    "      const row = [ 'ArrowDown', 'ArrowUp' ].includes(event.key) ? rowOfGrip(event.target) : null;",
+    "      if(!row || held) return;",
+    "      event.preventDefault();",
+    "      const rows = rowsOf(row);",
+    "      const isUp = event.key === 'ArrowUp';",
+    "      const neighbor = rows[rows.indexOf(row) + (isUp ? -1 : 1)];",
+    "      if(!neighbor) return;",
+    "      const tops = readRowTops(rows);",
+    "      cancelRowGlides(rows);",
+    "      if(isUp) { row.after(neighbor); }",
+    "      else { row.before(neighbor); }",
+    "      onMove(row);",
+    "      window.glideRows({ moved: row, rows, topOf: (each) => tops.get(each) });",
+    "    });",
+    "  };",
+
+    /* The ranked service list, the one list every surface that ranks services reads. The server composes the rows, and this moves the row nodes between the ranked list
+     * and Other Services, where a stylesheet rule hides what only a ranked row shows, so a surface that saves by itself and one that saves on a button differ by the
+     * onChange they pass, which is told what changed, 'move' or 'check', and the tags the ranked list reads after it. A surface that waits for a hold passes onHold as
+     * well, which goes to the reorder control. Every read goes through the root, which outlives a panel the server replaces.
+     */
+    "  const serviceLists = [];",
+    "  window.createServiceList = (root, { onChange, onHold }) => {",
+    "    const ranked = () => root.querySelector('.service-list-ranked');",
+    "    const rankedRows = () => Array.from(ranked().children);",
+    "    const order = () => rankedRows().map((row) => row.getAttribute('data-tag'));",
+
+    // Number the ranked rows, and hold the grips of the rows out of the list disabled, where the stylesheet hides them.
+    "    function renumber() {",
+    "      for(const [ index, row ] of rankedRows().entries()) {",
+    "        row.querySelector('.service-rank').textContent = String(index + 1);",
+    "        row.querySelector('.service-grip').disabled = false;",
+    "      }",
+    "      for(const grip of root.querySelectorAll('.service-list-other .service-grip')) grip.disabled = true;",
+    "    }",
+
+    "    function announce(row) {",
+    "      window.announceRowMove(root.querySelector('.service-list-status'), row.getAttribute('data-name'), rankedRows(), row);",
+    "    }",
+
+    "    window.createRowReorder(root, {",
+    "      onHold,",
+    "      onMove: (row) => {",
+    "        renumber();",
+    "        announce(row);",
+    "        onChange('move', order());",
+    "      },",
+    "      rowsOf: rankedRows",
+    "    });",
+
+    // Put a row at its name's place in Other Services.
+    "    function placeInOther(row) {",
+    "      const other = root.querySelector('.service-list-other');",
+    "      const name = row.getAttribute('data-name');",
+    "      other.insertBefore(row, Array.from(other.children).find((next) => (next !== row) && (next.getAttribute('data-name').localeCompare(name) > 0)) ?? null);",
+    "    }",
+
+    // Move a row across the lists as its box changes: a checked row to the bottom of the list, an unchecked one to its name's place in Other Services. Moving a node
+    // takes the focus out of it, so the box takes the focus back.
+    "    function toggle(box) {",
+    "      const row = box.closest('.service-row');",
+    "      if(box.checked) {",
+    "        ranked().append(row);",
+    "      } else {",
+    "        placeInOther(row);",
+    "      }",
+    "      box.focus();",
+    "      renumber();",
+    "      if(box.checked) announce(row);",
+    "      onChange('check', order());",
+    "    }",
+
+    // Show a whole list, for a surface that opens on one the page holds: each tag's row ranked in the tags' order with its box checked, and every other row unchecked in
+    // Other Services. Channel Website always ranks, first when the tags leave it out, as the server's render ranks it. Nothing calls onChange, because the user changed
+    // nothing.
+    "    function show(tags) {",
+    "      const shown = tags.includes('direct') ? tags : [ 'direct', ...tags ];",
+    "      const rows = Array.from(root.querySelectorAll('.service-row'));",
+    "      for(const row of rows) {",
+    "        const listed = shown.includes(row.getAttribute('data-tag'));",
+    "        row.querySelector('[data-service-control=\"box\"]').checked = listed;",
+    "        if(!listed) placeInOther(row);",
+    "      }",
+    "      for(const tag of shown) {",
+    "        const row = rows.find((candidate) => candidate.getAttribute('data-tag') === tag);",
+    "        if(row) ranked().append(row);",
+    "      }",
+    "      renumber();",
+    "    }",
+
+    "    const list = { order, root, show, toggle };",
+    "    serviceLists.push(list);",
+    "    return list;",
+    "  };",
+    "  window.registerAction('" + ACTIONS.toggleServiceRow + "', (target) => serviceLists.find((list) => list.root.contains(target))?.toggle(target));",
 
     // Wizard controller factory. Creates a reusable controller for stepped wizard modals. Handles step state management, step indicator DOM updates, navigation
     // with validation, error display, and open/close lifecycle. Each wizard instance provides its own renderStep and validateStep callbacks. The controller exposes
@@ -488,7 +898,7 @@ export function generateSharedUtilitiesScript(): string {
     // Close the modal. Invokes the optional onClose callback before hiding, then resets state.
     "      close() {",
     "        if(config.onClose) config.onClose();",
-    "        document.getElementById(config.modalId).style.display = 'none';",
+    "        window.modalDialog.close(document.getElementById(config.modalId));",
     "        ctrl.state = {};",
     "      },",
 
@@ -523,7 +933,7 @@ export function generateSharedUtilitiesScript(): string {
     "        return validateAndAdvance(currentStep + 1);",
     "      },",
 
-    // Open the modal and render. Options: { step, highestStep, title } - all optional.
+    // Render and open the modal, in that order, so the first focus lands on rendered content. Options: { highestStep, opener, step, title } - all optional.
     "      open(options) {",
     "        const opts = options || {};",
     "        currentStep = opts.step || 1;",
@@ -532,8 +942,8 @@ export function generateSharedUtilitiesScript(): string {
     "          const titleEl = document.getElementById(config.titleId);",
     "          if(titleEl) titleEl.textContent = opts.title;",
     "        }",
-    "        document.getElementById(config.modalId).style.display = 'flex';",
     "        render();",
+    "        window.modalDialog.open(document.getElementById(config.modalId), opts.opener);",
     "      },",
 
     // Show a validation error message.
@@ -579,14 +989,15 @@ export function generateSharedUtilitiesScript(): string {
 
     /* Channel table DOM manipulation namespace. All functions that insert, remove, filter, sort, or update channel table rows live here as methods of a single
      * namespace object. Internal collaborators invoke each other via this.* which keeps the call graph contained inside the namespace. External callers across
-     * all client scripts use channelTable.* (e.g., channelTable.applyPatch, channelTable.filter).
+     * all client scripts use channelTable.* (e.g., channelTable.applyPatch, channelTable.sort).
      *
-     * The page carries display rows only. A channel's edit form is the server's, fetched when the user opens Edit: placeEditRow puts it after its display row,
-     * and removeEditRow takes it away when the editor closes, so an edit row in the table is always an open editor.
+     * The page carries display rows only. A channel's edit form is the server's, fetched when the user opens Edit: placeEditForm puts it in the one #channel-editor
+     * shell and opens that dialog, the shell's data-channel-key naming the channel it holds, and removeEditForm takes it away as the editor closes, so a shell holding a
+     * form is always an open editor. The display row stays shown behind the dialog.
      *
      * A row whose editor holds the user's changes keeps its update until the editor closes. While the edit form differs from the values it opened with, or while
      * the channel number or station ID cell editor is open, applyPatch keeps the server's newest entry for the row whole, and releaseRow applies it when the
-     * editor closes. An open edit form that matches the values it opened with takes its row's update at once, the new display row hidden behind the form, and
+     * editor closes. An open edit form that matches the values it opened with takes its row's update at once, the new display row behind the dialog, and
      * showEditForm loads the form again on the new render, so a save from a form the user never edited sends the newest render's values rather than writing back
      * one that changed elsewhere. A remove, every other row and every count a patch carries apply on arrival.
      */
@@ -605,30 +1016,41 @@ export function generateSharedUtilitiesScript(): string {
      */
     "    _heldRows: new Map(),",
 
-    // The state of a row's editors, which decides what an update for the row does and whether an edit form that lands for the row is placed: 'changed' while the
-    // channel number or station ID cell editor is open, or while the open edit form differs from the serialization recordEditForm took when it opened;
-    // 'untouched' while the open edit form equals it; 'none' when no editor is open, the row holding no edit form. The cell editor counts as changed whenever it
-    // is open, because its save sends only the field typed and only when it changed. It is public because the config script's showEditForm reads it as a loaded
-    // form lands, and a script reaches this namespace only through its public members.
-    "    editorState(key) {",
-    "      if(document.getElementById('display-row-' + key)?.querySelector('input.inline-edit')) return 'changed';",
-    "      const editRow = document.getElementById('edit-row-' + key);",
-    "      if(!editRow) return 'none';",
-    "      return (this._formState(key) === editRow._formAtOpen) ? 'untouched' : 'changed';",
+    // The channel whose form the editor shell holds, null when it holds none. One shell serves every channel, so every read of an open editor compares this key. It is
+    // public because the config script's load and close compare it too.
+    "    editorKey() {",
+    "      return document.getElementById('channel-editor')?.dataset.channelKey ?? null;",
     "    },",
 
-    // Serialize a channel's edit form as its controls would submit it. A hidden input's default value follows its value, so the form's own defaults cannot tell
-    // a typed change from the render's values, and editorState compares this serialization against the one recorded when the form opened.
-    "    _formState(key) {",
-    "      const form = document.getElementById('edit-channel-form-' + key);",
-    "      return form ? new URLSearchParams(new FormData(form)).toString() : '';",
+    // The form the shell holds for a channel, null when it holds another channel's or none.
+    "    _editorForm(key) {",
+    "      return (this.editorKey() === key) ? document.getElementById('edit-channel-form-' + key) : null;",
+    "    },",
+
+    // The state of a row's editors, which decides what an update for the row does and whether an edit form that lands for the row is placed: 'changed' while the
+    // channel number or station ID cell editor is open, or while the open edit form differs from the serialization recordEditForm took when it opened;
+    // 'untouched' while the open edit form equals it; 'none' when no editor is open, the shell holding another channel's form or none. The cell editor counts as
+    // changed whenever it is open, because its save sends only the field typed and only when it changed. It is public because the config script's showEditForm reads
+    // it as a loaded form lands, and a script reaches this namespace only through its public members.
+    "    editorState(key) {",
+    "      if(document.getElementById('display-row-' + key)?.querySelector('input.inline-edit')) return 'changed';",
+    "      const form = this._editorForm(key);",
+    "      if(!form) return 'none';",
+    "      return (this._formState(form) === form._formAtOpen) ? 'untouched' : 'changed';",
+    "    },",
+
+    // Serialize an edit form as its controls would submit it. A hidden input's default value follows its value, so the form's own defaults cannot tell a typed change
+    // from the render's values, and editorState compares this serialization against the one recorded when the form opened.
+    "    _formState(form) {",
+    "      return new URLSearchParams(new FormData(form)).toString();",
     "    },",
 
     // Record a channel's edit form serialization as the form opens, the baseline editorState compares the open form against. showEditForm calls this on every
-    // form it places, so a form loaded again on a new render compares against that render.
+    // form it places, so a form loaded again on a new render compares against that render. The baseline hangs on the form node, as the missed-update mark does, so a
+    // close or a reload takes each with the form and the next channel's form starts with neither.
     "    recordEditForm(key) {",
-    "      const editRow = document.getElementById('edit-row-' + key);",
-    "      if(editRow) editRow._formAtOpen = this._formState(key);",
+    "      const form = this._editorForm(key);",
+    "      if(form) form._formAtOpen = this._formState(form);",
     "    },",
 
     // Read the server-stamped sort value from a row's cell for a given field. Private helper used by sort() and insertRow() to compute insertion order.
@@ -682,6 +1104,19 @@ export function generateSharedUtilitiesScript(): string {
     "          [ 'total-count', String(c.total) ],",
     "          [ 'user-count', (c.user > 0) ? ', ' + String(c.user) + ' user' : '' ]",
     "        ]) { const el = document.getElementById(id); if(el) el.textContent = val; }",
+
+    // The Services tab's count card and the link's note follow the same count, each gone at zero, since any write can change how many channels hold an order of their
+    // own.
+    "        const ownOrderCard = document.getElementById('own-order-card');",
+    "        if(ownOrderCard) {",
+    "          ownOrderCard.hidden = (c.ownOrders === 0);",
+    "          document.getElementById('own-order-count').textContent = ownOrderLabel(c.ownOrders).sentence;",
+    "        }",
+    "        const ownOrderNote = document.getElementById('own-order-note');",
+    "        if(ownOrderNote) {",
+    "          ownOrderNote.hidden = (c.ownOrders === 0);",
+    "          ownOrderNote.textContent = ownOrderLabel(c.ownOrders).note;",
+    "        }",
     "      }",
 
     // Apply scope toggle counts from server-computed values. Iterates the server payload directly so this block stays symmetric with the tagCounts and logos
@@ -736,25 +1171,23 @@ export function generateSharedUtilitiesScript(): string {
     "        }",
     "      }",
 
-    // Post-update: re-apply the service and tag column filters and render any new logos. Row insertions reset the select options (Safari ignores hidden) and
-    // arrive without the tag column filter's class, so each filter must be re-applied. Logo rendering handles both logo-only patches and newly-inserted rows.
+    // Post-update: re-apply the tag column filter, draw the Sources cells' icons and render any new logos. Row insertions arrive without the tag column filter's class
+    // and with their service spans bare, the icon pass running once over whatever landed. Logo rendering handles both logo-only patches and newly-inserted rows.
     "      if(patch.rows && (patch.rows.length > 0)) this.refilter();",
+    "      if(patch.rows && (patch.rows.length > 0)) processServiceDisplays();",
     "      if(patch.logos || (patch.rows && (patch.rows.length > 0))) this.processLogos();",
     "    },",
 
     // Insert or replace a channel's display row in the table, removing the existing display row with the same key first (handles edits and overrides of builtin
-    // channels). Uses the current table sort field and direction for correct insertion order. An open edit form stays: the new display row arrives hidden behind
-    // it, as the row it replaces was, and the form follows it.
+    // channels). Uses the current table sort field and direction for correct insertion order.
     "    insertRow(displayRow, key) {",
     "      const table = document.querySelector('.channel-table');",
     "      const tbody = table?.querySelector('tbody');",
     "      if(!table || !tbody || !displayRow) return;",
-    "      const editRow = document.getElementById('edit-row-' + key);",
     "      document.getElementById('display-row-' + key)?.remove();",
     "      const temp = document.createElement('tbody');",
     "      temp.innerHTML = displayRow;",
     "      const newDisplayRow = temp.firstElementChild;",
-    "      if(editRow) newDisplayRow.style.display = 'none';",
     "      const sortField = table.getAttribute('data-sort-field') || 'name';",
     "      const sortDir = table.getAttribute('data-sort-dir') || 'asc';",
     "      const newVal = this._getSortValue(newDisplayRow, sortField);",
@@ -768,40 +1201,68 @@ export function generateSharedUtilitiesScript(): string {
     "          break;",
     "        }",
     "      }",
-
-    // An open edit form already in the new row's place stays where it is, the new display row going in ahead of it, because moving a node takes the focus out of
-    // it. A form whose row sorts elsewhere moves to follow it and gives the focus back to the control that held it.
-    "      if(editRow && ((next ? next.previousElementSibling : tbody.lastElementChild) === editRow)) next = editRow;",
     "      tbody.insertBefore(newDisplayRow, next);",
-    "      if(editRow && (newDisplayRow.nextElementSibling !== editRow)) {",
-    "        const focused = editRow.contains(document.activeElement) ? document.activeElement : null;",
-    "        newDisplayRow.after(editRow);",
-    "        focused?.focus();",
-    "      }",
     "      this.processLogos();",
     "    },",
 
-    // Remove a channel row (both display and edit variants) from the table.
+    // Remove a channel's display row from the table. An editor open on the channel closes with it and says why, because a save from it would write the removed channel
+    // back.
     "    removeRow(key) {",
     "      document.getElementById('display-row-' + key)?.remove();",
-    "      document.getElementById('edit-row-' + key)?.remove();",
+    "      if(this.editorKey() !== key) return;",
+    "      this.removeEditForm(key);",
+    "      showToast('This channel was removed, so its editor closed.', 'info');",
     "    },",
 
-    // Place the edit form row the server built for a channel right after its display row, replacing any form of the key already open, and re-apply the column
-    // filters, because the server renders no row with the tag-filtered class and the form takes its display row's.
-    "    placeEditRow(key, html) {",
-    "      const displayRow = document.getElementById('display-row-' + key);",
-    "      if(!displayRow || !html) return;",
-    "      this.removeEditRow(key);",
-    "      const temp = document.createElement('tbody');",
-    "      temp.innerHTML = html;",
-    "      displayRow.after(temp.firstElementChild);",
-    "      this.refilter();",
+    // Where the one profile reference panel goes back to, marked as a link in the editor moves it, and null while it stands at home.
+    "    _profileReferenceHome: null,",
+
+    // Show the profile reference beside a link in the editor, because the page behind the dialog is out of reach, leaving a mark where it stands.
+    "    showProfileReferenceAt(hint) {",
+    "      const reference = document.getElementById('profile-reference');",
+    "      if(!this._profileReferenceHome) {",
+    "        this._profileReferenceHome = document.createComment('profile reference');",
+    "        reference.before(this._profileReferenceHome);",
+    "      }",
+    "      hint.after(reference);",
+    "      reference.style.display = 'block';",
     "    },",
 
-    // Remove a channel's edit form row as its editor closes.
-    "    removeEditRow(key) {",
-    "      document.getElementById('edit-row-' + key)?.remove();",
+    // Send the profile reference back to its place, closed, ahead of the form it sits in going away with it.
+    "    _sendProfileReferenceHome() {",
+    "      if(!this._profileReferenceHome) return;",
+    "      const reference = document.getElementById('profile-reference');",
+    "      reference.style.display = 'none';",
+    "      this._profileReferenceHome.replaceWith(reference);",
+    "      this._profileReferenceHome = null;",
+    "    },",
+
+    // Send the reference home when a node about to leave the page holds it, so the page keeps its one panel.
+    "    releaseProfileReference(node) {",
+    "      if(node.contains(document.getElementById('profile-reference'))) this._sendProfileReferenceHome();",
+    "    },",
+
+    // Put the form the server built for a channel in the editor shell, in place of what it holds, take the title the form carries, and open the dialog. A reload's open
+    // changes nothing, because the dialog is already open.
+    "    placeEditForm(key, html) {",
+    "      const shell = document.getElementById('channel-editor');",
+    "      if(!shell || !document.getElementById('display-row-' + key) || !html) return;",
+    "      this._sendProfileReferenceHome();",
+    "      document.getElementById('channel-editor-content').innerHTML = html;",
+    "      shell.dataset.channelKey = key;",
+    "      document.getElementById('channel-editor-title').textContent = document.getElementById('edit-channel-form-' + key).dataset.editorTitle;",
+    "      window.modalDialog.open(shell);",
+    "    },",
+
+    // Empty the shell and close the dialog as a channel's editor closes. A close for a channel the shell does not hold leaves an open editor alone.
+    "    removeEditForm(key) {",
+    "      if(this.editorKey() !== key) return;",
+    "      const shell = document.getElementById('channel-editor');",
+    "      window.modalDialog.close(document.getElementById('channel-discard'));",
+    "      this._sendProfileReferenceHome();",
+    "      document.getElementById('channel-editor-content').innerHTML = '';",
+    "      delete shell.dataset.channelKey;",
+    "      window.modalDialog.close(shell);",
     "    },",
 
     // Apply the entry held for a row once its editors have closed, with the logo stamped while it waited. Each editor's close calls this, and while any editor
@@ -813,94 +1274,9 @@ export function generateSharedUtilitiesScript(): string {
     "      this.applyPatch((held.logo === null) ? { rows: [held.row] } : { logos: { [key]: held.logo }, rows: [held.row] });",
     "    },",
 
-    /* Rebuild a multi-service channel's row select with only the options whose service the filter enables. Uses a persistent _allOptions array on the select to remember
-     * all server-rendered options across filter applications - the server marks disabled options with the hidden attribute, but Safari ignores hidden on option elements,
-     * so we rebuild the select with only enabled options each time and clear the attribute on each option shown, which a later filter may enable. An option with no
-     * provider tag is always shown. Selection restore priority: (1) saved server choice (HTML selected attribute), (2) previous visual selection, (3) first option.
-     *
-     * Cache lifecycle: _allOptions is attached to the DOM select element itself, so its lifetime is tied to that element. Row replacement via insertRow() drops
-     * the old row (and its select) and inserts fresh server-rendered HTML, which transparently resets the cache with whatever option set the server just sent.
-     * Refactoring insertRow() into an in-place row update would silently keep the stale _allOptions cache - add explicit invalidation if you do.
-     */
-    "    filterSelectOptions(sel, enabledTags) {",
-    "      sel._allOptions ??= [ ...sel.querySelectorAll('option') ];",
-    "      const prevValue = sel.value;",
-    "      sel.innerHTML = '';",
-    "      let serverDefault = null;",
-    "      let prevExists = false;",
-    "      for(const opt of sel._allOptions) {",
-    "        const oTag = opt.getAttribute('data-provider-tag');",
-    "        const show = (oTag === null) || (enabledTags.length === 0) || (oTag === 'direct') || enabledTags.includes(oTag);",
-    "        if(show) {",
-    "          opt.removeAttribute('hidden');",
-    "          sel.appendChild(opt);",
-    "          if(opt.hasAttribute('selected')) serverDefault = opt;",
-    "          if(opt.value === prevValue) prevExists = true;",
-    "        }",
-    "      }",
-    "      if(serverDefault) sel.value = serverDefault.value;",
-    "      else if(prevExists) sel.value = prevValue;",
-    "      else if(sel.options.length > 0) sel.selectedIndex = 0;",
-    "    },",
-
-    // Apply the service filter to all channel rows. Hides rows whose service tags aren't enabled and filters the service select of each multi-service channel.
-    "    filter(enabledTags) {",
-    "      const rows = document.querySelectorAll('tr[data-provider-tags]');",
-    "      for(const row of rows) {",
-    "        const tags = row.getAttribute('data-provider-tags').split(',');",
-    "        const available = (enabledTags.length === 0) || tags.some((t) => (t === 'direct') || enabledTags.includes(t));",
-    "        row.classList.toggle('channel-unavailable', !available);",
-    "        const label = row.querySelector('.no-provider-label');",
-    "        const sel = row.querySelector('.provider-select');",
-    "        const name = row.querySelector('.provider-name');",
-    "        if(label) label.style.display = available ? 'none' : '';",
-    "        if(name) name.style.display = available ? '' : 'none';",
-    "        if(sel) {",
-    "          sel.style.display = available ? '' : 'none';",
-    "          this.filterSelectOptions(sel, enabledTags);",
-    "        }",
-    "      }",
-    "    },",
-
-    // Returns the service filter the dropdown's checkboxes describe, in the server's filter model, by walking the enabled checkboxes; the channel websites' box
-    // is rendered checked and disabled, so it is never read. Every checkbox checked returns an empty array, the filter that enables every service, including any
-    // a later release adds. Every checkbox unchecked returns ['direct'], the channel websites alone. Any other state returns the checked tags. A missing menu
-    // returns an empty array.
-    "    getEnabledFilterTags() {",
-    "      const menu = document.querySelector('.provider-dropdown-menu');",
-    "      if(!menu) return [];",
-    "      const cbs = menu.querySelectorAll('input[type=\"checkbox\"]:not(:disabled)');",
-    "      const enabledTags = [];",
-    "      let allChecked = true;",
-    "      for(const cb of cbs) {",
-    "        if(cb.checked) enabledTags.push(cb.getAttribute('data-tag'));",
-    "        else allChecked = false;",
-    "      }",
-    "      if(allChecked) return [];",
-    "      return (enabledTags.length > 0) ? enabledTags : ['direct'];",
-    "    },",
-
-    // Sets the dropdown's checkboxes to describe a service filter in the server's filter model, the inverse of getEnabledFilterTags: the empty filter checks every
-    // checkbox, and any other filter checks the checkboxes whose tags it names, so ['direct'], the channel websites alone, checks none. The channel websites'
-    // own box keeps the checked and disabled state the server renders it with. A missing menu changes nothing.
-    "    setEnabledFilterTags(enabledTags) {",
-    "      const menu = document.querySelector('.provider-dropdown-menu');",
-    "      if(!menu) return;",
-    "      for(const cb of menu.querySelectorAll('input[type=\"checkbox\"]:not(:disabled)')) {",
-    "        cb.checked = (enabledTags.length === 0) || enabledTags.includes(cb.getAttribute('data-tag'));",
-    "      }",
-    "    },",
-
-    /* Re-apply the service and tag column filters, each only while it is active. Called after row insertions because fresh server HTML contains all service
-     * options with hidden attributes (which Safari ignores), so the service filter must be re-established, and carries no tag-filtered class, which the server
-     * never renders, so a rebuilt row the tag column filter hides would show. The service filter is the one the server last accepted, read through the
-     * configuration script's record as Browse Channels reads it, so a row rebuilt while a filter save is out, or after one is refused or its request fails, keeps
-     * the filter last saved rather than the one the menu's boxes compose for the next save; a page without the configuration script reads the empty filter. The
-     * tag column filter reads its own menu's checkboxes, and while every tag checkbox is checked a rebuilt row is already right, so it is not run.
-     */
+    // Re-apply the tag column filter, the one filter the page holds, after the server renders a row. The server never renders its class, so a rebuilt row it hides would
+    // show, and while every tag checkbox is checked a rebuilt row is already right, so it does not run.
     "    refilter() {",
-    "      const tags = window.readSavedServiceFilter ? window.readSavedServiceFilter() : [];",
-    "      if(tags.length > 0) this.filter(tags);",
     "      if(document.querySelector('.tag-filter-checkbox:not(:checked)')) this.applyTagColumnFilter();",
     "    },",
 
@@ -916,17 +1292,14 @@ export function generateSharedUtilitiesScript(): string {
     "      }",
     "      const rows = document.querySelectorAll('tr[id^=\"display-row-\"]');",
     "      for(const row of rows) {",
-    "        const editRow = document.getElementById(row.id.replace('display-row-', 'edit-row-'));",
     "        if(allChecked) {",
     "          row.classList.remove('tag-filtered');",
-    "          if(editRow) editRow.classList.remove('tag-filtered');",
     "          continue;",
     "        }",
     "        const tags = row.getAttribute('data-channel-tags');",
     "        const channelTags = tags ? tags.split(',') : [];",
     "        const visible = channelTags.some((ct) => checkedTags.includes(ct));",
     "        row.classList.toggle('tag-filtered', !visible);",
-    "        if(editRow) editRow.classList.toggle('tag-filtered', !visible);",
     "      }",
 
     // Show or hide the playlist hint icon based on filter state. When the filter is active, users can click the icon to see the corresponding playlist URL.
@@ -949,23 +1322,20 @@ export function generateSharedUtilitiesScript(): string {
     "      table.setAttribute('data-sort-dir', dir);",
     "      const tbody = table.querySelector('tbody');",
     "      const displayRows = tbody.querySelectorAll('tr[id^=\"display-row-\"]');",
-    "      const pairs = [];",
+    "      const entries = [];",
     "      for(const dr of displayRows) {",
-    "        const key = dr.id.replace('display-row-', '');",
-    "        const er = document.getElementById('edit-row-' + key);",
     "        const name = dr.children[1]?.textContent.trim().toLowerCase() ?? '';",
-    "        pairs.push({ displayRow: dr, editRow: er, name, val: this._getSortValue(dr, field) });",
+    "        entries.push({ displayRow: dr, name, val: this._getSortValue(dr, field) });",
     "      }",
 
     // Secondary sort by channel name stabilizes rows with identical primary values. Always ascending regardless of primary direction so groups maintain
     // consistent alphabetical order within the sort.
-    "      pairs.sort((a, b) => {",
+    "      entries.sort((a, b) => {",
     "        const cmp = (dir === 'asc') ? a.val.localeCompare(b.val) : b.val.localeCompare(a.val);",
     "        return (cmp !== 0) ? cmp : a.name.localeCompare(b.name);",
     "      });",
-    "      for(const pair of pairs) {",
-    "        tbody.appendChild(pair.displayRow);",
-    "        if(pair.editRow) tbody.appendChild(pair.editRow);",
+    "      for(const entry of entries) {",
+    "        tbody.appendChild(entry.displayRow);",
     "      }",
 
     // Update header sort indicators. Targets .sort-label within each th so other children (like tag filter dropdowns) are untouched.

@@ -9,8 +9,8 @@
  *   - User domain mappings (in profiles.json) reference profiles that exist as builtin or user-defined.
  *
  * The probe reports what an operator must act on and changes nothing: each issue is logged, because the right repair depends on what the operator intended. A
- * rule the running process can enforce on its own belongs where the process applies it - an unknown service tag never reaches the running filter because the
- * services module restricts the filter itself - rather than here.
+ * rule the running process can enforce on its own belongs where the process applies it - an unknown service tag never reaches the running list because the
+ * services module restricts the list itself - rather than here.
  *
  * Adding a new check is a single function returning ConsistencyIssue[]; collectConsistencyIssues calls each registered check function and aggregates the
  * results into one array.

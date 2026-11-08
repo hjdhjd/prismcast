@@ -288,14 +288,14 @@ export const PROVIDER_PROFILES: Record<string, SiteProfile> = {
   }
 };
 
-/* This mapping associates domain keys with site profiles, service display names, and service filter tags. Most keys are concise second-level domains
+/* This mapping associates domain keys with site profiles, service display names, and service list tags. Most keys are concise second-level domains
  * (e.g., "nbc.com", "foodnetwork.com") matching the output of extractDomain(). Keys can also be full hostnames (e.g., "tv.youtube.com") for subdomain-specific
  * overrides - domain resolution in profiles.ts tries the full hostname first, then falls back to the concise domain, so "tv.youtube.com" takes precedence over
  * "youtube.com" when the URL matches.
  *
  * Domains without a profile entry will use DEFAULT_SITE_PROFILE, which works for most standard video players. Domains with no service field configured, or with
  * no entry in this map at all, will display the concise domain string (e.g., a hypothetical "example.com") in the UI. Entries with a serviceTag participate in
- * the service filter system - channels whose canonical URL maps to a tagged domain are identified as belonging to that subscription service rather than being
+ * the service list system - channels whose canonical URL maps to a tagged domain are identified as belonging to that subscription service rather than being
  * tagged as "direct" (free network sites).
  *
  * An entry with a profilePicker declares the site's "who's watching" screen, which the profile picker pass in browser/profilePicker.ts answers. Only a builtin

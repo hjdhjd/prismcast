@@ -16,13 +16,13 @@ import { isGracefulShutdown } from "../../browser/index.ts";
 import { serviceDisplaySpan } from "../components.ts";
 
 /* The login alert names each service the user needs to log in to again: a provider whose domain the health store reads as needing login, among the services the
- * running service filter enables, since a service the user has turned off serves no channels. One renderer builds the alert's view, the header badge's text, the
+ * running service list enables, since a service the user has turned off serves no channels. One renderer builds the alert's view, the header badge's text, the
  * badge menu's rows and the Overview's lines, and the status stream carries the view whole, in the snapshot a connecting page receives and in the loginAlert
  * event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the rows
  * generateChannelRowHtml renders.
  *
  * The view changes only when the domains needing login change, which the health store announces with an event for every such change, or when the running
- * service filter changes, which the service filter's observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to
+ * service list changes, which the service list's observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to
  * the second. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last one it sent.
  *
  * A login check, the guide read the precache scheduler makes when a login window closes, reaches the page as pop-ups rather than in the alert: Checking when the
@@ -40,7 +40,7 @@ import { serviceDisplaySpan } from "../components.ts";
  */
 interface ServiceDisplay {
 
-  // The service's own domain, the one the service list carries for it and the service filter's chips draw its icon from, never the login domain the health
+  // The service's own domain, the one the service list carries for it and the Services link draws its icon from, never the login domain the health
   // store keys a needs-login flag by; absent when the service list carries none, and the page then shows the name alone.
   readonly domain?: string;
 
@@ -116,8 +116,8 @@ const checksInProgress = new Set<string>();
 
 /**
  * Reads how the login alert and the login check's pop-ups show services: a service's Service Setup name, or the provider's label when the service list has
- * none, and the tag itself for a tag no provider carries, with the domain and icon URL the service list carries for the service, the ones the service filter's
- * chips read. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every service its caller asks
+ * none, and the tag itself for a tag no provider carries, with the domain and icon URL the service list carries for the service, the ones the Services link
+ * reads. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every service its caller asks
  * for from that one read.
  * @returns The lookup, which takes a service tag, a provider's slug, and answers the service as the alert shows it.
  */
@@ -129,7 +129,7 @@ function readServiceDisplays(): (tag: string) => ServiceDisplay {
 }
 
 /**
- * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running filter enables,
+ * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running list enables,
  * each shown as readServiceDisplays shows it.
  * @returns The services, sorted by name, and empty when no domain needs login.
  */
@@ -153,7 +153,7 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
       if(isServiceTagEnabled(provider.slug)) {
 
         // The entry takes the service's own domain from the lookup rather than the login domain this loop walks, which can differ from it, so the alert draws
-        // the icon the service filter's chips draw for the service.
+        // the icon the Services link draws for the service.
         entries.push({ ...serviceOf(provider.slug), tag: provider.slug });
       }
     }
@@ -181,7 +181,7 @@ function renderServiceButtons({ closesDropdown, tag }: { closesDropdown: boolean
 
 /**
  * Renders one service's row. The service enters markup through its small service display span, so the page's service-display pass draws its icon beside its name
- * as it draws the service filter's chips, and the span escapes the name.
+ * as it draws the Sources cell's, and the span escapes the name.
  * @param options - The row's options.
  * @param options.closesDropdown - Whether the row's Log in closes the dropdown it sits in.
  * @param options.entry - The service.

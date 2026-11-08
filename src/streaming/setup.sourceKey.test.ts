@@ -2,8 +2,9 @@
  *
  * setup.sourceKey.test.ts: Tests that setupStream reads the source its tune reaches for what it writes and what it names. A category selector resolved during a tune
  * is written to that source's own entry: never a key composed from the URL's domain, never a channel's original, whose :predefined key names no stored entry, and
- * never a source removed while the tune ran, because a selector with no URL could tune nothing. And a failed tune's sign-in guidance names the channel's own service,
- * which a profile can set apart from the service of the URL's domain.
+ * never a source removed while the tune ran, because a selector with no URL could tune nothing. And a failed tune's sign-in guidance names the source by the label its
+ * channel's list gives it, a custom source's its group's, and a key the list does not hold by the channel's own service, which a profile can set apart from the service
+ * of the URL's domain.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup suites use: a stub browser hands back a page that navigates without complaint,
  * and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The tune reaches the real selectChannel, where the Fox provider's
@@ -325,5 +326,39 @@ describe("setupStream - the source a tune reaches", () => {
     const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "mine" });
 
     assert.match(failure.userMessage, /^Fox One needs login\./);
+  });
+
+  test("a failed tune's sign-in guidance names a listed source by its channel's label for it, as the Sources cell does", async (t) => {
+
+    // A catalog channel with no Fox One source, bound by the user to Fox's domain, is a custom source, which its group labels apart from the service its URL is on.
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { channelSelector: "FOXD2C", name: "AMC Thrillers", url: "https://www.fox.com/live/channels" };
+    });
+
+    markDomainAuthRequired("fox.com");
+
+    const { failure } = await tuneToFailure(t, { channel: resolvedChannel("amcthrillers"), channelName: "amcthrillers", sourceKey: "amcthrillers" });
+
+    assert.match(failure.userMessage, /^Custom \(fox\.com\) needs login\./);
+  });
+
+  test("a failed tune whose key its channel's list does not hold names the channel's own service", async (t) => {
+
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "foxLive", service: "Mapped Service", serviceTag: "mappedservice" };
+    });
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { channelSelector: "FOXD2C", name: "Mine", profile: "foxLive", url: "https://www.fox.com/live/channels" };
+    });
+
+    markDomainAuthRequired("fox.com");
+
+    const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "mine-unlisted" });
+
+    assert.match(failure.userMessage, /^Mapped Service needs login\./);
   });
 });

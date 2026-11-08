@@ -11,7 +11,7 @@
  *
  * No renderer assumes at least one row: each surface either renders an explicit empty-state message (Custom Profiles panel: "No custom services installed";
  * the tag surfaces: "No tags defined." when every predefined tag is deleted and no user tag exists), or returns an envelope that explicitly accommodates zero
- * items (GET /streams: { count: 0, limit, streams: [] }). The "all columns hidden" and "service filter excluding every non-direct channel" tests below are
+ * items (GET /streams: { count: 0, limit, streams: [] }). The "all columns hidden" and "service list excluding every non-direct channel" tests below are
  * intentionally redundant with adjacent suites' coverage to provide an empty-state-specific assertion locus - if a future regression made those scenarios
  * crash, the failure surfaces here even if the adjacent suite's assertion happens to still pass.
  */
@@ -22,6 +22,7 @@ import { mutateChannelDisplayPrefs, setTagRegistry } from "../../../src/config/u
 import { PREDEFINED_TAGS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
 import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
+import { generateServicesPanel } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 describe("empty-state rendering across tabs", () => {
@@ -72,8 +73,8 @@ describe("empty-state rendering across tabs", () => {
   test("tag filter content and tag manager render cleanly with no user tags (predefined vocabulary only)", async () => {
 
     /* Empty USER vocabulary - the user has not created any custom tags. The active vocabulary is then exactly the predefined-tag set (PREDEFINED_TAGS minus
-     * deletedTags). Both the filter dropdown and the tag manager body render against this default state without crashing, and the assertions below check that
-     * the filter checkboxes, the Show None toggle, and the tag-manager rows are present.
+     * deletedTags). Both the list dropdown and the tag manager body render against this default state without crashing, and the assertions below check that
+     * the list checkboxes, the Show None toggle, and the tag-manager rows are present.
      */
     await using ctx = await createIntegrationContext();
 
@@ -91,10 +92,10 @@ describe("empty-state rendering across tabs", () => {
     assert.doesNotMatch(managerBody, /id="tag-manager-deleted"/, "no deleted section when nothing is deleted");
   });
 
-  test("with every predefined tag deleted and no user tag, the tag manager shows the empty-vocabulary message and the filter drops Show None", async () => {
+  test("with every predefined tag deleted and no user tag, the tag manager shows the empty-vocabulary message and the list drops Show None", async () => {
 
     /* With every predefined tag deleted and no user tag created, the active vocabulary is empty. The tag manager renders its documented "No tags defined."
-     * message beside the deleted section that lists the predefined tags for restore, and the filter content omits the Show None toggle, which it renders only
+     * message beside the deleted section that lists the predefined tags for restore, and the list content omits the Show None toggle, which it renders only
      * for a non-empty vocabulary.
      */
     await using ctx = await createIntegrationContext();
@@ -136,7 +137,7 @@ describe("empty-state rendering across tabs", () => {
   test("display preferences with all columns hidden: channels panel renders without crashing", async () => {
 
     /* The empty-state edge of column visibility. The "hiding all optional columns does not crash the renderer; the table renders with every hide-col-*
-     * class" test in filter-combinations.test.ts covers this from the filter-combinations angle; this test re-asserts the same guarantee from the
+     * class" test in filter-combinations.test.ts covers this from the list-combinations angle; this test re-asserts the same guarantee from the
      * empty-state surface so a future regression that broke the no-columns-visible scenario surfaces under both tags. The assertions differ in framing:
      * that test checks hide-col-* class enumeration; this test checks the panel is structurally complete (table element present, summary present,
      * toolbar present).
@@ -155,16 +156,16 @@ describe("empty-state rendering across tabs", () => {
     assert.match(html, /<div class="channel-toolbar">/, "channel toolbar is rendered");
   });
 
-  test("service filter excluding every non-direct channel: panel renders without crashing", async () => {
+  test("service list excluding every non-direct channel: panel renders without crashing", async () => {
 
-    /* The near-empty-effective-listing case. serviceOrder=["paramountplus"] names a known tag, which the running filter keeps, that few channels carry, so
-     * structurally every variant whose service tag is neither "direct" nor paramountplus is filtered out. Channels with a `direct` tag (those whose canonical URL
+    /* The near-empty-effective-listing case. serviceOrder=["paramountplus"] names a known tag, which the running list keeps, that few channels carry, so
+     * structurally every variant whose service tag is neither "direct" nor paramountplus is left out. Channels with a `direct` tag (those whose canonical URL
      * is the network site, e.g., abc with abc.com) survive because isServiceTagEnabled returns true for "direct" unconditionally, and so do the few with a
      * paramountplus variant; channels with neither (e.g., abcnews) are not visible.
      *
-     * Render the panel under this filter and assert it does not crash - even if the rendered set is structurally pruned to a fraction of the catalog. The
-     * negative case is that the panel still renders the toolbar (so the user can clear the filter) and the table element (so the summary count is
-     * visible) even when the visible row count is a small minority of the catalog. The filter is cleared at the end, since it outlives the context.
+     * Render the panel under this list and assert it does not crash - even if the rendered set is structurally pruned to a fraction of the catalog. The
+     * negative case is that the panel still renders the Services link (so the user can change the list) and the table element (so the summary count is
+     * visible) even when the visible row count is a small minority of the catalog. The list is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -176,8 +177,8 @@ describe("empty-state rendering across tabs", () => {
 
       const html = generateChannelsPanel();
 
-      assert.ok(html.length > 0, "panel renders to a non-empty string under a filter that excludes most channels");
-      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "filter toolbar reflects the active filter (button reads Filtered)");
+      assert.ok(html.length > 0, "panel renders to a non-empty string under a list that excludes most channels");
+      assert.match(html, /<a class="services-link" href="#channels\/services"/, "the Services link stays, so the user can change the list");
       assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
       assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
     } finally {
@@ -186,11 +187,11 @@ describe("empty-state rendering across tabs", () => {
     }
   });
 
-  test("service filter naming the channel websites alone: the panel renders, its button reads Channel websites only, and no service box is checked", async () => {
+  test("a list naming the channel websites alone: the panel renders, its link shows the globe alone, and no service box is checked", async () => {
 
-    /* The emptiest filter a user can save. Unchecking every service saves ["direct"], which enables the channel websites alone, so every channel with no
-     * channel-website source is filtered out. The toolbar still renders, its button naming that filter and every service box unchecked beside the channel
-     * websites' checked and disabled one, so the user can widen it again, and so does the table. The filter is cleared at the end, since it outlives the context.
+    /* The emptiest list a user can save. Unchecking every service saves ["direct"], which enables the channel websites alone, so every channel with no channel-website
+     * source is left out. The link still renders, with the globe alone, and the Services tab shows every service box unchecked beside the channel websites' checked
+     * and disabled one, so the user can widen it again, and the table still renders. The list is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -201,9 +202,13 @@ describe("empty-state rendering across tabs", () => {
 
       const html = generateChannelsPanel();
 
-      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Channel websites only/, "the filter button names the channel websites alone");
-      assert.match(html, /<input type="checkbox" data-tag="direct" checked disabled/, "the channel websites' box renders checked and disabled");
-      assert.doesNotMatch(html, /<input type="checkbox" data-tag="(?!direct")[^"]+" checked/, "no service box renders checked");
+      assert.match(html, /<span class="services-link-icons"><span class="provider-generic-icon"[^>]*><svg/, "the link draws the globe");
+
+      const panel = generateServicesPanel();
+
+      assert.match(panel, /<input type="checkbox" class="service-box" id="services-direct"[^>]* checked disabled>/,
+        "the channel websites' box renders checked and disabled");
+      assert.doesNotMatch(panel, /<input type="checkbox" class="service-box" id="services-(?!direct")[^"]+"[^>]* checked/, "no service box renders checked");
       assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered");
     } finally {
 

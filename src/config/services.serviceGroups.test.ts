@@ -255,7 +255,7 @@ describe("getFirstSource: the head of the rank", () => {
     buildServiceGroups({});
   });
 
-  test("no selection + no filter: returns the canonical key (happy path)", () => {
+  test("no selection + no list: returns the canonical key (happy path)", () => {
 
     setServiceOrder([]);
     setChannelSources({});
@@ -264,7 +264,7 @@ describe("getFirstSource: the head of the rank", () => {
     assert.equal(getFirstSource("abc"), "abc");
   });
 
-  test("no selection + filter active and the channel's own tag is enabled: returns the channel's own key", () => {
+  test("no selection + list active and the channel's own tag is enabled: returns the channel's own key", () => {
 
     // The empty groups leave abc with no group, and a key resolving to no channel reads the direct tag, which every list enables.
     setServiceOrder(["sling"]);

@@ -3,17 +3,18 @@
  * browse.test.ts: Tests for the browse-channels modal endpoint. Every supported action ('add', 'enable', 'switch', 'remove') is dispatched from a single
  * batch. Coverage focuses on the validation surface, the no-op response, the per-entry error reporting (missing fields, invalid URLs, an unheld canonical key,
  * a composed key outside the channel key rule, a field that is not text, an unknown action, a missing service, a new variant's unusable URL), the refusal of
- * an entry that is not an object, the service-filter warning an applied add carries, and the unsaved-change warning a success carries when the configuration
+ * an entry that is not an object, the service-list warning an applied add carries, and the unsaved-change warning a success carries when the configuration
  * file refuses the predefined-list write. Each skip is asserted by its effect, because the per-entry errors reach no response.
  */
 import type { Express, RequestHandler } from "express";
+import { LOG, generateChannelKey } from "../../../../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelSources, setServiceOrder } from "../../../../config/services.ts";
-import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, setFirstSource } from "../../../../config/userChannels.ts";
+import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, promoteSource } from "../../../../config/userChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
-import { generateChannelKey } from "../../../../utils/index.ts";
+import { format } from "node:util";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
@@ -162,7 +163,7 @@ describe("POST /config/channels/modify", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /Switched 1 channel/);
+    assert.match(body["message"] as string, /Added this service as a source for 1 channel\./);
   });
 
   test("an enable whose predefined-list write the configuration file refuses answers its success with the unsaved-change warning", async () => {
@@ -180,7 +181,7 @@ describe("POST /config/channels/modify", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /Switched 1 channel/);
+    assert.match(body["message"] as string, /^Enabled 1 channel\./);
     assert.equal(body["persistenceWarning"], UNSAVED_CHANGE_WARNING);
   });
 
@@ -194,7 +195,42 @@ describe("POST /config/channels/modify", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["success"], true);
+    assert.match(body["message"] as string, /^Enabled 1 channel\./);
     assert.equal(body["persistenceWarning"], undefined);
+  });
+
+  test("an enable counts apart from a switch, its sentence between the source sentence and the turn-off, and the log line names the count", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const url = "https://www.hulu.com/live";
+    const channels = [
+      { action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", serviceSlug: "hulu", url },
+      { action: "enable", canonicalKey: "abc", channelSelector: "ABC", serviceSlug: "hulu", url },
+      { action: "enable", canonicalKey: "nbc", channelSelector: "NBC", serviceSlug: "hulu", url },
+      { action: "remove", canonicalKey: "abcnews", serviceSlug: "hulu" }
+    ];
+    const { json, req, res } = makeReqRes({ body: { channels } });
+
+    await modify(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.match(body["message"] as string, /^Added this service as a source for 1 channel\. Enabled 2 channels\. Turned this service off for 1 channel\./);
+    assert.ok(info.mock.calls.some(({ arguments: logged }) => format(...logged) ===
+      "Browse channels completed: 0 added, 1 added as a source, 2 enabled, 1 turned off, 0 deleted."));
+  });
+
+  test("a server exception answers 500 with the route's whole sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { channels: [{ get action(): never {
+
+      throw new Error("The channel file could not be read");
+    } }] } });
+
+    await modify(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 500);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Failed to apply the changes: The channel file could not be read");
   });
 
   test("rejects a switch entry that is missing canonicalKey but still returns 200 with no changes", async () => {
@@ -346,7 +382,7 @@ describe("POST /config/channels/modify", () => {
 
     test("skips " + description + ", writing no variant and leaving the choice as it stood", async () => {
 
-      await setFirstSource("abc", "abc-hulu");
+      await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
       const { json, req, res } = makeReqRes({ body: { channels: [entry] } });
 
@@ -379,10 +415,10 @@ describe("POST /config/channels/modify", () => {
     });
   }
 
-  test("the service-filter warning reads the sanitized URL of the first add the batch applied", async () => {
+  test("the service-list warning reads the sanitized URL of the first add the batch applied", async () => {
 
     // The first entry the batch marks as an add carries no URL and is skipped, and the add that applies carries no action, so only the applied add names the
-    // service the filter hides.
+    // service the list leaves out.
     setServiceOrder(["sling"]);
 
     try {

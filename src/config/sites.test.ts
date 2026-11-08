@@ -57,7 +57,7 @@ describe("DOMAIN_CONFIG", () => {
     assert.equal(DOMAIN_CONFIG["youtube.com"]?.profile, "keyboardDynamic");
   });
 
-  test("entries with serviceTag participate in the service filter", () => {
+  test("entries with serviceTag participate in the service list", () => {
 
     assert.equal(DOMAIN_CONFIG["hulu.com"]?.serviceTag, "hulu");
     assert.equal(DOMAIN_CONFIG["disneyplus.com"]?.serviceTag, "disneyplus");

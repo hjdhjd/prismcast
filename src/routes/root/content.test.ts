@@ -348,6 +348,71 @@ describe("generateApiReferenceContent", () => {
   });
 });
 
+describe("the page's words for the service list and channel sources", () => {
+
+  // A string as the page reads it, its tags gone and its white space run together, so a row reads a sentence and not how the source breaks it.
+  const words = (html: string): string => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+
+  test("the help ranks services on the Services tab and opens a channel's Sources, and names no filter or dropdown", () => {
+
+    const overview = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
+    const channelWords = words(overview) + words(generateHelpContent());
+
+    assert.ok(channelWords.includes("Optionally, go to the Services tab of the Channels tab and rank the streaming services you subscribe to. This controls which " +
+      "channels Channels DVR sees in the playlist."));
+    assert.ok(overview.includes("<a href=\"#channels/services\">Services tab</a>"), "the words link to the tab they name");
+    assert.ok(channelWords.includes("Click the login icon next to the channel, then Log in beside the source you want."));
+    assert.ok(channelWords.includes("A browser window will open with that source's page."));
+    assert.ok(channelWords.includes("Some channels (Comedy Central, Fox, NBC, etc.) are available from several sources. Click a channel's Sources in the table to give " +
+      "it an order of its own, switch a source off, or add a custom source. Otherwise it follows Your Services."));
+    assert.ok(channelWords.includes("Rank the services you subscribe to on the Services tab. A channel appears in the playlist that Channels DVR imports when one of " +
+      "its sources is on your list, so set this before adding the playlist source in the Quick Start. With no list saved, each channel tunes from its usual source and " +
+      "does not fall back. You can also narrow a playlist with the ?service= query parameter on its URL."));
+
+    // The filter's words are cut at their opening letter, which reads the upper and the lower case alike and keeps the repository's sweep of those words clean.
+    for(const gone of [ "ervice filter", "ervice Filter", "service dropdown", "Service Variants" ]) {
+
+      assert.equal(channelWords.includes(gone), false, "no word says " + gone);
+    }
+  });
+
+  test("the API reference holds a row for every source route, and none for a route that is gone", () => {
+
+    const api = generateApiReferenceContent();
+
+    for(const route of [ "POST /config/service-order", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel",
+      "POST /config/channels/reset-sources", "POST /config/channels/restore-sources", "POST /config/channels/services-prompt-closed" ]) {
+
+      assert.ok(api.includes("<td class=\"endpoint\"><code>" + route + "</code></td>"), "a row names " + route);
+      assert.ok(api.includes("<a href=\"#api-services\"><code>" + route + "</code></a>"), "and the index links to it");
+    }
+
+    const text = words(api);
+
+    assert.equal(text.split("Channel discovery, the service list, and channel source orders.").length - 1, 2, "the index and the section read alike");
+    assert.ok(text.includes("?service= keeps the channels whose next tune would try one of these services first. It does not change which service a tune uses."));
+    assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, reset and remove."));
+    assert.ok(text.includes("serviceWarning when the new channel's service isn't on your list."));
+    assert.ok(text.includes("each channel's source order and switches as a JSON file download."), "the export names the orders");
+    assert.ok(text.includes("replacing all existing user channels, and their source orders when the file holds them."), "and the import");
+
+    for(const gone of [ "/config/channels/:key/service<", "ervice filter", "service selection", "active filter" ]) {
+
+      assert.equal(api.includes(gone), false, "no row says " + gone);
+    }
+  });
+
+  test("the backup panel says what a download holds and what an import replaces", () => {
+
+    const backup = words(generateConfigContent());
+
+    assert.ok(backup.includes("Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each " +
+      "channel's source order and switches."));
+    assert.ok(backup.includes("Import channel definitions from a previously saved file. This will replace all existing user channels, and their source orders when the " +
+      "file holds them."));
+  });
+});
+
 describe("generateChannelsTabContent", () => {
 
   test("returns HTML with both subtab panels", () => {
@@ -367,8 +432,8 @@ describe("generateChannelsTabContent", () => {
     // Profile test flow uses a separate modal showing live page testing controls. checkSelectors and endProfileTest are wired here.
     const html = generateChannelsTabContent();
 
-    assert.match(html, /id="test-modal"/);
-    assert.match(html, /Profile Test/);
+    assert.match(html, /id="test-modal"[^>]*aria-labelledby="test-modal-title"/, "the modal is a dialog its title names");
+    assert.match(html, /<h3 id="test-modal-title">Profile Test<\/h3>/);
     assert.match(html, /data-click-action="check-selectors"/);
     assert.match(html, /data-click-action="end-profile-test"/);
   });

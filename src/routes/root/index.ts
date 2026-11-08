@@ -14,6 +14,7 @@ import type { LoginAlertView } from "./loginAlert.ts";
 import type { VersionInfo } from "../../utils/index.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.ts";
 import { generateLandingPageStyles } from "./styles.ts";
+import { generateUpgradePromptModal } from "../config/channels/servicesPanel.ts";
 import { resolveBaseUrl } from "../playlist.ts";
 import { sendSuccess } from "../config/http/envelope.ts";
 
@@ -21,7 +22,7 @@ import { sendSuccess } from "../config/http/envelope.ts";
  *
  * 1. Overview - what PrismCast is, video quality expectations, quick start instructions, Plex integration, tuning speed, channel authentication,
  *    working with channels, and system requirements
- * 2. Channels - Channel management (enable/disable, edit, service selection) plus a Custom Profiles subtab
+ * 2. Channels - Channel management (enable/disable, edit, sources) plus the Services and Custom Profiles subtabs
  * 3. Logs - Real-time log viewer for troubleshooting
  * 4. Configuration - Server settings and advanced tuning options, with a Backup subtab
  * 5. API Reference - Documentation for all HTTP endpoints
@@ -263,9 +264,9 @@ export function setupRootEndpoint(app: Express): void {
     // Login modal for channel authentication. It is rendered hidden at page level rather than inside a tab panel, because a channel's login icon opens it from
     // the Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the modal with it.
     const loginModal = [
-      "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\">",
+      "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"login-modal-title\">",
       "<div class=\"login-modal-content\">",
-      "<h3>Channel Login</h3>",
+      "<h3 id=\"login-modal-title\">Channel Login</h3>",
       "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
       "<p>A Chrome window has been opened on the machine running PrismCast. ",
       "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
@@ -283,7 +284,7 @@ export function setupRootEndpoint(app: Express): void {
     // extractErrorMessage, dropdowns, safe storage, etc.) is installed before any inline script in the body content parses - this is what lets the
     // log-viewer's inline registerAction calls in content.ts work correctly. All other tab-specific scripts are emitted in the trailing scripts block.
     const changelogModal = generateChangelogModal();
-    const bodyContent = [ generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal, changelogModal,
+    const bodyContent = [ generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal, generateUpgradePromptModal(), changelogModal,
       "<div id=\"toast-container\" class=\"toast-container\"></div>" ].join("\n");
 
     // Generate scripts: tab switching, channels and config subtab handling, then status SSE for header updates.

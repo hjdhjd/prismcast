@@ -90,7 +90,7 @@ describe("startPrecaching", () => {
 
   beforeEach(() => {
 
-    // The cycle reads the running service filter when it fires, so each row starts from no filter and states the one it needs.
+    // The cycle reads the running service list when it fires, so each row starts from no list and states the one it needs.
     originalEnabled = getServiceOrder();
     setServiceOrder([]);
   });
@@ -105,7 +105,7 @@ describe("startPrecaching", () => {
 
   test("arms one cycle at the settle delay and one periodic tick, whatever the enabled set holds", () => {
 
-    /* The launch reads nothing about which services are in use - the cycle reads that when it fires - so with no filter and no login state on record the launch
+    /* The launch reads nothing about which services are in use - the cycle reads that when it fires - so with no list and no login state on record the launch
      * still arms its cycle and its tick. The clock's ledger proves the arms without firing them: firing the cycle is precaching.revalidation.test.ts's job, which
      * drives it on a TestClock through injected PrecachingDeps, so this row stops at the arms.
      */

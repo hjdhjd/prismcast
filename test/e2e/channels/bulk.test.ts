@@ -170,22 +170,22 @@ describe("POST /config/channels/bulk-tags", () => {
   });
 });
 
-describe("bulk operations × service filter scoping", () => {
+describe("bulk operations × service list scoping", () => {
 
-  /* Bulk endpoints operate on getVisibleChannels() - the intersection of "enabled" and "available under the current service filter." A user toggling the filter
-   * and then running a bulk operation expects the bulk to apply to what they see, not to the full catalog. This is the UX contract that a filter-scoping
+  /* Bulk endpoints operate on getVisibleChannels() - the intersection of "enabled" and "available under the current service list." A user toggling the list
+   * and then running a bulk operation expects the bulk to apply to what they see, not to the full catalog. This is the UX contract that a list-scoping
    * regression would violate.
    *
    * The canonical fixture for this suite: serviceOrder = ["hulu"]. abcnews has variants { cox, directv, hulu, sling, xfinity, yttv } and no site, so its
-   * service tag set excludes "direct"; the service filter is the only thing that determines whether abcnews appears in getVisibleChannels. amcthrillers has
-   * only { sling, yttv } and no site, so it has no overlap with the filter and falls out of getVisibleChannels. Channels with a "site" entry (e.g., abc) are
-   * excluded from this fixture because their "direct" service tag is structurally always enabled by design, which would mask the filter-scoping rule under
+   * service tag set excludes "direct"; the service list is the only thing that determines whether abcnews appears in getVisibleChannels. amcthrillers has
+   * only { sling, yttv } and no site, so it has no overlap with the list and falls out of getVisibleChannels. Channels with a "site" entry (e.g., abc) are
+   * excluded from this fixture because their "direct" service tag is structurally always enabled by design, which would mask the list-scoping rule under
    * test.
    *
-   * Each row clears the filter in a finally, since the filter outlives the context.
+   * Each row clears the list in a finally, since the list outlives the context.
    */
 
-  test("bulk auto-number under an active service filter assigns numbers only to visible channels", async () => {
+  test("bulk auto-number under an active service list assigns numbers only to visible channels", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -193,7 +193,7 @@ describe("bulk operations × service filter scoping", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    // Apply a filter that includes abcnews (has a hulu variant) and excludes amcthrillers (sling + yttv only). mutateServiceOrder owns both the persistence
+    // Apply a list that includes abcnews (has a hulu variant) and excludes amcthrillers (sling + yttv only). mutateServiceOrder owns both the persistence
     // write and the in-memory cache that getVisibleChannels reads through, so isPredefinedChannelDisabled / isChannelAvailableByService take effect immediately.
     await mutateServiceOrder(["hulu"]);
 
@@ -213,14 +213,14 @@ describe("bulk operations × service filter scoping", () => {
       const amcThrillers = persisted["amcthrillers"] as { channelNumber?: number } | undefined;
 
       assert.equal(typeof abcnews?.channelNumber, "number", "abcnews (hulu-available) must receive a channelNumber");
-      assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers (filtered out) must not receive a channelNumber");
+      assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers (off the list) must not receive a channelNumber");
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("bulk HDHR toggle under an active service filter applies only to visible channels", async () => {
+  test("bulk HDHR toggle under an active service list applies only to visible channels", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -246,14 +246,14 @@ describe("bulk operations × service filter scoping", () => {
       const amcThrillers = persisted["amcthrillers"] as { hdhrEnabled?: boolean } | undefined;
 
       assert.equal(abcnews?.hdhrEnabled, false, "abcnews (hulu-available) must have hdhrEnabled flipped to false");
-      assert.equal(amcThrillers?.hdhrEnabled, undefined, "amcthrillers (filtered out) must remain at the predefined default (no entry needed)");
+      assert.equal(amcThrillers?.hdhrEnabled, undefined, "amcthrillers (off the list) must remain at the predefined default (no entry needed)");
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("bulk tag assign under an active service filter applies only to visible channels", async () => {
+  test("bulk tag assign under an active service list applies only to visible channels", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -266,7 +266,7 @@ describe("bulk operations × service filter scoping", () => {
     try {
 
       /* "Sports" is a predefined tag in the active vocabulary. abcnews's predefined tags are ["News"] (Sports absent -> would gain Sports if visible).
-       * amcthrillers's predefined tags are ["Entertainment", "Movies"] (Sports absent -> would gain Sports if visible). With the hulu filter, only abcnews is
+       * amcthrillers's predefined tags are ["Entertainment", "Movies"] (Sports absent -> would gain Sports if visible). With the hulu list, only abcnews is
        * visible; the bulk-add must touch abcnews and skip amcthrillers.
        */
       const response = await fetch(urlFor("/config/channels/bulk-tags"), {
@@ -283,18 +283,18 @@ describe("bulk operations × service filter scoping", () => {
       const amcThrillers = persisted["amcthrillers"] as { tags?: string[] } | undefined;
 
       assert.ok(abcnews?.tags?.includes("Sports"), "abcnews (hulu-available) must have Sports added");
-      assert.equal(amcThrillers?.tags?.includes("Sports") ?? false, false, "amcthrillers (filtered out) must not have Sports added");
+      assert.equal(amcThrillers?.tags?.includes("Sports") ?? false, false, "amcthrillers (off the list) must not have Sports added");
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("clearing the service filter after a scoped bulk reveals the original split between touched and untouched channels", async () => {
+  test("clearing the service list after a scoped bulk reveals the original split between touched and untouched channels", async () => {
 
-    /* Run an auto-number under a hulu-only filter, then clear the filter and inspect the listing. The visible channels (abcnews) carry the assigned numbers;
-     * the previously-filtered-out channels (amcthrillers) carry no number. No orphan or duplicate entries appear - the bulk's filter scope was the only thing
-     * limiting its reach. This asserts the cross-cutting state-consistency guarantee: filter scoping is a soft window into a coherent global state, not a way to
+    /* Run an auto-number under a hulu-only list, then clear the list and inspect the listing. The visible channels (abcnews) carry the assigned numbers;
+     * the channels the list left out (amcthrillers) carry no number. No orphan or duplicate entries appear - the bulk's list scope was the only thing
+     * limiting its reach. This asserts the cross-cutting state-consistency guarantee: list scoping is a soft window into a coherent global state, not a way to
      * fork the state into two divergent halves.
      */
     await using ctx = await createIntegrationContext();
@@ -315,7 +315,7 @@ describe("bulk operations × service filter scoping", () => {
       });
     } finally {
 
-      // Clear the filter, whether or not the auto-number call answered. Subsequent reads see the union of visible (numbered) and previously-filtered-out
+      // Clear the list, whether or not the auto-number call answered. Subsequent reads see the union of visible (numbered) and left-out
       // (un-numbered) channels.
       await mutateServiceOrder([]);
     }
@@ -324,7 +324,7 @@ describe("bulk operations × service filter scoping", () => {
     const abcnews = persisted["abcnews"] as { channelNumber?: number } | undefined;
     const amcThrillers = persisted["amcthrillers"] as { channelNumber?: number } | undefined;
 
-    assert.equal(typeof abcnews?.channelNumber, "number", "abcnews keeps its assigned number after filter clear");
-    assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers still has no channelNumber after filter clear (the bulk never touched it)");
+    assert.equal(typeof abcnews?.channelNumber, "number", "abcnews keeps its assigned number after the list clears");
+    assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers still has no channelNumber after the list clears (the bulk never touched it)");
   });
 });

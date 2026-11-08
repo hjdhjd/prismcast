@@ -1856,7 +1856,7 @@ describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
 
   test("an empty view empties every place and closes the open menu", () => {
 
-    /* The view empties on a login, a dismissal or a filter change. The stylesheet hides the alert once its badge is empty, and a menu the user left open closes
+    /* The view empties on a login, a dismissal or a list change. The stylesheet hides the alert once its badge is empty, and a menu the user left open closes
      * with it, so it is not left marked open to reopen when a later view names a service.
      */
     return (async (): Promise<void> => {

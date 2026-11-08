@@ -1,13 +1,33 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channelSort.test.ts: Unit tests for sort-key computation in channelSort.ts - getChannelSortKey across the primary fields and the profile-field switch, plus
- * compareChannelSort including the null-name tiebreaker path. Service-group construction lives in services.serviceGroups.test.ts; predicates and lookups live in
- * services.test.ts.
+ * sortChannels including the null-name tiebreaker path and its one read of each entry. Service-group construction lives in services.serviceGroups.test.ts;
+ * predicates and lookups live in services.test.ts.
  */
-import { compareChannelSort, getChannelSortKey } from "./channelSort.ts";
+import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { describe, test } from "node:test";
+import { getChannelSortKey, sortChannels } from "./channelSort.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
+
+// A channel and its key, the shape the table's listing holds.
+interface SortEntry {
+
+  readonly channel: ResolvedChannel;
+  readonly key: string;
+}
+
+/**
+ * Sorts entries through sortChannels and answers their keys in sort order.
+ * @param entries - The entries to sort.
+ * @param field - The sort field.
+ * @param direction - The primary field's direction.
+ * @returns The keys in sort order.
+ */
+function sortedKeys(entries: readonly SortEntry[], field: ChannelSortField, direction: SortDirection): string[] {
+
+  return sortChannels(entries, { direction, field, read: (entry) => entry }).map(({ key }) => key);
+}
 
 describe("getChannelSortKey", () => {
 
@@ -72,32 +92,59 @@ describe("getChannelSortKey", () => {
   });
 });
 
-describe("compareChannelSort", () => {
+describe("sortChannels", () => {
 
   test("ascending name sort orders alphabetically", () => {
 
-    const cmp = compareChannelSort(makeChannel({ name: "Apple" }), "a", makeChannel({ name: "Banana" }), "b", "name", "asc");
+    const entries = [ { channel: makeChannel({ name: "Banana" }), key: "b" }, { channel: makeChannel({ name: "Apple" }), key: "a" } ];
 
-    assert.ok(cmp < 0, "Apple sorts before Banana");
+    assert.deepEqual(sortedKeys(entries, "name", "asc"), [ "a", "b" ], "Apple sorts before Banana");
   });
 
-  test("descending name sort reverses the comparison", () => {
+  test("descending name sort reverses the order", () => {
 
-    const cmp = compareChannelSort(makeChannel({ name: "Apple" }), "a", makeChannel({ name: "Banana" }), "b", "name", "desc");
+    const entries = [ { channel: makeChannel({ name: "Apple" }), key: "a" }, { channel: makeChannel({ name: "Banana" }), key: "b" } ];
 
-    assert.ok(cmp > 0);
+    assert.deepEqual(sortedKeys(entries, "name", "desc"), [ "b", "a" ]);
   });
 
   test("ties on the primary field break by ascending name regardless of direction", () => {
 
     // Both have channelNumber 5 - tie. Tiebreaker: name ascending. Even when direction is descending, the tiebreaker stays ascending.
-    const a = makeChannel({ channelNumber: 5, name: "AAA" });
-    const b = makeChannel({ channelNumber: 5, name: "ZZZ" });
-    const ascResult = compareChannelSort(a, "a", b, "b", "channelNumber", "asc");
-    const descResult = compareChannelSort(a, "a", b, "b", "channelNumber", "desc");
+    const entries = [ { channel: makeChannel({ channelNumber: 5, name: "ZZZ" }), key: "b" }, { channel: makeChannel({ channelNumber: 5, name: "AAA" }), key: "a" } ];
 
-    assert.ok(ascResult < 0, "AAA before ZZZ ascending");
-    assert.ok(descResult < 0, "AAA still before ZZZ even when primary is descending");
+    assert.deepEqual(sortedKeys(entries, "channelNumber", "asc"), [ "a", "b" ], "AAA before ZZZ ascending");
+    assert.deepEqual(sortedKeys(entries, "channelNumber", "desc"), [ "a", "b" ], "AAA still before ZZZ even when primary is descending");
+  });
+
+  test("orders the key in the requested direction across groups, the name ascending within each group whatever the direction", () => {
+
+    const entries = [
+      { channel: makeChannel({ channelNumber: 2, name: "Delta" }), key: "d" }, { channel: makeChannel({ channelNumber: 1, name: "Bravo" }), key: "b" },
+      { channel: makeChannel({ channelNumber: 2, name: "Charlie" }), key: "c" }, { channel: makeChannel({ channelNumber: 1, name: "Alpha" }), key: "a" }
+    ];
+
+    assert.deepEqual(sortedKeys(entries, "channelNumber", "asc"), [ "a", "b", "c", "d" ]);
+    assert.deepEqual(sortedKeys(entries, "channelNumber", "desc"), [ "c", "d", "a", "b" ]);
+  });
+
+  test("reads each entry's channel and key once, however many comparisons the sort makes, and leaves its input in place", () => {
+
+    // Enough entries that a comparison sort compares each one several times, so a read per comparison would read an entry more than once.
+    const entries = Array.from({ length: 12 }, (_, index) => ({ channel: makeChannel({ name: "Channel " + String(12 - index).padStart(2, "0") }),
+      key: "key-" + String(index) }));
+    const reads = new Map<string, number>();
+    const sorted = sortChannels(entries, { direction: "asc", field: "name", read: (entry) => {
+
+      reads.set(entry.key, (reads.get(entry.key) ?? 0) + 1);
+
+      return entry;
+    } });
+
+    assert.equal(reads.size, entries.length, "every entry is read");
+    assert.ok(Array.from(reads.values()).every((count) => count === 1), "and each one once");
+    assert.deepEqual(sorted.map(({ key }) => key), entries.map(({ key }) => key).toReversed(), "the names order the entries");
+    assert.equal(entries[0]?.key, "key-0", "the input keeps its order");
   });
 });
 
@@ -150,11 +197,11 @@ describe("getChannelSortKey: profile field switch", () => {
   });
 });
 
-describe("compareChannelSort: tiebreaker null-name path", () => {
+describe("sortChannels: tiebreaker null-name path", () => {
 
-  test("uses keyA / keyB when channel.name is undefined for the tiebreaker", () => {
+  test("uses each entry's key when channel.name is undefined for the tiebreaker", () => {
 
-    /* The tiebreaker reads `channelA.name ?? keyA` so a channel with no name falls back to its key. Two channels both lacking name and tied on the primary
+    /* The tiebreaker reads `channel.name ?? key` so a channel with no name falls back to its key. Two channels both lacking name and tied on the primary
      * field sort by their keys ascending.
      */
     const a = makeChannel({ channelNumber: 5 });
@@ -165,9 +212,8 @@ describe("compareChannelSort: tiebreaker null-name path", () => {
     a.name = undefined;
     b.name = undefined;
 
-    const cmp = compareChannelSort(a, "alpha", b, "beta", "channelNumber", "asc");
-
-    assert.ok(cmp < 0, "tied on channelNumber, tiebreaker uses keys: 'alpha' < 'beta'");
+    assert.deepEqual(sortedKeys([ { channel: b, key: "beta" }, { channel: a, key: "alpha" } ], "channelNumber", "asc"), [ "alpha", "beta" ],
+      "tied on channelNumber, tiebreaker uses keys: 'alpha' < 'beta'");
   });
 
   test("falls back to key for whichever side has a null name (mixed null/non-null)", () => {
@@ -179,10 +225,9 @@ describe("compareChannelSort: tiebreaker null-name path", () => {
 
     b.name = undefined;
 
-    /* a's name lowercased is "zzz"; b's fallback key is "alpha-key". "alpha-key" < "zzz", so cmp must be positive (a sorts after b).
+    /* a's name lowercased is "zzz"; b's fallback key is "alpha-key". "alpha-key" < "zzz", so a sorts after b.
      */
-    const cmp = compareChannelSort(a, "test-a", b, "alpha-key", "channelNumber", "asc");
-
-    assert.ok(cmp > 0, "name='zzz' sorts after key='alpha-key' in the tiebreaker");
+    assert.deepEqual(sortedKeys([ { channel: a, key: "test-a" }, { channel: b, key: "alpha-key" } ], "channelNumber", "asc"), [ "alpha-key", "test-a" ],
+      "name='zzz' sorts after key='alpha-key' in the tiebreaker");
   });
 });

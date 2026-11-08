@@ -54,7 +54,7 @@ function findRoute(routes: CapturedRoute[], method: CapturedRoute["method"], rou
 
 describe("registerPrefsRoutes", () => {
 
-  test("registers the display-prefs and setup-completed endpoints", () => {
+  test("registers the display-prefs, setup-completed and services-prompt endpoints", () => {
 
     const { app, routes } = makeMockApp();
 
@@ -62,6 +62,7 @@ describe("registerPrefsRoutes", () => {
 
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/display-prefs")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/setup-completed")));
+    assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/services-prompt-closed")));
   });
 });
 

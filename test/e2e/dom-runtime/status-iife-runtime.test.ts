@@ -347,7 +347,7 @@ describe("status.ts: the login alert event (script-tag runtime)", () => {
 
   test("a loginAlert event's menu row and line draw the service's icon through the shared service-display pass", async () => {
 
-    /* The view names each service through a service display span, and the shared script's pass, the one that draws the service filter's chips, turns each span
+    /* The view names each service through a service display span, and the shared script's pass, the one that draws the Services link's icons, turns each span
      * into the service's icon and name. The event reaches the pass through the IIFE's externals, so the menu row and the line each show the small icon the
      * entry's icon URL names, beside the name.
      */
@@ -359,7 +359,7 @@ describe("status.ts: the login alert event (script-tag runtime)", () => {
     for(const place of [ "#login-alert-menu .login-alert-row", "#login-alert-lines .login-alert-row" ]) {
 
       const drawn = ctx.evaluateJson("(() => { const span = document.querySelector('" + place + " .provider-display'); const img = span.querySelector('img'); " +
-        "return { icon: img.getAttribute('src'), iconClass: img.className, name: span.querySelector('.provider-chip-text').textContent, " +
+        "return { icon: img.getAttribute('src'), iconClass: img.className, name: span.querySelector('.provider-icon-text-sm').textContent, " +
         "processed: span.getAttribute('data-processed') }; })()");
 
       assert.deepEqual(drawn, { icon: "https://tv.example.test/icon.png", iconClass: "provider-icon-sm", name: "Fios TV", processed: "1" },

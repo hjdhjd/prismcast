@@ -188,7 +188,7 @@ describe("POST /config/channels/import", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /Imported 1 channel/);
+    assert.equal(body["message"], "Imported 1 channel successfully.");
   });
 
   test("refuses an empty object with the no-channels sentence, and an imported channel stays", async () => {

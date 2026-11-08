@@ -20,7 +20,7 @@ import { waitWithSignal } from "homebridge-plugin-utils";
  * page is always closed in a finally block to prevent resource leaks. Concurrent requests for the same service are coalesced - only one discovery runs at a
  * time, and subsequent requests piggyback on the in-flight result. A request that would walk the guide - a refresh=true request, or one with nothing cached -
  * never opens a second page of the service. While the precache scheduler reads the same service - a background pass, a login check after a login window closes,
- * or a read a filter change asked for when it added the service, in Service Setup or from the Channels tab - it answers that read rather than walking the guide
+ * or a read a list change asked for when it added the service, in Service Setup or from the Channels tab - it answers that read rather than walking the guide
  * a second time, and goes on to a page of its own only when a stream or the shutdown stopped that read. While another page of the service is open or opening, a
  * session renewal's or the route's own aborted walk's, it waits for that page to close, bounded by heldPageWaitMs, joining a background read that starts
  * meanwhile, and a wait that runs out fails the read. During a graceful shutdown, with no background read to join, it opens nothing and fails the read. A
@@ -376,7 +376,8 @@ interface LineupState {
   // The canonical channel key (e.g., "animal" for Animal Planet). Used by the client to send back to the server for service switch/remove operations.
   canonicalKey: string;
 
-  // Human-readable label for the currently active service (e.g., "Hulu", "Spectrum"). Displayed in the browse modal's state label.
+  // Human-readable label for the currently active service (e.g., "Hulu", "Spectrum"), or empty when the channel has no eligible source. Displayed in the browse modal's
+  // state label, which reads empty as the channel having no available sources.
   currentService: string;
 
   // The browsed service's slug when an entry the channel holds on it is in the channel's order, else the service tag of the source the channel tunes first, or
@@ -462,7 +463,7 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
     const entriesOnService = findServiceEntries(canonicalKey, serviceSlug);
     const onBrowsedService = entriesOnService.some((key) => order.includes(key));
     const currentTag = onBrowsedService ? serviceSlug : (order[0] ? getServiceTagForChannel(order[0]) : "");
-    const currentService = getChannelServiceLabel(entry.channel);
+    const currentService = (order.length > 0) ? getChannelServiceLabel(entry.channel) : "";
     const displayName = entry.channel.name ?? canonicalKey;
     const source = isPredefinedChannel(canonicalKey) ? "predefined" : "user";
 

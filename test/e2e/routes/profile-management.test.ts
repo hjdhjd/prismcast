@@ -30,8 +30,8 @@
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { firstOf, nthOf } from "../../../src/testing.helpers.ts";
+import { getChannelListing, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
-import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { readFile } from "node:fs/promises";
 
@@ -426,5 +426,74 @@ describe("GET /config/profiles - list projection", () => {
       "alpha's domains must be exactly its one mapping with service/serviceTag preserved");
     assert.deepEqual(zebra.domains, [{ config: { profile: "zebra" }, domain: "z1.example.test", service: "", serviceTag: "" }],
       "zebra's domains must carry the '' fallback for the absent service/serviceTag fields");
+  });
+});
+
+describe("the answer a profile write carries", () => {
+
+  /**
+   * Reads what a profile write answered that an open page follows: the row of the channel on the profile's domain, the keys its patch re-renders, and the Services panel.
+   * @param response - The route's response.
+   * @returns The parts of the answer.
+   */
+  const followed = async (response: Response): Promise<{ keys: string[]; link: string; panel: string; row: string }> => {
+
+    assert.equal(response.status, 200, "the write must succeed; body: " + (await response.clone().text()).slice(0, 200));
+
+    const { linkHtml, patch, servicesPanelHtml } = await response.json() as { linkHtml?: string;
+      patch?: { rows: { displayRow?: string; key: string }[] }; servicesPanelHtml?: string; };
+    const rows = patch?.rows ?? [];
+
+    return { keys: rows.map((row) => row.key), link: linkHtml ?? "", panel: servicesPanelHtml ?? "",
+      row: rows.find((row) => row.key === "on-my-service")?.displayRow ?? "" };
+  };
+
+  test("the save, the delete and the pack import each answer every listed channel's row and the Services panel, so an open page follows the tags", async () => {
+
+    /* A profile and its domain mappings decide the service tag and label of every channel on that domain, and the channel table renders them on the server, so an open
+     * table can only follow through a patch. A channel on the domain reads the service the mapping names once it is saved, reads something else once it is deleted, and
+     * reads it again once a pack brings the mapping back, and the Services panel offers the tag in the same steps.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["on-my-service"] = { name: "On My Service", url: "https://myservice.example.test/live" };
+    });
+
+    const listed = (): string[] => getChannelListing().map((entry) => entry.key);
+    const saved = await followed(await fetch(urlFor("/config/profiles"), {
+
+      body: JSON.stringify(makePostBody("integration-test", "integration test profile", {
+
+        "myservice.example.test": { profile: "integration-test", service: "MyService", serviceTag: "myservice" }
+      })),
+      headers: { "Content-Type": "application/json" },
+      method: "POST"
+    }));
+
+    assert.deepEqual(saved.keys, listed(), "the save re-renders every listed channel");
+    assert.ok(saved.row.includes("MyService"), "the channel on the domain reads the service the mapping names");
+    assert.ok(saved.panel.includes("data-tag=\"myservice\""), "the Services panel offers the new service");
+    assert.ok(saved.link.includes("services-link"), "the answer carries the Services link, whose icons read the same mapping");
+
+    const pack = await (await fetch(urlFor("/config/profiles/export?profile=integration-test"))).text();
+    const deleted = await followed(await fetch(urlFor("/config/profiles/integration-test"), { method: "DELETE" }));
+
+    assert.deepEqual(deleted.keys, listed(), "the delete re-renders every listed channel");
+    assert.ok((deleted.row !== "") && !deleted.row.includes("MyService"), "the channel on the domain no longer reads the service the mapping named");
+    assert.ok(!deleted.panel.includes("data-tag=\"myservice\""), "the Services panel no longer offers the service");
+    assert.ok(deleted.link.includes("services-link"), "so does the delete's");
+
+    const imported = await followed(await fetch(urlFor("/config/profiles/import"), { body: pack, headers: { "Content-Type": "application/json" }, method: "POST" }));
+
+    assert.deepEqual(imported.keys, listed(), "the pack import re-renders every listed channel");
+    assert.ok(imported.row.includes("MyService"), "the channel on the domain reads the service the pack maps");
+    assert.ok(imported.panel.includes("data-tag=\"myservice\""), "the Services panel offers the service the pack brought");
+    assert.ok(imported.link.includes("services-link"), "and the pack import's");
   });
 });

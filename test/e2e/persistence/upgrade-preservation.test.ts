@@ -4,7 +4,7 @@
  * drops fields another writer owns, and a config save never touches channels.json. The describe blocks carry the commit ids of the canonical instances as
  * regression provenance:
  *
- *   - 4afa8a0 (v1.3.2): saving the settings form wiped the disabled channel list, the service filter, and the HDHomeRun device ID, because the form's POST
+ *   - 4afa8a0 (v1.3.2): saving the settings form wiped the disabled channel list, the service list, and the HDHomeRun device ID, because the form's POST
  *     handler overwrote config.json wholesale with form-only values rather than merging them into the existing shape.
  *
  *   - 1c549e8 (v1.9.1): user-set channel numbers and station IDs on local-affiliate variants were lost across upgrades, because an upgrade migration normalized
@@ -58,7 +58,7 @@ describe("settings-save preservation (catches the 4afa8a0 family)", () => {
     assert.deepEqual(persisted.channels.disabledPredefined, [ "abc-hulu", "nbc-yttv" ], "disabledPredefined must survive a settings save");
   });
 
-  test("a partial config update does not wipe channels.serviceOrder (the service filter)", async () => {
+  test("a partial config update does not wipe channels.serviceOrder (the service list)", async () => {
 
     await using ctx = await createIntegrationContext();
 

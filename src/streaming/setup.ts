@@ -20,7 +20,7 @@ import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInt
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
-import { getChannelServiceLabel, getServiceDisplayName, hasPredefinedSuffix, resolveChannelAuthDomain } from "../config/services.ts";
+import { getChannelServiceLabel, getServiceDisplayName, getSourceLabel, hasPredefinedSuffix, resolveChannelAuthDomain } from "../config/services.ts";
 import { getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
@@ -1527,9 +1527,9 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
     // The stream's name for log lines: the friendly channel name, then the channel key, then the URL's domain.
     const streamLabel = channel?.name ?? channelName ?? extractDomain(url);
 
-    // Compute the friendly service display name once for use in both the monitor and the setup result. A tuned channel's own label reads its profile, which the URL
-    // alone cannot name.
-    const serviceName = channel ? getChannelServiceLabel(channel) : getServiceDisplayName(url);
+    // Compute the friendly service display name once for use in the monitor and the setup result. A tuned channel's source reads the label its channel's list gives
+    // it, as the Sources cell names it, and a key the list does not hold reads the channel's own label, which its profile sets and the URL alone cannot name.
+    const serviceName = channel ? ((sourceKey ? getSourceLabel(sourceKey) : null) ?? getChannelServiceLabel(channel)) : getServiceDisplayName(url);
 
     // Create the tab replacement handler if a factory was provided. This is done after profile resolution so the handler has access to the final profile.
     const onTabReplacement = onTabReplacementFactory ? onTabReplacementFactory(numericStreamId, streamId, profile) : undefined;

@@ -26,8 +26,8 @@ import { FileStoreRefusalError } from "../../../config/persistence.ts";
 import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
 
-// Shape of a counts-only patch returned when a mutation affects summary counts but not specific rows. Used by service-filter and setup-completed where CSS-level
-// visibility changes are applied client-side and only the header counters need server-side values.
+// Shape of a counts-only patch returned when a mutation affects summary counts but not specific rows. Used by setup-completed, where only the header counters
+// need server-side values.
 export interface ChannelTableCountsOnlyPatch {
 
   counts: ChannelTableCounts;
@@ -57,7 +57,7 @@ export interface SuccessPayload {
   // User-facing success message. Appended with PLAYLIST_HINT when `playlistHint` is true.
   message?: string;
 
-  // Pre-built patch. Use this when affectedKeys isn't the right input (e.g., counts-only patches from service-filter, or a patch the caller built directly).
+  // Pre-built patch. Use this when affectedKeys isn't the right input (e.g., a counts-only patch, or a patch the caller built directly).
   patch?: ChannelTablePatch | ChannelTableCountsOnlyPatch;
 
   // The unsaved-change sentence, UNSAVED_CHANGE_WARNING, which a route sets when the file refused a process write it made. The client shows it as a warning
@@ -67,7 +67,7 @@ export interface SuccessPayload {
   // When true, the response message has PLAYLIST_HINT appended. Ignored when message is absent.
   playlistHint?: boolean;
 
-  // Warning when the new channel's service isn't in the active filter. The client shows this as a toast with a one-click enable action.
+  // Warning when a save leaves a channel on a service off the list. The client shows this as a toast with an Add X action.
   serviceWarning?: { serviceLabel: string; serviceTag: string };
 
   // When true, the response includes the tag UI bundle (active, filterContent, modalBody, registry) used by tag management endpoints to refresh the filter

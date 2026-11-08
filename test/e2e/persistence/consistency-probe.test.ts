@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * consistency-probe.test.ts: Integration coverage for the cross-store consistency probe, which reports what an operator must act on and changes nothing: the
- * dangling-variant-canonical and dangling-domain-profile checks, each surfacing a warning for the operator. The service filter's restriction to known tags is
+ * dangling-variant-canonical and dangling-domain-profile checks, each surfacing a warning for the operator. The service list's restriction to known tags is
  * the services module's own rule, covered in cross-store-consistency.test.ts.
  *
  * A report has no on-disk side effect to observe, so the suite captures LOG output. The probe logs through the process-wide LOG, whose entries also flow to the

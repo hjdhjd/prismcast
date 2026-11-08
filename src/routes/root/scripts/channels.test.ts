@@ -54,6 +54,11 @@ describe("generateChannelsSubtabScript", () => {
     assert.match(script, /window\.openWizard\s*=/);
   });
 
+  test("a profile write's answer places the Services link along with the panel and the rows", () => {
+
+    assert.ok(generateChannelsSubtabScript().includes("applySavedServiceOrder({ linkHtml: answer.linkHtml, panelHtml: answer.servicesPanelHtml, patch: answer.patch })"));
+  });
+
   test("exposes the service pack import/export modal handlers", () => {
 
     // Service packs round-trip through these handlers: startServiceImport opens the file picker, closeImportModal dismisses it, executeImport sends
@@ -163,6 +168,11 @@ describe("generateChannelsSubtabScript", () => {
 
     assert.match(script, /channelTable\.processLogos\(\)/);
     assert.match(script, /processServiceDisplays\(\)/);
+  });
+
+  test("the profile wizard's key field says what the identifier names", () => {
+
+    assert.ok(generateChannelsSubtabScript().includes("Identifier for the service on your list. Auto-generated from the service name."));
   });
 
   test("auto-opens setup wizard when data-setup-completed is false", () => {

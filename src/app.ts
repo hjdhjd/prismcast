@@ -9,7 +9,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceFilterPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
+import { applyServiceOrderPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getBrowserInstance, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown,
   isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
@@ -44,7 +44,7 @@ import { loadResumeState } from "./streaming/hlsResume.ts";
 import morgan from "morgan";
 import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
-import { setServiceFilterObserver } from "./config/services.ts";
+import { setServiceOrderObserver } from "./config/services.ts";
 import { setupRoutes } from "./routes/index.ts";
 import { snapshotStreamSettings } from "./config/streamSettings.ts";
 import { startHdhrServer } from "./hdhr/index.ts";
@@ -477,7 +477,7 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   // Start the background services and register each one's stop on the stack the moment it starts, so the exit sequence can dispose them all wholesale and a
   // future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
   // HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays off the
-  // stack as well: browser launches and its own periodic tick request its cycles, a service a filter change adds, in Service Setup or from the Channels tab,
+  // stack as well: browser launches and its own periodic tick request its cycles, a service a list change adds, in Service Setup or from the Channels tab,
   // requests its read, the end of a login requests its login check, which resumes the requested reads, and the exit sequence stops it separately.
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
@@ -780,12 +780,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
 
   /* Install the login alert's bridge after the health bridge: it seeds the alert's last view from the health state loaded above, the view a connecting page's
    * snapshot carries, and keeps every open page's alert current as health events change which services need login. Turning a service on or off changes which of
-   * them the alert names, so the service filter's one observer refreshes the alert as well; the alert reads the running filter, which the observer sees already
+   * them the alert names, so the service list's one observer refreshes the alert as well; the alert reads the running list, which the observer sees already
    * applied. The same observer hands the change to the precache scheduler, which reads the guide of each service the change picks at once and withdraws the
    * queued read of each it unpicks.
    */
   installLoginAlertBridge();
-  setServiceFilterObserver((change): void => { refreshLoginAlert(); applyServiceFilterPicks(change); });
+  setServiceOrderObserver((change): void => { refreshLoginAlert(); applyServiceOrderPicks(change); });
 
   /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login with a fresh read of the guide of the service the session was
    * opened for, or of every provider on the domain of its page when it named none, whatever that domain's login state, and the session renewal resumes for every

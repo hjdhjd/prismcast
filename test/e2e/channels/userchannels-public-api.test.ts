@@ -5,7 +5,7 @@
  *
  *   - getStoredUserChannels: defensive copy contract.
  *   - isChannelAvailable: in-merged-map predicate.
- *   - getPredefinedScopeCounts: all/east/pacific counts under a service filter.
+ *   - getPredefinedScopeCounts: all/east/pacific counts under a service list.
  *   - mutateChannelDisplayPrefs: partial-update + post-write CONFIG sync.
  *   - markSetupCompleted: one-shot transition.
  *   - disablePredefinedChannels/enablePredefinedChannels: empty-keys early return (mutateDisabledPredefined internal no-op) - no write occurs when the input
@@ -55,7 +55,7 @@ describe("isChannelAvailable", () => {
 
     await initializePersistence(ctx);
 
-    /* abc is a predefined canonical; with no service filter active and no disable, it appears in getAllChannels.
+    /* abc is a predefined canonical; with no service list active and no disable, it appears in getAllChannels.
      */
     assert.equal(isChannelAvailable("abc"), true);
   });
@@ -197,7 +197,7 @@ describe("setupCompleted one-time inference at startup (cross-store: services ->
     await initializePersistence(ctx);
 
     /* Force the precondition: a configured serviceOrder list (the cross-store signal the inference reads) and an explicitly false runtime flag. CONFIG is
-     * module-level so we set the slice directly; the inference branch runs only when the runtime flag is currently false. The filter is cleared at the end,
+     * module-level so we set the slice directly; the inference branch runs only when the runtime flag is currently false. The list is cleared at the end,
      * since it outlives the context.
      */
     CONFIG.channels.serviceOrder = ["hulu"];
@@ -290,9 +290,9 @@ describe("transformChannelTags", () => {
     assert.equal(abc?.tags, null, "tags cleared via null storage convention");
   });
 
-  test("multiple matching entries: transform applies to every entry the filter selects", async () => {
+  test("multiple matching entries: transform applies to every entry the list selects", async () => {
 
-    /* The filter predicate decides which entries to transform. Applied to two predefined canonicals, we get two affected keys.
+    /* The list predicate decides which entries to transform. Applied to two predefined canonicals, we get two affected keys.
      */
     await using ctx = await createIntegrationContext();
 

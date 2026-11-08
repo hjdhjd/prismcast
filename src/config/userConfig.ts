@@ -1016,7 +1016,7 @@ export function migrateConfigDocument(document: UserConfig): void {
 }
 
 /**
- * Moves the service filter's list to the ordered list's name and marks the boot's one write of it in the default order, which waits for the boot because it needs every
+ * Moves the stored list to the ordered list's name and marks the boot's one write of it in the default order, which waits for the boot because it needs every
  * service's name. When both names coexist on disk the new name wins and the old one goes. A document with no channels block gains none, because that install has no
  * setup completed and the wizard covers it.
  *

@@ -5,6 +5,7 @@
  * groups (header, wizard modal, channel table, toast, etc.) are present, theme variables drive colors rather than literal hex codes for most rules, and the
  * generator stays composed from the OPTIONAL_COLUMNS source of truth.
  */
+import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateLandingPageStyles } from "./styles.ts";
@@ -61,32 +62,27 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /\.channel-table\s+th/, "header cell rule");
   });
 
-  test("keeps an open edit form inside the channel table's visible width, and a channel form's controls inside the form at every width", () => {
+  test("keeps a channel form's controls inside the form at every width, and leaves the form's box to the channel editor's dialog", () => {
 
-    /* The frame around the wrapper is the query container the edit form's width bound reads, and it carries the space under the table in the wrapper's place.
-     * The edit cell does not clip, so the wrapper stays the scroll container the sticky form sticks to. The form is sticky at the cell padding, border-box sized
-     * and bounded by the frame's inline size less that padding on each side, the padding read from the one property the cells are padded by. At every width a
-     * channel form's select may shrink and its button row wraps, so the controls fit a bounded form, and neither rule sits inside a media block. Each rule here
-     * sits on one line of the sheet, so each assertion reads the line its rule opens rather than a match anywhere in the sheet.
+    /* The wrapper carries the space under the table. At every width a channel form's select may shrink and its button row wraps, so the controls fit a narrow form, and
+     * neither rule sits inside a media block. The editor's dialog is the box around its form, so the form draws none of its own, and a form field keeps its own look
+     * there rather than the look the wizards give their fields. Each rule here sits on one line of the sheet, so each assertion reads the line its rule opens rather
+     * than a match anywhere in the sheet.
      */
-    const lines = generateLandingPageStyles().split("\n");
+    const css = generateLandingPageStyles();
+    const lines = css.split("\n");
     const rule = (opening: string): string => lines.find((line) => line.startsWith(opening)) ?? "";
-    const form = rule(".channel-table td[colspan] > .channel-form {");
 
-    assert.match(rule(".channel-table-frame {"), /container-type: inline-size;/, "the frame is an inline-size query container");
-    assert.match(rule(".channel-table-frame {"), /margin-bottom: 20px;/, "the frame carries the space under the table");
-    assert.match(rule(".channel-table-wrapper {"), /margin: 0 auto;/, "the wrapper leaves the space under the table to the frame");
-    assert.match(rule(".channel-table {"), /--channel-table-cell-padding-inline: 12px;/, "the table states its cells' inline padding once");
-    assert.match(rule(".channel-table th, .channel-table td {"), /padding: 10px var\(--channel-table-cell-padding-inline\);/, "the cells read that padding");
-    assert.match(rule(".channel-table td[colspan] {"), /overflow: visible;/, "the edit cell does not clip");
-    assert.match(form, /position: sticky;/, "the edit form is sticky");
-    assert.match(form, /left: var\(--channel-table-cell-padding-inline\);/, "the edit form sticks at the cell padding from the visible left edge");
-    assert.match(form, /box-sizing: border-box;/, "the edit form's bound is its outer width");
-    assert.match(form, /max-width: calc\(100cqi - 2 \* var\(--channel-table-cell-padding-inline\)\);/,
-      "the edit form is bounded by the frame's inline size less the cell padding on each side");
+    assert.match(rule(".channel-table-wrapper {"), /margin: 0 auto 20px;/, "the wrapper carries the space under the table");
+    assert.equal(css.includes("td[colspan]"), false, "no rule reads a cell spanning the table");
+    assert.equal(css.includes("channel-table-frame"), false, "no frame stands around the wrapper");
     assert.equal(rule(".channel-form .form-select {"), ".channel-form .form-select { flex-shrink: 1; min-width: 0; }",
       "a channel form's select may shrink at every width");
     assert.equal(rule(".channel-form .form-buttons {"), ".channel-form .form-buttons { flex-wrap: wrap; }", "a channel form's button row wraps at every width");
+    assert.equal(rule("#channel-editor .channel-form {"), "#channel-editor .channel-form { background: none; border: none; margin: 0; padding: 0; }",
+      "the dialog is the form's box");
+    assert.ok(css.includes(".wizard-content input[type=\"text\"]:not(.form-input), .wizard-content textarea {"),
+      "a wizard's field look stays off a channel form's fields");
   });
 
   test("fits the landing page to a phone's screen, each rule in its own phone block", () => {
@@ -191,11 +187,18 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /@keyframes\s+toastOut/);
   });
 
-  test("preserves the login icon's needs-sign-in red on hover", () => {
+  test("the health icon takes every icon button's cursor and hover, because it opens a panel", () => {
 
-    /* The generic .btn-icon-login:hover rule recolors the icon with the interactive-primary color. The needs-sign-in state must survive hover (matching the
-     * .btn-icon-health precedent), so a more specific compound rule locks in the delete/red variable. Without this rule, hovering a flagged channel's login icon
-     * would flash it back to the neutral interactive color and hide the state the icon exists to surface.
+    const css = generateLandingPageStyles();
+
+    assert.doesNotMatch(css, /\.btn-icon-health/, "no rule sets the health icon apart from the buttons beside it");
+  });
+
+  test("preserves the login icon's needs-login red on hover", () => {
+
+    /* The generic .btn-icon-login:hover rule recolors the icon with the interactive-primary color. The needs-login state must survive hover, so a more specific
+     * compound rule locks in the delete/red variable. Without this rule, hovering a flagged channel's login icon would flash it back to the neutral interactive color and
+     * hide the state the icon exists to surface.
      */
     const css = generateLandingPageStyles();
 
@@ -263,13 +266,138 @@ describe("generateLandingPageStyles", () => {
     assert.ok(hideRules.length >= 1, "expected paired hide- rules from OPTIONAL_COLUMNS; got " + String(hideRules.length));
   });
 
-  test("includes provider toolbar, chip, and dropdown rules used by the channel filter", () => {
+  test("includes the Services link's rules and none of the filter toolbar's", () => {
 
     const css = generateLandingPageStyles();
 
-    assert.match(css, /\.provider-toolbar\s*\{/);
-    assert.match(css, /\.provider-chip\s*\{/);
-    assert.match(css, /\.provider-dropdown-menu\s*\{/);
+    assert.match(css, /\.services-link-row\s*\{/);
+    assert.match(css, /\.services-link\s*\{/);
+    assert.doesNotMatch(css, /\.provider-toolbar|\.provider-chip\b|\.provider-dropdown-menu|\.chip-close/);
+  });
+
+  test("a row in Other Services shows no rank, grip or arrows, and the side column stacks above the list at phone width", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.ok(css.includes(".service-list-other .service-rank, .service-list-other .service-grip { display: none; }"));
+    assert.equal(css.includes("service-arrow"), false, "no rule styles an arrow");
+    assert.match(css, /@media \(max-width: 768px\) \{[^@]*\.services-panel-side \{ order: -1; \}/);
+  });
+
+  test("a ranked row and a source row's main line read 38px whole, a grip takes touch-action alone, and a grip grows at phone width past the rule it narrows", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.ok(css.includes(".service-list-ranked .service-row { box-sizing: border-box; min-height: 38px;"), "a ranked service row");
+    assert.ok(css.includes(".source-row-main { box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: 38px;"), "a source row's main line");
+    assert.equal(css.split("touch-action:").length - 1, 1, "one rule takes touch-action, so a page still scrolls by its rows");
+    assert.match(css, /\.service-grip \{[^}]*touch-action: none;/, "and that rule is the grip's");
+    assert.match(css, /@media \(max-width: 768px\) \{ \.source-row-main \{ flex-wrap: wrap; \}/, "a source row keeps its phone wrap");
+
+    const baseGrip = css.indexOf(".service-grip {");
+    const phoneGrip = css.indexOf(".service-grip { width: 40px; height: 40px; }");
+
+    assert.ok((baseGrip !== -1) && (phoneGrip > baseGrip), "the phone rule follows the rule it narrows");
+  });
+
+  test("a held row lifts opaque in a rule that follows the hover rule it ties, and each kind of row is positioned for it", () => {
+
+    const css = generateLandingPageStyles();
+    const lift = ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); " +
+      "box-shadow: var(--row-lift-shadow); z-index: 1; }";
+
+    assert.ok(css.includes(lift), "the lift names each kind of row");
+    assert.ok(css.indexOf(lift) > css.indexOf(".service-list-ranked .service-row:hover {"), "it ties the hover rule, so it follows it");
+    assert.ok(css.includes(":root { --row-lift-shadow: " + ROW_LIFT_SHADOW.light + "; }"), "the shadow reads its one home");
+    assert.ok(css.includes("@media (prefers-color-scheme: dark) { :root { --row-lift-shadow: " + ROW_LIFT_SHADOW.dark + "; } }"), "and takes the dark theme's own");
+    assert.ok(css.includes(".service-row-lifted .service-grip { cursor: grabbing; }"), "its grip reads as held");
+    assert.ok(css.includes(".service-row { display: flex; align-items: center; gap: 8px; position: relative; }"), "a service row takes the z-index");
+    assert.ok(css.includes(".source-row { position: relative; }"), "so does a source row");
+
+    for(const retired of [ "service-row-dragging", "service-row-line-before", "service-row-line-after" ]) {
+
+      assert.equal(css.includes(retired), false, retired + " has no rule");
+    }
+  });
+
+  test("the rows beside a held row slide for the hold alone, on the one duration and curve, and never under a reduced-motion preference", () => {
+
+    assert.ok(generateLandingPageStyles().includes("@media (prefers-reduced-motion: no-preference) { .service-list-sliding > :not(.service-row-lifted) { transition: " +
+      "transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; } }"));
+  });
+
+  test("a focused grip or editor tab shows a ring in each theme", () => {
+
+    const css = generateLandingPageStyles();
+
+    for(const selector of [ ".channel-editor-tab", ".service-grip" ]) {
+
+      assert.ok(css.includes(selector + ":focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }"),
+        selector + " takes the ring from a theme token");
+    }
+  });
+
+  test("a footer's right buttons sit on the right with no left button beside them, and no rule hides an empty dialog body", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.ok(css.includes(".wizard-buttons-right { display: flex; gap: 8px; margin-left: auto; }"));
+    assert.equal(css.includes(".wizard-content-compact:empty"), false);
+  });
+
+  test("a service's name reads 14px on each kind of row", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.service-label \{[^}]*font-size: 14px;/);
+    assert.match(css, /\.source-row-name \{[^}]*font-size: 14px;/);
+  });
+
+  test("each element the page hides by attribute keeps a rule for it, because its own display would otherwise outrank the attribute", () => {
+
+    const css = generateLandingPageStyles();
+
+    for(const selector of [ ".service-card", ".service-leave-notice", ".source-add-custom", ".source-panel-health" ]) {
+
+      assert.ok(css.includes(selector + "[hidden] { display: none; }"), selector + " needs a hidden rule");
+      assert.match(css, new RegExp(selector.replace(".", "\\.") + "\\s*\\{[^}]*display:"), selector + " holds the display rule that outranks the attribute");
+    }
+  });
+
+  test("the Services link's row wraps, so its note goes under the link rather than past the page", () => {
+
+    assert.match(generateLandingPageStyles(), /\.services-link-row\s*\{[^}]*flex-wrap: wrap/);
+  });
+
+  test("hides a channel the list leaves out under hide-disabled and leaves a channel with every source off in view, each dimmed", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.channel-table\.hide-disabled tr\.channel-unavailable\s*\{\s*display:\s*none/);
+    assert.doesNotMatch(css, /hide-disabled[^{}]*channel-sources-off/, "no hide-disabled rule reads the class of a channel with every source off");
+    assert.match(css, /\.channel-table tr\.channel-sources-off\s*\{\s*opacity:/);
+    assert.match(css, /\.channel-table tr\.channel-unavailable\s*\{\s*opacity:/);
+  });
+
+  test("includes the Sources cell's rules on theme tokens and none of the row select's", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.sources-cell\s*\{/);
+    assert.match(css, /\.sources-cell:hover\s*\{\s*background:\s*var\(--surface-hover\)/);
+    assert.match(css, /\.sources-cell-more\s*\{\s*color:\s*var\(--text-secondary\)/);
+    assert.doesNotMatch(css, /\.provider-select/);
+  });
+
+  test("a Sources cell's icon run shares the Services link's rule, and the icon tile fills the standard icon's box on theme tokens alone", () => {
+
+    const css = generateLandingPageStyles();
+    const tile = /\.provider-icon-tile \{[^}]*\}/.exec(css)?.[0] ?? "";
+
+    assert.match(css, /\.services-link-icons, \.sources-cell-icons \{ display: inline-flex; align-items: center; gap: 4px; \}/, "one rule draws each run");
+    assert.match(tile, /box-sizing: border-box; height: 20px; width: 20px;/, "the tile takes the standard icon's box, its border inside it");
+    assert.match(tile, /border: 1px solid var\(--border-default\); background: var\(--surface-elevated\); color: var\(--text-secondary\);/, "its colors are tokens");
+    assert.doesNotMatch(tile.replace(/var\([^)]*\)/g, ""), /#[0-9a-fA-F]{3,8}\b|\b(?:hsl|hsla|oklch|rgb|rgba)\(|:\s*(?:black|white)\b/, "and no color literal");
   });
 
   test("includes browse-channel-list styling for the channel browse modal", () => {
@@ -297,6 +425,24 @@ describe("generateLandingPageStyles", () => {
 
       assert.equal(css.includes("." + family + "-badge"), false, "no rule names the " + family + " family's hand-drawn badge class");
     }
+  });
+
+  test("the rules of the Services tab, the channel editor and the source panels read theme tokens, with no color literal, so dark mode follows", () => {
+
+    // A rule of these families colors through var() alone. The prefixes cover the list, the panels, the editor's rows, tabs and id rules, the Sources cell and the link,
+    // and a rule with no color at all passes, because the check reads only what a rule holds.
+    const families = [ "#channel-editor", ".channel-editor", ".channel-sources-off", ".service-", ".services-", ".source-", ".sources-" ];
+    const lines = generateLandingPageStyles().split("\n").filter((line) => families.some((family) => line.includes(family)));
+    const literal = /#[0-9a-fA-F]{3,8}\b|\b(?:hsl|hsla|oklch|rgb|rgba)\(|:\s*(?:black|white)\b/;
+
+    assert.ok(lines.length > 20, "the families hold rules to read");
+    assert.deepEqual(lines.filter((line) => literal.test(line.replace(/var\([^)]*\)/g, ""))), []);
+  });
+
+  test("the auto-number row reads its own name in the sheet and the panel", () => {
+
+    assert.match(generateLandingPageStyles(), /\.quick-action-row \{/);
+    assert.equal(generateLandingPageStyles().includes("bulk-assign"), false);
   });
 
   test("returns identical output across calls", () => {

@@ -1,20 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * filter-combinations.test.ts: Integration coverage for the channel-table panel under combinations of service filter, sort, and column-visibility settings.
+ * filter-combinations.test.ts: Integration coverage for the channel-table panel under combinations of service list, sort, and column-visibility settings.
  * Each individual mechanism is covered on its own, but their COMBINATION is not - and combinations are where regressions hide. A
- * mutation that "preserved sort" while quietly resetting visibleColumns, or "applied service filter" while crashing on an empty visibleColumns array, would
+ * mutation that "preserved sort" while quietly resetting visibleColumns, or "applied service list" while crashing on an empty visibleColumns array, would
  * not surface in any single-dimension test.
  *
  * The architectural surface under test is generateChannelsPanel() in src/routes/config/channels/table.ts. The panel reads:
- *   - serviceOrder via getServiceOrder() / getVisibleChannels() (the service filter dimension).
+ *   - serviceOrder via getServiceOrder() / getVisibleChannels() (the service list dimension).
  *   - CONFIG.channels.channelSortField / channelSortDirection (sort dimension).
  *   - CONFIG.channels.visibleColumns (column-visibility dimension).
  *
  * Each test seeds a non-default value on each axis it cares about (via mutateServiceOrder / mutateChannelDisplayPrefs), renders the panel, and asserts
  * structural reflection of the dimension. The "preservation" tests mutate one axis after another and assert the previously-set axis is unchanged at render time.
  *
- * The fixtures are the Hulu service filter chip, the filter naming the channel websites alone, and the predefined channel catalog the panel renders; no user
- * channels are seeded.
+ * The fixtures are the Hulu icon the Services link draws for a list naming it, the list naming the channel websites alone, and the predefined channel catalog the panel
+ * renders; no user channels are seeded.
  */
 import { OPTIONAL_COLUMNS, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
@@ -23,18 +23,21 @@ import assert from "node:assert/strict";
 import { mutateChannelDisplayPrefs } from "../../../src/config/userChannels.ts";
 import { mutateServiceOrder } from "../../../src/config/services.ts";
 
-describe("generateChannelsPanel - filter / sort / column visibility combinations", () => {
+// The Services link's strip of icons, holding Hulu's.
+const LINK_HULU = /<span class="services-link-icons">.*data-logo-only>Hulu<\/span>/;
 
-  test("service filter + sort + column visibility combined: each dimension is reflected in the rendered panel", async () => {
+describe("generateChannelsPanel - service list / sort / column visibility combinations", () => {
+
+  test("service list + sort + column visibility combined: each dimension is reflected in the rendered panel", async () => {
 
     /* The combinatorial baseline. Set a non-default value on every dimension and assert the rendered panel reflects all three:
-     *   - serviceOrder = ["hulu"] - the service filter chip for Hulu must appear.
+     *   - serviceOrder = ["hulu"] - the Services link must draw Hulu's icon.
      *   - sortField = "channelNumber", sortDirection = "desc" - the table's data-sort-field / data-sort-dir attributes must reflect this.
      *   - visibleColumns = ["channelNumber"] - the table's class list must include the hide classes of a representative hidden pair (hide-col-stationid
      *     and hide-col-tags), and must NOT include hide-col-chnum for the visible column.
      *
      * A regression in any single dimension would show up here as a failing assertion on its specific marker; a regression in dimension interaction (e.g., a
-     * mutation pipeline that resets columns when filter is set) would surface as a divergence between the input mutations and the output markers. The filter is
+     * mutation pipeline that resets columns when the list is set) would surface as a divergence between the input mutations and the output markers. The list is
      * cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
@@ -49,9 +52,8 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
       const html = generateChannelsPanel();
 
-      // Service filter dimension: a Hulu chip must be present (provider-chip carries the data-tag attribute) and the toolbar button reads "Filtered."
-      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "service filter toolbar button reads 'Filtered' when a filter is active");
-      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must be rendered when serviceOrder includes hulu");
+      // Service list dimension: the link draws Hulu's icon.
+      assert.match(html, LINK_HULU, "the Services link must draw Hulu's icon when serviceOrder includes hulu");
 
       // Sort dimension: the table's data-sort-field and data-sort-dir reflect the mutation.
       assert.match(html, /<table class="[^"]*"[^>]*data-sort-field="channelNumber"[^>]*data-sort-dir="desc"/,
@@ -75,14 +77,14 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
     }
   });
 
-  test("changing sort after a service filter is set leaves the filter active in the rendered panel", async () => {
+  test("changing sort after a service list is set leaves the list active in the rendered panel", async () => {
 
-    /* Mutation-order independence: the order in which the user interacts with filter and sort must not matter. We set the filter first, then change the sort,
-     * and assert the filter is STILL active when the panel renders. This asserts the absence of any side-effect coupling in mutateChannelDisplayPrefs that would
+    /* Mutation-order independence: the order in which the user interacts with the list and sort must not matter. We set the list first, then change the sort,
+     * and assert the list is STILL active when the panel renders. This asserts the absence of any side-effect coupling in mutateChannelDisplayPrefs that would
      * accidentally clear serviceOrder.
      *
      * The mutateChannelDisplayPrefs implementation in userChannels.ts writes only the fields the request supplies, through one process write; if that write
-     * accidentally reached serviceOrder and reset it, this test would fail. The filter is cleared at the end, since it outlives the context.
+     * accidentally reached serviceOrder and reset it, this test would fail. The list is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -96,7 +98,7 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
       const html = generateChannelsPanel();
 
-      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a sort mutation");
+      assert.match(html, LINK_HULU, "the Services link must still draw Hulu's icon after a sort mutation");
       assert.match(html, /data-sort-field="name"/, "sort field reflects the new value");
     } finally {
 
@@ -104,11 +106,11 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
     }
   });
 
-  test("changing column visibility after a service filter is set leaves the filter active in the rendered panel", async () => {
+  test("changing column visibility after a service list is set leaves the list active in the rendered panel", async () => {
 
     /* Symmetric to the sort-change test. visibleColumns is a different shape (array vs. scalar), which its PROCESS_FIELDS state rule compares by its members
      * rather than as a string, so the persistence path is independently exercised - a regression in only the array branch of mutateChannelDisplayPrefs would
-     * surface here, not in the prior test. The filter is cleared at the end, since it outlives the context.
+     * surface here, not in the prior test. The list is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -122,7 +124,7 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
       const html = generateChannelsPanel();
 
-      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a visibleColumns mutation");
+      assert.match(html, LINK_HULU, "the Services link must still draw Hulu's icon after a visibleColumns mutation");
 
       const tableClassMatch = /<table class="([^"]+)"/.exec(html);
 
@@ -139,10 +141,10 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
     }
   });
 
-  test("clearing the service filter does not reset the previously-set sort or column-visibility preferences", async () => {
+  test("clearing the service list does not reset the previously-set sort or column-visibility preferences", async () => {
 
-    /* The "filters and prefs are distinct" contract. A user clearing the filter should restore the full listing without losing their sort/columns choices -
-     * those are display preferences, not filters. mutateServiceOrder([]) writes an empty array and updates the in-memory cache; it MUST not touch
+    /* The "list and prefs are distinct" contract. A user clearing the list should restore the full listing without losing their sort/columns choices -
+     * those are display preferences, not the list. mutateServiceOrder([]) writes an empty array and updates the in-memory cache; it MUST not touch
      * channelSortField, channelSortDirection, or visibleColumns. Render after the clear and assert sort + columns survive.
      */
     await using ctx = await createIntegrationContext();
@@ -156,18 +158,17 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
       await mutateChannelDisplayPrefs({ channelSortDirection: "desc", channelSortField: "channelNumber", visibleColumns: ["channelNumber"] });
     } finally {
 
-      // The clear is this row's subject, and it runs whether or not the display-prefs write landed, so the filter never outlives the row.
+      // The clear is this row's subject, and it runs whether or not the display-prefs write landed, so the list never outlives the row.
       await mutateServiceOrder([]);
     }
 
     const html = generateChannelsPanel();
 
-    // Service filter cleared: toolbar button reads "All Services" and the chips container is empty.
-    assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*All Services/, "service filter button reads 'All Services' when filter is empty");
-    assert.doesNotMatch(html, /<span class="provider-chip" data-tag=/, "no provider-chip elements when the filter is cleared");
+    // Service list cleared: the link reads Services alone.
+    assert.match(html, /<span class="services-link-icons"><\/span>/, "the Services link draws no icon when the list is empty");
 
     // Sort and columns survive.
-    assert.match(html, /data-sort-field="channelNumber"[^>]*data-sort-dir="desc"/, "sort survives a clear-filter mutation");
+    assert.match(html, /data-sort-field="channelNumber"[^>]*data-sort-dir="desc"/, "sort survives a list-clearing mutation");
 
     const tableClassMatch = /<table class="([^"]+)"/.exec(html);
 
@@ -175,14 +176,14 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
     const tableClasses = tableClassMatch[1] ?? "";
 
-    assert.equal(tableClasses.includes("hide-col-stationid"), true, "stationId hide class survives a clear-filter mutation (column was hidden before)");
-    assert.equal(tableClasses.includes("hide-col-chnum"), false, "channelNumber visibility survives a clear-filter mutation (column was visible before)");
+    assert.equal(tableClasses.includes("hide-col-stationid"), true, "stationId hide class survives a list-clearing mutation (column was hidden before)");
+    assert.equal(tableClasses.includes("hide-col-chnum"), false, "channelNumber visibility survives a list-clearing mutation (column was visible before)");
   });
 
-  test("a filter naming the channel websites alone beside a sort: the button reads Channel websites only, no chip renders, and the sort holds", async () => {
+  test("a list naming the channel websites alone beside a sort: the link draws the globe alone, and the sort holds", async () => {
 
-    /* The channel websites alone save as ["direct"], a filter the toolbar names with its own label rather than as Filtered, and the chips leave out the channel
-     * websites, so none renders. A sort set beside it holds, as it does beside a filter naming services. The filter is cleared at the end, since it outlives
+    /* The channel websites alone save as ["direct"], which the link draws as the globe rather than a service's icon. A sort set beside it holds, as it does beside a
+     * list naming services. The list is cleared at the end, since it outlives
      * the context.
      */
     await using ctx = await createIntegrationContext();
@@ -197,9 +198,9 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
       const html = generateChannelsPanel();
 
-      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Channel websites only/, "the filter button reads 'Channel websites only'");
-      assert.doesNotMatch(html, /<span class="provider-chip" data-tag=/, "no provider-chip element renders for the channel websites");
-      assert.match(html, /data-sort-field="name"/, "the sort holds beside the filter");
+      assert.match(html, /<span class="services-link-icons"><span class="provider-generic-icon"[^>]*><svg/, "the link draws the globe");
+      assert.doesNotMatch(html, /<span class="services-link-icons">.*data-logo-only/, "and no service's icon");
+      assert.match(html, /data-sort-field="name"/, "the sort holds beside the list");
     } finally {
 
       await mutateServiceOrder([]);

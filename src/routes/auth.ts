@@ -15,7 +15,7 @@ import { getDomainConfig } from "../config/profiles.ts";
  * satellite, or streaming service) before content can be accessed.
  *
  * The login flow works as follows:
- * 1. User clicks a channel's login icon in the web UI, or starts a service's login, as Service Setup's login step does.
+ * 1. User presses Log in in a channel's login panel, which its login icon opens in the web UI, or starts a service's login, as Service Setup's login step does.
  * 2. POST /auth/login opens a browser tab with the channel's URL or the page the server chooses for the service, after any login page override for its domain.
  * 3. The browser window is kept on screen so the user can interact with it.
  * 4. User completes TV provider authentication.

@@ -1,0 +1,465 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * servicesPanel.ts: The server's render of the ranked service list and of the Services tab that holds it.
+ *
+ * The server composes every row, and the page moves the row nodes and replaces them from a save's answer, so one control serves each surface that ranks services with no
+ * client markup: one row per service, in the ranked list or in Other Services, where a stylesheet rule hides what only a ranked row shows. The login panel a channel's
+ * row opens lives here as well, because it reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the
+ * list's icons.
+ */
+import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta,
+  getServiceOrder, getSourceLabel, getTuneWalk, listChannelSources } from "../../../config/services.ts";
+import { generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
+import { getChannelListing, isPredefinedChannel, isVisibleChannel } from "../../../config/userChannels.ts";
+import { getProviderBySlug, resolveProviderAuthDomain } from "../../../browser/channelSelection.ts";
+import { ACTIONS } from "../../clientActions.ts";
+import { CONFIG } from "../../../config/index.ts";
+import type { ChannelListingEntry } from "../../../types/index.ts";
+import { ICON_GLOBE } from "../../icons.ts";
+import type { SourceEntry } from "../../../config/services.ts";
+import { escapeHtml } from "../../../utils/index.ts";
+import { getDomainAuthState } from "../../../config/health.ts";
+import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
+
+// The examples the side column shows.
+const EXAMPLE_COUNT = 3;
+
+// How many of the listed services' icons the link above the channel table shows.
+const LINK_ICON_COUNT = 6;
+
+// What the list says about a channel website, the one row whose box stays checked.
+const DIRECT_NOTE = "Each channel's own website. Always included, and it can sit anywhere in the list.";
+
+// What the list says it starts from, on each surface that offers it with no list saved.
+const NOT_CHOSEN_LIST_NOTE = "This list starts with Channel Website and the services you have logged in to.";
+
+// The button that saves the first list, on each surface that saves on a button.
+const SAVE_FIRST_LIST_LABEL = "Save My Order";
+
+/**
+ * The visible channels holding one set of service tags, which is what the leave notice recounts from as boxes change.
+ */
+export interface ChannelTagSet {
+
+  // How many visible channels hold this set.
+  readonly count: number;
+
+  // The tags the service list ranks those channels' sources under, each source not switched off counting.
+  readonly tags: readonly string[];
+}
+
+/**
+ * Reads the services a login has been recorded for: a provider's through its own auth domain, any other through its tag's domain. An entry reading as needing login
+ * counts, because the user has an account there all the same. Channel Website has no domain, so it never answers.
+ * @returns The service tags, in the order getAllServiceTags answers.
+ */
+function recordedLoginTags(): string[] {
+
+  return getAllServiceTags().filter(({ domain, tag }) => {
+
+    const provider = getProviderBySlug(tag);
+    const authDomain = provider ? resolveProviderAuthDomain(provider) : domain;
+
+    return Boolean(authDomain) && (getDomainAuthState(authDomain ?? "") !== null);
+  }).map(({ tag }) => tag);
+}
+
+/**
+ * Reads the order the surfaces that rank services open on: the list the user saved, or with none saved Channel Website and the services a login has been recorded for.
+ * @returns The service tags in rank order.
+ */
+export function offeredServiceOrder(): string[] {
+
+  const list = getServiceOrder();
+
+  return (list.length > 0) ? list : [ "direct", ...recordedLoginTags() ];
+}
+
+/**
+ * Renders one service's row. The tags a list ranks can include one no store names any more, a deleted profile's among them, so the row names it by the tag itself and its
+ * box still takes it off the list.
+ * @param options - The row's options.
+ * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
+ * @param options.info - What the service list knows of the service, absent for a tag it does not know.
+ * @param options.rank - The row's rank, absent for a row in Other Services.
+ * @param options.tag - The service tag.
+ * @returns The row's HTML.
+ */
+function renderServiceRow({ idPrefix, info, rank, tag }: { idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
+}): string {
+
+  const name = info?.displayName ?? tag;
+  const safeName = escapeHtml(name);
+  const id = escapeHtml(idPrefix + "-" + tag);
+  const isDirect = tag === "direct";
+  const ranked = rank !== undefined;
+  const boxState = (ranked ? " checked" : "") + (isDirect ? " disabled" : "");
+
+  return [
+    "<li class=\"service-row\" data-tag=\"" + escapeHtml(tag) + "\" data-name=\"" + safeName + "\">",
+
+    // A row moves between the lists as one node, so a row out of the list holds its grip too, disabled, where the stylesheet hides it.
+    generateRowGrip(name, !ranked),
+    "<span class=\"service-rank\">" + (ranked ? String(rank) : "") + "</span>",
+    "<input type=\"checkbox\" class=\"service-box\" id=\"" + id + "\" data-service-control=\"box\" data-change-action=\"" + ACTIONS.toggleServiceRow + "\"" + boxState +
+      ">",
+    "<label class=\"service-label\" for=\"" + id + "\">",
+
+    // Channel Website has no domain to draw an icon from, so the row leads with the globe and the span keeps the text the icon pass reads.
+    "<span class=\"service-name\">" + (isDirect ? "<span class=\"provider-generic-icon\">" + ICON_GLOBE + "</span>" : "") +
+      serviceDisplaySpan(name, info?.domain, info?.iconUrl) + "</span>",
+    ...(isDirect ? ["<span class=\"service-note\">" + escapeHtml(DIRECT_NOTE) + "</span>"] : []),
+    "</label>",
+    "</li>"
+  ].join("");
+}
+
+/**
+ * Renders the ranked service list: a row per service, the listed ones in `ol.service-list-ranked` in their rank and every other service in `.service-list-other` in name
+ * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first.
+ * @param options - The list's options.
+ * @param options.idPrefix - What each box's id starts with.
+ * @param options.order - The service tags to rank.
+ * @returns The list's HTML.
+ */
+export function generateServiceList({ idPrefix, order }: { readonly idPrefix: string; readonly order: readonly string[] }): string {
+
+  const infoByTag = getServiceMeta();
+  const ranked = order.includes("direct") ? order : [ "direct", ...order ];
+  const rows = ranked.map((tag, index) => renderServiceRow({ idPrefix, info: infoByTag.get(tag), rank: index + 1, tag }));
+  const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map((info) => renderServiceRow({ idPrefix, info, tag: info.tag }));
+
+  return [
+    "<ol class=\"service-list-ranked\">" + rows.join("") + "</ol>",
+    "<div class=\"service-list-other-section\">",
+    "<h3>Other Services</h3>",
+    "<p class=\"service-list-hint\">Check a service you have to add it to the bottom of your list. Channels only on unchecked services are left out of your playlist " +
+      "and lineup.</p>",
+    "<ul class=\"service-list-other\">" + others.join("") + "</ul>",
+    "</div>",
+    "<div class=\"service-list-status\" role=\"status\"></div>"
+  ].join("\n");
+}
+
+/**
+ * Reads what a list would leave out as the leave notice says it: the visible channels whose every source sits on a service the list does not hold, in the sentence the
+ * list's state asks for. The body is deliberately self-contained, literals and no module-scope helpers, because it is emitted to the browser via
+ * Function.prototype.toString() so the page's recount as boxes change reads as this render does.
+ * @param options - The notice's options.
+ * @param options.chosen - Whether the user has a list saved.
+ * @param options.services - The service tags the list being offered holds.
+ * @param options.sets - The visible channels, by the tags their sources are ranked under.
+ * @returns The sentence, empty when a saved list leaves nothing out, since the notice then shows nothing.
+ */
+export function leaveNoticeLabel({ chosen, services, sets }: { chosen: boolean; services: readonly string[]; sets: readonly ChannelTagSet[] }): string {
+
+  let leaving = 0;
+  let total = 0;
+
+  for(const { count, tags } of sets) {
+
+    total += count;
+
+    if(!tags.includes("direct") && !tags.some((tag) => services.includes(tag))) {
+
+      leaving += count;
+    }
+  }
+
+  const one = leaving === 1;
+  const verb = (one ? " leaves" : " leave") + " your playlist and lineup, because " + (one ? "it is" : "they are");
+
+  if(chosen) {
+
+    return (leaving === 0) ? "" : "If you save this list, " + String(leaving) + " of your channels" + verb + " only on services you unchecked.";
+  }
+
+  return (leaving === 0) ? "Every channel stays in your playlist and lineup with this list." : "If you save this list, " + String(leaving) + " of your " +
+    String(total) + " channels" + verb + " only on services left off it. Check a service to keep its channels.";
+}
+
+/**
+ * Emits the browser-runtime statement that installs leaveNoticeLabel as a const inside the configuration script's IIFE, the one client script that recounts the notice.
+ * The function source is serialized via Function.prototype.toString(), so the page's words and the server's never read apart.
+ * @returns The script fragment that installs it, indented to sit inside the configuration script's IIFE.
+ */
+export function generateLeaveNoticeLabelDeclaration(): string {
+
+  return "  const leaveNoticeLabel = " + leaveNoticeLabel.toString() + ";";
+}
+
+/**
+ * Renders the notice of what a list would leave out of the playlist and lineup. It carries how many visible channels hold each set of service tags, which is what the
+ * page recounts from, so a change to the list's boxes never asks the server.
+ * @param options - The notice's options.
+ * @param options.listing - The channel listing, which a caller already holding one passes.
+ * @param options.order - The service tags the list being offered holds.
+ * @returns The notice's HTML.
+ */
+export function generateLeaveNotice({ listing = getChannelListing(), order = offeredServiceOrder() }: { readonly listing?: readonly ChannelListingEntry[];
+  readonly order?: readonly string[];
+} = {}): string {
+
+  const sets = new Map<string, { count: number; tags: string[] }>();
+
+  for(const entry of listing) {
+
+    if(!isVisibleChannel(entry)) {
+
+      continue;
+    }
+
+    const tags = getChannelServiceTags(entry.key).toSorted();
+    const id = tags.join("\n");
+    const set = sets.get(id);
+
+    if(set) {
+
+      set.count++;
+    } else {
+
+      sets.set(id, { count: 1, tags });
+    }
+  }
+
+  const tagSets = Array.from(sets.values());
+  const label = leaveNoticeLabel({ chosen: getServiceOrder().length > 0, services: order, sets: tagSets });
+
+  return "<p class=\"service-leave-notice\" role=\"status\" data-channel-tag-sets=\"" + escapeHtml(JSON.stringify(tagSets)) + "\"" + ((label === "") ? " hidden" : "") +
+    "><span class=\"service-leave-text\">" + escapeHtml(label) + "</span></p>";
+}
+
+/**
+ * Renders the side column's examples: the visible channels with the longest order, ties by name, each naming what a tune of it walks.
+ * @param listing - The channel listing.
+ * @returns The examples' HTML.
+ */
+function generateExamples(listing: readonly ChannelListingEntry[]): string {
+
+  const examples = listing.filter(isVisibleChannel).map(({ channel, key }) => ({ key, length: getEffectiveOrder(key).length, name: channel.name ?? key }))
+    .toSorted((left, right) => (right.length - left.length) || left.name.localeCompare(right.name)).slice(0, EXAMPLE_COUNT);
+
+  if(examples.length === 0) {
+
+    return "<div class=\"service-example\">No available sources</div>";
+  }
+
+  return examples.map(({ key, name }) => {
+
+    const walk = getTuneWalk(key).map((sourceKey) => escapeHtml(getSourceLabel(sourceKey) ?? sourceKey)).join(" &rarr; ");
+
+    return "<div class=\"service-example\"><span class=\"service-example-name\">" + escapeHtml(name) + "</span><span class=\"service-example-walk\">" + walk +
+      "</span></div>";
+  }).join("\n");
+}
+
+/**
+ * Renders the link above the channel table: "Services" with the first listed services' icons, and the note of how many channels hold an order of their own, hidden at
+ * zero. Channel Website has no domain to draw an icon from, so it shows the globe alone, and with no list saved no icon shows, since the user has listed nothing yet.
+ * @returns The link's HTML, which a list save's answer places again.
+ */
+export function generateServicesLink(): string {
+
+  const infoByTag = getServiceMeta();
+  const icons = getServiceOrder().slice(0, LINK_ICON_COUNT).map((tag) => {
+
+    if(tag === "direct") {
+
+      return "<span class=\"provider-generic-icon\" title=\"Channel Website\">" + ICON_GLOBE + "</span>";
+    }
+
+    const info = infoByTag.get(tag);
+
+    return serviceDisplaySpan(info?.displayName ?? tag, info?.domain, info?.iconUrl, false, true);
+  });
+  const ownOrders = countOwnOrders();
+
+  return "<a class=\"services-link\" href=\"#channels/services\" title=\"Rank your streaming services\"><span>Services</span><span class=\"services-link-icons\">" +
+    icons.join("") + "</span></a><span class=\"services-link-note\" id=\"own-order-note\"" + ((ownOrders === 0) ? " hidden" : "") + ">" + ownOrderLabel(ownOrders).note +
+    "</span>";
+}
+
+/**
+ * What PrismCast knows of a source's login. Only a verified or needs-login state has a time, and "untracked" is a URL the user typed, which no login is tracked for.
+ */
+export type SourceLogin = { readonly status: "needsLogin" | "verified"; readonly timestamp: number } | { readonly status: "notVerified" | "untracked" };
+
+/**
+ * Reads a source's login: the state its domain holds. The row's icon reads it for the source leading the channel, so the icon and the panel agree. A channel's custom
+ * source and a channel the user added on no service read as tracked by nothing, because no login is tracked for a URL the user typed. A source added through Browse is a
+ * service's like any variant, so it reads its domain's state.
+ * @param sourceKey - The source's key.
+ * @returns The source's login.
+ */
+export function describeSourceLogin(sourceKey: string): SourceLogin {
+
+  const canonicalKey = getCanonicalKey(sourceKey);
+  const source = listChannelSources(canonicalKey).find(({ key }) => (key === sourceKey));
+  const isOwnChannel = (sourceKey === canonicalKey) && !isPredefinedChannel(canonicalKey);
+
+  if(source?.custom || (isOwnChannel && (source?.tag === "direct"))) {
+
+    return { status: "untracked" };
+  }
+
+  const state = getDomainAuthState(getAuthDomainForChannel(sourceKey));
+
+  return state ? { status: state.status, timestamp: state.timestamp } : { status: "notVerified" };
+}
+
+// What the login panel says of each state.
+const SOURCE_LOGIN_WORDS: Readonly<Record<SourceLogin["status"], string>> = {
+
+  needsLogin: "Needs login",
+  notVerified: "Not yet verified",
+  untracked: "No login tracked",
+  verified: "Verified"
+};
+
+/**
+ * Renders one source's row of the login panel. A provider's login goes through its service, because the server chooses its page, and any other source's through its own
+ * URL, because a login by channel key opens the channel's first source, which for a source the list leaves out is another service. The button closes the panel, so the
+ * login box it opens is not left beneath it, and carries the channel's key so the box gives the focus back to the row's icon rather than to a button the panel has
+ * hidden.
+ * @param options - The row's options.
+ * @param options.canonicalKey - The channel's key.
+ * @param options.info - What the service list knows of the source's service, absent for a tag it does not know.
+ * @param options.source - The source.
+ * @returns The row's HTML.
+ */
+function renderSourceLoginRow({ canonicalKey, info, source }: { canonicalKey: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined;
+  source: SourceEntry;
+}): string {
+
+  const { status } = describeSourceLogin(source.key);
+  const stateClass = (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
+  const target = getProviderBySlug(source.tag) ? "data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(source.tag) + "\"" :
+    "data-click-action=\"" + ACTIONS.startSourceLogin + "\" data-url=\"" + escapeHtml(getResolvedChannel(source.key)?.url ?? "") + "\"";
+  const buttonClass = (status === "verified") ? "btn-secondary" : "btn-primary";
+
+  return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
+    serviceDisplaySpan(source.label, info?.domain ?? getAuthDomainForChannel(source.key), info?.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
+    "\">" + SOURCE_LOGIN_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
+    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-channel-key=\"" + escapeHtml(canonicalKey) + "\" data-click-close-dropdown " + target +
+    ">" + ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
+}
+
+/**
+ * Renders a channel's login panel: its heading and a row per source, every one of them, because a source the list leaves out is one the user may be logging in for.
+ * @param canonicalKey - The channel's key.
+ * @returns The panel's HTML.
+ */
+export function generateLoginPanel(canonicalKey: string): string {
+
+  const infoByTag = getServiceMeta();
+  const name = getResolvedChannel(canonicalKey)?.name ?? canonicalKey;
+
+  return [
+    "<div class=\"source-panel-heading\">Login for " + escapeHtml(name) + "'s Sources</div>",
+    ...listChannelSources(canonicalKey).map((source) => renderSourceLoginRow({ canonicalKey, info: infoByTag.get(source.tag), source }))
+  ].join("\n");
+}
+
+/**
+ * Renders the shell of the panels a channel's row opens, one portal for them all: an empty place for a login panel's answer, and the health view, whose sentence and
+ * channel the page sets from the icon that opened it, so the page composes no markup for it. The page shows one view at a time as it opens the panel, which the
+ * stylesheet keeps out of sight until then.
+ * @returns The shell's HTML.
+ */
+export function generateSourcePanelShell(): string {
+
+  return "<div id=\"channel-source-panel\" class=\"dropdown-menu source-panel\" role=\"dialog\"><div class=\"source-panel-login\"></div>" +
+    "<div class=\"source-panel-health\"><p class=\"source-panel-sentence\"></p><button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" +
+    ACTIONS.openChannelSources + "\" data-click-close-dropdown>Open Sources</button></div></div>";
+}
+
+/**
+ * Renders the prompt the first visit after the upgrade opens: the list the upgrade left, on which the user ranks the services they have, and the choice to keep the setup
+ * as it is. It renders nothing unless the prompt is owed, so a page once it is answered carries no such modal. It has no X, because each answer is a button of its own,
+ * and no grip, because the list scrolls inside the modal. What keeping the setup means turns on whether a list is saved: with one the services and order stand, and with
+ * none every channel tunes as it does today with no fallback.
+ * @returns The modal's HTML, empty when no prompt is owed.
+ */
+export function generateUpgradePromptModal(): string {
+
+  if(CONFIG.channels.servicesUpgrade !== "prompt") {
+
+    return "";
+  }
+
+  const chosen = getServiceOrder().length > 0;
+  const order = offeredServiceOrder();
+
+  return generateWizardModal({
+
+    // The body sits in the Services tab's own column, so the prompt's paragraphs and list take the tab's spacing rather than running together in the modal.
+    body: [
+      "<div class=\"services-panel-main\">",
+      "<p class=\"services-intro\">A channel is often on several services. Rank the ones you have, and PrismCast tunes each channel from the first one that works, " +
+        "moving down the list when a source fails.</p>",
+      "<p class=\"services-intro\">Any service choices you had set for individual channels were reset so you can set this up with the new order in view.</p>",
+      "<p class=\"service-list-hint\">" + (chosen ? "These are the services you had selected, with Channel Website first and the rest alphabetical." :
+        NOT_CHOSEN_LIST_NOTE) + "</p>",
+      generateServiceList({ idPrefix: "prompt", order }),
+      generateLeaveNotice({ order }),
+      "<p class=\"service-list-hint\">" + (chosen ?
+        "Keeping your current setup keeps the services and order shown when this opened. You can change them any time on the Services tab." :
+        "Keeping your current setup changes nothing: every channel stays in your playlist and lineup and tunes as it does today, without falling back to another " +
+        "service. Set your order on the Services tab to turn fallback on.") + "</p>",
+      "</div>"
+    ].join("\n"),
+    buttons: [
+      { action: ACTIONS.keepCurrentSetup, id: "services-prompt-keep", label: "Keep Current Setup", position: "right" },
+      { action: ACTIONS.saveServicesPrompt, id: "services-prompt-save", label: SAVE_FIRST_LIST_LABEL, position: "right", variant: "primary" }
+    ],
+    closable: false,
+    errorId: "services-prompt-error",
+    id: "services-prompt",
+    title: "Set Your Service Order"
+  });
+}
+
+/**
+ * Renders the Services tab: the heading and intro, the list, and a side column holding the count of channels with their own order and the examples. With no list saved
+ * the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is pressed. The answer's panel has the list,
+ * so from there each change saves once the list settles. The panel carries the list the server holds, which seeds the page's record of it.
+ * @returns The panel's HTML.
+ */
+export function generateServicesPanel(): string {
+
+  const listing = getChannelListing();
+  const saved = getServiceOrder();
+  const notSaved = saved.length === 0;
+  const order = offeredServiceOrder();
+  const ownOrders = countOwnOrders();
+
+  return [
+    "<div class=\"services-panel\" data-service-order=\"" + escapeHtml(JSON.stringify(saved)) + "\">",
+    "<div class=\"services-panel-main\">",
+    "<h2>Your Services</h2>",
+    "<p class=\"services-intro\">PrismCast tunes each channel from the first service on this list that carries it, and moves down the list when a source fails. Drag a " +
+      "service by its grip, or focus the grip and press Up or Down, to change the order.</p>",
+    ...(notSaved ? [
+      "<p class=\"services-intro\">You have not set an order yet, so each channel tunes from its usual source and does not fall back. Save this list to set your " +
+        "order.</p>",
+      "<p class=\"service-list-hint\">" + NOT_CHOSEN_LIST_NOTE + "</p>"
+    ] : []),
+    generateServiceList({ idPrefix: "services", order }),
+    ...(notSaved ? [
+      generateLeaveNotice({ listing, order }),
+      "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"
+    ] : []),
+    "</div>",
+    "<aside class=\"services-panel-side\" aria-label=\"How this list is used\">",
+    "<div class=\"service-card\" id=\"own-order-card\"" + ((ownOrders === 0) ? " hidden" : "") + ">",
+    "<span id=\"own-order-count\">" + ownOrderLabel(ownOrders).sentence + "</span>",
+    "<button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" + ACTIONS.resetSourceOrders + "\">Reset to This Order</button>",
+    "</div>",
+    "<div class=\"service-card\">",
+    "<h3>What This Order Does</h3>",
+    generateExamples(listing),
+    "</div>",
+    "</aside>",
+    "</div>"
+  ].join("\n");
+}

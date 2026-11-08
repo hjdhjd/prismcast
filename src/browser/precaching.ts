@@ -22,7 +22,7 @@ import type { DocumentReadiness } from "./navigation.ts";
 import type { EndedLoginSession } from "./login.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
-import type { ServiceFilterChange } from "../config/services.ts";
+import type { ServiceOrderChange } from "../config/services.ts";
 import { getProfileForUrl } from "../config/profiles.ts";
 import { isLoginModeActive } from "./login.ts";
 import { isPageWaitError } from "./pageWait.ts";
@@ -34,7 +34,7 @@ import { startOverlayHandling } from "./consent.ts";
  * pass runs after a settle delay, never on a request's path, and only while the browser is free: no stream is registered, pending or established, and the
  * browser carries no capture impairment.
  *
- * A read the user asks for - a service a change to the service filter adds, in Service Setup or from the Channels tab - is the exception to that quiet-time
+ * A read the user asks for - a service a change to the service list adds, in Service Setup or from the Channels tab - is the exception to that quiet-time
  * rule. It is queued and runs as soon as no other read holds the guard, whatever is streaming, and no stream stops it. A login session on screen holds the
  * queue, and so does a browser that is gone or impaired; the next background read's release, the end of the login, the first cycle's fire after a launch or a
  * periodic tick, or an impairment cleared in place runs it then. A background pass yields to a requested read waiting at its next turn and resumes once the
@@ -190,7 +190,7 @@ let precacheInProgress = false;
  */
 let requestedScope: Nullable<PrecacheScope> = null;
 
-/* A read waiting its turn in the requested run: a pick, the read a filter change asked for when it added the service, in Service Setup or from the Channels tab,
+/* A read waiting its turn in the requested run: a pick, the read a list change asked for when it added the service, in Service Setup or from the Channels tab,
  * or a login check, the read the end of a login session asks for. Each carries the order of its request from the read counter, and a check carries whether the
  * run has told the login check observer it started, which goes with the entry, so a check a gate sends back to the queue is never announced twice.
  */
@@ -250,7 +250,7 @@ const newestCheckOrder = new Map<string, number>();
  * - The periodic tick fires outside any stream context and makes the launch's request again through the same function, which re-arms the tick, and its
  *   cycle's fire resumes the requested reads as the launch's does. A tick that fires with no browser running arms the login checks' entries the re-attempt
  *   slot holds with no timer as a launch does, and their pass, finding no browser, holds them again: one empty pass for each tick, which wakes no browser.
- * - A requested read is queued in requestedReads rather than a slot: a pick - a service a filter change adds, in Service Setup or from the Channels tab - while a
+ * - A requested read is queued in requestedReads rather than a slot: a pick - a service a list change adds, in Service Setup or from the Channels tab - while a
  *   browser is connected, and a login check whenever a login session ends outside a shutdown. Its run starts at once when no read holds the guard and no login
  *   session is on screen, outside a shutdown. The run holds the guard and walks the queue whatever is streaming, every check ahead of the picks. It ends with
  *   the rest queued when it finds a login session, ends with the picks queued and every check answered unconfirmed when it finds no browser or an impaired one,
@@ -632,7 +632,7 @@ function startRequestedRun(deps: PrecachingDeps): boolean {
 
 /**
  * Requests a guide read of each provider service among the slugs, run as soon as no other read is running, whatever is streaming. This is the read a service a
- * filter change adds earns, picked in Service Setup or turned on from the Channels tab, so its lineup is in hand before its first tune. Returns at once during a
+ * list change adds earns, picked in Service Setup or turned on from the Channels tab, so its lineup is in hand before its first tune. Returns at once during a
  * graceful shutdown, and queues nothing while no browser is connected, since the next launch reads every service in use. A slug that names no provider has no
  * guide to read and is left out, and a slug already queued keeps its place, taking the order of the latest request, unless a login check holds that place: the
  * check reads the guide the pick asks for, so it stays as it stands. The run starts at once when no read holds the guard and no login session is on screen;
@@ -701,14 +701,14 @@ export function resumeRequestedReads(deps: PrecachingDeps = defaultPrecachingDep
 }
 
 /**
- * Applies a change to the running service filter to the requested reads: each service the user picked is requested, and each one the user unpicked is withdrawn.
- * The service filter's observer, which app.ts composes, calls it with the change the filter reports. That change is the difference of the running filter's list
- * rather than of the services in use, so a pick out of the no-filter state requests the picked service and no other, and clearing every pick withdraws what the
- * picks queued and requests nothing, the services the no-filter set then admits waiting for the next pass.
- * @param change - The services the filter gained and lost.
+ * Applies a change to the running service list to the requested reads: each service the user picked is requested, and each one the user unpicked is withdrawn.
+ * The service list's observer, which app.ts composes, calls it with the change the list reports. That change is the difference of the running list
+ * rather than of the services in use, so a pick out of the no-list state requests the picked service and no other, and clearing every pick withdraws what the
+ * picks queued and requests nothing, the services the no-list set then admits waiting for the next pass.
+ * @param change - The services the list gained and lost.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
-export function applyServiceFilterPicks(change: ServiceFilterChange, deps: PrecachingDeps = defaultPrecachingDeps): void {
+export function applyServiceOrderPicks(change: ServiceOrderChange, deps: PrecachingDeps = defaultPrecachingDeps): void {
 
   withdrawServiceReads(change.removed);
 
@@ -2025,7 +2025,7 @@ const GUIDE_TIMEOUT_LINE = "%s's guide page was still not ready after %s; the se
  * page whose load gave up are each reported in a line of their own: each ended a walk that was still going, which says nothing about whether the guide would
  * answer on a settled system. Any other failure keeps the general warn.
  *
- * The guide page's give-up is the one line whose level follows the read that failed. A requested read, a service a change to the service filter adds in Service
+ * The guide page's give-up is the one line whose level follows the read that failed. A requested read, a service a change to the service list adds in Service
  * Setup or from the Channels tab, or the login check after a login window closes, is one the user is waiting on, so its give-up warns. A background cycle's
  * give-up writes the same words at debug under precache, because it usually heals at the deferred re-attempt this failure arms, and that re-attempt warns if the
  * guide gives up again. The walk budget's line and the general failure warn for every read.
@@ -2755,7 +2755,7 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
         continue;
       }
 
-      // Skip a service PrismCast does not count as in use. That is read at each turn rather than once when the cycle fired, because a filter save, a login or
+      // Skip a service PrismCast does not count as in use. That is read at each turn rather than once when the cycle fired, because a list save, a login or
       // an expiry can change it while a cycle walks.
       if(!isProviderInUse(provider)) {
 

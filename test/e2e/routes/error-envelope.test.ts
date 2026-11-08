@@ -107,6 +107,10 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { expectedField: "error", expectedStatus: 404, method: "GET", registeredPath: "/config/channels/:key/edit-form",
     requestPath: "/config/channels/no-such-channel/edit-form" },
 
+  // A key the channel list lacks has no login panel, which trips sendNotFoundError.
+  { expectedField: "error", expectedStatus: 404, method: "GET", registeredPath: "/config/channels/:key/login-panel",
+    requestPath: "/config/channels/no-such-channel/login-panel" },
+
   /* Channel bulk - bulk.ts. start=0 is a valid "clear mode" sentinel, which the handler's clearMode branch accepts, so we use sortField="invalid-sort-field" to
    * trip the sort-field guard, isChannelSortField.
    */
@@ -141,8 +145,6 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     requestPath: "/config/channels/restore-sources" },
   { body: { order: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "PUT", registeredPath: "/config/channels/:key/sources",
     requestPath: "/config/channels/test-key/sources" },
-  { body: {}, expectedField: "error", expectedStatus: 400, method: "PUT", registeredPath: "/config/channels/:key/service",
-    requestPath: "/config/channels/test-key/service" },
   { body: { services: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/service-order", requestPath: "/config/service-order" },
 
@@ -191,7 +193,7 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
    */
 
   /* Playlist - playlist.ts. Four paths from the same registered route, each tripping a different validation rejection: an unknown service tag (hits
-   * parseServiceFilter), an unknown user tag (hits parseTagFilter), an invalid sort field (hits VALID_SORT_FIELDS), an invalid sort
+   * the playlist's service parse), an unknown user tag (hits parseTagFilter), an invalid sort field (hits VALID_SORT_FIELDS), an invalid sort
    * direction (hits VALID_SORT_DIRECTIONS). Each carries a different diagnostic extension field on the rich-payload envelope (validTags, validFields,
    * validDirections), but the sweep does not assert those fields - the matching assertion below verifies only the envelope marker (success: false) and the
    * simple-vs-form variant (an `error` string with `errors` absent). What these entries assert is that every rejection path still ships a conforming top-level
@@ -229,6 +231,7 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
 
   // No validation: just sets a boolean flag, accepts any body.
   { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/setup-completed" },
+  { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/services-prompt-closed" },
   { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/reset-sources" },
 
   // No body validation - signals end of test mode.
@@ -659,7 +662,6 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   // Channel service - service.ts.
   { method: "POST", registeredPath: "/config/channels/restore-sources", requestPath: "/config/channels/restore-sources" },
   { method: "PUT", registeredPath: "/config/channels/:key/sources", requestPath: "/config/channels/test-key/sources" },
-  { method: "PUT", registeredPath: "/config/channels/:key/service", requestPath: "/config/channels/test-key/service" },
   { method: "POST", registeredPath: "/config/service-order", requestPath: "/config/service-order" },
 
   // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
@@ -691,6 +693,7 @@ const READS_NO_BODY: readonly Omit<BodyRoute, "requestPath">[] = [
 
   { method: "POST", registeredPath: "/config/channels/:key/revert" },
   { method: "POST", registeredPath: "/config/channels/setup-completed" },
+  { method: "POST", registeredPath: "/config/channels/services-prompt-closed" },
   { method: "POST", registeredPath: "/config/channels/reset-sources" },
   { method: "POST", registeredPath: "/config/restart-now" },
   { method: "POST", registeredPath: "/config/profiles/test/done" },

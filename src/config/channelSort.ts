@@ -1,14 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channelSort.ts: Channel table sort key extraction and comparison.
+ * channelSort.ts: Channel table sort key extraction and the one sort that orders channels by those keys.
  */
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { getChannelEffectiveTags, getEffectiveHdhrEnabled } from "./userChannels.ts";
-import { getChannelServiceLabel } from "./services.ts";
+import { getChannelServiceLabel, getSourceLabel, getTuneWalk } from "./services.ts";
 import { getProfileForChannel } from "./profiles.ts";
 
-/* Every surface that orders channels - the server-rendered config table, the client re-sort it feeds, the M3U playlist, and the bulk-selection endpoint - shares
- * the one key extractor and the one comparator below, so no two of them can drift into different orderings.
+/* Every surface that orders channels - the server-rendered config table, the client re-sort it feeds, the M3U playlist, and the bulk-selection endpoint - reads the
+ * one key extractor below, the client through the keys the table renders into each row, and every server surface orders through the one keyed sort beside it, so no
+ * two of them can drift into different orderings.
  *
  * A sort key reads a channel through every layer that can change what the user sees: the selected service variant, the resolved profile, the active tag
  * vocabulary, and the HDHomeRun lineup convention. Composing those layers here keeps the ordering rules in one place instead of splitting them across the
@@ -39,18 +40,19 @@ export function isChannelSortField(value: string): value is ChannelSortField {
 
 /**
  * Extracts a sortable string value from a channel for the specified sort field. Channel numbers are zero-padded to 6 digits for correct numeric ordering within a
- * string comparison. Service values use the display label for human-meaningful sort order. This is the single source of truth for channel sort key extraction,
- * shared by both the server-side table renderer and the M3U playlist generator.
+ * string comparison. Sources values use the first name the row's Sources cell shows for human-meaningful sort order. This is the single source of truth for channel
+ * sort key extraction, read by the keyed sort and by the table's rendered sort values.
  * @param channel - The channel every key reads: the listing's channel, whose binding is its first source's.
- * @param key - The canonical channel key. Used for key-based sorting.
+ * @param key - The canonical channel key. Used for key-based sorting and to read the walk the Sources key names the head of.
  * @param field - The sort field to extract.
  * @returns A lowercase string suitable for comparison-based sorting.
  */
 export function getChannelSortKey(channel: ResolvedChannel, key: string, field: ChannelSortField): string {
 
-  // Every caller holds the listing's channel, whose binding is already its first source's, so the sort keys reflect the source the next tune tries without resolving it
-  // again. A sort reads these keys about twice per comparison, which keeps the rank off the playlist's hot path. For identity fields (name, stationId, channelNumber),
-  // the flattener eagerly sets these on all entries, so the values are the same whichever source the listing holds.
+  // Every caller holds the listing's channel, whose binding is already its first source's, so the keys read from it reflect the source the next tune tries without
+  // resolving it again. The Sources key alone ranks the channel's sources, to name the first source as its cell does, and a sort reads each entry's key once, so a sort
+  // by Sources ranks once per row. For identity fields (name, stationId, channelNumber), the flattener eagerly sets these on all entries, so the values are the same
+  // whichever source the listing holds.
   const effective = channel;
 
   switch(field) {
@@ -108,7 +110,12 @@ export function getChannelSortKey(channel: ResolvedChannel, key: string, field: 
 
     case "service": {
 
-      return getChannelServiceLabel(effective).toLowerCase();
+      // The first name the row's Sources cell shows: the label of the first source the next tune walks, so a custom source or a :predefined original keys by the
+      // group's label the cell names it with, and a source its channel's list gives no label keys by the channel's own, as the cell falls back. A channel with nothing
+      // to walk names no source, so it keys as a channel with no tags does, after every row naming one in an ascending sort.
+      const first = getTuneWalk(key)[0];
+
+      return (first === undefined) ? "zz" : (getSourceLabel(first) ?? getChannelServiceLabel(effective)).toLowerCase();
     }
 
     case "stationId": {
@@ -133,33 +140,34 @@ export function getChannelSortKey(channel: ResolvedChannel, key: string, field: 
 }
 
 /**
- * Compares two channels for sorting by the specified field and direction with a builtin channel name tiebreaker. The tiebreaker is always ascending so that rows
- * within each group maintain a consistent alphabetical order regardless of the primary sort direction. This is the single comparator for all sort sites - server HTML
- * render, client re-sort, and M3U playlist - to prevent ordering divergence.
- * @param channelA - First channel definition.
- * @param keyA - First channel key.
- * @param channelB - Second channel definition.
- * @param keyB - Second channel key.
- * @param field - The sort field to compare.
- * @param direction - Sort direction for the primary field.
- * @returns A negative, zero, or positive number for sort ordering.
+ * Sorts channels by the specified field and direction with a builtin channel name tiebreaker, the one ordering every server sort site takes: the config table's render,
+ * the M3U playlist and the bulk endpoint's auto-numbering. Each entry's sort key and tiebreak name are read once ahead of the sort, so a key that ranks a channel's
+ * sources ranks once per row rather than at every comparison. The tiebreaker is always ascending so that rows within each group maintain a consistent alphabetical
+ * order regardless of the primary sort direction.
+ * @param entries - The entries to sort, in whatever shape the caller holds them.
+ * @param options - The sort's options.
+ * @param options.direction - Sort direction for the primary field.
+ * @param options.field - The sort field to order by.
+ * @param options.read - Reads an entry's channel and its canonical key.
+ * @returns A new array holding the entries in sort order.
  */
-export function compareChannelSort(
-  channelA: ResolvedChannel, keyA: string, channelB: ResolvedChannel, keyB: string, field: ChannelSortField, direction: SortDirection
-): number {
+export function sortChannels<T>(entries: readonly T[], { direction, field, read }: { readonly direction: SortDirection; readonly field: ChannelSortField;
+  readonly read: (entry: T) => { readonly channel: ResolvedChannel; readonly key: string }; }): T[] {
 
-  const valA = getChannelSortKey(channelA, keyA, field);
-  const valB = getChannelSortKey(channelB, keyB, field);
-  const cmp = (direction === "asc") ? valA.localeCompare(valB) : valB.localeCompare(valA);
+  const keyed = entries.map((entry) => {
 
-  if(cmp !== 0) {
+    const { channel, key } = read(entry);
 
-    return cmp;
-  }
+    return { entry, name: (channel.name ?? key).toLowerCase(), value: getChannelSortKey(channel, key, field) };
+  });
 
-  // Tiebreaker: channel name ascending regardless of primary direction.
-  const nameA = (channelA.name ?? keyA).toLowerCase();
-  const nameB = (channelB.name ?? keyB).toLowerCase();
+  keyed.sort((a, b) => {
 
-  return nameA.localeCompare(nameB);
+    const cmp = (direction === "asc") ? a.value.localeCompare(b.value) : b.value.localeCompare(a.value);
+
+    // Tiebreaker: channel name ascending regardless of primary direction.
+    return (cmp !== 0) ? cmp : a.name.localeCompare(b.name);
+  });
+
+  return keyed.map(({ entry }) => entry);
 }

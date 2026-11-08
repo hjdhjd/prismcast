@@ -286,8 +286,8 @@ export interface ProviderModule {
   // own. When present, the renewal page, the timings and the expiry reader travel together. See SessionRenewalConfig for the per-field semantics.
   sessionRenewal?: SessionRenewalConfig;
 
-  // Service identifier used for API endpoints and service filter matching (e.g., "yttv", "hulu", "foxone"). Matches the serviceTag values in DOMAIN_CONFIG so that
-  // slug-based lookups and service filter comparisons use the same identifier space.
+  // Service identifier used for API endpoints and service list matching (e.g., "yttv", "hulu", "foxone"). Matches the serviceTag values in DOMAIN_CONFIG so that
+  // slug-based lookups and service list comparisons use the same identifier space.
   slug: string;
 
   // The channel-selection strategy contract this provider implements; generic (non-provider) strategies register the same ChannelStrategyEntry shape directly.

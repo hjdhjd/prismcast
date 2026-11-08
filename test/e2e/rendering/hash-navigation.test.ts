@@ -140,6 +140,32 @@ describe("GET / - server-side hash/tab navigation contract", () => {
     assert.doesNotMatch(backupMatch[0], /class="subtab-btn active"/, "backup subtab is NOT default active");
   });
 
+  test("the Services subtab sits between Channels and Custom Profiles, inactive, with the panel its hash reaches", async () => {
+
+    /* The hash #channels/services reaches the subtab through the handler every subtab shares, which matches a subtab's name against its button's attribute and activates
+     * the panel with that name under the channels prefix, so a server render holding the button and the panel keeps the hash working. The DOM row in
+     * your-services.test.ts drives it.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    const response = await fetch(urlFor("/"));
+    const html = await response.text();
+    const [servicesButton] = /<button [^>]*data-channels-subtab="services"[^>]*>/.exec(html) ?? [];
+
+    assert.ok(servicesButton, "channels-subtab=services button must be present");
+    assert.doesNotMatch(servicesButton, /class="channels-subtab-btn active"/, "services subtab is NOT default active");
+    assert.match(servicesButton, /aria-selected="false"/, "services subtab carries aria-selected=false");
+    assert.ok(html.includes("<div id=\"channels-subtab-services\" class=\"channels-subtab-panel\">"), "the panel the hash names must be present and inactive");
+
+    const order = [ "channels", "services", "custom-profiles" ].map((name) => html.indexOf("data-channels-subtab=\"" + name + "\""));
+
+    assert.deepEqual(order, order.toSorted((left, right) => left - right), "the subtabs read Channels, Services, Custom Profiles");
+  });
+
   test("every tab content panel is non-empty against an empty seed state (defensive: no content generator throws on empty data)", async () => {
 
     /* A defensive check. With a fresh data directory, all user channels, profiles, tags, and disabledPredefined lists are empty. Every tab content

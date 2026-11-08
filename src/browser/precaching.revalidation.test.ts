@@ -20,9 +20,9 @@
  * proves that the walk a request asks for happens and that no walk ever acquires a browser the check found gone. It carries the busy gates as well - the stream
  * registry's count, the capture impairment, and the registration subscription, whose listeners a row fires the way registerStream does - and the provider
  * registry's slugs, which the stubs answer from the providers a row registers, in the order it registers them. Which of those providers are in use is the real
- * rule's answer, read from the real service filter and health store, so each row states the filter or the login state its pass reads.
+ * rule's answer, read from the real service list and health store, so each row states the list or the login state its pass reads.
  *
- * The reads a user asks for run through the same port. Their rows queue reads directly, and drive the service filter's own observer with saves of the list
+ * The reads a user asks for run through the same port. Their rows queue reads directly, and drive the service list's own observer with saves of the list
  * written to a temporary data directory; the one row that reads a channel browser request joined to a requested read stands the discovery route up on the same
  * stubs, as a row of the read order does to read a walk a refresh aborts.
  */
@@ -30,7 +30,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
-import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
+import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceOrderPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
   isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
   setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
 import type { GuideWalk, LoginCheck, PrecachingDeps } from "./precaching.ts";
@@ -40,7 +40,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
-import { getServiceOrder, mutateServiceOrder, setServiceFilterObserver, setServiceOrder } from "../config/services.ts";
+import { getServiceOrder, mutateServiceOrder, setServiceOrder, setServiceOrderObserver } from "../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { BlockedPageClassification } from "./blockedPage.ts";
@@ -319,10 +319,10 @@ function scheduleOf(rowClock: TestClock): number[] {
  */
 const SETTLE_TURNS = 10;
 
-// The running service filter each row found, given back when the row ends.
+// The running service list each row found, given back when the row ends.
 let originalEnabled: string[] = [];
 
-/* Every row starts with the browser free and no service filter set, and gives the filter back when it ends, so a pass a row drives reads only the busy state and
+/* Every row starts with the browser free and no service list set, and gives the list back when it ends, so a pass a row drives reads only the busy state and
  * the services in use that row states.
  */
 beforeEach(() => {
@@ -916,7 +916,7 @@ describe("the deferred discovery re-attempt", () => {
 
   /**
    * Registers the row's providers in the order given, which is the order getProviderSlugs reports them in, and puts every one of them in use
-   * through the running service filter, so a pass reads exactly these.
+   * through the running service list, so a pass reads exactly these.
    * @param providers - The row's providers.
    */
   function enable(...providers: ProviderModule[]): void {
@@ -1671,7 +1671,7 @@ describe("the deferred discovery re-attempt", () => {
     test("a service not in use is neither read nor deferred, even with a login session on screen", async (t) => {
 
       /* A service the pass does not read is not one it owes a read at all, so it must never be deferred - deferring it would put a service the user switched
-       * off onto a schedule that walks it minutes later. The row runs both sides in one cycle: the service the filter leaves out and, beside it, one the session
+       * off onto a schedule that walks it minutes later. The row runs both sides in one cycle: the service the list leaves out and, beside it, one the session
        * really does defer.
        */
       const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
@@ -1803,13 +1803,13 @@ describe("the deferred discovery re-attempt", () => {
     });
   });
 
-  /* Which services a pass reads is isProviderInUse's answer over the provider registry, in the registry's order: with a service filter set, the providers it
+  /* Which services a pass reads is isProviderInUse's answer over the provider registry, in the registry's order: with a service list set, the providers it
    * names, and with none, the providers whose guide domain has a recorded login state. The rows read the order the walks ran in and the skips the in-use rule
    * produces at fire time, at a service's turn and at a re-attempt's.
    */
   describe("which services a pass reads", () => {
 
-    test("with a service filter set, a pass reads the providers it names, in the provider registry's order rather than the filter's", async () => {
+    test("with a service list set, a pass reads the providers it names, in the provider registry's order rather than the list's", async () => {
 
       const order: string[] = [];
       const ordered = (slug: string): ProviderModule => deferredProvider(slug, async (): Promise<DiscoveredChannel[]> => {
@@ -1819,7 +1819,7 @@ describe("the deferred discovery re-attempt", () => {
         return ONE_CHANNEL;
       });
 
-      // The registry's order is the order the row registers the providers in, which is neither the filter's nor the alphabet's.
+      // The registry's order is the order the row registers the providers in, which is neither the list's nor the alphabet's.
       mockProviders = Object.fromEntries([ "set-third", "set-first", "set-left-out", "set-second" ].map((slug) => [ slug, ordered(slug) ]));
       setServiceOrder([ "set-first", "set-second", "set-third" ]);
 
@@ -1827,10 +1827,10 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_DELAY);
 
-      assert.deepEqual(order, [ "set-third", "set-first", "set-second" ], "the registry's order, and the provider the filter leaves out is not read");
+      assert.deepEqual(order, [ "set-third", "set-first", "set-second" ], "the registry's order, and the provider the list leaves out is not read");
     });
 
-    test("with no filter set, a pass reads the providers verified or flagged as needing login, and leaves out one with no login state", async () => {
+    test("with no list set, a pass reads the providers verified or flagged as needing login, and leaves out one with no login state", async () => {
 
       mockProviders = { "set-flagged": deferredProvider("set-flagged"), "set-unknown": deferredProvider("set-unknown"),
         "set-verified": deferredProvider("set-verified") };
@@ -1852,7 +1852,7 @@ describe("the deferred discovery re-attempt", () => {
 
       enable(deferredProvider("turn-first", async (): Promise<DiscoveredChannel[]> => {
 
-        // A filter save lands while this walk runs.
+        // A list save lands while this walk runs.
         setServiceOrder([ "turn-first", "turn-third" ]);
 
         return ONE_CHANNEL;
@@ -1882,7 +1882,7 @@ describe("the deferred discovery re-attempt", () => {
 
       startPrecaching(deps);
 
-      // The filter comes to name only a service with no guide inside the settle delay, which leaves no service in use.
+      // The list comes to name only a service with no guide inside the settle delay, which leaves no service in use.
       setServiceOrder(["disneyplus"]);
 
       await fire(PRECACHE_DELAY);
@@ -1915,7 +1915,7 @@ describe("the deferred discovery re-attempt", () => {
 
       assert.deepEqual(attempts, { "pass-kept": 1, "pass-removed": 1 }, "the cycle left each service unread, so the re-attempt owes each one");
 
-      // In the interval the filter comes to leave one service out.
+      // In the interval the list comes to leave one service out.
       setServiceOrder(["pass-kept"]);
 
       await fire(PRECACHE_RETRY_DELAY);
@@ -2673,16 +2673,16 @@ describe("the deferred discovery re-attempt", () => {
     });
   });
 
-  /* A read the user asks for - a service a filter change adds, in Service Setup or from the Channels tab - runs as soon as no other read holds the guard,
+  /* A read the user asks for - a service a list change adds, in Service Setup or from the Channels tab - runs as soon as no other read holds the guard,
    * whatever is streaming, and holds for a login session, a lost browser or an impaired one. The rows queue reads directly through requestServiceReads and drive
    * each line of the queue's lifecycle: the run, the hand-off from a background read's release, a background pass yielding, the resume at a login's end and at
-   * the first cycle's fire after a launch, a withdrawal, a shutdown, and the service filter's observer saving the list. Each requested service is registered as
+   * the first cycle's fire after a launch, a withdrawal, a shutdown, and the service list's observer saving the list. Each requested service is registered as
    * a provider not in use unless the row says otherwise, so no cycle reads it.
    */
   describe("reads a user asks for", () => {
 
     // An empty configuration file held in memory. Initializing from it resets CONFIG, the persisted service list among it, to the defaults and writes nothing
-    // anywhere, so a row that saves the list through the real port starts from no filter.
+    // anywhere, so a row that saves the list through the real port starts from no list.
     const EMPTY_STORE: ConfigStore = {
 
       mutateConfigThen: async (fn) => fn({})(),
@@ -3487,7 +3487,7 @@ describe("the deferred discovery re-attempt", () => {
         }
       });
 
-    test("a save that picks a service out of the no-filter state reads that service's guide through the filter's observer", async () => {
+    test("a save that picks a service out of the no-list state reads that service's guide through the list's observer", async () => {
 
       mockProviders = { hulu: deferredProvider("hulu"), sling: deferredProvider("sling") };
       walkResults = { hulu: ONE_CHANNEL, sling: ONE_CHANNEL };
@@ -3495,7 +3495,7 @@ describe("the deferred discovery re-attempt", () => {
       await initializeConfiguration(undefined, EMPTY_STORE);
 
       setServiceOrder([]);
-      setServiceFilterObserver((change): void => { applyServiceFilterPicks(change, deps); });
+      setServiceOrderObserver((change): void => { applyServiceOrderPicks(change, deps); });
 
       try {
 
@@ -3507,10 +3507,10 @@ describe("the deferred discovery re-attempt", () => {
         await settle(SETTLE_TURNS);
       } finally {
 
-        setServiceFilterObserver(() => { /* No observer between rows. */ });
+        setServiceOrderObserver(() => { /* No observer between rows. */ });
       }
 
-      assert.deepEqual(attempts, { hulu: 1 }, "the change the filter reported requested Hulu's read, and no other service's");
+      assert.deepEqual(attempts, { hulu: 1 }, "the change the list reported requested Hulu's read, and no other service's");
     });
 
     test("a save that clears every pick withdraws the read the pick queued and requests none", async (t) => {
@@ -3520,13 +3520,13 @@ describe("the deferred discovery re-attempt", () => {
       mockProviders = { hulu: deferredProvider("hulu"), sling: deferredProvider("sling") };
       walkResults = { hulu: ONE_CHANNEL, sling: ONE_CHANNEL };
 
-      // Sling has a recorded login, so the no-filter set the cleared list falls back to admits it.
+      // Sling has a recorded login, so the no-list set the cleared list falls back to admits it.
       markDomainAuth("sling.test");
 
       await initializeConfiguration(undefined, EMPTY_STORE);
 
       setServiceOrder([]);
-      setServiceFilterObserver((change): void => { applyServiceFilterPicks(change, deps); });
+      setServiceOrderObserver((change): void => { applyServiceOrderPicks(change, deps); });
 
       await startStubLogin();
 
@@ -3539,7 +3539,7 @@ describe("the deferred discovery re-attempt", () => {
         });
       } finally {
 
-        setServiceFilterObserver(() => { /* No observer between rows. */ });
+        setServiceOrderObserver(() => { /* No observer between rows. */ });
       }
 
       assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === HOLDING).length, 1,
@@ -3550,7 +3550,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await settle(SETTLE_TURNS);
 
-      assert.deepEqual(attempts, {}, "the withdrawn read never ran, and no service the cleared filter admits was requested");
+      assert.deepEqual(attempts, {}, "the withdrawn read never ran, and no service the cleared list admits was requested");
     });
 
     /* The check after a login window closes runs on the requested-read queue: ahead of the picks waiting there and behind any read holding the guard, waiting
@@ -4354,7 +4354,7 @@ describe("the deferred discovery re-attempt", () => {
 
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
-        // No filter names the service and no login state is recorded for it, so it is not in use.
+        // No list names the service and no login state is recorded for it, so it is not in use.
         mockProviders = { "re-check": failingOnce("re-check", ONE_CHANNEL) };
 
         checkLogin("re-check");
@@ -4414,7 +4414,7 @@ describe("the deferred discovery re-attempt", () => {
 
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
-        // No filter names the service and no login state is recorded for it, so it is not in use, and the launch's cycle does not read it.
+        // No list names the service and no login state is recorded for it, so it is not in use, and the launch's cycle does not read it.
         mockProviders = { "re-kept": failingOnce("re-kept", ONE_CHANNEL) };
 
         checkLogin("re-kept");
@@ -4619,7 +4619,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
-        // No filter names the service, so only the check's mark has the re-armed pass read it.
+        // No list names the service, so only the check's mark has the re-armed pass read it.
         mockProviders = { "re-busy": failingOnce("re-busy", ONE_CHANNEL) };
 
         checkLogin("re-busy");
@@ -4671,7 +4671,7 @@ describe("the deferred discovery re-attempt", () => {
 
         t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
 
-        // No filter names the service, so only the check's mark has the pass read it.
+        // No list names the service, so only the check's mark has the pass read it.
         mockProviders = { "nb-arm": deferredProvider("nb-arm") };
         walkResults = { "nb-arm": ONE_CHANNEL };
         browserConnected = false;
@@ -4923,7 +4923,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
-        /* The filter names another service, so this one is out of use whatever its login state. Its first walk fails and earns the older check's re-attempt,
+        /* The list names another service, so this one is out of use whatever its login state. Its first walk fails and earns the older check's re-attempt,
          * and the newer check meets the login wall, which answers logged out and arms nothing, so the older entry stays unsettled and keeps its own mark.
          */
         enable(deferredProvider("sup-other"));
@@ -4956,7 +4956,7 @@ describe("the deferred discovery re-attempt", () => {
 
         let walksSeen = 0;
 
-        // The checks' walks fail and the re-attempt's finds channels, and no filter names the service, so only a mark that is still the newest reads it.
+        // The checks' walks fail and the re-attempt's finds channels, and no list names the service, so only a mark that is still the newest reads it.
         mockProviders = { "merge-marks": deferredProvider("merge-marks", async (): Promise<DiscoveredChannel[]> => {
 
           if(++walksSeen <= 2) {
@@ -5073,7 +5073,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
-        // The older check's walk fails and earns its re-attempt, whose walk waits on the gate and then confirms the login. No filter names the service, so only
+        // The older check's walk fails and earns its re-attempt, whose walk waits on the gate and then confirms the login. No list names the service, so only
         // the older check's mark has the pass read it.
         let walksSeen = 0;
 
@@ -5127,7 +5127,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
 
         // The older check's walk fails and earns its re-attempt, whose walk waits on the gate and then fails as well, and the newer check's walk confirms the
-        // login. No filter names the service, so only the older check's mark has the pass read it.
+        // login. No list names the service, so only the older check's mark has the pass read it.
         let walksSeen = 0;
 
         mockProviders = { "retry-failed": deferredProvider("retry-failed", async (): Promise<DiscoveredChannel[]> => {
@@ -5181,7 +5181,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
 
         // The plain failure is the arm an on-demand discovery's failed read makes while the check's re-attempt waits, and it merges into the check's entry. No
-        // filter names the service, so only the check's mark has the pass read it.
+        // list names the service, so only the check's mark has the pass read it.
         const provider = failingOnce("merge-plain", ONE_CHANNEL);
 
         mockProviders = { "merge-plain": provider };

@@ -30,23 +30,21 @@ describe("PUT /config/channels/:key - identity vs binding partition", () => {
     /* The PUT body shape is the resolved display channel + any user changes. We submit with a channelNumber override; everything else stays at predefined
      * defaults (which the no-changes-detector treats as resolved-display values, so they don't form deltas).
      */
-    /* Body shape mirrors what the channel edit form submits: every form field as a string. The required fields (name, url) match the predefined ABC canonical
-     * so the no-changes detector won't fire; the only delta vs predefined is the channelNumber override.
+    /* Body shape mirrors what the channel edit form submits: every form field as a string, the binding fields as the row of the source the form shows. The name and
+     * URL match the predefined ABC canonical, so the only delta vs predefined is the channelNumber override.
      */
     const response = await fetch(urlFor("/config/channels/abc"), {
 
       body: JSON.stringify({
 
         channelNumber: "7",
-        channelSelector: "ABC",
         guideTitle: "",
         hdhrEnabled: "true",
         logoUrl: "",
         name: "ABC",
-        profile: "",
+        sources: [{ channelSelector: "ABC", key: "abc", profile: "", url: "https://abc.com/watch-live" }],
         stationId: "",
-        tags: "",
-        url: "https://abc.com/watch-live"
+        tags: ""
       }),
       headers: { "content-type": "application/json" },
       method: "PUT"
@@ -74,7 +72,7 @@ describe("PUT /config/channels/:key - identity vs binding partition", () => {
 
     const response = await fetch(urlFor("/config/channels/abc"), {
 
-      body: JSON.stringify({ channelNumber: "7", name: "ABC", url: "https://override.example.test/abc" }),
+      body: JSON.stringify({ channelNumber: "7", name: "ABC", sources: [{ key: "abc", url: "https://override.example.test/abc" }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });

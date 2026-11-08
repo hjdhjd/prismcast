@@ -233,7 +233,7 @@ describe("buildSnapshotChannelPatch", () => {
     assert.ok(row?.action === "update", "the snapshot carries an update row for the recorded channel");
     assert.deepEqual(Object.keys(row).toSorted(), [ "action", "displayRow", "key" ], "the row carries no field beside its action, key and display row");
     assert.ok(row.displayRow.includes("id=\"display-row-nbc\""), "the row's HTML is nbc's display row");
-    assert.equal(row.displayRow.includes("edit-row-"), false, "the row's HTML holds no edit form");
+    assert.equal(row.displayRow.includes("edit-channel-form-"), false, "the row's HTML holds no edit form");
   });
 });
 
@@ -284,11 +284,11 @@ describe("domain fan-out across rows the listing hides", () => {
     }
   });
 
-  test("a channel the service filter excludes stays in the affected set and the snapshot patch", async () => {
+  test("a channel the service list excludes stays in the affected set and the snapshot patch", async () => {
 
-    /* The service filter hides a row the same way the disabled flag does. "msg" is the channel to test it with because it carries only the DirecTV tag, so a
-     * filter naming another service excludes it; a channel carrying the "direct" tag could not be excluded by any filter at all, since that tag counts as
-     * enabled whatever the filter says.
+    /* The service list hides a row the same way the disabled flag does. "msg" is the channel to test it with because it carries only the DirecTV tag, so a
+     * list naming another service excludes it; a channel carrying the "direct" tag could not be excluded by any list at all, since that tag counts as
+     * enabled whatever the list says.
      */
     await mutateServiceOrder(["hulu"]);
 
@@ -296,15 +296,15 @@ describe("domain fan-out across rows the listing hides", () => {
 
       const hidden = getChannelListing().find((entry) => entry.key === "msg");
 
-      assert.equal(hidden?.availableByService, false, "the service filter excludes the channel, so the listing hides its row");
+      assert.equal(hidden?.availableByService, false, "the service list excludes the channel, so the listing hides its row");
 
       const affected = resolveAffectedKeys({ channelKey: "", domain: "directv.com", status: "success", timestamp: 0 });
 
-      assert.ok(affected.includes("msg"), "a service-filtered channel sharing the domain belongs in the affected set");
+      assert.ok(affected.includes("msg"), "a channel off the service list sharing the domain belongs in the affected set");
 
       markDomainAuth("directv.com");
 
-      assert.ok(buildSnapshotChannelPatch().rows.some((row) => row.key === "msg"), "the catch-up snapshot patch carries the service-filtered channel's row");
+      assert.ok(buildSnapshotChannelPatch().rows.some((row) => row.key === "msg"), "the catch-up snapshot patch carries the row of the channel off the service list");
     } finally {
 
       await mutateServiceOrder([]);

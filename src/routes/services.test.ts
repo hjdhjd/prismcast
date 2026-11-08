@@ -645,7 +645,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
   interface LineupEntry {
 
-    lineup?: { canonicalKey: string; currentTag: string; hasAlternatives: boolean };
+    lineup?: { canonicalKey: string; currentService: string; currentTag: string; hasAlternatives: boolean };
   }
 
   const lineupChannels = [{ channelSelector: "AMC Thrillers", name: "AMC Thrillers" }] as unknown as DiscoveredChannel[];
@@ -790,6 +790,36 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
     assert.equal(sling[0]?.lineup?.currentTag, "", "the sling lineup reads it as current nowhere");
     assert.equal(sling[0].lineup.hasAlternatives, true, "a predefined channel stays");
     assert.equal(yttv[0]?.lineup?.currentTag, "", "the yttv lineup reads it as current nowhere");
+  });
+
+  test("the current service's label reads empty only for a channel with no eligible source, its sources off or the list leaving them out", async () => {
+
+    const label = async (): Promise<string | undefined> => (await fetchLineup("yttv"))[0]?.lineup?.currentService;
+
+    assert.notEqual(await label(), "", "a channel with a source to tune names its service");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { off: ["amcthrillers-yttv"] };
+    });
+
+    assert.notEqual(await label(), "", "and one source off leaves another to name");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { off: [ "amcthrillers", "amcthrillers-yttv" ] };
+    });
+
+    assert.equal(await label(), "", "every source off leaves none");
+
+    await mutateChannels((data) => {
+
+      delete data.channelSources["amcthrillers"];
+    });
+
+    setServiceOrder(["hulu"]);
+
+    assert.equal(await label(), "", "and so does a list leaving every source out");
   });
 
   test("a single-service channel with its source off reads no current service on its own lineup", async () => {

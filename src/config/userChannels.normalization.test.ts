@@ -134,7 +134,7 @@ describe("normalizeEntryAgainstBase", () => {
 });
 
 /* The three binding-delta helpers (replaceVariantBinding, mergeVariantBinding, intersectBindingDeltas) are public exports consumed by the producer
- * (handlePredefinedEdit) and the storage normalizer (normalizeChannelDeltas). Their semantics are subtle and intentionally distinct - replace vs merge
+ * (the save in crud.ts) and the storage normalizer (normalizeChannelDeltas). Their semantics are subtle and intentionally distinct - replace vs merge
  * precedence, key-set intersection scoped to the binding partition. The integration tests above exercise them indirectly through full pipeline runs;
  * these focused unit tests assert each function's contract independently so a future refactor that accidentally swaps semantics fails focused, not distant.
  */
@@ -242,7 +242,7 @@ describe("intersectBindingDeltas", () => {
 
     // Both primary and criterion include identity fields (stationId, name). The result keeps only binding fields, even when both sides declare the same
     // identity field. This locks the binding-only filter that prevents identity from leaking into the variant-relative delta computed by the URL-inferred
-    // branch of the per-field write router (handlePredefinedEdit in crud.ts), matching the function's own docstring and the producer-side call site.
+    // branch of the per-field write router (the save in crud.ts), matching the function's own docstring and the producer-side call site.
     const primary: ChannelDelta = { channelSelector: "ABC", name: "ignored", stationId: "ignored", url: "https://www.hulu.com/live" };
     const criterion: ChannelDelta = { channelSelector: "x", name: "x", stationId: "x", url: "x" };
     const result = intersectBindingDeltas(primary, criterion);
@@ -327,7 +327,7 @@ describe("normalizeChannelDeltas", () => {
     assert.equal("abc-hulu" in result, false, "empty delta against predefined variant should collapse to nothing");
   });
 
-  /* User identity edits on a predefined variant route to the canonical entry via handlePredefinedEdit in routes/config/channels/endpoints/crud.ts. The
+  /* User identity edits on a predefined variant route to the canonical entry via the save in routes/config/channels/endpoints/crud.ts. The
    * equivalent WHAT (user identity edit on a variant via the UI ends up visible after resolution) is exercised by the route-layer test "identity-vs-binding
    * routing (variant active): identity goes to canonical, binding goes to the variant entry" in crud.test.ts.
    */
@@ -337,7 +337,7 @@ describe("normalizeChannelDeltas", () => {
  * service's binding - never to express "default this channel to a sibling service." When a canonical override's URL extracts to a sibling variant's
  * domain, the normalizer redirects:
  * binding stripped from canonical, propagated as binding-only override on the matching variant when divergent, channelSources updated. The producer
- * (handlePredefinedEdit) and the normalizer share the inferTargetVariant helper as the single source of truth for the rule.
+ * (the save in crud.ts) and the normalizer share the inferTargetVariant helper as the single source of truth for the rule.
  *
  * Tests assert on the full ChannelsFileData envelope (not just channels) because the rule touches both data.channels and data.channelSources atomically.
  */

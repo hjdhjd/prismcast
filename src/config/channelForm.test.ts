@@ -1,10 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channelForm.test.ts: Unit tests for the channel form domain logic. Coverage focuses on the three public exports - channelMatches, computePredefinedDelta,
- * and findMatchingVariant - plus their tag-comparison contract. The module mediates between HTML form values and the channel storage model, so the tests
+ * channelForm.test.ts: Unit tests for the channel form domain logic. Coverage focuses on the public exports - channelMatches, bindingMatches and
+ * computePredefinedDelta - plus their tag-comparison contract. The module mediates between HTML form values and the channel storage model, so the tests
  * verify the field normalization (default-empty strings, undefined channelNumber, true-by-default hdhrEnabled) and delta-clear semantics.
  */
-import { channelMatches, computePredefinedDelta, findMatchingVariant } from "./channelForm.ts";
+import { bindingMatches, channelMatches, computePredefinedDelta } from "./channelForm.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
@@ -121,14 +121,13 @@ describe("channelMatches", () => {
 
 describe("computePredefinedDelta", () => {
 
-  test("returns hasChanges=false and an empty delta when form matches the predefined exactly", () => {
+  test("returns an empty delta when form matches the predefined exactly", () => {
 
     const base = makeChannel({ channelNumber: 5, name: "ABC", url: "https://abc.com" });
     const form = makeForm({ channelNumber: 5, name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, false);
-    assert.deepEqual(result.delta, {});
+    assert.deepEqual(result, {});
   });
 
   test("includes only fields that differ from the base in the delta", () => {
@@ -137,9 +136,8 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ name: "ABC Custom", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.name, "ABC Custom");
-    assert.equal(result.delta.url, undefined, "url unchanged so absent from delta");
+    assert.equal(result.name, "ABC Custom");
+    assert.equal(result.url, undefined, "url unchanged so absent from delta");
   });
 
   test("stores null for empty-string fields (cleared by user)", () => {
@@ -148,8 +146,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ name: "ABC", stationId: "", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.stationId, null, "explicit clear stored as null");
+    assert.equal(result.stationId, null, "explicit clear stored as null");
   });
 
   test("stores null for undefined channelNumber when base had a number", () => {
@@ -158,8 +155,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ channelNumber: undefined, name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.channelNumber, null);
+    assert.equal(result.channelNumber, null);
   });
 
   test("includes tags in the delta only when they differ from base effective tags", () => {
@@ -168,8 +164,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, [ "Local", "Sports" ]);
 
-    assert.equal(result.hasChanges, true);
-    assert.deepEqual(result.delta.tags, [ "Local", "Sports" ], "tags differ from base; preserved in delta");
+    assert.deepEqual(result.tags, [ "Local", "Sports" ], "tags differ from base; preserved in delta");
   });
 
   test("stores null for tags when user clears them and base had some", () => {
@@ -178,8 +173,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.tags, null, "cleared tags stored as null");
+    assert.equal(result.tags, null, "cleared tags stored as null");
   });
 
   test("does not store tags in delta when they match base order-insensitively", () => {
@@ -188,8 +182,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, [ "News", "Local" ]);
 
-    assert.equal(result.hasChanges, false);
-    assert.equal(result.delta.tags, undefined);
+    assert.deepEqual(result, {});
   });
 
   test("hdhrEnabled change from true (default) to false is captured", () => {
@@ -198,8 +191,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ hdhrEnabled: false, name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.hdhrEnabled, false);
+    assert.equal(result.hdhrEnabled, false);
   });
 
   test("forceCapture checked against an unforced base contributes true to the delta", () => {
@@ -208,8 +200,7 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ forceCapture: true, name: "ABC", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true);
-    assert.equal(result.delta.forceCapture, true);
+    assert.equal(result.forceCapture, true);
   });
 
   test("forceCapture unchecked contributes nothing - not a clearing null", () => {
@@ -221,17 +212,32 @@ describe("computePredefinedDelta", () => {
     const form = makeForm({ forceCapture: false, name: "ABC Renamed", url: "https://abc.com" });
     const result = computePredefinedDelta(base, form, []);
 
-    assert.equal(result.hasChanges, true, "the rename is still a change");
-    assert.equal("forceCapture" in result.delta, false, "the field must be absent, not null");
+    assert.equal(result.name, "ABC Renamed", "the rename is still a change");
+    assert.equal("forceCapture" in result, false, "the field must be absent, not null");
   });
 });
 
-describe("findMatchingVariant", () => {
+describe("bindingMatches", () => {
 
-  test("returns undefined when the canonical key has no service group", () => {
+  const channel = makeChannel({ channelSelector: "Listed", name: "A Channel", profile: "keyboardF", stationId: "123", url: "https://example.com/watch" });
+  const binding = { channelSelector: "Listed", profile: "keyboardF", url: "https://example.com/watch" };
 
-    const form = makeForm({ name: "Whatever", url: "https://example.com" });
+  test("reads the binding fields and leaves identity aside", () => {
 
-    assert.equal(findMatchingVariant("not-a-real-canonical-key-xyz", form, []), undefined);
+    assert.equal(bindingMatches(channel, binding), true);
+    assert.equal(bindingMatches({ ...channel, name: "Another Name", stationId: "456" }, binding), true, "a different identity is no different binding");
+  });
+
+  for(const [ field, value ] of [ [ "channelSelector", "Other" ], [ "profile", "" ], [ "url", "https://example.com/other" ] ] as const) {
+
+    test("a different " + field + " does not match", () => {
+
+      assert.equal(bindingMatches(channel, { ...binding, [field]: value }), false);
+    });
+  }
+
+  test("an absent optional field reads as the form's empty text", () => {
+
+    assert.equal(bindingMatches(makeChannel({ url: "https://example.com/watch" }), { channelSelector: "", profile: "", url: "https://example.com/watch" }), true);
   });
 });

@@ -4,5 +4,6 @@
  */
 export type { ChannelTableCounts, ChannelTablePatch } from "./table.ts";
 export { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateChannelsPanel,
-  generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
+  generateTagFilterContent, generateTagManagerBody } from "./table.ts";
+export { generateServicesLink, generateServicesPanel } from "./servicesPanel.ts";
 export { setupChannelRoutes } from "./setup.ts";

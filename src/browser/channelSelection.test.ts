@@ -143,7 +143,7 @@ describe("getProviderSlugs", () => {
   });
 });
 
-/* The one statement of a provider in use, read against the real service filter and the real health store, which each row establishes on a clock of its own so
+/* The one statement of a provider in use, read against the real service list and the real health store, which each row establishes on a clock of its own so
  * a verified mark can be aged past its expiry. Each row's stand-in provider sits on a guide domain of its own, so no mark from one row colors another.
  */
 describe("isProviderInUse", () => {
@@ -179,20 +179,20 @@ describe("isProviderInUse", () => {
     await disposeHealthStore();
   });
 
-  test("with a service filter set, admits the providers the filter names and leaves out every other, whatever its login state", () => {
+  test("with a service list set, admits the providers the list names and leaves out every other, whatever its login state", () => {
 
     markDomainAuth("use-filtered-out.test");
     setServiceOrder([ "use-admitted", "disneyplus" ]);
 
-    assert.equal(isProviderInUse(inUseProvider("use-admitted")), true, "a provider the filter names is in use with no login state at all");
-    assert.equal(isProviderInUse(inUseProvider("use-filtered-out")), false, "a verified provider the filter leaves out is not");
+    assert.equal(isProviderInUse(inUseProvider("use-admitted")), true, "a provider the list names is in use with no login state at all");
+    assert.equal(isProviderInUse(inUseProvider("use-filtered-out")), false, "a verified provider the list leaves out is not");
 
     setServiceOrder(["disneyplus"]);
 
-    assert.equal(isProviderInUse(inUseProvider("use-admitted")), false, "and a filter naming no provider's tag admits none");
+    assert.equal(isProviderInUse(inUseProvider("use-admitted")), false, "and a list naming no provider's tag admits none");
   });
 
-  test("with no filter set, admits a provider whose domain is verified or flagged as needing login, and leaves out an unknown one", () => {
+  test("with no list set, admits a provider whose domain is verified or flagged as needing login, and leaves out an unknown one", () => {
 
     markDomainAuth("use-verified.test");
     markDomainAuthRequired("use-flagged.test");
@@ -202,7 +202,7 @@ describe("isProviderInUse", () => {
     assert.equal(isProviderInUse(inUseProvider("use-unknown")), false, "a provider with no recorded state is not");
   });
 
-  test("with no filter set, leaves out a provider whose verified mark has expired, and keeps a flagged one past the same age", () => {
+  test("with no list set, leaves out a provider whose verified mark has expired, and keeps a flagged one past the same age", () => {
 
     markDomainAuth("use-expired.test");
     markDomainAuthRequired("use-flag-aged.test");
@@ -346,7 +346,7 @@ describe("getProvidersForDomain", () => {
 
   test("returns an empty array for the empty-string domain (no provider guide is domain-less)", () => {
 
-    // Boundary: the empty string is not the registrable domain of any provider guide URL, so the filter matches nothing.
+    // Boundary: the empty string is not the registrable domain of any provider guide URL, so the list matches nothing.
     assert.deepEqual(getProvidersForDomain(""), [], "empty domain -> empty array");
   });
 });

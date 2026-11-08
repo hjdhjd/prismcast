@@ -8,28 +8,33 @@
  * Endpoints:
  *   POST   /config/channels                  - Create a new user channel.
  *   GET    /config/channels/:key/edit-form   - The channel's edit form, built when the user opens Edit.
- *   PUT    /config/channels/:key             - Full replace/edit. Decides between revert, variant revert, or delta override based on submitted values.
+ *   PUT    /config/channels/:key             - Save a channel: its identity fields, each source's binding, its order and its switches in one write.
  *   DELETE /config/channels/:key             - Delete a user channel.
- *   POST   /config/channels/:key/revert      - Revert a predefined channel override to defaults.
+ *   POST   /config/channels/:key/revert      - Revert a predefined channel's changes, keeping every source the user added.
  *   PATCH  /config/channels/:key             - Partial update (inline cell edits: channelNumber, stationId, hdhrEnabled, tags).
  */
+import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, hasPredefinedSuffix,
+  isServiceTagEnabled, listChannelSources, sourceEntry, wouldBeCustomSource } from "../../../../config/services.ts";
+import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
+import type { ChannelsFileData, UserChannel } from "../../../../config/userChannels.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, ownEntry, sanitizeString } from "../../../../utils/index.ts";
-import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
+import { LOG, isPlainObject, ownEntry, sanitizeString } from "../../../../utils/index.ts";
+import { M3U_FIELDS, PLAYLIST_HINT, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, readTextField, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { admitCustomSource, applyChannelDelta, clearChannelOverrides, dropRevertedSources, getPredefinedChannel, inferTargetVariant, intersectBindingDeltas,
-  isHeldChannel, isPredefinedChannel, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource, removeUserChannel, replaceVariantBinding,
-  validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
-import { channelMatches, computePredefinedDelta, findMatchingVariant } from "../../../../config/channelForm.ts";
-import { getFirstSource, getResolvedChannel } from "../../../../config/services.ts";
+import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNames, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
+  intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource,
+  readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedSourceKeys, replaceVariantBinding, validateChannelKey, validateChannelName, validateChannelNumber,
+  validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
+import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
-import type { ChannelFormValues } from "../../../../config/channelForm.ts";
+import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
-import type { UserChannel } from "../../../../config/userChannels.ts";
-import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
-import { generateChannelEditRow } from "../table.ts";
+import type { SourceEntry } from "../../../../config/services.ts";
+import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
+import { generateChannelEditor } from "../editor.ts";
 import { getProfiles } from "../../../../config/profiles.ts";
+import { isDeepStrictEqual } from "node:util";
 import { isKnownProfile } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
@@ -61,6 +66,21 @@ type InlineEdit<F extends InlineEditField = InlineEditField> = { [K in F]: { rea
 // The sentence a channel write answers when neither the predefined catalog nor the channel store holds the key as its own entry.
 export const UNHELD_CHANNEL_MESSAGE = "Only a channel in the channel list can be changed.";
 
+// The sentence a write of a channel's sources answers for a name its channel does not list.
+const UNLISTED_SOURCE_MESSAGE = "Each source must be one of the channel's sources.";
+
+// The sentence a write of a channel's sources answers when what it names has changed since the page asking read it.
+const SOURCES_CHANGED_MESSAGE = "This channel's sources changed. Open its editor again.";
+
+// The sentence a channel write answers for a field the page always posts as text.
+const NON_TEXT_FIELD_MESSAGE = "Each channel field must be text.";
+
+// The fields a source's row carries, which a save refuses at the top of its body, because each source holds its own.
+const SOURCE_ROW_FIELDS = [ "channelSelector", "profile", "url" ] as const satisfies readonly (keyof ChannelFormValues)[];
+
+// A field present as anything but text, undefined and null reading as absent.
+const isNonText = (value: unknown): boolean => (value !== undefined) && (value !== null) && (typeof value !== "string");
+
 // Human-readable labels for inline-edit fields, used in the success message and log line. Record<InlineEditField, ...> enforces completeness at compile time.
 const INLINE_EDIT_LABELS: Record<InlineEditField, string> = {
 
@@ -89,14 +109,12 @@ const CHANNEL_FORM_OPTIONAL_FIELDS = [
  */
 function refuseNonTextOptionalField(body: Readonly<Record<string, unknown>>, res: Response): boolean {
 
-  const isNonText = (value: unknown): boolean => (value !== undefined) && (value !== null) && (typeof value !== "string");
-
   if(!CHANNEL_FORM_OPTIONAL_FIELDS.some((field) => isNonText(body[field]))) {
 
     return false;
   }
 
-  sendValidationError(res, "Each channel field must be text.");
+  sendValidationError(res, NON_TEXT_FIELD_MESSAGE);
 
   return true;
 }
@@ -216,13 +234,12 @@ function storedValueOf<F extends InlineEditField>(edit: InlineEdit<F>): InlineEd
 }
 
 /**
- * Validates submitted form values and returns a map of field errors. An empty map means validation passed.
+ * Validates the identity fields of submitted form values and returns a map of field errors. An empty map means validation passed.
  * @param formValues - The normalized form values.
  * @param key - The channel key being created or edited.
- * @param isCreate - True for create (validate key), false for edit (key already exists).
  * @returns Map of field name to error message. Empty when valid.
  */
-function validateFormValues(formValues: ChannelFormValues, key: string, isCreate: boolean): Record<string, string> {
+function validateIdentityValues(formValues: ChannelFormValues, key: string): Record<string, string> {
 
   const errors: Record<string, string> = {};
 
@@ -235,16 +252,6 @@ function validateFormValues(formValues: ChannelFormValues, key: string, isCreate
     errors["channelNumber"] = channelNumberError;
   }
 
-  if(isCreate) {
-
-    const keyError = validateChannelKey(key, true);
-
-    if(keyError) {
-
-      errors["key"] = keyError;
-    }
-  }
-
   const nameError = validateChannelName(formValues.name);
 
   if(nameError) {
@@ -252,14 +259,25 @@ function validateFormValues(formValues: ChannelFormValues, key: string, isCreate
     errors["name"] = nameError;
   }
 
-  const urlError = validateChannelUrl(formValues.url);
+  return errors;
+}
+
+/**
+ * Validates a source's binding and returns a map of field errors. An empty map means validation passed.
+ * @param binding - The source's binding, as the channel form or a row of a save carries it.
+ * @returns Map of field name to error message. Empty when valid.
+ */
+function validateBindingValues({ profile, url }: Pick<ChannelBindingValues, "profile" | "url">): Record<string, string> {
+
+  const errors: Record<string, string> = {};
+  const urlError = validateChannelUrl(url);
 
   if(urlError) {
 
     errors["url"] = urlError;
   }
 
-  const profileError = validateChannelProfile(formValues.profile, isKnownProfile);
+  const profileError = validateChannelProfile(profile, isKnownProfile);
 
   if(profileError) {
 
@@ -334,190 +352,416 @@ function buildUserChannelFromForm(formValues: ChannelFormValues, tags: readonly 
   return channel;
 }
 
+// One source's row in a save's body: the source it names and how that source reaches the channel.
+interface SourceRow extends ChannelBindingValues {
+
+  readonly key: string;
+}
+
+// What a save's body asks of a channel's sources. A field it leaves out keeps what is stored, and a source with no row stands as it is.
+interface SourcesWrite {
+
+  // The sources to switch off.
+  readonly off?: readonly string[];
+
+  // The order asked for.
+  readonly order?: readonly string[];
+
+  // The sources the save removes, each one the user added.
+  readonly remove: readonly string[];
+
+  // Clears the stored order and switches before the rest applies.
+  readonly reset: boolean;
+
+  // The rows of the sources the save writes.
+  readonly rows: readonly SourceRow[];
+}
+
 /**
- * Handles PUT /config/channels/:key for a channel that has a predefined base. Routes the submitted form values to the correct stored entry per field category:
- * identity fields go to the canonical entry; binding fields go to the active variant entry (when another source leads the channel's effective order) or the canonical
- * entry (when the canonical leads it). All writes happen in a single atomic mutate so per-field routing is indistinguishable from a single transaction.
- *
- * The form's "no changes" detection compares submitted values against the resolved display channel (which may be a variant), so saving without modifications is
- * a true no-op even when a variant is active. The "values match predefined" path is an implicit revert: with a variant active, both stored entries (canonical
- * override and variant override) are deleted; without a variant, only the canonical entry is deleted. The "values match a sibling variant" path names that variant
- * first, clears the canonical override and drops the names the revert made stale.
- * @param key - The canonical channel key being edited.
- * @param predefinedBase - The canonical predefined channel for this key.
- * @param formValues - The normalized form values.
- * @param tags - The sorted tag array.
- * @param res - The Express response.
+ * Reads the sources half of a save's body, or the sentence refusing its shape. A row's text fields read as POST's do: a URL that is not text reads as empty and answers
+ * its required sentence, and an optional field of another type is refused, because reading it as absent would clear the source's stored value.
+ * @param body - The request body.
+ * @returns The sources write, or the refusal sentence.
  */
-async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel, formValues: ChannelFormValues, tags: readonly string[], res: Response): Promise<void> {
+function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly error: string } | SourcesWrite {
 
-  // First check: does the submission match what the form showed? The edit form is pre-populated with the resolved display channel (which may be a variant), so
-  // saving without modification should be a no-op - preserve all existing overrides on both entries.
-  const resolvedKey = getFirstSource(key);
-  const displayChannel = getResolvedChannel(resolvedKey) ?? predefinedBase;
+  const { off, order, remove, reset, sources } = body;
 
-  if(channelMatches(displayChannel, formValues, tags)) {
+  for(const [ field, value ] of [ [ "off", off ], [ "order", order ], [ "remove", remove ], [ "sources", sources ] ] as const) {
 
-    sendSuccess(res, { data: { key }, message: "No changes to save." });
+    if((value !== undefined) && !Array.isArray(value)) {
 
-    return;
+      return { error: field + " must be an array." };
+    }
   }
 
-  // Determine the active variant. Undefined when the canonical service is active (no override needed); otherwise the variant key the canonical resolves to.
-  const activeVariantKey = (resolvedKey === key) ? undefined : resolvedKey;
+  if((reset !== undefined) && (typeof reset !== "boolean")) {
 
-  // Compute the canonical-relative delta. This determines the no-op-vs-canonical case (revert path) and supplies identity-field values for the canonical
-  // entry. With a variant active, binding-field values in this delta are computed against canonical's binding (e.g., Cox URL) - those values are not what we
-  // want to store; the variant-relative delta below has the correct binding-field comparisons.
-  const { delta: canonicalRelativeDelta, hasChanges: canonicalHasChanges } = computePredefinedDelta(predefinedBase, formValues, tags);
+    return { error: "reset must be true or false." };
+  }
 
-  if(!canonicalHasChanges) {
+  const rows: SourceRow[] = [];
 
-    // Submitted values match the canonical predefined exactly. With a variant active, this means the user has cleared all customizations from both entries
-    // (identity and binding both equal canonical) - delete both entries. Without a variant, only the canonical entry exists to delete. Both cases route through
-    // the shared clearChannelOverrides helper.
-    const hasCanonicalEntry = isUserChannel(key);
-    const hasVariantEntry = activeVariantKey ? isUserChannel(activeVariantKey) : false;
+  for(const row of (sources as unknown[] | undefined) ?? []) {
 
-    if(hasCanonicalEntry || hasVariantEntry) {
+    if(!isPlainObject(row)) {
 
-      let clearedEntry: StoredChannel | undefined;
-
-      await mutateChannels((data) => {
-
-        clearedEntry = clearChannelOverrides(data.channels, key);
-        dropRevertedSources(data, key, activeVariantKey);
-      });
-
-      LOG.info("Channel '%s' reverted to predefined defaults (edit matched predefined values).", key);
-
-      sendSuccess(res, { affectedKeys: [key], data: { key }, message: "Channel '" + key + "' reverted to defaults." + playlistHintForStored(clearedEntry) });
-
-      return;
+      return { error: UNLISTED_SOURCE_MESSAGE };
     }
 
-    sendSuccess(res, { data: { key }, message: "No changes to save." });
+    if(isNonText(row["channelSelector"]) || isNonText(row["profile"])) {
 
-    return;
-  }
+      return { error: NON_TEXT_FIELD_MESSAGE };
+    }
 
-  /* Sibling variant match: the submitted values match a different variant's predefined definition exactly. That is an implicit revert to that variant - name it first
-   * and clear every stored override that could still shadow it, so the resolved channel equals exactly what the user just saved: the canonical override, the matched
-   * variant's own override, and (when it differs) the previously-active variant's override. The names those removals made stale go with them, as on any revert, so the
-   * file holds no name the rebuild would only prune again on every later write.
-   *
-   * The check runs unconditionally because findMatchingVariant self-guards - it returns undefined when the key has no service group - and because full-value
-   * matching is strictly the better answer than the URL-domain inference further below: it compares every submitted field against the variant's pure predefined
-   * data, so it picks the right sibling even when several siblings share a domain, which domain inference cannot tell apart.
-   */
-  const matchedVariantKey = findMatchingVariant(key, formValues, tags);
+    rows.push({
 
-  if(matchedVariantKey) {
-
-    let variantRevertHint = "";
-
-    await mutateChannels((data) => {
-
-      variantRevertHint = playlistHintForStored(ownEntry(data.channels, key));
-
-      Reflect.deleteProperty(data.channels, key);
-
-      // The matched variant presents its pure predefined data after the revert, so any override stored on it would resurface values the user just cleared.
-      Reflect.deleteProperty(data.channels, matchedVariantKey);
-
-      // Clear any stored override on the previously-active variant since the user is switching away from it.
-      if(activeVariantKey && (activeVariantKey !== matchedVariantKey)) {
-
-        Reflect.deleteProperty(data.channels, activeVariantKey);
-      }
-
-      dropRevertedSources(data, key, activeVariantKey);
-      promoteSource(data, key, matchedVariantKey);
+      channelSelector: sanitizeString(readTextField(row["channelSelector"])),
+      key: readTextField(row["key"]),
+      profile: sanitizeString(readTextField(row["profile"])),
+      url: sanitizeString(readTextField(row["url"]))
     });
-
-    LOG.info("Channel '%s' reverted to variant '%s' (edit matched variant values).", key, matchedVariantKey);
-
-    sendSuccess(res, { affectedKeys: [key], data: { key }, message: "Channel '" + key + "' reverted to defaults." + variantRevertHint });
-
-    return;
   }
 
-  // Real edit. Resolve the target service variant for binding-field routing: an explicitly-selected variant takes precedence; otherwise infer from the
-  // submitted URL and profile via inferTargetVariant (the SSOT helper used by both the producer here and the storage normalizer). When a target resolves, route
-  // per-field - identity to canonical, binding to target variant - so the canonical never carries wholesale duplication of a sibling's binding. When no
-  // sibling matches, the URL is genuinely custom and the full delta lands on the canonical (the existing Custom-URL path).
-  await mutateChannels((data) => {
+  return { ...(off ? { off: off as string[] } : {}), ...(order ? { order: order as string[] } : {}), remove: (remove as string[] | undefined) ?? [],
+    reset: reset === true, rows };
+}
 
-    const targetVariantKey = activeVariantKey ?? inferTargetVariant(key, formValues.url, data.channels, formValues.profile);
-    const targetPredefinedVariant = targetVariantKey ? ownEntry(PREDEFINED_CHANNELS, targetVariantKey) : undefined;
+/**
+ * Reads the source names a write of a channel's order, switches or rows names against the channel's sources.
+ * @param sources - The channel's entries.
+ * @param names - The body's fields, each a list of source keys when present.
+ * @returns The sentence refusing the names, or undefined when they stand.
+ */
+export function refuseSourceNames(sources: readonly SourceEntry[], { off, order, rows }: { readonly off?: readonly string[]; readonly order?: readonly string[];
+  readonly rows?: readonly string[]; }): string | undefined {
 
-    if(targetVariantKey && targetPredefinedVariant) {
+  const keys = new Set(sources.map((source) => source.key));
 
-      const { delta: variantRelativeDelta } = computePredefinedDelta(targetPredefinedVariant, formValues, tags);
+  for(const names of [ off, order, rows ]) {
 
-      const canonicalEntryDelta = pickIdentityFields(canonicalRelativeDelta);
+    if(names && (new Set(names).size !== names.length)) {
 
-      /* Variant-binding delta semantics depend on how the target variant was resolved:
-       *   - Explicit (activeVariantKey set): the form was pre-populated with the variant's data, so any binding-field value the user submits is authoritative
-       *     (including explicit clears). Take all binding fields from variantRelativeDelta directly via pickBindingFields.
-       *   - URL-inferred (no activeVariantKey): the form was pre-populated with the canonical's data (which has different binding values from the inferred
-       *     variant). Binding fields the user did NOT explicitly change relative to the canonical must NOT be propagated to the variant - otherwise an unset
-       *     form field becomes an unintended "clear" against the variant's predefined defaults, silently destroying tuning data. intersectBindingDeltas
-       *     restricts to binding fields that the user actually changed (present in canonicalRelativeDelta) using the variant-relative values.
-       */
-      const variantEntryDelta = (targetVariantKey === activeVariantKey) ?
-        pickBindingFields(variantRelativeDelta) :
-        intersectBindingDeltas(variantRelativeDelta, canonicalRelativeDelta);
+      return "A source can be named only once.";
+    }
 
-      // Canonical entry: replace with identity-only delta. Empty delta -> remove the entry.
-      if(Object.keys(canonicalEntryDelta).length > 0) {
+    if(names?.some((name) => !keys.has(name))) {
 
-        data.channels[key] = canonicalEntryDelta;
-      } else {
+      return UNLISTED_SOURCE_MESSAGE;
+    }
+  }
 
-        Reflect.deleteProperty(data.channels, key);
+  // An order places sources a tune walks, and a source on a service the list has since left out has no place in it, so the page asking holds an old list.
+  if(order?.some((name) => !sources.some((source) => (source.key === name) && isServiceTagEnabled(source.listTag)))) {
+
+    return SOURCES_CHANGED_MESSAGE;
+  }
+
+  return undefined;
+}
+
+/**
+ * Reads a save's removals against the channel's sources.
+ * @param key - The canonical channel key.
+ * @param remove - The source keys the save removes.
+ * @param sources - The channel's entries.
+ * @returns The sentence refusing the removals, or undefined when they stand.
+ */
+function refuseSourceRemovals(key: string, remove: readonly string[], sources: readonly SourceEntry[]): string | undefined {
+
+  if(new Set(remove).size !== remove.length) {
+
+    return "A source can be named only once.";
+  }
+
+  return remove.every((name) => sources.some((source) => (source.key === name) && isRemovableSource(key, source))) ? undefined :
+    "Only a source you added can be removed.";
+}
+
+// Whether a channel's stored entry holds a binding of its own, which a custom source added over it would lose.
+const holdsBinding = (entry: StoredChannel | undefined): boolean => Object.keys(pickBindingFields(entry ?? {})).length > 0;
+
+/**
+ * Classifies a custom source's typed URL, because only a binding the channel's group would read as custom can take the channel's own key. A URL on the channel's own
+ * service or a sibling's reads as that source, so the row to edit is named. A canonical holding a binding override, or a save changing its row beside the add, would lose
+ * that change to the custom source and find only the catalog's values behind it on a later removal, so its reset is named.
+ * @param options - The add.
+ * @param options.key - The canonical channel key.
+ * @param options.listed - The channel's entries.
+ * @param options.ownRow - The channel's own row in the save, when it posts one.
+ * @param options.row - The custom source's row.
+ * @returns The sentence refusing the add, or undefined when it stands.
+ */
+function refuseCustomAdd({ key, listed, ownRow, row }: { readonly key: string; readonly listed: readonly SourceEntry[]; readonly ownRow: SourceRow | undefined;
+  readonly row: SourceRow; }): string | undefined {
+
+  const stored = getUserChannels();
+  const own = getResolvedChannel(key);
+
+  if(holdsBinding(ownEntry(stored, key)) || (ownRow && own && !bindingMatches(own, ownRow))) {
+
+    return "Reset this channel's changed URL, profile or selector in its Settings before adding a custom source.";
+  }
+
+  const sibling = inferTargetVariant(key, row.url, stored, row.profile);
+  const entryKey = sibling ?? (wouldBeCustomSource(key, row) ? undefined : key);
+
+  if(entryKey === undefined) {
+
+    return undefined;
+  }
+
+  const label = listed.find((source) => source.key === entryKey)?.label ?? entryKey;
+
+  return "This URL is on " + label + ", which this channel already has. Edit " + label + "'s URL in its Settings.";
+}
+
+/**
+ * Validates a save's rows, keying each error by its source and field and opening its sentence with the source's name, because one form holds several URLs. A row of the
+ * channel's predefined source shows the catalog's values and takes none, so a row that differs from them is refused.
+ * @param rows - The rows, each naming one of the sources.
+ * @param sources - The channel's entries.
+ * @returns Map of source and field to error message. Empty when valid.
+ */
+function validateSourceRows(rows: readonly SourceRow[], sources: readonly SourceEntry[]): Record<string, string> {
+
+  const errors: Record<string, string> = {};
+
+  for(const row of rows) {
+
+    const label = sources.find((source) => source.key === row.key)?.label ?? row.key;
+
+    if(hasPredefinedSuffix(row.key)) {
+
+      const predefined = getResolvedChannel(row.key);
+
+      if(predefined && !bindingMatches(predefined, row)) {
+
+        errors[row.key + ".url"] = label + ": This is the channel's predefined source, so its values cannot change here.";
       }
 
-      // Variant entry: replaceVariantBinding (authoritative-replace semantic) wipes any prior binding fields on the variant entry and applies the new delta -
-      // the user's submission is authoritative for the variant's binding state. Non-binding fields (notably canonicalKey) on the existing entry are preserved.
-      // Returns null when the result would be empty, signalling deletion.
-      const next = replaceVariantBinding(ownEntry(data.channels, targetVariantKey), variantEntryDelta);
+      continue;
+    }
 
-      if(next) {
+    for(const [ field, error ] of Object.entries(validateBindingValues(row))) {
 
-        data.channels[targetVariantKey] = next;
-      } else {
+      errors[row.key + "." + field] = label + ": " + error;
+    }
+  }
 
-        Reflect.deleteProperty(data.channels, targetVariantKey);
-      }
+  return errors;
+}
 
-      // Record the redirect when the target was inferred from URL. When it was the active variant, it already leads the channel's order.
-      if(targetVariantKey !== activeVariantKey) {
+/**
+ * Writes a source's binding onto its stored entry, replacing whatever binding the entry held and keeping its other fields. An entry left holding nothing goes.
+ * @param data - The channels file data, mutated in place.
+ * @param sourceKey - The source's key.
+ * @param binding - The binding to store.
+ */
+function writeSourceBinding(data: ChannelsFileData, sourceKey: string, binding: ChannelDelta): void {
 
-        promoteSource(data, key, targetVariantKey);
-      }
+  const next = replaceVariantBinding(ownEntry(data.channels, sourceKey), binding);
+
+  if(next) {
+
+    data.channels[sourceKey] = next;
+  } else {
+
+    Reflect.deleteProperty(data.channels, sourceKey);
+  }
+}
+
+// A user-keyed source has no catalog entry for a delta to differ from, so it stores its whole binding, because replaceVariantBinding clears a URL a partial one omits.
+const wholeBinding = ({ channelSelector, profile, url }: ChannelBindingValues): ChannelDelta => ({ ...(channelSelector ? { channelSelector } : {}),
+  ...(profile ? { profile } : {}), url });
+
+/**
+ * Writes a catalog channel's own values. A URL on a sibling's service means that sibling, so the sibling stores the binding and leads the channel's order, and the
+ * channel's entry keeps its identity alone. Written here the typed value wins and the normalizer finds nothing to heal, whose merge would let the sibling's stored values
+ * stand over it. Only the fields the user changed against the channel's catalog values travel to a catalog sibling, because a field left as the form showed it would read
+ * as a clear against the sibling's own values and silently destroy tuning data. A URL on no sibling's service stays on the channel's entry, and values matching the
+ * catalog collapse to no entry at all.
+ * @param data - The channels file data, mutated in place.
+ * @param options - The write.
+ * @param options.base - The channel's catalog entry.
+ * @param options.key - The canonical channel key.
+ * @param options.tags - The tags the save holds.
+ * @param options.values - The channel's values as the save leaves them.
+ * @returns The delta against the catalog, and the sibling the binding went to when it went to one.
+ */
+function writeCatalogChannel(data: ChannelsFileData, { base, key, tags, values }: { readonly base: ResolvedChannel; readonly key: string;
+  readonly tags: readonly string[]; readonly values: ChannelFormValues; }): { readonly delta: ChannelDelta; readonly sibling: string | undefined } {
+
+  const delta = computePredefinedDelta(base, values, tags);
+  const sibling = inferTargetVariant(key, delta.url, data.channels, values.profile);
+
+  if(sibling) {
+
+    const catalogSibling = ownEntry(PREDEFINED_CHANNELS, sibling);
+
+    writeSourceBinding(data, sibling, catalogSibling ? intersectBindingDeltas(computePredefinedDelta(catalogSibling, values, tags), delta) : wholeBinding(values));
+    promoteSource(data, key, sibling);
+  }
+
+  const entry = sibling ? pickIdentityFields(delta) : delta;
+
+  if(Object.keys(entry).length > 0) {
+
+    data.channels[key] = entry;
+  } else {
+
+    Reflect.deleteProperty(data.channels, key);
+  }
+
+  return { delta, sibling };
+}
+
+/**
+ * Builds a channel's entries as a save leaves them, in group order, so the order it stores ranks what the write leaves and a changed URL names nothing on its own. The
+ * channel's own entry reads as a custom source when its binding makes one, with the predefined source beside it. The rank reads no label, so each entry carries none.
+ * @param options - The entries' parts.
+ * @param options.base - The channel's catalog entry, undefined for a channel the user added.
+ * @param options.key - The canonical channel key.
+ * @param options.listed - The channel's entries as the write found them.
+ * @param options.own - The binding the channel's own entry leaves.
+ * @param options.written - The binding each source the write changed leaves.
+ * @returns The entries.
+ */
+function buildDraftSources({ base, key, listed, own, written }: { readonly base: ResolvedChannel | undefined; readonly key: string;
+  readonly listed: readonly SourceEntry[]; readonly own: ChannelBindingValues; readonly written: ReadonlyMap<string, ChannelBindingValues>; }): SourceEntry[] {
+
+  const custom = wouldBeCustomSource(key, own);
+
+  return listed.filter((source) => !hasPredefinedSuffix(source.key)).flatMap((source) => {
+
+    if(source.key === key) {
+
+      return [ sourceEntry(key, "", own, custom), ...((custom && base) ? [sourceEntry(key + PREDEFINED_SUFFIX, "", base, false)] : []) ];
+    }
+
+    const binding = written.get(source.key) ?? getResolvedChannel(source.key);
+
+    return binding ? [sourceEntry(source.key, "", binding, false)] : [];
+  });
+}
+
+/**
+ * Writes a save over a draft, the one write of a channel, its sources and its order: the channel's own values, each other changed row, then the order and switches, which
+ * rank what the first two leave. A write that leaves the channel no predefined source drops the names of it, because the rebuild would only prune them again at every
+ * later write. A custom source's add or removal moves the channel's own key to another source, so the names the choice holds and the names the save asks move with it,
+ * ahead of that drop. The channel is read as held inside the write, so a channel a concurrent delete removed is refused, and a user-keyed source one removed is refused
+ * too rather than coming back as a channel of its own.
+ * @param data - The channels file data, mutated in place.
+ * @param options - The save.
+ * @param options.changedRows - The rows of the channel's other sources that differ from what those sources resolve to.
+ * @param options.key - The canonical channel key.
+ * @param options.listed - The channel's entries as the write found them.
+ * @param options.tags - The tags the save holds.
+ * @param options.values - The channel's values as the save leaves them.
+ * @param options.write - The sources half of the body.
+ * @returns The playlist hint the channel's own fields call for.
+ */
+function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, tags, values, write }: { readonly changedRows: readonly SourceRow[]; readonly key: string;
+  readonly listed: readonly SourceEntry[]; readonly tags: readonly string[]; readonly values: ChannelFormValues; readonly write: SourcesWrite; }): string {
+
+  if(!isHeldChannel(key, data.channels)) {
+
+    throw new NotFoundRefusalError(UNHELD_CHANNEL_MESSAGE);
+  }
+
+  const base = getPredefinedChannel(key);
+  const written = new Map<string, ChannelBindingValues>();
+  const previous = ownEntry(data.channels, key);
+  const addsCustom = write.rows.some((row) => row.key === CUSTOM_SOURCE_TOKEN);
+  let own: ChannelBindingValues = values;
+  let hint: string;
+
+  if(base) {
+
+    const { delta, sibling } = writeCatalogChannel(data, { base, key, tags, values });
+
+    // The route classified the add ahead of this write, and a concurrent write can have changed its answer, so a binding that has since landed on the channel or a
+    // sibling that has since taken this URL's service sends the user back to the form rather than mapping names onto a source the write would not leave.
+    if(addsCustom && (sibling || holdsBinding(previous))) {
+
+      throw new ConfigurationRejectedError(SOURCES_CHANGED_MESSAGE);
+    }
+
+    if(sibling) {
+
+      written.set(sibling, values);
+      own = { channelSelector: base.channelSelector ?? "", profile: base.profile ?? "", url: base.url };
+    }
+
+    hint = playlistHintForDelta(delta) || playlistHintForStored(previous);
+  } else {
+
+    // A channel the user added has no catalog values to differ from, so the save writes its whole record. The entry is structurally a CanonicalChannel, which assigns to
+    // ResolvedChannel for the comparison.
+    const channel = buildUserChannelFromForm(values, tags);
+
+    data.channels[key] = channel;
+    hint = playlistHintForChange(previous as ResolvedChannel | undefined, channel);
+  }
+
+  for(const row of changedRows) {
+
+    const catalogEntry = ownEntry(PREDEFINED_CHANNELS, row.key);
+
+    if(catalogEntry) {
+
+      writeSourceBinding(data, row.key, pickBindingFields(computePredefinedDelta(catalogEntry, { ...values, ...row }, tags)));
+    } else if(ownEntry(data.channels, row.key)) {
+
+      writeSourceBinding(data, row.key, wholeBinding(row));
     } else {
 
-      // Truly custom URL - no sibling matches. Full delta lands on the canonical, and the custom source leads so the dropdown reflects "Custom".
-      data.channels[key] = canonicalRelativeDelta;
-
-      admitCustomSource(data, key);
+      throw new ConfigurationRejectedError(SOURCES_CHANGED_MESSAGE);
     }
-  });
 
-  LOG.info("User channel '%s' updated.", key);
-
-  if(formValues.stationId) {
-
-    updateChannelLogo(formValues.name || key, formValues.stationId);
+    written.set(row.key, row);
   }
 
-  sendSuccess(res, {
+  const sources = buildDraftSources({ base, key, listed: listed.filter((source) => (source.key === key) || !write.remove.includes(source.key)), own, written });
 
-    affectedKeys: [key],
-    data: { key },
-    message: "Channel '" + key + "' updated successfully." + playlistHintForDelta(canonicalRelativeDelta)
-  });
+  // The custom source being added takes the channel's key and the original takes the suffix, and a custom source going leaves its key to the original. Names of the
+  // custom source go first, so the original taking its key does not read as it.
+  const renames = new Map<string, string>();
+
+  if(addsCustom) {
+
+    renames.set(CUSTOM_SOURCE_TOKEN, key).set(key, key + PREDEFINED_SUFFIX);
+  }
+
+  if(write.remove.includes(key)) {
+
+    renames.set(key + PREDEFINED_SUFFIX, key);
+  }
+
+  for(const removed of write.remove) {
+
+    if(removed === key) {
+
+      dropSourceNames(data, key, [key]);
+    } else {
+
+      Reflect.deleteProperty(data.channels, removed);
+    }
+  }
+
+  renameSourceNames(data, key, renames);
+
+  if(write.off || write.order || write.reset) {
+
+    const { off, order, reset } = write;
+
+    applySourceOrder(data, key, { ...(off ? { off: renamedSourceKeys(off, renames) } : {}), ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset,
+      sources });
+  }
+
+  dropSourceNames(data, key, listed.map((source) => source.key).filter((sourceKey) => !sources.some((source) => source.key === sourceKey)));
+
+  return hint;
 }
 
 /**
@@ -551,7 +795,8 @@ export function registerCrudRoutes(app: Express): void {
     }
 
     const { formValues, tags } = parseFormBody(body);
-    const errors = validateFormValues(formValues, key, true);
+    const keyError = validateChannelKey(key, true);
+    const errors = { ...validateIdentityValues(formValues, key), ...(keyError ? { key: keyError } : {}), ...validateBindingValues(formValues) };
 
     if(Object.keys(errors).length > 0) {
 
@@ -580,12 +825,12 @@ export function registerCrudRoutes(app: Express): void {
       data: { isNew: true, key },
       message: "Channel '" + key + "' added successfully.",
       playlistHint: true,
-      serviceWarning: buildServiceFilterWarning(channel)
+      serviceWarning: buildServiceOrderWarning(channel)
     });
   }));
 
-  // GET /config/channels/:key/edit-form - The channel's edit form, which the channel table places when the user opens Edit. The page carries no form, so the
-  // server builds this one on request from the channel, its tags and the profiles as they stand, and the answer's editRow is the form row the table places.
+  // GET /config/channels/:key/edit-form - The channel's edit form, which the channel editor shows when the user opens Edit. The page carries no form, so the
+  // server builds this one on request from the channel, its tags and the profiles as they stand, and the answer's editor is what the shell shows.
   app.get("/config/channels/:key/edit-form", route("load channel edit form", (req: Request, res: Response): void => {
 
     const key = (req.params as { key?: string }).key?.trim();
@@ -601,20 +846,22 @@ export function registerCrudRoutes(app: Express): void {
     // an update, would place a form older than its row.
     res.setHeader("Cache-Control", "no-store");
 
-    const editRow = generateChannelEditRow(key, getProfiles());
+    const editor = generateChannelEditor(key, getProfiles());
 
-    if(!editRow) {
+    if(!editor) {
 
       sendNotFoundError(res, "Only a channel in the channel list has an edit form.");
 
       return;
     }
 
-    sendSuccess(res, { data: { editRow } });
+    sendSuccess(res, { data: { editor } });
   }));
 
-  // PUT /config/channels/:key - Edit an existing channel. Dispatches to the predefined-edit path (with delta/variant revert decisions) or the user-channel path
-  // (direct replacement) based on whether a predefined base exists.
+  /* PUT /config/channels/:key - Save a channel: its identity fields at the top of the body, one row per source it writes under sources, and its order and switches, in
+   * one write, so a save never lands half of itself. A source with no row stands as it is, and the channel's own binding with no row stands as stored. A body writing
+   * nothing answers so with no write. The route takes any of a channel's keys, as its sources route does, because a save is of the channel.
+   */
   app.put("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
     const body = readRequestBody<Record<string, unknown>>(req, res);
@@ -624,11 +871,18 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    const key = (req.params as { key?: string }).key?.trim();
+    const requestedKey = (req.params as { key?: string }).key?.trim();
 
-    if(!key) {
+    if(!requestedKey) {
 
       sendValidationError(res, "Channel key is required.");
+
+      return;
+    }
+
+    if(SOURCE_ROW_FIELDS.some((field) => body[field] !== undefined)) {
+
+      sendValidationError(res, "A channel's URL, profile and selector belong under sources.");
 
       return;
     }
@@ -638,8 +892,63 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
+    const write = readSourcesWrite(body);
+
+    if("error" in write) {
+
+      sendValidationError(res, write.error);
+
+      return;
+    }
+
+    const key = getCanonicalKey(requestedKey);
+    const listed = listChannelSources(key);
+    const removalRefusal = refuseSourceRemovals(key, write.remove, listed);
+
+    if(removalRefusal) {
+
+      sendValidationError(res, removalRefusal);
+
+      return;
+    }
+
+    // A channel takes one custom source, and a channel the user added has no original for one to sit beside. A custom source going in this save still counts, since the
+    // page offers no add until it saves.
+    const customRow = write.rows.find((row) => row.key === CUSTOM_SOURCE_TOKEN);
+
+    if(customRow && (!isPredefinedChannel(key) || listed.some((source) => source.custom))) {
+
+      sendValidationError(res, "A channel holds one custom source.");
+
+      return;
+    }
+
+    // The save names the sources it leaves: what the channel lists without those it removes, and the custom source it adds.
+    const leftSources = [ ...listed.filter((source) => !write.remove.includes(source.key)), ...(customRow ? [NEW_CUSTOM_SOURCE] : []) ];
+    const names = { ...(write.off ? { off: write.off } : {}), ...(write.order ? { order: write.order } : {}) };
+    const refusal = refuseSourceNames(leftSources, { ...names, rows: write.rows.map((row) => row.key) });
+
+    if(refusal) {
+
+      sendValidationError(res, refusal);
+
+      return;
+    }
+
     const { formValues, tags } = parseFormBody(body);
-    const errors = validateFormValues(formValues, key, false);
+    const errors = { ...validateIdentityValues(formValues, key), ...validateSourceRows(write.rows, leftSources) };
+    const ownRow = write.rows.find((row) => row.key === key);
+
+    // The add is classified only once its URL reads as a URL, and its sentence answers the field the user typed.
+    if(customRow && !errors[CUSTOM_SOURCE_TOKEN + ".url"]) {
+
+      const addRefusal = refuseCustomAdd({ key, listed, ownRow, row: customRow });
+
+      if(addRefusal) {
+
+        errors[CUSTOM_SOURCE_TOKEN + ".url"] = addRefusal;
+      }
+    }
 
     if(Object.keys(errors).length > 0) {
 
@@ -648,50 +957,62 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    const predefinedBase = getPredefinedChannel(key);
+    const resolved = getResolvedChannel(key);
+    const catalog = write.remove.includes(key) ? getPredefinedChannel(key) : undefined;
+    const binding = customRow ?? ownRow ?? catalog ?? resolved;
+    const values: ChannelFormValues = { ...formValues, channelSelector: binding?.channelSelector ?? "", profile: binding?.profile ?? "", url: binding?.url ?? "" };
 
-    if(predefinedBase) {
+    // Nothing changed when the channel's values, every row and the order all read as they stand. An unknown row reads as changed, and the write decides what it means.
+    const changedRows = write.rows.filter((row) => {
 
-      await handlePredefinedEdit(key, predefinedBase, formValues, tags, res);
+      const source = getResolvedChannel(row.key);
+
+      return (row.key !== key) && (row.key !== CUSTOM_SOURCE_TOKEN) && !(source && bindingMatches(source, row));
+    });
+    const choice = getChannelSource(key);
+    const nextChoice = readSourceOrderWrite(choice, { ...names, reset: write.reset, sources: listed });
+    const orderStands = isDeepStrictEqual(nextChoice.first ?? [], choice?.first ?? []) && isDeepStrictEqual(new Set(nextChoice.off), new Set(choice?.off));
+
+    if(resolved && channelMatches(resolved, values, tags) && (changedRows.length === 0) && orderStands && !customRow && (write.remove.length === 0)) {
+
+      sendSuccess(res, { data: { key }, message: "No changes to save." });
 
       return;
     }
 
-    // User-only channel: build the full record and replace. Snapshot the old record inside the mutation so we can compute the playlist hint from the actual diff.
-    const channel = buildUserChannelFromForm(formValues, tags);
-    let playlistHint = "";
+    // The rows this save points somewhere new, read before the write moves what each stands at: any row whose URL or profile changed, the channel's own among them, and
+    // the custom source it adds, which stands at nothing yet. A source on a service the list leaves out is one no tune reaches, so the first of these that lands there
+    // warns, read by the tag the list ranks it under, so a catalog channel's own site, which the list always holds, never does. A row keeping its URL and profile has
+    // nothing new to say however it stands.
+    const movedRows = write.rows.filter((row) => {
+
+      const source = getResolvedChannel(row.key);
+
+      return (row.url !== source?.url) || (row.profile !== (source.profile ?? ""));
+    });
+    const availabilityBefore = getChannelAvailability(key);
+    let fieldHint = "";
 
     await mutateChannels((data) => {
 
-      /* An edit changes a channel PrismCast holds and creates none, so once the form is valid the key reaches this write, which refuses it before any read when
-       * neither the catalog nor the map it writes holds the key as its own entry. The map is the file as the writes queued before this one left it, so a channel
-       * a concurrent delete removed is refused too: the store writes nothing and the edit answers 404.
-       */
-      if(!isHeldChannel(key, data.channels)) {
-
-        throw new NotFoundRefusalError(UNHELD_CHANNEL_MESSAGE);
-      }
-
-      // User-only path: the entry is structurally a CanonicalChannel (no predefined exists for this key), which assigns to ResolvedChannel for the
-      // playlistHintForChange comparison below.
-      const oldChannel = ownEntry(data.channels, key) as ResolvedChannel | undefined;
-
-      data.channels[key] = channel;
-      playlistHint = playlistHintForChange(oldChannel, channel);
+      fieldHint = writeChannelSave(data, { changedRows, key, listed, tags, values, write });
     });
 
-    if(formValues.stationId) {
+    if(values.stationId) {
 
-      updateChannelLogo(formValues.name || key, formValues.stationId);
+      updateChannelLogo(values.name || key, values.stationId);
     }
 
     LOG.info("User channel '%s' updated.", key);
 
+    // A channel that gains or loses its last eligible source joins or leaves the playlist Channels DVR holds, whichever fields the save changed.
     sendSuccess(res, {
 
       affectedKeys: [key],
       data: { key },
-      message: "Channel '" + key + "' updated successfully." + playlistHint
+      message: "Channel '" + key + "' updated successfully." + (fieldHint || ((getChannelAvailability(key) === availabilityBefore) ? "" : PLAYLIST_HINT)),
+      serviceWarning: movedRows.filter((row) => !isServiceTagEnabled(sourceEntry(row.key, "", row, (row.key === key) && wouldBeCustomSource(key, row)).listTag))
+        .map((row) => buildServiceOrderWarning(row)).find((warning) => warning !== undefined)
     });
   }));
 
@@ -739,20 +1060,20 @@ export function registerCrudRoutes(app: Express): void {
     });
   }));
 
-  // POST /config/channels/:key/revert - Remove the override of a predefined channel, restoring it to defaults. Mirrors the PUT handler's per-field routing model
-  // in reverse: revert clears both the canonical-stored override (identity fields) and the active-variant-stored override (binding fields), since either one
-  // alone would leave the channel in a partially-customized state. The active variant is the channel's first source, so whichever entry the form showed is the one
-  // that needs clearing.
+  // POST /config/channels/:key/revert - Revert a predefined channel to the catalog's values: its identity fields and each catalog source's stored binding. What the user
+  // added stands, a custom source and each source of their own, and so do the order and the switches, so a channel holding only those has nothing to revert.
   app.post("/config/channels/:key/revert", route("revert channel", async (req: Request, res: Response) => {
 
-    const key = (req.params as { key?: string }).key?.trim();
+    const requestedKey = (req.params as { key?: string }).key?.trim();
 
-    if(!key) {
+    if(!requestedKey) {
 
       sendValidationError(res, "Channel key is required for revert.");
 
       return;
     }
+
+    const key = getCanonicalKey(requestedKey);
 
     if(!isPredefinedChannel(key)) {
 
@@ -761,15 +1082,7 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    // Determine the active variant. Undefined when the canonical service is active (no variant override possible); otherwise the variant key that leads the channel's
-    // effective order.
-    const resolvedKey = getFirstSource(key);
-    const activeVariantKey = (resolvedKey === key) ? undefined : resolvedKey;
-
-    const hasCanonicalEntry = isUserChannel(key);
-    const hasVariantEntry = activeVariantKey ? isUserChannel(activeVariantKey) : false;
-
-    if(!hasCanonicalEntry && !hasVariantEntry) {
+    if(!hasChannelOverrides(key)) {
 
       sendValidationError(res, "Only a predefined channel you changed can be reverted to its defaults.");
 
@@ -780,8 +1093,7 @@ export function registerCrudRoutes(app: Express): void {
 
     await mutateChannels((data) => {
 
-      clearedEntry = clearChannelOverrides(data.channels, key);
-      dropRevertedSources(data, key, activeVariantKey);
+      clearedEntry = clearSourceOverrides(data.channels, key);
     });
 
     LOG.info("Channel '%s' reverted to predefined defaults.", key);

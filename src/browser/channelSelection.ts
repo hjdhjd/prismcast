@@ -240,10 +240,10 @@ export function getProviderSlugs(): string[] {
 }
 
 /**
- * Reports whether PrismCast counts a provider as in use, and is the one statement of that rule. With a service filter set, a provider is in use when the filter
+ * Reports whether PrismCast counts a provider as in use, and is the one statement of that rule. With a service list set, a provider is in use when the list
  * admits its slug. With none - nothing picked in Service Setup or on the Channels tab - a provider is in use when its guide domain has a recorded login state:
  * a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that the domain needs login. A provider whose
- * guide domain has no recorded state is left out, so an install with no filter reads only the services it has evidence of. A filter naming no provider's tag
+ * guide domain has no recorded state is left out, so an install with no list reads only the services it has evidence of. A list naming no provider's tag
  * admits none, because every service it picks lacks a guide.
  * @param provider - The provider to test.
  * @returns True when the provider is in use.

@@ -4,7 +4,7 @@
  * flushes HTTP headers, calls into initializeStream() to start a new stream, and serves either FFmpeg-remuxed or native pass-through MPEG-TS bytes to the client.
  * The full happy path requires a real Chrome instance and FFmpeg subprocess and is deferred to e2e. The unit tests cover the synchronous validation branches:
  * missing channel name, channel name not present, the existing-stream fast path (validation bypass), and the disabled-channel rejection arm that flows through
- * sendValidationError. Login mode is validated through the same shared hls.ts validation path and is covered separately, not here; the service-filter rejection arm is
+ * sendValidationError. Login mode is validated through the same shared hls.ts validation path and is covered separately, not here; the service-list rejection arm is
  * likewise not unit-tested in this file (see the explanatory block comment below).
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -73,7 +73,7 @@ describe("handleMpegTsStream", () => {
     assert.equal(send.mock.calls[0]?.arguments[0], "Channel is disabled.");
   });
 
-  /* The "Channel not available." 404 from the service-filter rejection arm is NOT unit-tested here because the predicate (isChannelAvailableByService) flows
+  /* The "Channel not available." 404 from the service-list rejection arm is NOT unit-tested here because the predicate (isChannelAvailableByService) flows
    * through getChannelServiceTags, which depends on serviceGroups - a Map populated only by buildServiceGroups during persistence boot. Without that boot,
    * standalone channels fall back to the "direct" tag which is always-enabled, so the rejection arm never fires from a synthetic seed. The integration tier
    * already asserts the rejection end-to-end via test/e2e/streaming/pretune.test.ts ("scheduled job for a channel left out by serviceOrder does NOT

@@ -911,10 +911,10 @@ function updateDurations(ctx: HandlerContext): void {
 
 /* Write the login alert's view into its places: the header badge's text, the badge menu's rows and the Overview's lines. Every string is the server's render,
  * so nothing here composes a row, and the badge's container hides by CSS while the badge is empty, so nothing here toggles visibility. A view that empties the
- * badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a filter change, and an emptied view must not leave the menu
+ * badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a list change, and an emptied view must not leave the menu
  * marked open, to reopen by itself when a later view names a service. Each service in the menu and the lines arrives as a service display span with no icon
  * drawn yet, on every snapshot and every event alike, so the shared service-display pass runs once the strings are written and draws each icon as it draws
- * the service filter's chips.
+ * the Sources cell's.
  */
 function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 

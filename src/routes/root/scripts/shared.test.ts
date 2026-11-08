@@ -161,8 +161,8 @@ describe("generateSharedUtilitiesScript", () => {
     // channelTable is the SSOT namespace for client-side channel table DOM operations. Each method the list below names must be defined on the namespace so
     // external callers can invoke channelTable.<method>().
     const script = generateSharedUtilitiesScript();
-    const methods = [ "applyPatch", "insertRow", "removeRow", "placeEditRow", "removeEditRow", "editorState", "releaseRow", "recordEditForm", "filter", "refilter",
-      "applyTagColumnFilter", "sort", "processLogos", "getEnabledFilterTags" ];
+    const methods = [ "applyPatch", "insertRow", "removeRow", "placeEditForm", "removeEditForm", "editorKey", "editorState", "releaseRow", "recordEditForm", "refilter",
+      "applyTagColumnFilter", "sort", "processLogos" ];
 
     assert.match(script, /window\.channelTable\s*=\s*\{/);
 

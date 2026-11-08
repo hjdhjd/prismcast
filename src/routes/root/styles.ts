@@ -2,6 +2,7 @@
  *
  * styles.ts: Landing page CSS generator for PrismCast.
  */
+import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
 
 /**
@@ -147,10 +148,12 @@ export function generateLandingPageStyles(): string {
     ".wizard-content { padding: 20px; overflow-y: auto; flex: 1; min-height: 300px; }",
     ".wizard-content-compact { min-height: 0; }",
     ".wizard-content .wizard-label { display: block; margin-bottom: 6px; font-weight: 500; color: var(--text-primary); font-size: 14px; }",
-    ".wizard-content input[type=\"text\"], .wizard-content textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border-default); ",
+
+    // A channel form's field keeps the look every channel form field has inside the channel editor's dialog, so a text field matches the URL field beneath it.
+    ".wizard-content input[type=\"text\"]:not(.form-input), .wizard-content textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border-default); ",
     "border-radius: var(--radius-md); font-size: 14px; font-family: inherit; background: var(--surface-overlay); color: var(--text-primary); ",
     "box-sizing: border-box; }",
-    ".wizard-content input[type=\"text\"]:focus, .wizard-content textarea:focus { outline: none; border-color: var(--interactive-primary); }",
+    ".wizard-content input[type=\"text\"]:not(.form-input):focus, .wizard-content textarea:focus { outline: none; border-color: var(--interactive-primary); }",
     ".wizard-content textarea { resize: vertical; min-height: 60px; }",
     ".wizard-content .field-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; margin-bottom: 12px; }",
     ".wizard-content .field-group { margin-bottom: 16px; }",
@@ -192,7 +195,9 @@ export function generateLandingPageStyles(): string {
     // Wizard buttons.
     ".wizard-buttons { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; ",
     "border-top: 1px solid var(--border-default); }",
-    ".wizard-buttons-right { display: flex; gap: 8px; }",
+
+    // A footer with no left button still places these on the right, in every dialog, because they are then its only flex child.
+    ".wizard-buttons-right { display: flex; gap: 8px; margin-left: auto; }",
 
     // Domain row for adding multiple domains.
     ".wizard-domain-row { border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: 12px; margin-bottom: 8px; }",
@@ -211,8 +216,6 @@ export function generateLandingPageStyles(): string {
     "border-radius: var(--radius-md); cursor: pointer; transition: all 0.15s; font-size: 14px; font-weight: 500; color: var(--text-primary); ",
     "white-space: nowrap; }",
     ".wizard-provider-card:hover { background: var(--surface-hover); border-color: var(--interactive-primary); }",
-    "label.wizard-provider-card { cursor: pointer; }",
-    ".setup-provider-cb { margin-right: 8px; flex-shrink: 0; }",
 
     // Spinner shown while discovering channels or performing async operations within a wizard step.
     ".wizard-spinner { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 20px; color: var(--text-secondary); font-size: 14px; }",
@@ -301,14 +304,7 @@ export function generateLandingPageStyles(): string {
     // Channel table styles. The wrapper uses fit-content so it shrinks when columns are hidden, with max-width: 100% to prevent viewport overflow. We use
     // border-collapse: separate so that border-radius works on the header cells. Overflow is auto so the table scrolls on narrow screens; dropdown menus escape
     // the container via portal to <body>.
-    //
-    // The frame around the wrapper is an inline-size query container, so an open edit form can bound its width by the frame's, which is the wrapper's visible
-    // width when the table is wider than the wrapper: the wrapper is content-box with no inline padding, so its max-width: 100% caps its scrollport at the frame's
-    // width and its border sits outside. The wrapper cannot be the container itself, because inline-size containment would collapse its fit-content width. The
-    // frame carries the space under the table, so that space is the same whether or not its containment makes the frame a formatting context of its own, which
-    // would stop a margin inside it from collapsing into the section's.
-    ".channel-table-frame { container-type: inline-size; margin-bottom: 20px; }",
-    ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto; border: 1px solid var(--border-default); " +
+    ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto 20px; border: 1px solid var(--border-default); " +
       "border-radius: var(--radius-lg); overflow: auto; }",
 
     // The reference tables and the profiles table each sit in a scroll box of this class, which at phone width scrolls its table sideways rather than widening
@@ -316,26 +312,26 @@ export function generateLandingPageStyles(): string {
     // screens.
     "@media (max-width: 768px) { .table-scroll { overflow-x: auto; } }",
 
-    // The cells' inline padding is one custom property, so the edit form's sticky inset and its width bound read the length the cells are padded by. It is set on
-    // the table class, which the profiles table carries as well, so the padding there is the same.
-    ".channel-table { --channel-table-cell-padding-inline: 12px; width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; " +
-      "min-width: 650px; margin: 0; }",
-    ".channel-table th, .channel-table td { padding: 10px var(--channel-table-cell-padding-inline); text-align: left; border: none; overflow: hidden; " +
-      "text-overflow: ellipsis; white-space: nowrap; }",
+    ".channel-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; min-width: 650px; margin: 0; }",
+    ".channel-table th, .channel-table td { padding: 10px 12px; text-align: left; border: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
     ".channel-table th { padding-top: 2px; padding-bottom: 2px; background: var(--table-header-bg); font-weight: 600; font-size: 13px; " +
       "border-bottom: 1px solid var(--border-default); }",
 
-    // The channel table's rows take no stripe from the base sheet's even-row rule, because a placed edit form shifts the parity of every row below it. The reset
-    // is scoped to the wrapper, so the profiles table, which shares the channel-table class outside it, keeps its stripe. At the base rule's specificity and
-    // after it in the page, it wins over the stripe and loses to the user-channel tint and the hover background, which are more specific.
+    // The channel table's rows take no stripe from the base sheet's even-row rule, because a row the disabled or tag filter hides still counts toward the parity of
+    // the rows it leaves showing. The reset is scoped to the wrapper, so the profiles table, which shares the channel-table class outside it, keeps its stripe. At the
+    // base rule's specificity and after it in the page, it wins over the stripe and loses to the user-channel tint and the hover background, which are more specific.
     ".channel-table-wrapper tr { background: none; }",
     ".channel-table tr:hover { background: var(--table-row-hover); }",
     ".channel-table .col-key { min-width: 170px; }",
     ".channel-table .col-name { min-width: 200px; }",
     ".channel-table .col-provider { min-width: 200px; }",
     ".channel-table .col-actions, .channel-table td:last-child { min-width: 168px; white-space: nowrap; overflow: visible; }",
-    ".provider-select { width: 100%; padding: 2px 4px; font-size: 12px; border: 1px solid var(--form-input-border); ",
-    "border-radius: 3px; background: var(--form-input-bg); color: var(--text-primary); }",
+
+    // The Sources cell, one button that reads as the row's text until pointed at, tall enough for a finger.
+    ".sources-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; border: none; " +
+      "border-radius: var(--radius-xl); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }",
+    ".sources-cell:hover { background: var(--surface-hover); }",
+    ".sources-cell-more { color: var(--text-secondary); font-size: 12px; }",
 
     // Channel name cell with optional logo. The cell content is a span that may be replaced by channelDisplayHtml on page load when a logo URL is available.
     ".channel-name-cell { display: inline-flex; align-items: center; gap: 6px; }",
@@ -361,10 +357,9 @@ export function generateLandingPageStyles(): string {
     // Key column styling: monospace at a slightly smaller size with secondary color to reduce visual weight.
     ".ch-key { color: var(--text-secondary); font-family: var(--font-mono); font-size: 13px; }",
 
-    // Responsive: hide Key and all optional columns on phones. The first-cell hide passes over a colspan cell, the one cell of an open edit form's row, so Edit
-    // shows its form at phone width. The rule is scoped to the channel table inside its wrapper, so the profiles table, which shares the channel-table class
-    // outside it, keeps its first column.
-    "@media (max-width: 768px) { .channel-table-wrapper .channel-table .col-key, .channel-table-wrapper .channel-table td:nth-child(1):not([colspan]), " +
+    // Responsive: hide Key and all optional columns on phones. The rule is scoped to the channel table inside its wrapper, so the profiles table, which shares the
+    // channel-table class outside it, keeps its first column.
+    "@media (max-width: 768px) { .channel-table-wrapper .channel-table .col-key, .channel-table-wrapper .channel-table td:nth-child(1), " +
       ".channel-table-wrapper .channel-table th:nth-child(1) { display: none; } " +
       OPTIONAL_COLUMNS.map((col) => ".channel-table-wrapper .channel-table ." + col.cssClass).join(", ") + " { display: none; } }",
 
@@ -386,12 +381,19 @@ export function generateLandingPageStyles(): string {
     ".channel-table tr.channel-disabled td { color: var(--text-tertiary); }",
     ".channel-table.hide-disabled tr.channel-disabled { display: none; }",
 
-    // Provider-filtered channel row styling. Uses reduced opacity and italic text to distinguish from manually disabled rows. The compound selector ensures that rows
-    // which are both disabled and provider-filtered render at the disabled-level opacity (0.5) rather than the more aggressive unavailable-level opacity (0.4).
+    // A channel the service list leaves out. Uses reduced opacity and italic text to distinguish from manually disabled rows. The compound selector ensures that rows
+    // which are both disabled and left out render at the disabled-level opacity (0.5) rather than the more aggressive unavailable-level opacity (0.4).
     ".channel-table tr.channel-unavailable { opacity: 0.4; font-style: italic; }",
     ".channel-table tr.channel-unavailable td { color: var(--text-tertiary); }",
     ".channel-table tr.channel-unavailable.channel-disabled { opacity: 0.5; }",
     ".channel-table.hide-disabled tr.channel-unavailable { display: none; }",
+
+    // A channel with every source switched off. Dimmed like a channel the list leaves out, but no hide-disabled rule reads it, because it is the user's own choice to
+    // undo and it stays in view until they do.
+    ".channel-table tr.channel-sources-off { opacity: 0.6; }",
+    ".channel-table tr.channel-sources-off td { color: var(--text-tertiary); }",
+    ".channel-table tr.channel-sources-off.channel-disabled { opacity: 0.5; }",
+
     // Tag pills - rounded labels for tag display in the channel table, tag manager modal, and edit form. Each pill draws through the badge component's tag
     // variant, which carries its color and its pill shape across every surface where tags appear, so the rules here add only what one surface needs: a deleted
     // tag in the tag manager reads struck through.
@@ -450,32 +452,26 @@ export function generateLandingPageStyles(): string {
     ".no-provider-label { color: var(--text-tertiary); font-size: 12px; }",
     ".text-muted { color: var(--text-muted); }",
 
-    // Provider filter toolbar layout.
-    ".provider-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }",
-    ".provider-toolbar .toolbar-group { display: flex; align-items: center; gap: 6px; }",
+    // The Services link above the channel table, which wraps its note beneath it on a narrow screen.
+    ".services-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }",
+    ".services-link { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px; border: 1px solid var(--border-default); " +
+      "border-radius: var(--radius-md); color: var(--text-primary); font-size: 14px; text-decoration: none; }",
+    ".services-link:hover { background: var(--surface-hover); }",
+    ".services-link-note { color: var(--text-secondary); font-size: 13px; }",
 
-    // Provider dropdown multi-select.
-    ".provider-dropdown-menu { max-height: 70vh; overflow-y: auto; }",
+    // A run of service icons, the Services link's and a Sources cell's after its first source, its gap smaller than its container's so the run reads as one group.
+    ".services-link-icons, .sources-cell-icons { display: inline-flex; align-items: center; gap: 4px; }",
+
+    // A checkbox row in a dropdown.
     ".provider-option { display: flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); }",
     ".provider-option:hover { background: var(--surface-sunken); }",
     ".provider-option input[type=\"checkbox\"] { margin: 0; }",
     ".quick-action-count { margin-left: auto; font-size: 12px; color: var(--text-secondary); }",
 
     // A row in the Quick Actions dropdown: a compact label and its control on one line.
-    ".bulk-assign-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; color: var(--text-primary); }",
+    ".quick-action-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; color: var(--text-primary); }",
     ".auto-number-input { width: 60px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--form-input-border); border-radius: 3px; " +
       "background: var(--form-input-bg); color: var(--text-primary); text-align: center; }",
-
-    // Provider chips.
-    ".provider-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }",
-    ".provider-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-elevated); border: 1px solid var(--border-default); ",
-    "border-radius: 12px; padding: 2px 8px 2px 10px; font-size: 12px; color: var(--text-secondary); min-height: 24px; }",
-    ".chip-close { background: none; border: none; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; color: var(--text-muted); ",
-    "transition: color 0.2s; }",
-    ".chip-close:hover { color: var(--text-primary); }",
-
-    // Responsive: stack provider toolbar groups vertically on small screens.
-    "@media (max-width: 768px) { .provider-toolbar { flex-direction: column; align-items: flex-start; } }",
 
     // Icon button styling for channel action buttons.
     ".btn-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; ",
@@ -491,21 +487,13 @@ export function generateLandingPageStyles(): string {
     ".btn-icon-copy:hover { color: var(--interactive-primary); }",
     ".btn-icon-placeholder { display: inline-block; width: 28px; height: 28px; }",
 
-    // Health indicator colors. The login icon uses both: health-success (provider verified) and health-failed (provider needs sign-in). The health icon uses both
-    // (channel last-tune result).
+    // Health indicator colors. The login icon uses both: health-success (provider verified) and health-failed (provider needs login). The health icon uses both
+    // (channel last-tune result), and the login panel's state words read them as well.
     ".health-success { color: var(--interactive-success); }",
     ".health-failed { color: var(--interactive-delete); }",
 
-    // Health icon is non-interactive - no hover effect, default cursor. The .user-channel override needs matching specificity (0-3-0) to prevent the
-    // tinted hover background from making the health icon look clickable on user-defined channel rows.
-    ".btn-icon-health { cursor: default; }",
-    ".btn-icon-health:hover { background: transparent; color: var(--text-secondary); }",
-    ".user-channel .btn-icon-health:hover { background: transparent; }",
-
-    // Override hover to preserve health color when set. The login icon's needs-sign-in red gets the same treatment - without it, the generic
-    // .btn-icon-login:hover rule above would swap the red for the interactive-primary color on hover.
-    ".btn-icon-health.health-success:hover { color: var(--interactive-success); }",
-    ".btn-icon-health.health-failed:hover { color: var(--interactive-delete); }",
+    // Override hover to preserve the login icon's needs-login red - without it, the generic .btn-icon-login:hover rule above would swap the red for the
+    // interactive-primary color on hover.
     ".btn-icon-login.health-failed:hover { color: var(--interactive-delete); }",
     ".copy-dropdown .dropdown-item { font-size: 12px; }",
 
@@ -533,6 +521,14 @@ export function generateLandingPageStyles(): string {
     "background: var(--surface-overlay); border: 1px solid var(--border-default); border-radius: var(--radius-md); ",
     "box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); }",
     ".dropdown-menu.show { display: block; }",
+
+    // The Log in and Channel health panels: one portal under a row icon, wide enough for a source row, with the row itself the login alert row.
+    ".source-panel { max-width: calc(100vw - 40px); min-width: 300px; padding: 8px 0; }",
+    ".source-panel-heading { padding: 4px 12px 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }",
+    ".source-panel-health { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 12px; }",
+    ".source-panel-health[hidden] { display: none; }",
+    ".source-panel-sentence { margin: 0; font-size: 13px; color: var(--text-primary); }",
+    "@media (max-width: 768px) { .source-panel .login-alert-row { flex-wrap: wrap; white-space: normal; } }",
     ".dropdown-item { padding: 6px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); }",
     ".dropdown-item:hover { background: var(--surface-sunken); }",
     ".dropdown-item-icon { display: flex; align-items: center; gap: 6px; }",
@@ -540,11 +536,7 @@ export function generateLandingPageStyles(): string {
     ".dropdown-option { display: block; padding: 2px 12px 6px 24px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }",
     ".dropdown-divider { height: 1px; margin: 4px 0; background: var(--border-default); }",
 
-    // Channel form styles. The colspan cell override restores normal white-space wrapping inside edit forms. Without this, the table-wide white-space: nowrap
-    // (needed for data cells to truncate with ellipsis) forces form hint text onto a single line, expanding the fit-content table wrapper to the full text width.
-    // The cell also leaves its content unclipped, which the sticky edit form below depends on. This rule states that itself rather than leaving it to the
-    // actions-cell rule, which the edit cell matches only as its row's last cell, so a change to that rule cannot clip the form.
-    ".channel-table td[colspan] { white-space: normal; width: 1px; overflow: visible; }",
+    // Channel form styles.
     ".channel-form { background: var(--form-bg); border: 1px solid var(--border-default); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px; }",
     ".channel-form h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading-secondary); }",
     ".channel-form .form-row { margin-bottom: 4px; }",
@@ -554,20 +546,64 @@ export function generateLandingPageStyles(): string {
     ".channel-form .form-row-checkbox label { margin: 0; cursor: pointer; }",
     ".channel-form .form-row-checkbox input[type=\"checkbox\"] { margin: 0; cursor: pointer; }",
 
-    // An open edit form stays inside the wrapper's visible area while the table scrolls sideways. It is sticky at the cell's inline padding from the visible left
-    // edge, and the wrapper is the scroll container it sticks to only while the cell does not clip: a clipping cell would be the sticky box's scroll container,
-    // and the form would scroll away with the table. Its width is bounded by the frame's inline size less the cell padding on each side, border-box sized so the
-    // bound is its outer width, which keeps the whole form inside the visible area at every scroll position. Where the table fits the wrapper, the cell is no
-    // wider than the bound and the form keeps the cell's width.
-    ".channel-table td[colspan] > .channel-form { position: sticky; left: var(--channel-table-cell-padding-inline); box-sizing: border-box; " +
-      "max-width: calc(100cqi - 2 * var(--channel-table-cell-padding-inline)); }",
-
-    // A bounded edit form can be narrower than a customized row at any width the table scrolls, its profile select at its widest option beside the label, dot
-    // and reset button, and narrower than an override's buttons in one row. So at every width a channel form's select may shrink below its widest option, the
-    // automatic flex minimum that min-width: 0 lifts, to the room its row leaves, and its button row wraps. Where the row fits, neither rule moves anything. The
-    // add form carries the channel-form class and the same field generators, so it fits the same way.
+    // A channel form can be narrower than a customized row, its profile select at its widest option beside the label, dot and reset button, and narrower than an
+    // override's buttons in one row. So at every width a channel form's select may shrink below its widest option, the automatic flex minimum that min-width: 0 lifts,
+    // to the room its row leaves, and its button row wraps. Where the row fits, neither rule moves anything. The add form and the editor's form carry the channel-form
+    // class and the same field generators, so they fit the same way.
     ".channel-form .form-select { flex-shrink: 1; min-width: 0; }",
     ".channel-form .form-buttons { flex-wrap: wrap; }",
+
+    // The channel editor's dialog is the box around its form, so the form draws none of its own.
+    "#channel-editor .channel-form { background: none; border: none; margin: 0; padding: 0; }",
+
+    // The editor's head and tabs. The form's one attribute names the tab showing, which decides the panel and the footer buttons that go with it, and every panel stays
+    // in the document so typing survives a switch.
+    ".channel-editor-status { margin: 0 0 12px 0; font-size: 13px; color: var(--text-secondary); }",
+    ".channel-editor-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border-default); }",
+    ".channel-editor-tab { min-height: 40px; padding: 0 14px; border: none; border-bottom: 3px solid transparent; background: none; color: var(--text-secondary); " +
+      "font: inherit; font-weight: 600; cursor: pointer; }",
+    ".channel-editor-tab[aria-selected=\"true\"] { border-bottom-color: var(--interactive-primary); color: var(--interactive-primary); }",
+    ".channel-editor-tab:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
+    ".channel-editor-panel { display: none; }",
+    ".channel-editor-form[data-editor-tab=\"details\"] .channel-editor-panel-details, .channel-editor-form[data-editor-tab=\"sources\"] .channel-editor-panel-sources " +
+      "{ display: block; }",
+    ".channel-editor-form[data-editor-tab=\"details\"] .channel-editor-sources-only, .channel-editor-form[data-editor-tab=\"sources\"] .channel-editor-details-only " +
+      "{ display: none; }",
+
+    // The footer stays in reach while a long tab scrolls, against the content's own padding.
+    "#channel-editor .form-buttons { position: sticky; bottom: -20px; z-index: 1; align-items: center; margin-bottom: -20px; padding: 12px 0; " +
+      "border-top: 1px solid var(--border-default); background: var(--surface-overlay); }",
+    ".form-buttons-end { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }",
+
+    // The Details tab's summary of the Sources tab, one button naming what a tune walks.
+    ".sources-summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 48px; margin-bottom: 16px; " +
+      "padding: 8px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-elevated); color: inherit; " +
+      "font: inherit; text-align: left; cursor: pointer; }",
+    ".sources-summary-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }",
+    ".sources-summary-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); }",
+    ".sources-summary-action { flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--interactive-primary); }",
+
+    // The Sources tab: its mode line, one row per source with its Settings beneath it, and what the next tune tries.
+    ".source-mode { margin: 0 0 12px 0; font-size: 14px; color: var(--text-primary); }",
+    ".source-rows { margin: 0 0 12px 0; padding: 0; list-style: none; border: 1px solid var(--border-default); border-radius: var(--radius-md); }",
+    ".source-row { position: relative; }",
+    ".source-row + .source-row { border-top: 1px solid var(--border-light); }",
+    ".source-row-main { box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 2px 10px; }",
+    ".source-row-text { flex: 1; min-width: 0; line-height: 1.2; }",
+    ".source-row-off .source-row-text { opacity: 0.55; }",
+    ".source-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: var(--text-primary); }",
+    ".source-row-detail { font-size: 12px; color: var(--text-secondary); }",
+    ".source-settings-toggle { flex-shrink: 0; }",
+    ".source-settings { display: none; padding: 8px 12px 12px; border-top: 1px solid var(--border-light); }",
+    ".source-row-expanded .source-settings { display: block; }",
+    ".source-row-removed { display: none; }",
+    ".source-add-custom { display: block; margin: 0 0 12px 0; }",
+    ".source-add-custom[hidden] { display: none; }",
+    ".source-remove { margin-top: 8px; color: var(--interactive-delete); }",
+    ".source-next-tune { margin-bottom: 8px; font-size: 13px; color: var(--text-primary); }",
+    ".source-next-tune-title { font-weight: 600; color: var(--text-secondary); }",
+    ".source-foot-line { margin: 0 0 12px 0; font-size: 13px; color: var(--text-secondary); }",
+    "@media (max-width: 768px) { .source-row-main { flex-wrap: wrap; } .source-row-text { flex-basis: 100%; order: 1; } .source-settings-toggle { margin-left: auto; } }",
 
     // Advanced toggle styles.
     ".advanced-toggle { color: var(--interactive-primary); cursor: pointer; font-size: 13px; margin-top: 5px; margin-bottom: 15px; }",
@@ -731,9 +767,15 @@ export function generateLandingPageStyles(): string {
     ".provider-pill.active .provider-display { color: #fff; }",
     ".provider-pill.active .provider-icon, .provider-pill.active .provider-icon-sm { filter: brightness(0) invert(1); }",
 
-    // Provider icon styles. Two sizes: standard (20px, used in provider cards and filter dropdown) and small (14px, used in chips).
+    // Provider icon styles. Two sizes: standard (20px, used in provider cards, the service list and the Services link) and small (14px, used in a login row).
     ".provider-icon { height: 20px; width: 20px; border-radius: var(--radius-sm); flex-shrink: 0; object-fit: contain; }",
     ".provider-icon-sm { height: 14px; width: 14px; border-radius: 2px; flex-shrink: 0; object-fit: contain; vertical-align: middle; margin-right: 4px; }",
+
+    // The tile an icon-alone service shows where no icon can: the name's initial in the standard icon's box, its border inside that box, outlined so it reads as an
+    // icon in a run of them.
+    ".provider-icon-tile { box-sizing: border-box; height: 20px; width: 20px; border-radius: var(--radius-sm); flex-shrink: 0; display: inline-flex; " +
+      "align-items: center; justify-content: center; border: 1px solid var(--border-default); background: var(--surface-elevated); color: var(--text-secondary); " +
+      "font-size: 10px; font-weight: 700; letter-spacing: 0.2px; }",
 
     // Checkbox state legend. Compact horizontal row explaining the three visual states, shown between the toolbar and the channel list.
     ".browse-legend { display: flex; align-items: center; gap: 16px; padding: 4px 0 8px; font-size: 11px; color: var(--text-muted); }",
@@ -783,6 +825,74 @@ export function generateLandingPageStyles(): string {
     ".browse-affiliate { font-size: 11px; color: var(--text-muted); font-weight: 400; }",
 
     // Channel count display in the modal header area.
-    ".browse-header-count { font-size: 13px; color: var(--text-muted); font-weight: 400; }"
+    ".browse-header-count { font-size: 13px; color: var(--text-muted); font-weight: 400; }",
+
+    // The Services tab: the list beside a side column that stacks above it at phone width, so the count and the examples stay in view of a short screen.
+    ".services-panel { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px; }",
+    ".services-panel-main { flex: 1 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }",
+    ".services-intro { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }",
+    ".services-panel-side { flex: 0 1 400px; min-width: 300px; display: flex; flex-direction: column; gap: 14px; }",
+    ".services-save { align-self: flex-start; }",
+
+    // A side column card, gone while its count is zero, since its own display would otherwise outrank the hidden attribute.
+    ".service-card { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px 16px; border: 1px solid var(--border-default); " +
+      "border-radius: var(--radius-lg); font-size: 13px; line-height: 1.5; color: var(--text-secondary); }",
+    ".service-card[hidden] { display: none; }",
+    ".service-card h3 { margin: 0; font-size: 13px; }",
+    ".service-example { display: flex; gap: 10px; }",
+    ".service-example-name { flex: none; font-weight: 600; color: var(--text-primary); }",
+
+    // The ranked list and Other Services hold the same row node, which moves between them, so one rule hides what only a ranked row shows.
+    ".service-list-ranked { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-default); border-radius: var(--radius-lg); overflow: hidden; }",
+    ".service-list-ranked .service-row { box-sizing: border-box; min-height: 38px; padding: 2px 10px; }",
+    ".service-list-ranked .service-row + .service-row { border-top: 1px solid var(--border-light); }",
+    ".service-list-ranked .service-row:hover { background: var(--surface-hover); }",
+
+    // A held row lifts above the rows it passes: opaque, because they slide beneath it, and at a z-index that ties the editor's sticky footer and loses to it by document
+    // order. The selector ties the hover rule above and follows it, so a held row keeps this background under the pointer. A glide reads this rule back for the row that
+    // moved, so the lift has this one home.
+    ":root { --row-lift-shadow: " + ROW_LIFT_SHADOW.light + "; }",
+    "@media (prefers-color-scheme: dark) { :root { --row-lift-shadow: " + ROW_LIFT_SHADOW.dark + "; } }",
+    ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: var(--row-lift-shadow); " +
+      "z-index: 1; }",
+
+    // The list holds this class for a hold alone, so the rows beside a held row slide aside and nothing else about a row ever animates. A reduced-motion preference takes
+    // the slide away and the rows still take their places.
+    "@media (prefers-reduced-motion: no-preference) { .service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " +
+      ROW_SLIDE_EASING + "; } }",
+    ".service-list-other { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; list-style: none; margin: 0; padding: 0; }",
+    ".service-list-other .service-row { min-height: 40px; }",
+    ".service-list-other .service-rank, .service-list-other .service-grip { display: none; }",
+    ".service-list-other-section h3 { margin: 0 0 8px 0; font-size: 14px; }",
+    ".service-list-hint { margin: 0 0 8px 0; font-size: 13px; color: var(--text-secondary); }",
+    ".service-row { display: flex; align-items: center; gap: 8px; position: relative; }",
+
+    // The reorder control's grip, on a ranked service row and on a source row. It alone takes touch-action: none, so a touch on the rest of a row still scrolls the page.
+    ".service-grip { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; " +
+      "border-radius: var(--radius-sm); background: none; color: var(--text-muted); cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }",
+    ".service-grip:hover { background: var(--surface-hover); }",
+    ".service-grip:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
+    ".service-row-lifted .service-grip { cursor: grabbing; }",
+    ".service-rank { flex-shrink: 0; width: 22px; font-size: 13px; font-weight: 600; text-align: right; color: var(--text-secondary); }",
+    ".service-box { flex-shrink: 0; width: 18px; height: 18px; margin: 0; }",
+    ".service-label { flex: 1; min-width: 0; display: flex; flex-direction: column; margin: 0; font-size: 14px; font-weight: 500; line-height: 1.2; " +
+      "color: var(--text-primary); cursor: pointer; }",
+    ".service-name { display: inline-flex; align-items: center; gap: 6px; }",
+    ".service-note { font-size: 12px; font-weight: 400; color: var(--text-secondary); }",
+    ".provider-generic-icon { display: inline-flex; flex-shrink: 0; color: var(--text-secondary); }",
+
+    // The live region a screen reader hears a move through, out of sight but not out of the accessibility tree.
+    ".service-list-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }",
+
+    // What a list would leave out, in the Overview's login row: a plain bordered row with a small status dot.
+    ".service-leave-notice { display: flex; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md); " +
+      "font-size: 13px; line-height: 1.5; color: var(--text-secondary); }",
+    ".service-leave-notice[hidden] { display: none; }",
+    ".service-leave-notice::before { content: \"\\25CF\"; color: var(--stream-recovering); }",
+
+    // At phone width the side column stacks above the list, Other Services takes one column, and a grip grows to what a finger can hold. This follows the rules it
+    // narrows, which it would otherwise lose to.
+    "@media (max-width: 768px) { .services-panel { flex-direction: column; } .services-panel-main, .services-panel-side { flex: none; min-width: 0; width: 100%; } " +
+      ".services-panel-side { order: -1; } .service-list-other { grid-template-columns: minmax(0, 1fr); } .service-grip { width: 40px; height: 40px; } }"
   ].join("\n");
 }

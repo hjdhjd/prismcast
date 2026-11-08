@@ -15,12 +15,16 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount, holdRequests,
-  installFetchSpy, isFocused, openEditForm, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, setupConfigRuntime, valueOf } =
+  installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, setupConfigRuntime, showChannelsTab,
+  valueOf } =
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
+const { mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
+const { getServiceGroup, getSourceLabel, getTuneWalk } = await import("../../../../src/config/services.ts");
+const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
 
 describe("config.ts: window.revertChannel", () => {
 
@@ -264,35 +268,33 @@ describe("config.ts: the Show Advanced Options toggle and toggleProfileReference
 
   test("the Show Advanced Options toggle opens and closes its section, its label following", async () => {
 
-    /* The toggle the server renders in the abc edit form, clicked through the page's delegated dispatcher, so the section it names and its label are the
-     * server's markup.
+    /* The toggle the server renders in the add form, clicked through the page's delegated dispatcher, so the section it names and its label are the server's markup. The
+     * editor lays the same fields flat.
      */
     await using ctx = await setupConfigRuntime();
 
-    await openEditForm(ctx, "abc");
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.toggleAdvancedFields);
+    clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
 
-    assert.equal(advancedOpen(ctx, "abc"), true, "the first click should open the section");
-    assert.equal(advancedLabel(ctx, "abc"), "Hide Advanced Options", "the label should offer to hide the open section");
+    assert.equal(advancedOpen(ctx), true, "the first click should open the section");
+    assert.equal(advancedLabel(ctx), "Hide Advanced Options", "the label should offer to hide the open section");
 
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.toggleAdvancedFields);
+    clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
 
-    assert.equal(advancedOpen(ctx, "abc"), false, "the second click should close the section");
-    assert.equal(advancedLabel(ctx, "abc"), "Show Advanced Options", "the label should offer to show the closed section");
+    assert.equal(advancedOpen(ctx), false, "the second click should close the section");
+    assert.equal(advancedLabel(ctx), "Show Advanced Options", "the label should offer to show the closed section");
   });
 
   test("toggleProfileReference toggles display between 'block' and 'none'", async () => {
 
     await using ctx = await setupConfigRuntime();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<div id=\"profile-reference\" style=\"display:none\"></div>');"
-    );
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"profile-reference\" style=\"display:none\"><button id=\"reference-control\"></button>" +
+      "</div>');");
 
-    ctx.evaluate("window.toggleProfileReference()");
+    ctx.evaluate("window.toggleProfileReference(document.getElementById('reference-control'))");
     assert.equal(getDisplay(ctx, "profile-reference"), "block");
 
-    ctx.evaluate("window.toggleProfileReference()");
+    ctx.evaluate("window.toggleProfileReference(document.getElementById('reference-control'))");
     assert.equal(getDisplay(ctx, "profile-reference"), "none");
   });
 });
@@ -355,6 +357,7 @@ describe("config.ts: window.copyStreamUrl", () => {
 
     assert.match(written, /\/hls\/nbc\/stream\.m3u8$/, "HLS URL must end with /hls/<key>/stream.m3u8");
     assert.match(written, /^http/, "URL must include the origin (full http(s) URL)");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Stream URL copied to clipboard.", type: "success" }]);
   });
 
   test("MPEG-TS type composes /stream/<key>", async () => {
@@ -376,34 +379,204 @@ describe("config.ts: window.copyStreamUrl", () => {
 
 describe("config.ts: window.showEditForm and hideEditForm", () => {
 
-  test("showEditForm hides the display row and shows the edit row", async () => {
+  test("showEditForm opens the dialog on the form the server built, its display row staying shown", async () => {
 
-    // The open places the form the server builds for abc right after abc's display row.
+    // The open places the form the server builds for abc in the one shell, which names the channel it holds and takes the title the form carries.
     await using ctx = await setupConfigRuntime();
 
     await openEditForm(ctx, "abc");
 
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "display row must hide");
-    assert.ok(ctx.document.getElementById("edit-row-abc"), "the edit row must be placed");
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "edit row must show");
-    assert.equal(ctx.document.getElementById("display-row-abc")?.nextElementSibling.id, "edit-row-abc", "the edit row must follow its display row");
+    assert.equal(openEditor(ctx), "abc", "the dialog should open on abc's form");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor-title').textContent"), "Edit ABC", "the dialog's header should name the channel");
+    assert.equal(ctx.evaluate("document.querySelector('#channel-editor-content form .form-buttons button[type=\"submit\"]').textContent"), "Save Changes",
+      "the form should carry its own footer");
   });
 
-  test("hideEditForm reverses showEditForm", async () => {
+  test("hideEditForm empties the shell and closes the dialog", async () => {
 
     await using ctx = await setupConfigRuntime();
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("window.hideEditForm('abc')");
 
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "display row must restore to default display ('')");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the edit row must leave the table");
+    assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should close");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor').getAttribute('data-channel-key')"), null, "the shell should name no channel");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor-content').innerHTML"), "", "the form should leave the shell");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown");
+  });
+});
+
+describe("config.ts: one channel editor shell serves every channel", () => {
+
+  /* One shell serves every channel, and the form opens only when it lands, so the table's rows stay clickable during a load. An open dialog covers the rows, so a new
+   * open over an open form reaches the page programmatically here, as a row's own click cannot, which holds each rule on its own. Each row opens abc and ae, channels
+   * of the page's catalog.
+   */
+
+  for(const newestFirst of [ true, false ]) {
+
+    test("a new open marks another channel's load closed, " + (newestFirst ? "the newest answer landing first" : "the closed load's answer landing first"), async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      showChannelsTab(ctx);
+      holdRequests(ctx, [EDIT_FORM_REQUEST]);
+      clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
+      clickRowAction(ctx, "display-row-ae", ACTIONS.showEditForm);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "precondition: each Edit asked for its form");
+
+      ctx.evaluate(newestFirst ? "window.harnessHeld.pop().release(null);" : "window.harnessHeld.shift().release(null);");
+      await ctx.flushAsync();
+
+      assert.equal(openEditor(ctx), newestFirst ? "ae" : null, "only the newest open's answer should open the dialog");
+
+      await releaseHeld(ctx, EDIT_FORM_REQUEST);
+
+      assert.equal(openEditor(ctx), "ae", "the newest open should end holding the dialog");
+      assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the closed load should place no form");
+    });
+  }
+
+  test("a landing for another channel is dropped while the shell holds changes, the typed form standing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    await openEditForm(ctx, "ae");
+
+    assert.equal(openEditor(ctx), "abc", "the dialog should stay on the channel the user changed");
+    assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
+    assert.ok(!ctx.document.getElementById("edit-channel-form-ae"), "the other channel's answer should place no form");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor-title').textContent"), "Edit ABC", "the title should stay the held channel's");
+    assert.deepEqual(settled(ctx).toasts, [], "the dropped answer should show nothing");
+  });
+
+  test("a landing for another channel over an untouched form closes that editor, applying what its row held, and opens on the first field", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    // abc's update is held while its form holds typing, and the typing undone leaves the form untouched with the entry still held.
+    await openEditForm(ctx, "abc");
+
+    const opened = valueOf(ctx, "edit-name-abc");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), true, "precondition: the update is held");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(opened) + ";");
+    await openEditForm(ctx, "ae");
+
+    assert.equal(openEditor(ctx), "ae", "the dialog should move to the new channel");
+    assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the untouched form should leave the shell");
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "the closed editor's row should apply what it held");
+    assert.equal(isFocused(ctx, "edit-name-ae"), true, "the new form's first field should hold the focus");
+  });
+
+  test("a form that loses its reload to a new open is marked as having missed the update, so its save loads the form again", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+
+    const opened = valueOf(ctx, "edit-name-abc");
+
+    holdRequests(ctx, [EDIT_FORM_REQUEST]);
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "precondition: the update starts a reload of the untouched form");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    ctx.evaluate("window.showEditForm('ae');");
+    await ctx.flushAsync();
+    await releaseHeld(ctx, EDIT_FORM_REQUEST);
+
+    assert.equal(openEditor(ctx), "abc", "precondition: the typed form holds the dialog");
+    assert.equal(hdhrBoxChecked(ctx, "abc"), true, "precondition: the form is the render from before the update");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(opened) + ";");
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 3, "the save should load the form again");
+  });
+
+  test("a close for a channel the shell does not hold leaves the open editor alone", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    ctx.evaluate("window.hideEditForm('ae')");
+
+    assert.equal(openEditor(ctx), "abc", "the dialog should stay open");
+    assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
+    assert.equal(ctx.evaluate("window.channelTable.editorState('ae')"), "none", "the other channel has no editor");
+    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "changed", "the shell's channel holds the change");
+  });
+
+  test("a remove for the channel the shell holds closes the editor with a toast, and a remove for another leaves it", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    ctx.evaluate("window.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'ae' }] });");
+
+    assert.ok(!ctx.document.getElementById("display-row-ae"), "precondition: the remove took the other row");
+    assert.equal(openEditor(ctx), "abc", "a remove for another channel should leave the dialog open");
+    assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
+    assert.deepEqual(settled(ctx).toasts, [], "a remove for another channel should say nothing");
+
+    ctx.evaluate("window.channelTable.applyPatch({ rows: [{ action: 'remove', key: 'abc' }] });");
+
+    assert.equal(openEditor(ctx), null, "a remove for the shell's channel should close the dialog");
+    assert.equal(getDisplay(ctx, "channel-editor"), "none", "the dialog should leave the screen");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "This channel was removed, so its editor closed.", type: "info" }], "the close should say why");
+  });
+
+  test("a form's missed-update mark leaves with its form, so another channel's save from the same shell sends at once", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    // abc's form misses an update while it holds typing, and Cancel takes the form and its mark away.
+    await openEditForm(ctx, "abc");
+    holdRequests(ctx, [EDIT_FORM_REQUEST]);
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed During Wait';");
+    await releaseHeld(ctx, EDIT_FORM_REQUEST);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
+
+    assert.equal(openEditor(ctx), null, "precondition: Cancel closed the editor");
+
+    clickRowAction(ctx, "display-row-ae", ACTIONS.showEditForm);
+    await ctx.flushAsync();
+    await releaseHeld(ctx, EDIT_FORM_REQUEST);
+
+    assert.equal(openEditor(ctx), "ae", "precondition: the shell holds the next channel's form");
+    assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "precondition: abc's reload and ae's open each asked for a form");
+
+    ctx.evaluate("(() => { const send = window.fetch; window.harnessPuts = 0; window.fetch = (url, opts) => { " +
+      "if(opts && (opts.method === 'PUT')) window.harnessPuts++; return send(url, opts); }; })();");
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-ae') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the save should load no form, because ae's form missed nothing");
+    assert.equal(ctx.evaluate("window.harnessPuts"), 1, "the save should send at once");
   });
 });
 
 describe("config.ts: Escape and the focus in the edit form", () => {
 
-  /* A key pressed in the form reaches the page's delegated dispatcher as a browser's keydown does, bubbling from the control it was pressed in. A composing
+  /* A key pressed in the form reaches the page's modal stack as a browser's keydown does, bubbling from the control it was pressed in to the document. A composing
    * press is one an input method is still building, and a handled press is one a listener on the control has already prevented.
    */
   const pressKey = (ctx: DisposableDomTestContext, id: string, key: string, kind: "composing" | "handled" | "plain" = "plain"): void => {
@@ -420,26 +593,184 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     return ctx.evaluate("document.activeElement === document.querySelector('#display-row-" + key + " [data-click-action=\"" + ACTIONS.showEditForm + "\"]')") as boolean;
   };
 
+  // Reads whether a row's Sources cell holds the focus.
+  const sourcesCellFocused = (ctx: DisposableDomTestContext, key: string): boolean => {
+
+    return ctx.evaluate("document.activeElement === document.querySelector('#display-row-" + key + " .sources-cell')") as boolean;
+  };
+
+  // Records any native question the page asks, which the editor's discard question is not.
+  const noNativeQuestion = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return false; };");
+  };
+
   test("Edit gives the focus to the form's first field", async () => {
 
     await using ctx = await setupConfigRuntime();
 
+    showChannelsTab(ctx);
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
     await ctx.flushAsync();
 
-    assert.ok(ctx.document.getElementById("edit-row-abc"), "precondition: the editor is open");
+    assert.equal(openEditor(ctx), "abc", "precondition: the editor is open");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "the form's first field should hold the focus");
   });
 
-  test("Escape in the edit form closes it as Cancel does", async () => {
+  for(const { close, name } of [
+    { close: (ctx: DisposableDomTestContext): void => clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor), name: "The dialog's X" },
+    { close: (ctx: DisposableDomTestContext): void => pressKey(ctx, "edit-name-abc", "Escape"), name: "Escape" }
+  ]) {
+
+    test(name + " closes an untouched editor with no question", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      await openEditForm(ctx, "abc");
+      noNativeQuestion(ctx);
+      close(ctx);
+
+      assert.equal(openEditor(ctx), null, "the editor should close");
+      assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "an untouched editor has nothing to discard");
+      assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should show");
+    });
+
+    test(name + " opens the discard question over a changed editor, naming the channel, on Keep Editing, with no native confirm", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      await openEditForm(ctx, "abc");
+
+      const opened = valueOf(ctx, "edit-name-abc");
+
+      noNativeQuestion(ctx);
+      ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+      close(ctx);
+
+      assert.equal(getDisplay(ctx, "channel-discard"), "flex", "the question should open");
+      assert.equal(ctx.document.getElementById("channel-discard-title")?.textContent, "Discard Changes?", "the title should read as the other dialogs' do");
+      assert.equal(ctx.document.getElementById("channel-discard-message")?.textContent, "Your changes to " + opened + " have not been saved.",
+        "the message should name the channel");
+      assert.equal(ctx.document.getElementById("channel-discard")?.getAttribute("aria-describedby"), "channel-discard-message",
+        "the dialog should say so to a screen reader");
+      assert.equal(ctx.document.getElementById("channel-discard-keep")?.className, "btn btn-secondary", "Keep Editing takes the default size");
+      assert.equal(ctx.document.getElementById("channel-discard-yes")?.className, "btn btn-danger", "Discard takes the default size");
+      assert.equal(isFocused(ctx, "channel-discard-keep"), true, "the focus should start on Keep Editing");
+      assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-discard", "the question should stack over the editor and hold the keys");
+      assert.equal(openEditor(ctx), "abc", "the editor should stay open beneath it");
+      assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "the question should be the page's own");
+    });
+  }
+
+  for(const { keep, name } of [
+    { keep: (ctx: DisposableDomTestContext): void => clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel), name: "Keep Editing" },
+    { keep: (ctx: DisposableDomTestContext): void => { ctx.evaluate("document.querySelector('#channel-discard .wizard-close').click();"); }, name: "The question's X" },
+    { keep: (ctx: DisposableDomTestContext): void => pressKey(ctx, "channel-discard-keep", "Escape"), name: "Escape on the question" }
+  ]) {
+
+    test(name + " closes the question alone, keeps the typing, and gives the focus back to the field that held it", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      await openEditForm(ctx, "abc");
+      ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+      pressKey(ctx, "edit-name-abc", "Escape");
+
+      assert.equal(getDisplay(ctx, "channel-discard"), "flex", "precondition: the question is open");
+
+      keep(ctx);
+
+      assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+      assert.equal(openEditor(ctx), "abc", "the editor should stay open");
+      assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typing should stand");
+      assert.equal(isFocused(ctx, "edit-name-abc"), true, "the focus should go back where it was");
+    });
+  }
+
+  test("Keep Editing after a click on the X focuses the X alone, so no first control scrolls the editor, and a modal beneath with no opener takes its own", async () => {
 
     await using ctx = await setupConfigRuntime();
 
     await openEditForm(ctx, "abc");
-    pressKey(ctx, "edit-name-abc", "Escape");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    ctx.evaluate("document.activeElement.blur();");
+    clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
+    ctx.evaluate("(() => { const focus = HTMLElement.prototype.focus; window.harnessFocused = []; " +
+      "HTMLElement.prototype.focus = function(...args) { window.harnessFocused.push(this.id || this.className); return focus.apply(this, args); }; })();");
+    clickRowAction(ctx, "channel-discard", ACTIONS.keepEditingChannel);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "Escape should close the editor");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "", "Escape should show the display row");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFocused"), ["wizard-close"], "the focus goes to the X with no detour");
+    assert.equal(ctx.evaluate("window.modalDialog._served.id"), "channel-editor", "the editor holds the keys");
+
+    ctx.evaluate("window.harnessFocused = [];");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('channel-discard'));");
+    ctx.evaluate("document.getElementById('channel-discard-keep').focus();");
+    ctx.evaluate("window.harnessFocused = [];");
+    ctx.evaluate("window.modalDialog.close(document.getElementById('channel-discard'));");
+
+    assert.equal((ctx.evaluateJson("window.harnessFocused") as string[]).length, 1, "with no opener the modal beneath takes one focus of its own");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor').contains(document.activeElement)"), true, "inside it");
+  });
+
+  test("Discard closes the question and the editor, and gives the focus to what opened the editor", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
+    clickRowAction(ctx, "channel-discard", ACTIONS.discardChannelEdits);
+
+    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(openEditor(ctx), null, "the editor should close");
+    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')"), true,
+      "the focus should go back to Edit");
+  });
+
+  test("the question closes with the editor when the channel is removed under it", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
+    ctx.evaluate("channelTable.removeRow('abc');");
+
+    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(openEditor(ctx), null, "the editor should close");
+    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no modal should hold the keys");
+  });
+
+  test("the question closes with the editor when the editor is hidden under it, and the focus goes back to what opened the editor", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
+
+    assert.equal(isFocused(ctx, "channel-discard-keep"), true, "precondition: the question holds the focus");
+
+    ctx.evaluate("hideEditForm('abc');");
+
+    assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
+    assert.equal(openEditor(ctx), null, "the editor should close");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')"), true,
+      "the focus should go back to Edit");
+  });
+
+  test("Cancel discards a changed editor with no question", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    noNativeQuestion(ctx);
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
+
+    assert.equal(openEditor(ctx), null, "Cancel should close the editor");
+    assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), [], "Cancel says what it does, so it asks nothing");
   });
 
   for(const { key, kind, name } of [ { key: "a", kind: "plain", name: "a key other than Escape" },
@@ -453,8 +784,8 @@ describe("config.ts: Escape and the focus in the edit form", () => {
       await openEditForm(ctx, "abc");
       pressKey(ctx, "edit-name-abc", key, kind);
 
-      assert.ok(ctx.document.getElementById("edit-row-abc"), "the editor should stay open");
-      assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should stay hidden behind it");
+      assert.equal(openEditor(ctx), "abc", "the editor should stay open");
+      assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
     });
   }
 
@@ -466,7 +797,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
     pressKey(ctx, "edit-url-abc", "Escape");
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "precondition: Escape closed the editor");
+    assert.equal(openEditor(ctx), null, "precondition: Escape closed the editor");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the row's Edit button should hold the focus");
   });
 
@@ -478,11 +809,89 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    ctx.evaluate("document.querySelector('#edit-row-abc [data-click-action=\"" + ACTIONS.hideEditForm + "\"]').focus();");
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    ctx.evaluate("document.querySelector('#channel-editor [data-click-action=\"" + ACTIONS.hideEditForm + "\"]').focus();");
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: Cancel applied the held update");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
+  });
+
+  test("a close from a button a browser does not focus on click gives the focus to the row's Edit button", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.activeElement.blur();");
+
+    assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "precondition: nothing holds the focus, as after such a click");
+
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
+
+    assert.equal(editButtonFocused(ctx, "abc"), true, "the row's Edit button should hold the focus");
+  });
+
+  test("a save gives the focus to the Edit button of the row its patch rebuilt", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Saved Name';");
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "precondition: the patch rebuilt the row");
+    assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
+  });
+
+  test("a revert gives the focus to the Edit button of the row its patch rebuilt", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+    ctx.evaluate("window.confirm = () => true;");
+    await openEditForm(ctx, "abc");
+    clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
+    await ctx.flushAsync();
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), true, "precondition: the patch rebuilt the row");
+    assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
+  });
+
+  test("an editor the Sources cell opened gives the focus back to the cell of the row the held update rebuilt", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    showChannelsTab(ctx);
+    ctx.evaluate("document.querySelector('#display-row-abc .sources-cell').click();");
+    await ctx.flushAsync();
+
+    assert.equal(openEditor(ctx), "abc", "precondition: the cell opened the editor");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
+
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: Cancel applied the held update");
+    assert.equal(sourcesCellFocused(ctx, "abc"), true, "the rebuilt row's Sources cell should hold the focus");
+  });
+
+  test("a reload keeps the opener its first open recorded", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    showChannelsTab(ctx);
+    ctx.evaluate("document.querySelector('#display-row-abc .sources-cell').click();");
+    await ctx.flushAsync();
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(hdhrBoxChecked(ctx, "abc"), false, "precondition: the update reloaded the untouched form");
+
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
+
+    assert.equal(sourcesCellFocused(ctx, "abc"), true, "the Sources cell that opened the editor should hold the focus");
   });
 
   test("a close while the focus sits outside the form leaves the focus where it is", async () => {
@@ -495,6 +904,27 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control focused outside the form should keep the focus");
   });
+
+  test("a dialog in a hidden tab holds no keys, and the form is the first thing the keys reach once its tab shows", async () => {
+
+    // The page opens on the Overview, so the form lands in a dialog the stack does not serve: an Escape reaches nothing until the Channels tab shows.
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("window.showEditForm('abc');");
+    await ctx.flushAsync();
+
+    assert.equal(openEditor(ctx), "abc", "precondition: the form landed");
+
+    ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+
+    assert.equal(openEditor(ctx), "abc", "an Escape on another tab should leave the editor open");
+
+    showChannelsTab(ctx);
+
+    assert.equal(isFocused(ctx, "edit-name-abc"), true, "the form's first field should take the focus as its tab shows");
+    pressKey(ctx, "edit-name-abc", "Escape");
+    assert.equal(openEditor(ctx), null, "an Escape on its own tab should close the editor");
+  });
 });
 
 describe("config.ts: every way a channel editor closes applies the update its row held", () => {
@@ -502,7 +932,7 @@ describe("config.ts: every way a channel editor closes applies the update its ro
   /* These rows drive config.ts's own editors against the abc rows the server renders into the page, with every open, save and update going to the booted
    * server, so each form placed and each patch held and released is the server's own render. An update from outside the editors comes through the row's
    * HDHomeRun checkbox (excludeFromHdhr), whose render shows the HDHomeRun box unchecked, on the display row and in the edit form built after it, which tells it
-   * from the render before. A closed editor's form leaves the table, so a row reads the render a close applied from the display row. An element's absence is
+   * from the render before. A closed editor's form leaves the shell, so a row reads the render a close applied from the display row. An element's absence is
    * asserted through assert.ok, because a failing comparison of an element against null inspects the whole element for its message and stalls the file instead
    * of naming the row.
    */
@@ -516,13 +946,14 @@ describe("config.ts: every way a channel editor closes applies the update its ro
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the editor holding a change should stay open while the update waits");
+    assert.equal(openEditor(ctx), "abc", "the editor holding a change should stay open while the update waits");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
     assert.equal(hdhrBoxChecked(ctx, "abc"), true, "the open form should still be the render it opened on");
+    assert.equal(rowHdhrRendered(ctx, "abc"), true, "the display row should hold the update while the editor holds a change");
 
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "Cancel should close the editor");
+    assert.equal(openEditor(ctx), null, "Cancel should close the editor");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "Cancel should apply the held update");
   });
 
@@ -535,7 +966,7 @@ describe("config.ts: every way a channel editor closes applies the update its ro
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the save should close the editor");
+    assert.equal(openEditor(ctx), null, "the save should close the editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the save should show the display row");
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "the display row should be the save's render");
   });
@@ -549,10 +980,10 @@ describe("config.ts: every way a channel editor closes applies the update its ro
     await ctx.flushAsync();
     ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.revertChannel);
+    clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the revert should close the editor");
+    assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
   });
@@ -566,10 +997,10 @@ describe("config.ts: every way a channel editor closes applies the update its ro
     ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.revertChannel);
+    clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the revert should close the editor");
+    assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the revert should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), true, "the closed editor should be the revert's render");
     assert.doesNotMatch(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Typed Name/,
@@ -619,16 +1050,16 @@ describe("config.ts: every way a channel editor closes applies the update its ro
 
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "Edit should wait for the tag save before it opens");
+    assert.equal(openEditor(ctx), null, "Edit should wait for the tag save before it opens");
 
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "a second Edit during the wait should wait as well");
+    assert.equal(openEditor(ctx), null, "a second Edit during the wait should wait as well");
 
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the editor should open once the tag save lands");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should hide behind the open editor");
+    assert.equal(openEditor(ctx), "abc", "the editor should open once the tag save lands");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open editor");
     assert.ok(valueOf(ctx, "edit-abc-tags-hidden").split(", ").includes(tag), "the hidden tags input should carry the tag the save added");
   });
 
@@ -640,11 +1071,11 @@ describe("config.ts: every way a channel editor closes applies the update its ro
     saveCellEditor(ctx, "abc", "502");
     clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "Edit should wait for the cell save before it opens");
+    assert.equal(openEditor(ctx), null, "Edit should wait for the cell save before it opens");
 
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the editor should open once the cell save lands");
+    assert.equal(openEditor(ctx), "abc", "the editor should open once the cell save lands");
     assert.equal(valueOf(ctx, "edit-abc-channelNumber"), "502", "the editor should open on the cell save's render");
     assert.ok(!ctx.document.querySelector("#display-row-abc input.inline-edit"), "the cell editor should have closed");
   });
@@ -666,24 +1097,23 @@ describe("config.ts: an untouched channel editor refreshes in place", () => {
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the untouched editor should be open again after the update");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should stay hidden behind the open editor");
+    assert.equal(openEditor(ctx), "abc", "the untouched editor should be open again after the update");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open editor");
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the open editor should be the update's render");
   });
 
-  test("the refresh keeps the advanced section open and its focused control focused, on the new render", async () => {
+  test("the refresh keeps the form's tab and its focused control, on the new render", async () => {
 
     await using ctx = await setupConfigRuntime();
 
     await openEditForm(ctx, "abc");
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.toggleAdvancedFields);
+    ctx.evaluate("document.getElementById('edit-tab-sources').click();");
     ctx.evaluate("document.getElementById('edit-abc-stationId').focus();");
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the open editor should be the update's render");
-    assert.equal(advancedOpen(ctx, "abc"), true, "the new render's advanced section should be open");
-    assert.equal(advancedLabel(ctx, "abc"), "Hide Advanced Options", "the new render's toggle should offer to hide the open section");
+    assert.equal(ctx.evaluate("document.getElementById('edit-channel-form-abc').dataset.editorTab"), "sources", "the new render should show the tab the form showed");
     assert.equal(isFocused(ctx, "edit-abc-stationId"), true, "the new render's station ID field should hold the focus");
   });
 
@@ -713,11 +1143,14 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
   // Marks the open edit form, which a form the server builds later never carries.
   const markOpenForm = (ctx: DisposableDomTestContext): void => {
 
-    ctx.evaluate("document.getElementById('edit-row-abc').dataset.harnessOpen = 'yes';");
+    ctx.evaluate("document.getElementById('edit-channel-form-abc').dataset.harnessOpen = 'yes';");
   };
 
-  // Reads whether the edit form in the table is the one markOpenForm marked.
-  const isMarkedForm = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('edit-row-abc')?.dataset.harnessOpen === 'yes'") as boolean;
+  // Reads whether the edit form in the dialog is the one markOpenForm marked.
+  const isMarkedForm = (ctx: DisposableDomTestContext): boolean => {
+
+    return ctx.evaluate("document.getElementById('edit-channel-form-abc')?.dataset.harnessOpen === 'yes'") as boolean;
+  };
 
   // Records the body of every PUT the page sends. Installed ahead of the held-answer harness, it sees each request as the harness passes it on.
   const recordPuts = (ctx: DisposableDomTestContext): void => {
@@ -734,7 +1167,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await using ctx = await setupConfigRuntime();
 
     assert.ok(ctx.document.querySelectorAll("tr[id^=\"display-row-\"]").length > 0, "precondition: the page renders display rows");
-    assert.equal(ctx.document.querySelectorAll("tr[id^=\"edit-row-\"]").length, 0, "the page carries no edit form");
+    assert.equal(ctx.document.querySelectorAll("form[id^=\"edit-channel-form-\"]").length, 0, "the page carries no edit form");
   });
 
   test("the display row stays on screen until the edit form lands", async () => {
@@ -747,12 +1180,12 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "Edit should request the form");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen while the form is on its way");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "no form should show before the server's lands");
+    assert.equal(openEditor(ctx), null, "no form should show before the server's lands");
 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should hide behind the form once it lands");
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the server's form should show once it lands");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the form once it lands");
+    assert.equal(openEditor(ctx), "abc", "the server's form should show once it lands");
   });
 
   test("a failed first open shows the refusal and leaves the row as it was", async () => {
@@ -766,7 +1199,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "no form should be placed");
+    assert.equal(openEditor(ctx), null, "no form should be placed");
   });
 
   test("a second Edit during the wait joins the first request", async () => {
@@ -782,8 +1215,8 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
-    assert.equal(ctx.document.querySelectorAll("tr[id=\"edit-row-abc\"]").length, 1, "one form should be placed");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should hide behind it");
+    assert.equal(ctx.document.querySelectorAll("form[id=\"edit-channel-form-abc\"]").length, 1, "one form should be placed");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
   });
 
   test("an update during the first open's wait loads the form again on the update's render", async () => {
@@ -798,12 +1231,12 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the answer made before the update should load the form again");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the form older than its row should not be placed");
+    assert.equal(openEditor(ctx), null, "the form older than its row should not be placed");
 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the placed form should be the update's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should hide behind it");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
   });
 
   test("a removal during the wait drops the answer", async () => {
@@ -817,7 +1250,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.ok(!ctx.document.getElementById("display-row-abc"), "precondition: the remove took the row");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the answer should not place a form for a row that is gone");
+    assert.equal(openEditor(ctx), null, "the answer should not place a form for a row that is gone");
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "the answer should not load again");
     assert.deepEqual(settled(ctx).toasts, [], "the dropped answer should show nothing");
   });
@@ -838,7 +1271,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.ok(ctx.document.querySelector("#display-row-abc input.inline-edit"), "precondition: the cell editor is open while its save is in flight");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the answer made before the save should not be placed");
+    assert.equal(openEditor(ctx), null, "the answer made before the save should not be placed");
 
     await releaseHeld(ctx, cellSave);
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
@@ -846,41 +1279,40 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 2, "the open should load again once the save lands");
     assert.ok(!ctx.document.querySelector("#display-row-abc input.inline-edit"), "the save's render should close the cell editor");
     assert.equal(valueOf(ctx, "edit-abc-channelNumber"), "503", "the form should open on the save's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should hide behind it");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
   });
 
-  test("during a refresh's wait the display row stays hidden and the open form stays on screen", async () => {
+  test("during a refresh's wait the open form stays on screen", async () => {
 
     await using ctx = await setupConfigRuntime();
 
     await openEditForm(ctx, "abc");
     markOpenForm(ctx);
 
-    /* The table body records every removal of the open form, because a browser blurs the control holding the focus when its form leaves the document, and a
+    /* The shell's content records every removal of the open form, because a browser blurs the control holding the focus when its form leaves the document, and a
      * phone closes its keyboard with the focus.
      */
     ctx.evaluate("window.harnessFormRemovals = 0; new MutationObserver((records) => { for(const record of records) { " +
-      "if(Array.from(record.removedNodes).some((node) => node.id === 'edit-row-abc')) window.harnessFormRemovals++; } })" +
-      ".observe(document.querySelector('.channel-table tbody'), { childList: true }); document.getElementById('edit-name-abc').focus();");
+      "window.harnessFormRemovals += record.removedNodes.length; } })" +
+      ".observe(document.getElementById('channel-editor-content'), { childList: true }); document.getElementById('edit-name-abc').focus();");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "the update should load the untouched form again");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the update's display row should arrive hidden behind the open form");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the update's display row should arrive shown behind the open form");
     assert.ok(isMarkedForm(ctx), "the open form should stay on screen while the new one is on its way");
     assert.equal(ctx.evaluate("window.harnessFormRemovals"), 0, "the update should leave the open form in place, never taking it out of the document");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "the open form's focused control should keep the focus");
-    assert.equal(ctx.document.getElementById("display-row-abc")?.nextElementSibling.id, "edit-row-abc", "the open form should follow the update's display row");
 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.ok(!isMarkedForm(ctx), "the new form should replace the open one");
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the new form should be the update's render");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should stay hidden behind it");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind it");
   });
 
-  test("an update that moves an open untouched form's row in a channel-number sort keeps the form after its display row and the focus on its control", async () => {
+  test("an update that moves an open untouched form's row in a channel-number sort leaves the form open and the focus on its control", async () => {
 
     // The update numbers abc first, as another page's edit does, so the channel-number sort moves its display row ahead of every unnumbered row.
     await using ctx = await setupConfigRuntime();
@@ -904,7 +1336,6 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await ctx.flushAsync();
 
     assert.equal(firstRowId(), "display-row-abc", "the update's display row should lead the channel-number sort");
-    assert.equal(ctx.document.getElementById("display-row-abc")?.nextElementSibling.id, "edit-row-abc", "the open form should follow its display row");
     assert.ok(isMarkedForm(ctx), "the open form should be the one the user had open");
     assert.equal(isFocused(ctx, "edit-name-abc"), true, "the control focused in the open form should keep the focus");
   });
@@ -926,7 +1357,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 1, "the refresh should not load again over the typed form");
   });
 
-  test("a toggle and a focus move during a refresh's wait carry to the new form", async () => {
+  test("a tab switch and a focus move during a refresh's wait carry to the new form", async () => {
 
     await using ctx = await setupConfigRuntime();
 
@@ -934,13 +1365,12 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.toggleAdvancedFields);
+    ctx.evaluate("document.getElementById('edit-tab-sources').click();");
     ctx.evaluate("document.getElementById('edit-abc-stationId').focus();");
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the new form should be the update's render");
-    assert.equal(advancedOpen(ctx, "abc"), true, "the new form's advanced section should be open as the user left it");
-    assert.equal(advancedLabel(ctx, "abc"), "Hide Advanced Options", "the new form's toggle should offer to hide the open section");
+    assert.equal(ctx.evaluate("document.getElementById('edit-channel-form-abc').dataset.editorTab"), "sources", "the new form should show the tab the user left it on");
     assert.equal(isFocused(ctx, "edit-abc-stationId"), true, "the new form's station ID field should hold the focus");
   });
 
@@ -955,7 +1385,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await releaseHeld(ctx, EDIT_FORM_REQUEST, "The edit form could not be built.");
 
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the form older than its channel should close");
+    assert.equal(openEditor(ctx), null, "the form older than its channel should close");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should show again");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row should be the update's render");
   });
@@ -975,10 +1405,10 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     assert.deepEqual(settled(ctx).toasts, [{ text: "The edit form could not be built.", type: "error" }], "the refusal should show as an error toast");
     assert.ok(isMarkedForm(ctx), "the typed form should stay open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed During Wait", "the typed value should be intact");
-    assert.equal(getDisplay(ctx, "display-row-abc"), "none", "the display row should stay hidden behind the open form");
-    assert.equal(rowHdhrRendered(ctx, "abc"), false, "the hidden display row should be the update's render");
+    assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay shown behind the open form");
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row behind it should be the update's render");
 
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "Cancel should show the display row");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row Cancel shows should be the update's render");
@@ -992,11 +1422,33 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the answer should not reopen the closed editor");
+    assert.equal(openEditor(ctx), null, "the answer should not reopen the closed editor");
     assert.equal(getDisplay(ctx, "display-row-abc"), "", "the display row should stay on screen");
+  });
+
+  test("a save sends each source's fields as its own row in the order the rows stand, with nothing of them at the body's top", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+    await openEditForm(ctx, "abc");
+    recordPuts(ctx);
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Renamed';");
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    const sent = sentPuts(ctx)[0] as unknown as Record<string, unknown>;
+
+    assert.equal(sent["name"], "Renamed", "the identity fields stay at the top");
+    assert.deepEqual((sent["sources"] as unknown[])[0], { channelSelector: "ABC", key: "abc-hulu", profile: "", url: "https://www.hulu.com/live" });
+    assert.deepEqual([ "channelSelector", "profile", "url" ].filter((field) => field in sent), [], "the route refuses them there");
+    assert.equal(openEditor(ctx), null, "the route took the body, so the save closed the editor");
   });
 
   test("a save during an untouched form's refresh waits for the refresh, then sends the new render's values once", async () => {
@@ -1017,7 +1469,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.equal(sentPuts(ctx).length, 1, "the save should send once the refresh lands");
     assert.equal(sentPuts(ctx)[0]?.["hdhrEnabled"], "false", "the save should send the HDHomeRun exclusion the new render carries");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the save should close the editor");
+    assert.equal(openEditor(ctx), null, "the save should close the editor");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the update's exclusion should stand after the save");
   });
 
@@ -1032,11 +1484,11 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await ctx.flushAsync();
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
     assert.equal(sentPuts(ctx).length, 0, "the save should send nothing once Cancel closed its form");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the answer should not reopen the closed editor");
+    assert.equal(openEditor(ctx), null, "the answer should not reopen the closed editor");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "the display row should be the update's render");
   });
 
@@ -1056,7 +1508,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
       await ctx.flushAsync();
       ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
       await ctx.flushAsync();
-      clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+      clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
       clickRowAction(ctx, "display-row-abc", ACTIONS.showEditForm);
       await ctx.flushAsync();
 
@@ -1071,7 +1523,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
       await releaseHeld(ctx, EDIT_FORM_REQUEST);
 
       assert.equal(sentPuts(ctx).length, 0, "the save should send nothing once Cancel closed the form it was made from");
-      assert.ok(ctx.document.getElementById("edit-row-abc"), "the form the new Edit opened should stay open");
+      assert.equal(openEditor(ctx), "abc", "the form the new Edit opened should stay open");
       assert.equal(hdhrBoxChecked(ctx, "abc"), false, "the open form should be the update's render");
     });
   }
@@ -1110,7 +1562,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
       assert.equal(sentPuts(ctx).length, 1, "the save should send once the form lands");
       assert.equal(sentPuts(ctx)[0]?.["hdhrEnabled"], "false", "the save should send the HDHomeRun exclusion the update's render carries");
-      assert.ok(!ctx.document.getElementById("edit-row-abc"), "the save should close the editor");
+      assert.equal(openEditor(ctx), null, "the save should close the editor");
       assert.equal(rowHdhrRendered(ctx, "abc"), false, "the update's exclusion should stand after the save");
     });
   }
@@ -1187,7 +1639,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the save should close the editor");
+    assert.equal(openEditor(ctx), null, "the save should close the editor");
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 0, "the save's patch should find no editor to load the form for");
   });
 
@@ -1200,18 +1652,18 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.revertChannel);
+    clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the revert should close the editor");
+    assert.equal(openEditor(ctx), null, "the revert should close the editor");
     assert.equal(heldRequestCount(ctx, EDIT_FORM_REQUEST), 0, "the revert's patch should find no editor to load the form for");
   });
 });
 
 describe("the channel table's look against the base sheet", () => {
 
-  /* The base sheet stripes the even rows of every table, and the channel table opts its rows out, because an edit form placed among them would shift the parity
-   * of every row below it. These rows read the computed backgrounds the served sheets give the page's rows. happy-dom keeps an element's computed style once
+  /* The base sheet stripes the even rows of every table, and the channel table opts its rows out, because a row a filter hides would shift the parity of the rows it
+   * leaves showing. These rows read the computed backgrounds the served sheets give the page's rows. happy-dom keeps an element's computed style once
    * read, so each phone-width row sets its viewport before it reads one.
    */
 
@@ -1256,7 +1708,7 @@ describe("the channel table's look against the base sheet", () => {
       "#fafafa", "the profiles table's even row should keep its stripe");
   });
 
-  test("at phone width a placed edit form's cell shows while the key cell and the key header hide", async () => {
+  test("at phone width the editor's form shows while the key cell and the key header hide", async () => {
 
     await using ctx = await setupConfigRuntime();
 
@@ -1266,7 +1718,7 @@ describe("the channel table's look against the base sheet", () => {
 
     await openEditForm(ctx, "abc");
 
-    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#edit-row-abc td')).display"), "", "the edit form's cell should show");
+    assert.notEqual(ctx.evaluate("getComputedStyle(document.querySelector('#channel-editor .channel-form')).display"), "none", "the editor's form should show");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#display-row-ae td')).display"), "none", "a display row's key cell should hide");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('.channel-table thead th')).display"), "none", "the key header should hide");
   });
@@ -1323,14 +1775,14 @@ describe("the channel table's look against the base sheet", () => {
     const profilesPanel = "#channels-subtab-custom-profiles";
     const channelText = "document.querySelector('#stream-popover-menu .stream-popover-channel')";
     const showName = "document.querySelector('#stream-popover-menu .stream-popover-show')";
-    const serviceName = "document.querySelector('#login-alert-menu .login-alert-service .provider-chip-text')";
+    const serviceName = "document.querySelector('#login-alert-menu .login-alert-service .provider-icon-text-sm')";
 
     assert.equal(ctx.evaluate("Boolean(" + byId("paths-chromeDataDir") + ".closest('.advanced-section'))"), true, "precondition: the Advanced row sits in its section");
     assert.equal(ctx.evaluate("Boolean(document.querySelector('#browse-modal .wizard-content > .browse-legend'))"), true,
       "precondition: the legend sits in the Browse window's content box");
     assert.equal(ctx.evaluate("Boolean(document.querySelector('.stream-popover > #stream-popover-menu > .stream-popover-row > .stream-popover-show'))"), true,
       "precondition: the stream popover's row sits in its menu");
-    assert.equal(ctx.evaluate("Boolean(document.querySelector('.login-alert > #login-alert-menu > .login-alert-row > .login-alert-service .provider-chip-text'))"),
+    assert.equal(ctx.evaluate("Boolean(document.querySelector('.login-alert > #login-alert-menu > .login-alert-row > .login-alert-service .provider-icon-text-sm'))"),
       true, "precondition: the login alert's row sits in its menu, its service name drawn as chip text");
 
     for(const { id, kind } of [ { id: "server-host", kind: "a settings text row" }, { id: "paths-chromeDataDir", kind: "an Advanced row" },
@@ -1423,14 +1875,13 @@ describe("config.ts: a row the editor hold releases takes the tag column filter"
 
     ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(patch) + ");");
 
-    assert.equal(getDisplay(ctx, "edit-row-abc"), "", "the editor holding a change should stay open while the update waits");
-    assert.equal(ctx.document.getElementById("edit-row-abc")?.classList.contains("tag-filtered"), false, "the open editor should keep the tags the filter shows");
+    assert.equal(openEditor(ctx), "abc", "the editor holding a change should stay open while the update waits");
 
-    clickRowAction(ctx, "edit-row-abc", ACTIONS.hideEditForm);
+    clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(ctx.document.getElementById("display-row-abc")?.getAttribute("data-channel-tags"), "News", "Cancel should apply the held update");
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), true, "the released row should be hidden by its new tags");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "its edit form should leave with the closed editor");
+    assert.equal(openEditor(ctx), null, "its edit form should leave with the closed editor");
   });
 });
 
@@ -1562,16 +2013,16 @@ describe("config.ts: window.toggleColumn", () => {
   }
 });
 
-describe("config.ts: the columns and the service filter a page is served with", () => {
+describe("config.ts: the columns and the service list a page is served with", () => {
 
-  test("a refused column save and a refused filter save each set their boxes back to the state the page was served with", async () => {
+  test("a refused column save and a refused list save each set their boxes back to the state the page was served with", async () => {
 
-    /* A page served the default configuration shows no optional column and an empty filter, so setting its boxes back to an empty column list and an empty
-     * filter reads the same as setting them back to what the page was served with. This row serves a saved configuration instead: the saves write the
+    /* A page served the default configuration shows no optional column and an empty service list, so setting its boxes back to an empty column list and an empty
+     * service list reads the same as setting them back to what the page was served with. This row serves a saved configuration instead: the saves write the
      * configuration, which the next page's boot serves, so a second page context stands in for the reload, its picker checking the channel number column and
-     * its filter menu one service alone. A column save and then a filter save each check one more box and are refused, and each sets its boxes back to the
+     * the Services tab one service alone. A column save and then a list save each check one more box and are refused, and each sets its boxes back to the
      * state the page was served with, the one the server last accepted. The configuration outlives the page context, so the row clears the saved columns and
-     * the saved filter at its end. The second boot also leaves the first-run setup marked done, the channels.setupCompleted flag the saved filter implies, which
+     * the saved service list at its end. The second boot also leaves the first-run setup marked done, the channels.setupCompleted flag the saved list implies, which
      * the reset cannot clear because no writer clears it, so it stays set for the rows after this one.
      */
     let tag = "";
@@ -1580,7 +2031,7 @@ describe("config.ts: the columns and the service filter a page is served with", 
 
       await using saving = await setupConfigRuntime();
 
-      tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").getAttribute('data-tag')") as string;
+      tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").closest('.service-row').getAttribute('data-tag')") as string;
       await postJson(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
       await postJson(saving, "/config/service-order", { services: [tag] });
     }
@@ -1590,12 +2041,12 @@ describe("config.ts: the columns and the service filter a page is served with", 
     const checkedColumns = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('.column-picker-menu input[data-col-field]'))" +
       ".filter((box) => box.checked).map((box) => box.getAttribute('data-col-field'))") as string[];
     const checkedServices = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll(" + SERVICE_BOXES + "))" +
-      ".filter((box) => box.checked).map((box) => box.getAttribute('data-tag'))") as string[];
+      ".filter((box) => box.checked).map((box) => box.closest('.service-row').getAttribute('data-tag'))") as string[];
 
     try {
 
       assert.deepEqual(checkedColumns(), ["channelNumber"], "precondition: the served picker checks the saved column alone");
-      assert.deepEqual(checkedServices(), [tag], "precondition: the served menu checks the saved service alone");
+      assert.deepEqual(checkedServices(), [tag], "precondition: the served tab checks the saved service alone");
 
       routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false },
         "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
@@ -1608,12 +2059,12 @@ describe("config.ts: the columns and the service filter a page is served with", 
       assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the served column should still show");
 
       ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll(" + SERVICE_BOXES + ")).find((b) => !b.checked); box.checked = true;" +
-        " window.toggleServiceTag(box); })();");
+        " box.dispatchEvent(new Event('change', { bubbles: true })); })();");
       await ctx.flushAsync();
 
       assert.deepEqual(settled(ctx).toasts, [ { text: UNKNOWN_COLUMN_MESSAGE, type: "error" }, { text: UNKNOWN_SERVICE_MESSAGE, type: "error" } ],
-        "the filter refusal should show as an error toast");
-      assert.deepEqual(checkedServices(), [tag], "the menu should check the served service alone again");
+        "the list's refusal should show as an error toast");
+      assert.deepEqual(checkedServices(), [tag], "the tab should check the served service alone again");
     } finally {
 
       await postJson(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
@@ -1649,5 +2100,98 @@ describe("config.ts: the outside-click closer decides by containment", () => {
 
     assert.equal(ctx.document.getElementById("oc-menu")?.classList.contains("show"), false,
       "a click outside every dropdown and menu must close the open menu");
+  });
+});
+
+describe("the Sources cell's icon run", () => {
+
+  // The cell every row here reads, as a script expression.
+  const CELL = "document.querySelector('#display-row-cnn .sources-cell')";
+
+  /**
+   * Saves a list holding every service of cnn's, Channel Website third, gives cnn an order of its own, and places cnn's row as a save's patch places it, with the icon
+   * pass run. cnn's walk then runs past the icon run's length, and a channel website stands behind other sources.
+   * @param ctx - The page.
+   * @returns The labels of the sources the walk holds, in order.
+   */
+  async function placeLongWalk(ctx: DisposableDomTestContext): Promise<string[]> {
+
+    const tags = (getServiceGroup("cnn")?.variants ?? []).map((source) => source.listTag).filter((tag) => tag !== "direct");
+
+    assert.ok(tags.length >= 6, "precondition: cnn holds sources past the icon run's length");
+
+    await postJson(ctx, "/config/service-order", { services: [ ...tags.slice(0, 2), "direct", ...tags.slice(2) ] });
+
+    const walk = getTuneWalk("cnn");
+
+    await mutateChannels((data) => {
+
+      promoteSource(data, "cnn", walk[0] ?? "");
+    });
+
+    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["cnn"])) + ");");
+
+    assert.deepEqual(getTuneWalk("cnn"), walk, "precondition: naming the head first moved no source");
+
+    return walk.map((sourceKey) => getSourceLabel(sourceKey) ?? "");
+  }
+
+  test("each source after the first shows as its service's icon alone in walk order up to the run's length, then a count titled with the rest", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    try {
+
+      const labels = await placeLongWalk(ctx);
+      const cell = ctx.evaluateJson("(() => { const cell = " + CELL + "; const joiner = cell.children[1]; const count = cell.querySelector('.sources-cell-icons > " +
+        ".sources-cell-more'); return { children: Array.from(cell.children, (child) => child.className), count: [ count.textContent, count.getAttribute('title') ], " +
+        "icons: Array.from(cell.querySelectorAll('.sources-cell-icons > .provider-display'), (span) => { const img = span.querySelector('img'); " +
+        "return [ img.getAttribute('title'), img.getAttribute('alt'), span.hasAttribute('data-logo-only') ]; }), joiner: [ joiner.textContent, " +
+        "joiner.getAttribute('aria-hidden') ], label: cell.getAttribute('aria-label') }; })()") as { children: string[]; count: string[]; icons: unknown[][];
+        joiner: string[]; label: string; };
+
+      assert.deepEqual(cell.children, [ "provider-display", "sources-cell-more", "sources-cell-icons", "badge badge-next-stream" ],
+        "the head, the joiner, the run and then the badge");
+      assert.deepEqual(cell.joiner, [ "›", "true" ], "the joiner is the arrow, hidden from the label's reader");
+      assert.deepEqual(cell.icons, labels.slice(1, 5).map((label) => [ label, label, true ]), "the run's icons in walk order, each named by its title and alt");
+      assert.deepEqual(cell.count, [ "+" + String(labels.length - 5), labels.slice(5).join(", ") ], "the rest are counted, their names in the count's title");
+      assert.ok(cell.label.endsWith(": " + labels.join(", ")), "the button's label names every source");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("an icon whose every fallback fails shows its source's initial in a tile titled with its name, as a source with no domain does", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    try {
+
+      const labels = await placeLongWalk(ctx);
+      const icon = CELL + ".querySelectorAll('.sources-cell-icons > .provider-display')";
+
+      // Each failure moves the icon to its next fallback, and the one after the last hides it.
+      for(let failure = 0; (failure < 4) && (ctx.evaluate(icon + "[0].querySelector('img').style.display") !== "none"); failure++) {
+
+        ctx.evaluate("window.imgFallback(" + icon + "[0].querySelector('img'));");
+      }
+
+      const tileOf = (index: number): unknown => ctx.evaluateJson("(() => { const tile = " + icon + "[" + String(index) + "].querySelector('.provider-icon-tile'); " +
+        "return [ tile.textContent, tile.getAttribute('title'), tile.style.display ]; })()");
+
+      assert.equal(ctx.evaluate(icon + "[0].querySelector('img').style.display"), "none", "precondition: every fallback failed");
+      assert.deepEqual(tileOf(0), [ labels[1]?.charAt(0), labels[1], "" ], "the tile shows, its display the class's own");
+
+      // No catalog source lacks a domain, so the row hands the pass a run icon with its domain taken away, as a span the server drew with none would arrive.
+      ctx.evaluate("(() => { const span = " + icon + "[1]; span.removeAttribute('data-domain'); span.removeAttribute('data-icon-url'); " +
+        "span.removeAttribute('data-processed'); span.textContent = " + JSON.stringify(labels[2]) + "; window.processServiceDisplays(); })();");
+
+      assert.equal(ctx.evaluate(icon + "[1].querySelectorAll('img').length"), 0, "a span with no domain draws no icon");
+      assert.deepEqual(tileOf(1), [ labels[2]?.charAt(0), labels[2], "" ], "and shows its initial's tile at once");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
   });
 });

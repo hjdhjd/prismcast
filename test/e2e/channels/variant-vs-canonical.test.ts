@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * variant-vs-canonical.test.ts: Integration coverage for the rules governing variant resolution. A predefined channel can have multiple service variants (e.g., abc
- * has abc-hulu, abc-yttv, etc.); the user selects which service to use via setFirstSource, and the resolved channel layers identity from the canonical
+ * has abc-hulu, abc-yttv, etc.); the user selects which service to use by naming a source first, and the resolved channel layers identity from the canonical
  * with binding from the variant. Switching the active service must update the binding (url, channelSelector, channelSelection) without disturbing the
  * identity (name, channelNumber, stationId, tags, etc.).
  *
@@ -9,7 +9,7 @@
  * binding updated.
  */
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { clearChannelOverrides, getAllChannels, initializeUserChannels, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
+import { clearSourceOverrides, getAllChannels, hasChannelOverrides, initializeUserChannels, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { describe, test } from "node:test";
 import { getChannelSources, getFirstSource, getServiceGroup, getServiceTagForChannel, mutateServiceOrder, setServiceOrder } from "../../../src/config/services.ts";
 import type { ChannelSourceChoice } from "../../../src/types/index.ts";
@@ -22,7 +22,7 @@ describe("variant resolution guarantees", () => {
 
   test("setting a service selection switches the resolved binding without touching identity", async () => {
 
-    /* Set up: abc canonical has predefined variants. Without a selection, abc resolves to the canonical. After setFirstSource(abc, abc-hulu), it should
+    /* Set up: abc canonical has predefined variants. Without a selection, abc resolves to the canonical. With abc-hulu named first, it should
      * resolve to the abc-hulu variant - same identity (name="ABC"), different binding (url points at hulu's player).
      */
     await using ctx = await createIntegrationContext();
@@ -37,7 +37,7 @@ describe("variant resolution guarantees", () => {
     assert.equal(canonicalAbc.name, "ABC", "canonical name");
 
     // Switch to the hulu variant.
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     const afterMap = getAllChannels();
     const resolved = afterMap["abc"];
@@ -64,7 +64,7 @@ describe("variant resolution guarantees", () => {
     });
 
     // Switch to a variant.
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     const resolved = getAllChannels()["abc"];
 
@@ -81,8 +81,8 @@ describe("variant resolution guarantees", () => {
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
-    await setFirstSource("abc", "abc");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc"); });
 
     const resolved = getAllChannels()["abc"];
 
@@ -101,7 +101,7 @@ describe("variant resolution guarantees", () => {
       data.channelSources["abc"] = { off: [ "abc-hulu", "abc-yttv" ] };
     });
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"], off: ["abc-yttv"] }, "the source comes back on, and the other stays off");
     assert.equal(getFirstSource("abc"), "abc-hulu", "so the channel tunes the name its choice leads with");
@@ -348,7 +348,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
     const { urlFor } = await bootApp(ctx);
     const response = await fetch(urlFor("/config/channels/abc"), {
 
-      body: JSON.stringify({ name: "ABC", profile: "fullscreenApi", url: OVERLAP_URL }),
+      body: JSON.stringify({ name: "ABC", sources: [{ key: "abc", profile: "fullscreenApi", url: OVERLAP_URL }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });
@@ -403,9 +403,9 @@ describe("the overlap heal chooses the sibling on the override's own service", (
   });
 });
 
-describe("setFirstSource: persistence", () => {
+describe("naming a source first: persistence", () => {
 
-  /* The mutator routes through mutateChannels and writes to channels.json, naming the source ahead of whatever the channel named before. We assert the on-disk shape
+  /* promoteSource goes through mutateChannels and writes to channels.json, naming the source ahead of whatever the channel named before. We assert the on-disk shape
    * directly via readPersistedJson.
    */
 
@@ -415,7 +415,7 @@ describe("setFirstSource: persistence", () => {
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     const persisted = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
 
@@ -431,7 +431,7 @@ describe("setFirstSource: persistence", () => {
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     /* Confirm the prerequisite (entry on disk) before naming the canonical.
      */
@@ -439,7 +439,7 @@ describe("setFirstSource: persistence", () => {
 
     assert.deepEqual(before.channelSources, { abc: { first: ["abc-hulu"] } });
 
-    await setFirstSource("abc", "abc");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc"); });
 
     const after = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
 
@@ -448,89 +448,62 @@ describe("setFirstSource: persistence", () => {
 
   test("post-write cache hydration: getChannelSources reflects the persisted state immediately after the mutate", async () => {
 
-    /* setFirstSource routes through mutateChannels, which re-hydrates the choices cache from the same normalized data it just wrote. This asserts
-     * that after setFirstSource resolves, the in-memory getChannelSources() returns the just-written state, demonstrating the cache was hydrated as
+    /* A write goes through mutateChannels, which re-hydrates the choices cache from the same normalized data it just wrote. This asserts
+     * that after the write resolves, the in-memory getChannelSources() returns the just-written state, demonstrating the cache was hydrated as
      * part of the mutate.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     assert.deepEqual(getChannelSources(), { abc: { first: ["abc-hulu"] } }, "in-memory cache reflects the persisted write");
   });
 });
 
-describe("clearChannelOverrides: dual-delete with canonical-precedence return", () => {
+describe("clearSourceOverrides and hasChannelOverrides", () => {
 
-  /* The helper deletes both the canonical and the active variant entries in one mutateChannels call. The returned StoredChannel preserves canonical-takes-
-   * precedence semantics so callers can compute downstream effects (e.g., playlist reload hint).
+  /* A revert clears the catalog's half of a channel over the whole channel: the identity on its own entry and each catalog variant's stored binding, whichever source
+   * leads. What the user added stands, a custom binding on the channel's own entry and a user-keyed variant, and it does not count as something to revert. The helper
+   * answers the channel's own entry as it stood, which says what the playlist hint needs.
    */
 
-  test("returns the canonical entry when it exists; deletes both canonical and active variant", async () => {
+  test("deletes the channel's entry and every catalog variant's, whichever source leads, and answers the channel's own entry", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
-
-    /* Seed canonical + variant entries directly via mutateChannels so we have something to delete.
-     */
     let returned: unknown;
 
     await mutateChannels((data) => {
 
       data.channels["abc"] = { channelNumber: 7 };
+      data.channels["abc-cox"] = { canonicalKey: "abc", channelSelector: "COX-CUSTOM" };
       data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "ABC-CUSTOM" };
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
+
+    assert.equal(hasChannelOverrides("abc"), true);
 
     await mutateChannels((data) => {
 
-      returned = clearChannelOverrides(data.channels, "abc");
+      returned = clearSourceOverrides(data.channels, "abc");
     });
 
-    /* Canonical takes precedence in the returned entry: even though both entries existed, the returned value is the canonical (channelNumber=7), not the variant.
-     */
     assert.deepEqual(returned, { channelNumber: 7 });
 
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
 
-    assert.equal("abc" in persisted, false, "canonical entry deleted");
-    assert.equal("abc-hulu" in persisted, false, "active variant entry deleted");
+    assert.equal("abc" in persisted, false, "the channel's entry is deleted");
+    assert.equal("abc-hulu" in persisted, false, "the leading variant's entry is deleted");
+    assert.equal("abc-cox" in persisted, false, "and so is a variant behind it");
+    assert.equal(hasChannelOverrides("abc"), false, "nothing is left to revert");
   });
 
-  test("returns the variant entry when canonical is absent (variant-only fallback)", async () => {
+  test("a change on a variant alone counts, and the helper answers no entry of the channel's own", async () => {
 
-    /* Variant-only revert case: the user has no canonical-stored override but does have a variant override. clearChannelOverrides falls back to returning the
-     * variant entry so callers still see a non-undefined result.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    await setFirstSource("abc", "abc-hulu");
-
-    let returned: unknown;
-
-    await mutateChannels((data) => {
-
-      data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "ABC-VARIANT-ONLY" };
-    });
-
-    await mutateChannels((data) => {
-
-      returned = clearChannelOverrides(data.channels, "abc");
-    });
-
-    assert.equal((returned as { channelSelector?: string }).channelSelector, "ABC-VARIANT-ONLY", "variant entry returned when canonical is absent");
-  });
-
-  test("returns undefined when neither canonical nor active variant exists", async () => {
-
-    /* No prior overrides for the channel. The helper still runs the deletes (they're no-ops via Reflect.deleteProperty) and returns undefined.
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
@@ -539,10 +512,102 @@ describe("clearChannelOverrides: dual-delete with canonical-precedence return", 
 
     await mutateChannels((data) => {
 
-      returned = clearChannelOverrides(data.channels, "abc");
+      data.channels["abc-yttv"] = { canonicalKey: "abc", channelSelector: "ABC-VARIANT-ONLY" };
+    });
+
+    assert.equal(hasChannelOverrides("abc"), true, "a source behind the head still counts");
+
+    await mutateChannels((data) => {
+
+      returned = clearSourceOverrides(data.channels, "abc");
     });
 
     assert.equal(returned, undefined);
+    assert.equal("abc-yttv" in (await readPersistedJson(ctx, "channels.json") as Record<string, unknown>), false);
+  });
+
+  test("a custom binding stands and alone does not count, and identity beside it counts and goes", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: "https://example.test/mine" };
+    });
+
+    assert.equal(hasChannelOverrides("abc"), false, "a custom binding alone is nothing to revert");
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { channelNumber: 7, url: "https://example.test/mine" };
+    });
+
+    assert.equal(hasChannelOverrides("abc"), true, "identity beside it is");
+
+    let returned: unknown;
+
+    await mutateChannels((data) => {
+
+      returned = clearSourceOverrides(data.channels, "abc");
+    });
+
+    assert.deepEqual(returned, { channelNumber: 7, url: "https://example.test/mine" }, "the answer is the entry as it stood");
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+
+    assert.deepEqual(persisted["abc"], { url: "https://example.test/mine" }, "the custom binding stands alone");
+    assert.equal(hasChannelOverrides("abc"), false);
+  });
+
+  test("a binding on a service the channel reaches is the catalog's half, so it counts and goes", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: "https://abc.com/another-page" };
+    });
+
+    assert.equal(hasChannelOverrides("abc"), true);
+
+    await mutateChannels((data) => {
+
+      clearSourceOverrides(data.channels, "abc");
+    });
+
+    assert.equal("abc" in (await readPersistedJson(ctx, "channels.json") as Record<string, unknown>), false);
+  });
+
+  test("a user-keyed variant stands and does not count, and a channel the user added or holding nothing counts as nothing to revert", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal(hasChannelOverrides("abc"), false, "a channel holding nothing");
+
+    let returned: unknown = "unset";
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-mine"] = { canonicalKey: "abc", url: "https://example.test/mine" };
+      data.channels["my-custom"] = { name: "Custom", url: "https://example.test/custom" };
+    });
+
+    assert.equal(hasChannelOverrides("abc"), false, "the source the user added");
+    assert.equal(hasChannelOverrides("my-custom"), false, "a channel the user added");
+
+    await mutateChannels((data) => {
+
+      returned = clearSourceOverrides(data.channels, "abc");
+    });
+
+    assert.equal(returned, undefined);
+    assert.ok("abc-mine" in (await readPersistedJson(ctx, "channels.json") as Record<string, unknown>), "the source the user added stands");
   });
 });
 
@@ -555,7 +620,7 @@ describe("mutateServiceOrder: post-write cache hydration", () => {
   test("after mutateServiceOrder via the service-order route, getServiceOrder reflects the new value", async () => {
 
     /* Mutate via the public route, then assert the in-memory cache reads back the new state. If mutateServiceOrder' post-write cache hydration regressed, the cache
-     * would lag behind disk and this assertion would fail. The filter is cleared at the end, since it outlives the context.
+     * would lag behind disk and this assertion would fail. The list is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 

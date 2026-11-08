@@ -2,7 +2,7 @@
  *
  * channels-table.test.ts: HTML-rendering integration coverage for the channel-table generator. The generator at routes/config/channels/table.ts produces
  * row HTML for each channel based on the resolved listing - identity from canonical, binding from variant - plus row classes that reflect state (predefined
- * vs user vs override, disabled, service-filtered). Render bugs in this layer surface to operators as channels rendered in the wrong state class even though
+ * vs user vs override, disabled, off the service list). Render bugs in this layer surface to operators as channels rendered in the wrong state class even though
  * the underlying data is correct.
  *
  * The generator is a pure string-producing function. We don't need a DOM here: assert via substring/regex on the generated string. The integration value over
@@ -12,16 +12,27 @@
  * A describe below reads the landing page's other wide tables, the reference tables and the profiles table, each in the shared scroll box the channel table's
  * wrapper is the precedent for.
  */
-import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson } from "../../helpers/integration.helpers.ts";
+import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { describe, test } from "node:test";
+import { describeSourceLogin, generateLoginPanel, generateServicesLink } from "../../../src/routes/config/channels/servicesPanel.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getUserChannelsFilePath,
+  mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
-import { generateChannelEditRow, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
-import { getChannelsParseErrorMessage, getUserChannelsFilePath, mutateChannels } from "../../../src/config/userChannels.ts";
+import { getAuthDomainForChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
+  setServiceOrder } from "../../../src/config/services.ts";
+import { markDomainAuth, markDomainAuthRequired } from "../../../src/config/health.ts";
+import { ACTIONS } from "../../../src/routes/clientActions.ts";
+import { CONFIG } from "../../../src/config/index.ts";
+import { DOMAIN_CONFIG } from "../../../src/config/sites.ts";
+import type { Mock } from "node:test";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
+import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
 import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
+import { serviceDisplaySpan } from "../../../src/routes/components.ts";
 import { writeFile } from "node:fs/promises";
 
 describe("generateChannelRowHtml - canonical / variant / override visual classes", () => {
@@ -114,11 +125,11 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
     await initializePersistence(ctx);
 
     assert.equal(generateChannelRowHtml("definitely-not-a-channel-x9z2"), "", "displayRow should be empty for a missing key");
-    assert.equal(generateChannelEditRow("definitely-not-a-channel-x9z2", getProfiles()), "", "editRow should be empty for a missing key");
+    assert.equal(generateChannelEditor("definitely-not-a-channel-x9z2", getProfiles()), "", "the editor should be empty for a missing key");
   });
 });
 
-describe("generateChannelEditRow - data-default reset-button contract for customized override fields", () => {
+describe("generateChannelEditor - data-default reset-button contract for customized override fields", () => {
 
   /* The channel edit form emits per-field `data-default` attributes that the client-side resetSetting / resetAllToDefaults handlers read to restore the
    * predefined value when the operator clicks the per-field reset button. The wire format is:
@@ -129,8 +140,8 @@ describe("generateChannelEditRow - data-default reset-button contract for custom
    *
    * The DOM-runtime suite covers the CLIENT side of the contract via synthesized fixture inputs. The accessor tier covers `getChannelCustomizations` /
    * `computeResetValue` directly. Neither tier covers the channel-edit-form output END-TO-END: the first test fills that gap by fetching the edit form the
-   * route serves for a customized override, the form the channel table places when the user opens Edit, and asserting the literal data-default attribute
-   * values appear on the right inputs. The rows after it read generateChannelEditRow, the builder the route answers through.
+   * route serves for a customized override, the form the channel editor shows when the user opens Edit, and asserting the literal data-default attribute
+   * values appear on the right inputs. The rows after it read generateChannelEditor, the builder the route answers through.
    */
 
   test("emits data-default with the predefined defaults for every customized field on an override channel", async () => {
@@ -157,45 +168,45 @@ describe("generateChannelEditRow - data-default reset-button contract for custom
     const app = await bootApp(ctx);
     const response = await fetch(app.urlFor("/config/channels/abc/edit-form"));
     const body = await response.json() as Record<string, unknown>;
-    const editRow = body["editRow"] as string;
+    const editor = body["editor"] as string;
 
     assert.equal(response.status, 200, "the route answers abc's edit form");
 
     // Tags hidden input carries data-default="Local" because the predefined default ["Local"] is joined by ", ". Verify the comma-join contract.
-    assert.match(editRow, /name="tags"[^>]*data-default="Local"/,
+    assert.match(editor, /name="tags"[^>]*data-default="Local"/,
       "tags field carries data-default with the predefined tags joined by comma-space");
 
     // hdhrEnabled checkbox: predefined default is implicit true (channels default to enabled in the lineup). After customization to false, data-default emits
     // the pre-stringified literal "true" - NOT the boolean true (which would render as data-default="true" anyway, but the contract is the string).
-    assert.match(editRow, /id="edit-abc-hdhrEnabled"[^>]*data-default="true"/,
-      "hdhrEnabled checkbox carries data-default=\"true\" (string, matching the resetValueFor stringification)");
+    assert.match(editor, /id="edit-abc-hdhrEnabled"[^>]*data-default="true"/,
+      "hdhrEnabled checkbox carries data-default=\"true\" (string, matching the resetValueOf stringification)");
 
-    // channelNumber field: predefined has no channelNumber, so the data-default is the empty string (resetValueFor maps the undefined predefined value to ""
-    // - see table.ts).
-    assert.match(editRow, /name="channelNumber"[^>]*data-default=""/,
+    // channelNumber field: predefined has no channelNumber, so the data-default is the empty string (resetValueOf maps the undefined predefined value to ""
+    // - see editor.ts).
+    assert.match(editor, /name="channelNumber"[^>]*data-default=""/,
       "channelNumber field carries data-default=\"\" when the predefined had no value");
 
     // guideTitle field: similarly defaults to empty string.
-    assert.match(editRow, /name="guideTitle"[^>]*data-default=""/,
+    assert.match(editor, /name="guideTitle"[^>]*data-default=""/,
       "guideTitle field carries data-default=\"\" when the predefined had no value");
 
     // logoUrl field: similarly defaults to empty string.
-    assert.match(editRow, /name="logoUrl"[^>]*data-default=""/,
+    assert.match(editor, /name="logoUrl"[^>]*data-default=""/,
       "logoUrl field carries data-default=\"\" when the predefined had no value");
   });
 
   test("does NOT emit data-default attributes on a non-customized predefined channel (predefined-only path skips defaults)", async () => {
 
-    // Negative test: when the channel has no override (predefined-only), generateChannelEditRow passes defaults: undefined to generateAdvancedFields, and the
+    // Negative test: when the channel has no override (predefined-only), generateChannelEditor passes defaults: undefined to generateChannelFieldGroups, and the
     // helpers skip the data-default attribute entirely (the defaultAttr ternary in generateTextField: `(options.defaultValue !== undefined) ? ... : ""`).
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const editRow = generateChannelEditRow("abc", getProfiles());
+    const editor = generateChannelEditor("abc", getProfiles());
 
     // The hdhr checkbox row should not carry data-default when the channel is not an override.
-    const hdhrLine = editRow.split("\n").find((line) => line.includes("id=\"edit-abc-hdhrEnabled\""));
+    const hdhrLine = editor.split("\n").find((line) => line.includes("id=\"edit-abc-hdhrEnabled\""));
 
     assert.ok(hdhrLine, "hdhrEnabled row was rendered");
     assert.equal(hdhrLine.includes("data-default"), false, "no data-default attribute on hdhrEnabled when not customized");
@@ -216,15 +227,15 @@ describe("generateChannelEditRow - data-default reset-button contract for custom
       data.channels["abc"] = { logoUrl: "https://example.test/logo.png?id=1&type=logo" };
     });
 
-    const editRow = generateChannelEditRow("abc", getProfiles());
+    const editor = generateChannelEditor("abc", getProfiles());
 
     // The current value (the customization) is in the value attribute, and a literal & must appear as &amp; in the rendered HTML.
-    assert.match(editRow, /value="https:\/\/example\.test\/logo\.png\?id=1&amp;type=logo"/,
+    assert.match(editor, /value="https:\/\/example\.test\/logo\.png\?id=1&amp;type=logo"/,
       "ampersand in customized logoUrl is HTML-escaped to &amp; in the value attribute");
   });
 });
 
-describe("generateChannelEditRow - the modified dot inside each customized row's label", () => {
+describe("generateChannelEditor - the modified dot inside each customized row's label", () => {
 
   test("a customized override's text, profile, tags and checkbox rows each carry the modified dot as their label's first child", async () => {
 
@@ -241,16 +252,137 @@ describe("generateChannelEditRow - the modified dot inside each customized row's
       data.channels["abc"] = { forceCapture: true, hdhrEnabled: false, name: "Custom ABC", profile: "fullscreenApi", tags: [ "News", "Sports" ] };
     });
 
-    const editRow = generateChannelEditRow("abc", getProfiles());
+    const editor = generateChannelEditor("abc", getProfiles());
     const dot = "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>";
 
-    assert.ok(editRow.includes("<label for=\"edit-name-abc\">" + dot + "Display Name</label>"), "the text row's label opens with the dot");
-    assert.ok(editRow.includes("<label for=\"edit-profile-abc\">" + dot + "Profile</label>"), "the profile row's label opens with the dot");
-    assert.ok(editRow.includes("<label>" + dot + "Tags</label>"), "the tags row's label opens with the dot");
-    assert.ok(editRow.includes("<label for=\"edit-abc-hdhrEnabled\">" + dot + "Include in HDHomeRun/Plex Lineup</label>"),
+    assert.ok(editor.includes("<label for=\"edit-name-abc\">" + dot + "Display Name</label>"), "the text row's label opens with the dot");
+    assert.ok(editor.includes("<label for=\"edit-profile-abc\">" + dot + "Profile</label>"), "the profile row's label opens with the dot");
+    assert.ok(editor.includes("<label>" + dot + "Tags</label>"), "the tags row's label opens with the dot");
+    assert.ok(editor.includes("<label for=\"edit-abc-hdhrEnabled\">" + dot + "Include in HDHomeRun/Plex Lineup</label>"),
       "the HDHomeRun checkbox row's label opens with the dot");
-    assert.ok(editRow.includes("<label for=\"edit-abc-forceCapture\">" + dot + "Force capture</label>"), "the force-capture checkbox row's label opens with the dot");
-    assert.equal(editRow.includes(dot + "<label"), false, "no dot sits beside a label as the row's own child");
+    assert.ok(editor.includes("<label for=\"edit-abc-forceCapture\">" + dot + "Force capture</label>"), "the force-capture checkbox row's label opens with the dot");
+    assert.equal(editor.includes(dot + "<label"), false, "no dot sits beside a label as the row's own child");
+  });
+});
+
+describe("generateChannelRowHtml - each icon's label names its channel", () => {
+
+  test("a screen reader hears which channel each icon acts on, the title staying short for the eye", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-channel"] = { name: "A & B", url: "https://example.test/live" };
+    });
+
+    const mine = generateChannelRowHtml("my-channel");
+
+    for(const { label, title } of [ { label: "Edit A &amp; B", title: "Edit" }, { label: "Delete A &amp; B", title: "Delete" },
+      { label: "Copy the stream URL for A &amp; B", title: "Copy stream URL" } ]) {
+
+      assert.ok(mine.includes("title=\"" + title + "\" aria-label=\"" + label + "\""), "the icon titled " + title + " reads its channel");
+    }
+
+    assert.ok(generateChannelRowHtml("abc").includes("title=\"Disable\" aria-label=\"Disable ABC\""));
+
+    await disablePredefinedChannels(["abc"]);
+
+    assert.ok(generateChannelRowHtml("abc").includes("title=\"Enable\" aria-label=\"Enable ABC\""));
+    await enablePredefinedChannels(["abc"]);
+  });
+});
+
+describe("generateChannelRowHtml - the Sources cell's icon run", () => {
+
+  /**
+   * Sets a list in memory holding the first count of cnn's services in group order, Channel Website third when the list reaches it, and answers the walk it makes. A
+   * list leaving Channel Website out ranks the website first, so such a list's walk holds one more source than the list does.
+   * @param count - How many of cnn's services the list holds.
+   * @returns The keys cnn's walk holds.
+   */
+  const listCnn = (count: number): readonly string[] => {
+
+    const tags = (getServiceGroup("cnn")?.variants ?? []).map((source) => source.listTag).filter((tag) => tag !== "direct");
+
+    setServiceOrder([ ...tags.slice(0, 2), "direct", ...tags.slice(2) ].slice(0, count));
+
+    return getTuneWalk("cnn");
+  };
+
+  // cnn's Sources cell as its row renders it.
+  const cnnCell = (): string => /<button type="button" class="sources-cell"[\s\S]*?<\/button>/.exec(generateChannelRowHtml("cnn"))?.[0] ?? "";
+
+  // A source's icon as the cell draws it: its service's icon alone, read as the first source's is, its own URL's domain where its service has none.
+  const iconOf = (sourceKey: string): string => {
+
+    const meta = getServiceMeta().get(getServiceTagForChannel(sourceKey));
+
+    return serviceDisplaySpan(getSourceLabel(sourceKey) ?? "", meta?.domain ?? getAuthDomainForChannel(sourceKey), meta?.iconUrl, false, true);
+  };
+
+  test("the sources after the first follow a joiner as their services' icons in walk order up to the run's length, then a count titled with the rest", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    try {
+
+      const walk = listCnn(Number.POSITIVE_INFINITY);
+
+      await mutateChannels((data) => {
+
+        promoteSource(data, "cnn", walk[0] ?? "");
+      });
+
+      const html = cnnCell();
+      const labels = walk.map((sourceKey) => getSourceLabel(sourceKey) ?? "");
+
+      assert.deepEqual(getTuneWalk("cnn"), walk, "precondition: naming the head first moved no source");
+      assert.ok(walk.length >= 6, "precondition: the walk runs past the icon run's length");
+      assert.equal(walk[2], "cnn", "precondition: the channel's website stands where the list puts it, behind other sources");
+      assert.ok(html.includes("<span class=\"sources-cell-more\" aria-hidden=\"true\">&rsaquo;</span><span class=\"sources-cell-icons\">" +
+        walk.slice(1, 5).map(iconOf).join("") + "<span class=\"sources-cell-more\" title=\"" + escapeHtml(labels.slice(5).join(", ")) + "\">+" +
+        String(walk.length - 5) + "</span></span><span class=\"badge badge-next-stream\">Own order</span></button>"),
+      "the joiner, a full run of icons in walk order, the count titled with the rest, and the badge after the run");
+      assert.ok(html.includes("aria-label=\"Sources for CNN: " + labels.map((label) => escapeHtml(label)).join(", ") + "\""), "the label names every source");
+      assert.equal(getServiceMeta().get(getServiceTagForChannel("cnn"))?.domain, undefined, "precondition: Channel Website has no domain of its own");
+      assert.ok(html.includes(" data-domain=\"" + getAuthDomainForChannel("cnn") + "\" data-logo-only>" + escapeHtml(labels[2] ?? "") + "</span>"),
+        "so the website's icon draws its own URL's domain");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("a run holds each source that follows up to its length with no count, and a walk of one source shows neither joiner nor run", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    try {
+
+      const five = listCnn(5);
+
+      assert.equal(five.length, 5, "precondition: the walk fills the run exactly");
+      assert.ok(cnnCell().includes("<span class=\"sources-cell-icons\">" + five.slice(1).map(iconOf).join("") + "</span>"), "a full run of icons and no count");
+
+      const two = listCnn(1);
+
+      assert.equal(two.length, 2, "precondition: the website leads a list leaving it out");
+      assert.ok(cnnCell().includes("<span class=\"sources-cell-icons\">" + iconOf(two[1] ?? "") + "</span>"), "one icon follows the head");
+
+      assert.equal(listCnn(0).length, 1, "precondition: no list walks the head alone");
+      assert.ok(cnnCell().includes("class=\"provider-display\""), "the head is named");
+      assert.doesNotMatch(cnnCell(), /sources-cell-more|sources-cell-icons/, "and nothing follows it");
+    } finally {
+
+      setServiceOrder([]);
+    }
   });
 });
 
@@ -287,6 +419,782 @@ describe("generateChannelRowHtml - Profile column explicit vs auto-resolved bran
     // Distinct from the auto-resolved branch: neither the "(auto)" suffix nor the muted styling appears on an explicit assignment.
     assert.equal(profileCell.includes("(auto)"), false, "an explicit profile must not carry the (auto) marker the auto-resolved branch appends");
     assert.equal(profileCell.includes("text-muted"), false, "an explicit profile must not carry the text-muted styling the auto-resolved branch applies");
+  });
+});
+
+describe("generateChannelRowHtml - the login and health icons open the panels", () => {
+
+  // Reads one of a row's panel icons, its opening tag and the wrapper around it.
+  const icon = (row: string, name: "health" | "login"): RegExpExecArray => {
+
+    const match = new RegExp("<div class=\"dropdown\"><button ([^>]*btn-icon-" + name + "[^>]*)>").exec(row);
+
+    assert.ok(match, "the " + name + " icon sits directly in a .dropdown, so the outside closer leaves the panel it opens");
+
+    return match;
+  };
+
+  test("each icon is a button with a static aria-haspopup, its channel's name in its label, its action, and its channel's key", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const row = generateChannelRowHtml("abc");
+    const login = icon(row, "login")[1] ?? "";
+    const health = icon(row, "health")[1] ?? "";
+
+    assert.match(login, /aria-haspopup="dialog"/);
+    assert.match(login, /aria-label="Login status for ABC"/);
+    assert.match(login, new RegExp("data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\" data-channel-key=\"abc\""));
+    assert.match(health, /aria-haspopup="dialog"/);
+    assert.match(health, /aria-label="Health for ABC"/);
+    assert.match(health, new RegExp("data-click-action=\"" + ACTIONS.toggleChannelHealthPanel + "\" data-channel-key=\"abc\""));
+    assert.match(health, /title="Not yet tuned\."/, "the health title keeps today's sentence for a channel with a source");
+    assert.doesNotMatch(row, /aria-expanded/, "a client-set state on a row's control would not survive a rebuild, so the row carries none");
+  });
+
+  test("a disabled channel keeps a placeholder in each icon's place, so the columns stay aligned", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const disabled = CONFIG.channels.disabledPredefined;
+
+    CONFIG.channels.disabledPredefined = ["abc"];
+
+    try {
+
+      const row = generateChannelRowHtml("abc");
+
+      assert.equal(row.match(/<span class="btn-icon-placeholder"><\/span>/g)?.length, 2, "each place holds a placeholder");
+      assert.doesNotMatch(row, /btn-icon-(login|health)/, "and neither icon renders");
+    } finally {
+
+      CONFIG.channels.disabledPredefined = disabled;
+    }
+  });
+
+  test("a channel with every listed source off says so, and one on no listed service says that", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["sling-only"] = { name: "Sling Only", url: "https://watch.sling.com/watch/one" };
+      data.channelSources["cnn"] = { off: [ "cnn", "cnn-hulu" ] };
+    });
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      assert.match(icon(generateChannelRowHtml("cnn"), "health")[1] ?? "", /title="Every source is off, so this channel has no available sources\."/);
+      assert.match(icon(generateChannelRowHtml("sling-only"), "health")[1] ?? "",
+        /title="None of this channel&#39;s services is on your list, so it has no available sources\."/);
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+});
+
+describe("generateServicesLink", () => {
+
+  // Reads what the link's icon strip holds.
+  const iconStrip = (html: string): string => /<span class="services-link-icons">(.*?)<\/span><\/a>/.exec(html)?.[1] ?? "";
+
+  test("with no list saved the link reads Services alone, and the note hides at zero", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const html = generateServicesLink();
+
+    assert.match(html, /<a class="services-link" href="#channels\/services" title="Rank your streaming services"><span>Services<\/span>/);
+    assert.equal(iconStrip(html), "", "a list not chosen lists nothing");
+    assert.match(html, /<span class="services-link-note" id="own-order-note" hidden>/);
+  });
+
+  test("the link draws the first six listed services' icons alone, Channel Website as the globe, a tag no store names as its text", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    setServiceOrder([ "hulu", "direct", "gone-service", "sling", "yttv", "cox", "fios", "xfinity" ]);
+
+    try {
+
+      const strip = iconStrip(generateServicesLink());
+      const spans = Array.from(strip.matchAll(/<span class="provider-display"([^>]*)>([^<]*)<\/span>/g),
+        ([ , attrs, name ]) => ({ attrs: attrs ?? "", name: name ?? "" }));
+
+      assert.deepEqual(spans.map(({ name }) => name), [ "Hulu", "gone-service", "Sling TV", "YouTube TV", "Cox Contour TV" ], "the first six, less the globe's place");
+      assert.ok(spans.every(({ attrs }) => attrs.includes("data-logo-only")), "each span asks the icon pass for its icon alone");
+      assert.equal((strip.match(/class="provider-generic-icon"/g) ?? []).length, 1, "Channel Website takes the globe");
+      assert.ok(strip.indexOf("Hulu") < strip.indexOf("provider-generic-icon"), "in its place on the list");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("the note counts the channels holding an order of their own", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: ["abc"] };
+    });
+
+    assert.match(generateServicesLink(), /<span class="services-link-note" id="own-order-note">1 channel has its own order<\/span>/);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["cnn"] = { first: ["cnn-hulu"] };
+    });
+
+    assert.match(generateServicesLink(), /<span class="services-link-note" id="own-order-note">2 channels have their own order<\/span>/);
+  });
+
+  test("a list answer, a reset and a restore each carry the link", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: ["abc"] };
+    });
+
+    const saved = await postJson(app, "/config/service-order", { services: [ "direct", "hulu" ] });
+
+    try {
+
+      assert.match(String(saved.body["linkHtml"]), /data-logo-only>Hulu<\/span>/, "the list's answer draws the list it wrote");
+
+      const reset = await postJson(app, "/config/channels/reset-sources", {});
+
+      assert.match(String(reset.body["linkHtml"]), /own-order-note" hidden/, "the reset's answer holds the note it hid");
+
+      const restored = await postJson(app, "/config/channels/restore-sources", { channelSources: reset.body["previous"] });
+
+      assert.match(String(restored.body["linkHtml"]), /1 channel has its own order/, "the restore's answer holds the note it brought back");
+    } finally {
+
+      await postJson(app, "/config/service-order", { services: [] });
+    }
+  });
+});
+
+describe("the login panel a row opens", () => {
+
+  // Reads a panel's rows, each as its opening button attributes, the state words and the button's text.
+  const panelRows = (html: string): { attrs: string; label: string; state: string }[] => Array.from(
+    html.matchAll(/<span class="login-alert-words[^"]*">([^<]*)<\/span><span class="login-alert-actions"><button ([^>]*)>([^<]*)<\/button>/g),
+    ([ , state, attrs, label ]) => ({ attrs: attrs ?? "", label: label ?? "", state: state ?? "" }));
+
+  test("the route answers a heading and a row per source, unstored, and refuses a channel the list does not hold", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const answer = await fetch(app.urlFor("/config/channels/abc/login-panel"));
+    const body = await answer.json() as { panelHtml: string; success: boolean };
+
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers.get("cache-control"), "no-store", "the answer is each source's login as it stands, so no cache holds it");
+    assert.match(body.panelHtml, /Login for ABC's Sources/);
+    assert.equal(panelRows(body.panelHtml).length, (body.panelHtml.match(/login-alert-row/g) ?? []).length, "each row carries its state and its button");
+    assert.ok(panelRows(body.panelHtml).length > 1, "the catalog channel has several sources");
+
+    const refused = await fetch(app.urlFor("/config/channels/no-such-channel/login-panel"));
+
+    assert.equal(refused.status, 404);
+    assert.equal((await refused.json() as { error: string }).error, "Only a channel in the channel list has a login panel.");
+  });
+
+  test("each state reads in its row, with Log in again when verified", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    markDomainAuth("hulu.com");
+    markDomainAuthRequired("watch.sling.com");
+    markDomainAuthRequired("sling.com");
+
+    const html = generateLoginPanel("cnn");
+    const rowOf = (service: string): { attrs: string; label: string; state: string } | undefined => panelRows(html).find(({ attrs }) => attrs.includes("data-service=\"" +
+      service + "\""));
+
+    assert.equal(rowOf("hulu")?.state, "Verified");
+    assert.equal(rowOf("hulu")?.label, "Log in again");
+    assert.equal(rowOf("sling")?.state, "Needs login");
+    assert.equal(rowOf("sling")?.label, "Log in");
+    assert.equal(rowOf("cox")?.state, "Not yet verified");
+    assert.equal(rowOf("cox")?.label, "Log in");
+  });
+
+  test("a provider's button names its service and any other names the source's URL, each closing the panel, never naming the channel for a login", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const rows = panelRows(generateLoginPanel("cnn"));
+    const website = rows.find(({ attrs }) => attrs.includes(ACTIONS.startSourceLogin));
+    const provider = rows.find(({ attrs }) => attrs.includes("data-service=\"hulu\""));
+
+    assert.match(website?.attrs ?? "", /data-url="https:\/\/www\.cnn\.com\/videos\/cnn"/, "a channel website logs in at its own URL");
+    assert.match(website?.attrs ?? "", /aria-label="Log in to CNN\.com"/);
+    assert.match(provider?.attrs ?? "", new RegExp("data-click-action=\"" + ACTIONS.startServiceLogin + "\""), "a provider logs in through its service");
+    assert.match(provider?.attrs ?? "", /aria-label="Log in to Hulu"/);
+
+    for(const { attrs } of rows) {
+
+      assert.match(attrs, /data-click-close-dropdown/, "each button closes the panel, so the login box is not left beneath it");
+    }
+  });
+
+  test("a URL with no service behind it reads as tracked by nothing, and the original it sits beside reads its own state", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+    });
+
+    markDomainAuth("cnn.com");
+    markDomainAuth("example.test");
+    markDomainAuth("hulu.com");
+
+    assert.equal(describeSourceLogin("cnn").status, "untracked", "a custom source is tracked by nothing, whatever its domain holds");
+    assert.equal(describeSourceLogin("cnn:predefined").status, "verified", "the original keeps its domain's state");
+    assert.equal(describeSourceLogin("cnn-hulu").status, "verified");
+
+    const rows = panelRows(generateLoginPanel("cnn"));
+
+    assert.deepEqual(rows.filter(({ state }) => state === "No login tracked").map(({ label }) => label), ["Log in"],
+      "the custom source alone says so, and offers a login");
+    assert.match(generateLoginPanel("cnn"), /data-url="https:\/\/example\.test\/my-cnn"/, "its button names the URL the user entered");
+  });
+
+  test("a channel the user added reads as tracked by nothing on no service, and as its domain's state on a service", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-channel"] = { name: "My Channel", url: "https://example.test/mine" };
+      data.channels["my-hulu"] = { name: "My Hulu", url: "https://www.hulu.com/mine" };
+    });
+
+    markDomainAuth("example.test");
+    markDomainAuthRequired("hulu.com");
+
+    assert.equal(describeSourceLogin("my-channel").status, "untracked", "its URL has no service behind it, whatever its domain holds");
+    assert.equal(describeSourceLogin("my-hulu").status, "needsLogin", "a service stands behind this one");
+    assert.deepEqual(panelRows(generateLoginPanel("my-channel")).map(({ state }) => state), ["No login tracked"]);
+    assert.deepEqual(panelRows(generateLoginPanel("my-hulu")).map(({ state }) => state), ["Needs login"]);
+  });
+
+  test("a source added through Browse reads its service's state, verified and needing login, as the row's icon does when it leads", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["ahc"] = { first: ["ahc-hulu"] };
+      data.channels["ahc-hulu"] = { canonicalKey: "ahc", name: "AHC", url: "https://www.hulu.com/watch/ahc" };
+    });
+
+    const stateOfHulu = (): string | undefined => panelRows(generateLoginPanel("ahc")).find(({ attrs }) => attrs.includes("data-service=\"hulu\""))?.state;
+
+    assert.equal(describeSourceLogin("ahc-hulu").status, "notVerified", "no login is recorded yet");
+    assert.equal(stateOfHulu(), "Not yet verified");
+
+    markDomainAuth("hulu.com");
+
+    assert.equal(describeSourceLogin("ahc-hulu").status, "verified");
+    assert.equal(stateOfHulu(), "Verified");
+    assert.match(generateChannelRowHtml("ahc"), /class="btn-icon btn-icon-login health-success"/, "the row's icon agrees");
+
+    markDomainAuthRequired("hulu.com");
+
+    assert.equal(describeSourceLogin("ahc-hulu").status, "needsLogin");
+    assert.equal(stateOfHulu(), "Needs login");
+    assert.match(generateChannelRowHtml("ahc"), /class="btn-icon btn-icon-login health-failed"/, "the row's icon agrees");
+  });
+
+  /**
+   * Reads a row's login icon: its class and its title.
+   * @param key - The channel key.
+   * @returns What the icon shows.
+   */
+  function loginIcon(key: string): { className: string; title: string } {
+
+    const icon = /<button type="button" class="(btn-icon btn-icon-login[^"]*)" title="([^"]*)"/.exec(generateChannelRowHtml(key));
+
+    assert.ok(icon, "the row renders a login icon for " + key);
+
+    return { className: icon[1] ?? "", title: icon[2] ?? "" };
+  }
+
+  // A title's first sentence, and all of one for a source no login is tracked for.
+  const LOGIN_ACTION = "Click to log in to this channel&#39;s sources.";
+
+  test("a channel the user added on a service reads its domain's state on the row's login icon, in color and in title, as the panel does", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-hulu"] = { name: "My Hulu", url: "https://www.hulu.com/mine" };
+    });
+
+    assert.equal(describeSourceLogin("my-hulu").status, "notVerified");
+    assert.deepEqual(loginIcon("my-hulu"), { className: "btn-icon btn-icon-login", title: LOGIN_ACTION + " Hulu not yet verified." });
+
+    markDomainAuth("hulu.com");
+
+    assert.equal(describeSourceLogin("my-hulu").status, "verified");
+    assert.equal(loginIcon("my-hulu").className, "btn-icon btn-icon-login health-success");
+    assert.ok(loginIcon("my-hulu").title.startsWith(LOGIN_ACTION + " Hulu verified "));
+
+    markDomainAuthRequired("hulu.com");
+
+    assert.equal(describeSourceLogin("my-hulu").status, "needsLogin");
+    assert.equal(loginIcon("my-hulu").className, "btn-icon btn-icon-login health-failed");
+    assert.ok(loginIcon("my-hulu").title.startsWith(LOGIN_ACTION + " Hulu needs login (detected "));
+  });
+
+  test("a source no login is tracked for leaves the row's login icon with no color and a title ending after its first sentence, whatever its domain holds", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+      data.channels["my-channel"] = { name: "My Channel", url: "https://example.test/mine" };
+    });
+
+    markDomainAuth("cnn.com");
+    markDomainAuth("example.test");
+
+    const untracked = { className: "btn-icon btn-icon-login", title: LOGIN_ACTION };
+
+    assert.equal(describeSourceLogin("cnn").status, "untracked");
+    assert.deepEqual(loginIcon("cnn"), untracked, "a custom source leading the channel");
+    assert.equal(describeSourceLogin("my-channel").status, "untracked");
+    assert.deepEqual(loginIcon("my-channel"), untracked, "a channel the user added on no service");
+
+    markDomainAuthRequired("example.test");
+
+    assert.deepEqual(loginIcon("cnn"), untracked, "a flagged domain colors no icon a source it tracks nothing for leads");
+  });
+
+  test("the row's login icon reads the source the next tune tries first, so a source named ahead of a custom one speaks for the row", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+      data.channelSources["cnn"] = { first: ["cnn:predefined"] };
+    });
+
+    markDomainAuthRequired("cnn.com");
+
+    assert.equal(describeSourceLogin("cnn:predefined").status, "needsLogin");
+    assert.equal(loginIcon("cnn").className, "btn-icon btn-icon-login health-failed");
+  });
+});
+
+describe("the service map a table render reads", () => {
+
+  // Every service map walks the domain table once, so the walks of it are what a render's maps cost.
+  const countWalks = (entries: Mock<typeof Object.entries>): number => entries.mock.calls.filter((call) => call.arguments[0] === DOMAIN_CONFIG).length;
+
+  test("a patch builds one map however many rows it renders, and a page's rows share one", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const keys = getChannelListing().map(({ key }) => key);
+
+    assert.ok(keys.length > 10, "precondition: the catalog gives each surface many rows");
+
+    const entries = t.mock.method(Object, "entries");
+
+    buildChannelTablePatch(keys);
+
+    assert.equal(countWalks(entries), 1, "the patch builds one map");
+
+    entries.mock.resetCalls();
+    generateChannelsPanel();
+
+    assert.ok(countWalks(entries) < keys.length, "the rows of a page share one map, whatever the page's other surfaces each read");
+  });
+});
+
+describe("generateChannelEditor - the tabs and the source rows", () => {
+
+  // Reads the source keys of a form's rows, in their order. The template holds a row the form does not until a press places it.
+  const rowKeysOf = (editor: string): string[] => Array.from(editor.replace(/<template[\s\S]*<\/template>/, "")
+    .matchAll(/<li class="source-row[^"]*" data-source-key="([^"]*)"/g), ([ , key ]) => key ?? "");
+
+  // Reads one row's markup out of a form.
+  const rowOf = (editor: string, key: string): string => {
+
+    const start = editor.indexOf("data-source-key=\"" + key + "\"");
+
+    assert.ok(start >= 0, "the form holds a row for " + key);
+
+    return editor.slice(start, editor.indexOf("</li>", start));
+  };
+  const DOT = "<span class=\"modified-dot\"";
+
+  test("the head names the channel, its key and its health, Details lays identity flat, and Sources holds a row per source, every panel in the document", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    setServiceOrder([ "direct", "hulu", "cox" ]);
+
+    try {
+
+      const editor = generateChannelEditor("abc", getProfiles());
+
+      assert.match(editor, /data-editor-title="Edit ABC"/);
+      assert.ok(editor.includes("Key: abc"));
+      assert.ok(editor.includes("Not yet tuned."), "the head carries the row's health sentence");
+      assert.ok(editor.includes(">Details</button>"));
+      assert.ok(editor.includes(">Sources (3)</button>"));
+      assert.match(editor, /id="edit-panel-details"/);
+      assert.match(editor, /id="edit-panel-sources"/);
+      assert.equal(editor.includes("advanced-toggle"), false, "the editor shows its fields flat");
+
+      const details = editor.slice(editor.indexOf("id=\"edit-panel-details\""), editor.indexOf("id=\"edit-panel-sources\""));
+
+      for(const label of [ "Display Name", "Channel Number", "Station ID", "Guide Title", "Logo URL", "Include in HDHomeRun/Plex Lineup", "Force capture" ]) {
+
+        assert.ok(details.includes(label), label + " stands on Details");
+      }
+
+      assert.equal(details.includes("Stream URL"), false, "a binding field stands in its source's row");
+      assert.ok(details.indexOf("sources-summary") < details.indexOf("Display Name"), "Details opens with the summary");
+      assert.ok(details.includes("ABC.com, then Hulu, then Cox Contour TV"));
+      assert.ok(details.includes("Manage Sources"));
+      assert.deepEqual(rowKeysOf(editor), [ "abc", "abc-hulu", "abc-cox" ]);
+
+      const hulu = rowOf(editor, "abc-hulu");
+
+      assert.ok(hulu.includes("data-default-rank=\"1\""));
+      assert.ok(hulu.includes("data-label=\"Hulu\""));
+      assert.ok(hulu.includes("<input type=\"hidden\" name=\"order\" value=\"abc-hulu\">"));
+      assert.match(hulu, /name="on" value="abc-hulu" aria-label="Use Hulu for ABC" checked/);
+      assert.ok(hulu.includes("name=\"url:abc-hulu\""));
+      assert.ok(hulu.includes("name=\"profile:abc-hulu\""));
+      assert.ok(hulu.includes("name=\"channelSelector:abc-hulu\""));
+      assert.ok(hulu.includes("list=\"edit-abc-hulu-selectorList\""));
+      assert.ok(editor.includes("Next Tune Tries"));
+      assert.ok(editor.includes("ABC.com \u2192 Hulu \u2192 Cox Contour TV"));
+      assert.match(editor, /<form[^>]* novalidate/);
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("with no list saved Next Tune Tries and the summary name the head alone, and a list with every source off says nothing is left", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const noList = generateChannelEditor("abc", getProfiles());
+
+    assert.match(noList, /data-has-list="false"/);
+    assert.match(noList, /source-next-tune-walk">ABC\.com</, "no list means no fallback, so the head alone is named");
+    assert.match(noList, /sources-summary-walk">ABC\.com</);
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { off: [ "abc", "abc-hulu" ] };
+      });
+
+      const allOff = generateChannelEditor("abc", getProfiles());
+
+      assert.ok(allOff.includes("Nothing. Every source is off, so this channel has no available sources and leaves your playlist."));
+      assert.ok(allOff.includes("No available sources"));
+      assert.ok(allOff.includes("Every source is off, so this channel has no available sources."), "the head says why");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("a channel on no listed service has no rows, says so, and names the service to check", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["solo-sling"] = { name: "Solo", url: "https://watch.sling.com/solo" };
+    });
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      const editor = generateChannelEditor("solo-sling", getProfiles());
+
+      assert.deepEqual(rowKeysOf(editor), []);
+      assert.ok(editor.includes(">Sources (0)</button>"));
+      assert.ok(editor.includes("None of this channel&#39;s services is on your list, so it has no available sources."));
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("each row's chip and detail read its source's login, a custom source reads Your URL, and the original beside it is read-only", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+    });
+
+    markDomainAuth("hulu.com");
+    markDomainAuthRequired("watch.sling.com");
+    markDomainAuthRequired("sling.com");
+
+    const editor = generateChannelEditor("cnn", getProfiles());
+    const hulu = rowOf(editor, "cnn-hulu");
+    const sling = rowOf(editor, "cnn-sling");
+    const cox = rowOf(editor, "cnn-cox");
+    const custom = rowOf(editor, "cnn");
+    const original = rowOf(editor, "cnn:predefined");
+
+    assert.match(hulu, />Verified<\/span>/);
+    assert.match(hulu, /Verified [^<]*\.</);
+    assert.match(sling, />Needs login<\/span>/);
+    assert.ok(sling.includes("Log in from this channel&#39;s login icon."));
+    assert.match(cox, />Not yet verified<\/span>/);
+    assert.ok(cox.includes("PrismCast cannot tell whether this website needs a login until a tune succeeds."));
+    assert.match(custom, />Your URL<\/span>/);
+    assert.ok(custom.includes("A URL you entered. It goes first by default and moves like any source."));
+    assert.ok(original.includes("This is the channel&#39;s predefined source, so its values cannot change here."));
+    assert.match(original, /name="url:cnn:predefined"[^>]* disabled/);
+    assert.match(original, /name="profile:cnn:predefined" disabled/);
+    assert.match(original, /name="channelSelector:cnn:predefined"[^>]* disabled/);
+    assert.equal(original.includes("View profile reference"), false, "a field that takes nothing needs no guide to filling it");
+  });
+
+  test("a row marks only what its own entry holds: a variant shows nothing for the canonical's change, and a custom or user-keyed row nothing at all", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { channelSelector: "OWN-SELECTOR" };
+      data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "HULU-SELECTOR" };
+      data.channels["ahc-hulu"] = { canonicalKey: "ahc", channelSelector: "Mine", url: "https://www.hulu.com/watch/ahc" };
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+    });
+
+    const editor = generateChannelEditor("abc", getProfiles());
+    const own = rowOf(editor, "abc");
+    const hulu = rowOf(editor, "abc-hulu");
+    const cox = rowOf(editor, "abc-cox");
+
+    assert.ok(own.includes(DOT), "the canonical's change marks its own row");
+    assert.ok(hulu.includes(DOT), "the variant's change marks its own row");
+    assert.match(hulu, /name="channelSelector:abc-hulu"[^>]*data-default="ABC"/, "and its reset goes to its own catalog value");
+    assert.equal(cox.includes(DOT), false, "a row holding nothing marks nothing, whatever its siblings hold");
+    assert.equal(cox.includes("btn-reset"), false);
+
+    const customized = generateChannelEditor("cnn", getProfiles());
+
+    assert.equal(rowOf(customized, "cnn").includes(DOT), false, "a custom source has no catalog value to go back to");
+    assert.equal(rowOf(customized, "cnn").includes("btn-reset"), false, "its reset would turn it back into the original");
+
+    const browsed = rowOf(generateChannelEditor("ahc", getProfiles()), "ahc-hulu");
+
+    assert.equal(browsed.includes(DOT), false, "a source the user added holds no change of a catalog value");
+    assert.equal(browsed.includes("btn-reset"), false);
+  });
+
+  test("Revert shows for a change anywhere on the channel the catalog can undo, a variant's alone counting and a custom binding alone not", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal(generateChannelEditor("abc", getProfiles()).includes("Revert to Defaults"), false);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "HULU-SELECTOR" };
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+    });
+
+    assert.equal(generateChannelEditor("abc", getProfiles()).includes("Revert to Defaults"), true, "a variant's change alone shows it");
+    assert.equal(generateChannelEditor("cnn", getProfiles()).includes("Revert to Defaults"), false, "the route refuses a custom binding alone");
+  });
+
+  test("the foot of Sources names what the rows cannot show: a channel the user added, a source the list leaves out, and the only service a channel is on", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-channel"] = { name: "My Channel", url: "https://example.test/mine" };
+      data.channels["solo-sling"] = { name: "Solo", url: "https://watch.sling.com/solo" };
+    });
+
+    assert.ok(generateChannelEditor("my-channel", getProfiles()).includes("A channel you added. It has one source, its custom URL."));
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      const unlisted = getUnlistedSources("abc").map((source) => source.label);
+
+      assert.ok(unlisted.length > 2, "precondition: the list leaves out at least three of abc's sources");
+      assert.ok(generateChannelEditor("abc", getProfiles()).includes("ABC is also on " + unlisted.slice(0, -1).join(", ") + " and " + String(unlisted.at(-1)) +
+        ". Check a service on the Services tab to use it here."), "the names read A, B and C, with no comma before the last");
+      assert.ok(generateChannelEditor("solo-sling", getProfiles()).includes("Solo is only on Sling TV. Check Sling TV on the Services tab to use it."));
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("Add Custom Source shows on a catalog channel with no custom source, its row a template, and a source the user added offers Remove Source", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const plain = generateChannelEditor("abc", getProfiles());
+
+    assert.ok(plain.includes("Add Custom Source"));
+    assert.equal(rowKeysOf(plain).includes("+custom"), false, "the template's row is no row of the form until a press places it");
+    assert.match(plain, /<template class="source-custom-template">\n<li class="source-row" data-source-key="\+custom" data-default-rank="-1"/);
+    assert.ok(rowOf(plain, "+custom").includes("Remove Source"));
+    assert.equal(rowOf(plain, "+custom").includes("name=\"remove\""), false, "a row not yet saved has no removal to post");
+    assert.equal(rowOf(plain, "+custom").includes("badge"), false, "its name reads the chip's words, so no chip repeats them");
+    assert.ok(rowOf(plain, "+custom").includes("A URL you entered. It goes first by default and moves like any source."));
+    assert.equal(rowOf(plain, "abc-hulu").includes("Remove Source"), false, "a catalog source cannot be removed");
+    assert.equal(rowOf(plain, "abc").includes("Remove Source"), false);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-mine"] = { canonicalKey: "abc", url: "https://other.test/abc" };
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+      data.channels["my-channel"] = { name: "My Channel", url: "https://example.test/mine" };
+    });
+
+    assert.ok(rowOf(generateChannelEditor("abc", getProfiles()), "abc-mine").includes("Remove Source"), "a source the user added can go");
+
+    const customized = generateChannelEditor("cnn", getProfiles());
+
+    assert.equal(customized.includes("Add Custom Source"), false, "a channel holds one custom source");
+    assert.ok(rowOf(customized, "cnn").includes("Remove Source"));
+    assert.ok(rowOf(customized, "cnn").includes(">Your URL<"), "a saved custom source is named by its domain, so its chip shows");
+    assert.equal(rowOf(customized, "cnn:predefined").includes("Remove Source"), false, "the original cannot be removed");
+
+    const added = generateChannelEditor("my-channel", getProfiles());
+
+    assert.equal(added.includes("Add Custom Source"), false, "a channel the user added has no original for one to sit beside");
+    assert.equal(rowOf(added, "my-channel").includes("Remove Source"), false, "its one source cannot be removed");
+  });
+
+  test("a custom source on a service the list leaves out holds the add's place, and the foot line names it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["ahc"] = { url: "https://watch.sling.com/mine" };
+    });
+
+    setServiceOrder([ "direct", "cox" ]);
+
+    try {
+
+      const editor = generateChannelEditor("ahc", getProfiles());
+
+      assert.equal(rowKeysOf(editor).includes("ahc"), false, "precondition: its row is off the list");
+      assert.equal(editor.includes("Add Custom Source"), false);
+      assert.match(editor, /American Heroes is also on Custom \(sling\.com\)/);
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("a source's label and the channel's name enter the row escaped", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { name: "A <b> & \"C\"" };
+    });
+
+    const editor = generateChannelEditor("abc", getProfiles());
+
+    assert.ok(editor.includes("data-editor-title=\"Edit A &lt;b&gt; &amp; &quot;C&quot;\""));
+    assert.equal(editor.includes("A <b>"), false);
   });
 });
 
@@ -435,25 +1343,40 @@ describe("generateChannelsPanel - prose elements render as single lines", () => 
   });
 });
 
-describe("generateChannelsPanel - the frame around the table's wrapper", () => {
+describe("generateChannelsPanel - the table's wrapper and the channel editor's shell", () => {
 
-  test("opens the frame directly around the scrolling wrapper and closes it right after the wrapper's close", async () => {
+  test("the table opens directly inside its scrolling wrapper, and one empty editor shell sits outside it, with an X and no footer", async () => {
 
-    /* An open edit form bounds its width by the frame's, which is the wrapper's widest visible width only while the wrapper opens directly inside the frame,
-     * and the frame carries the space under the table, so it closes right after the wrapper closes behind the table. The panel joins its lines with "\n", so
-     * each of these tags sits on a line of its own.
+    /* The dialog holds no row and no column count, so the table carries nothing for an editor, and the shell stays empty until a channel's form lands. The form carries
+     * its own footer, so the shell's content closes directly into the box and the root. The panel joins its lines with "\n", so each of these tags sits on a line of its
+     * own.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     const panel = generateChannelsPanel();
-    const frameOpen = panel.indexOf("<div class=\"channel-table-frame\">");
+    const wrapperOpen = panel.indexOf("<div class=\"channel-table-wrapper\">");
+    const shellOpen = panel.indexOf("<div id=\"channel-editor\" class=\"wizard-modal\"");
+    const shell = panel.slice(shellOpen, panel.indexOf("id=\"channel-editor-content\""));
 
-    assert.ok(frameOpen >= 0, "the panel renders the frame");
-    assert.ok(panel.startsWith("<div class=\"channel-table-frame\">\n<div class=\"channel-table-wrapper\">\n<table ", frameOpen),
-      "the wrapper, and the table inside it, open directly inside the frame");
-    assert.ok(panel.startsWith("</table>\n</div>\n</div>", panel.indexOf("</table>", frameOpen)), "the frame closes right after the wrapper's close behind the table");
+    assert.ok(panel.startsWith("<div class=\"channel-table-wrapper\">\n<table ", wrapperOpen), "the table should open directly inside the wrapper");
+    assert.ok(panel.startsWith("</table>\n</div>", panel.indexOf("</table>", wrapperOpen)), "the wrapper should close right behind the table");
+    assert.equal(panel.includes("colspan"), false, "no cell should span the table");
+    assert.ok(shellOpen > panel.indexOf("</table>", wrapperOpen), "the shell should sit outside the table");
+    assert.match(shell, /role="dialog" aria-modal="true" aria-labelledby="channel-editor-title"/, "the shell should be a dialog named by its title");
+    assert.ok(shell.includes("data-click-action=\"" + ACTIONS.closeChannelEditor + "\""), "the X should run the editor's close, which asks about a changed form");
+    assert.ok(panel.includes("id=\"channel-editor-content\"></div>\n</div>\n</div>\n"), "the shell's content should be empty until a form lands, with no footer");
+    assert.equal(panel.split("id=\"channel-editor\"").length, 2, "the panel should carry one shell");
+
+    const discardOpen = panel.indexOf("<div id=\"channel-discard\"");
+    const discard = panel.slice(discardOpen, panel.indexOf("</div>\n</div>\n</div>\n</div>", discardOpen));
+
+    assert.ok(discardOpen > shellOpen, "the discard question should sit beside the shell, after it, so it stacks over it");
+    assert.match(discard, /role="dialog" aria-modal="true" aria-labelledby="channel-discard-title"/, "the question should be a dialog named by its title");
+    assert.match(discard, /class="wizard-close" data-click-action="keep-editing-channel"/, "its X should keep editing");
+    assert.match(discard, /data-click-action="keep-editing-channel" id="channel-discard-keep"[^>]*>Keep Editing</, "it should offer Keep Editing");
+    assert.match(discard, /data-click-action="discard-channel-edits"[^>]*>Discard</, "it should offer Discard");
   });
 });
 

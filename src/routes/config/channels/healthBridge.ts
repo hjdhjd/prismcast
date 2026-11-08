@@ -21,7 +21,7 @@ import { resolveChannelAuthDomain } from "../../../config/services.ts";
  * for markDomainAuth which has no channel context). Every channel whose currently-selected service variant resolves to the event's domain is also included, since
  * the domain auth indicator on those rows reflects shared state across the service.
  *
- * The domain sweep walks the whole channel listing rather than the visible subset. A channel the listing hides - disabled, or excluded by the service filter -
+ * The domain sweep walks the whole channel listing rather than the visible subset. A channel the listing hides - disabled, or excluded by the service list -
  * still has a row in the rendered table, hidden by a class rather than absent from the DOM, and the client applies an update to it in place. Skipping those
  * keys would leave a stale row waiting behind the toggle that reveals it.
  * @param event - The health event.

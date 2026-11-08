@@ -125,7 +125,9 @@ export function registerImportExportRoutes(app: Express): void {
     // A bulk JSON import replaces every user channel, so the patch covers both key sets: the rows that stood before the replacement and the listing after it.
     const allKeys = Array.from(previousKeys.union(getDefinedChannelKeys()));
 
-    const message = "Imported " + String(channelCount) + " channel" + (channelCount === 1 ? "" : "s") + " successfully.";
+    const channelWords = (count: number): string => String(count) + " channel" + ((count === 1) ? "" : "s");
+    const orderCount = Object.keys(importedSources ?? {}).length;
+    const message = "Imported " + channelWords(channelCount) + ((orderCount > 0) ? " and the source orders of " + channelWords(orderCount) + "." : " successfully.");
 
     sendSuccess(res, { affectedKeys: allKeys, message });
   }));

@@ -144,7 +144,7 @@ describe("user profiles persistence", () => {
 });
 
 /* The accessors below are not thin persistence round-trips - they compose the loaded user-profile and user-domain state with builtin tables to derive the
- * profile dropdown, the service filter, and per-channel service identity. Each needs the persistence tier to seed real user state (a profile, a domain mapping,
+ * profile dropdown, the service list, and per-channel service identity. Each needs the persistence tier to seed real user state (a profile, a domain mapping,
  * or a channel that references one) before the derivation can be exercised, which is why they belong here rather than at the pure unit tier.
  */
 describe("profile-derived accessors", () => {
@@ -191,7 +191,7 @@ describe("profile-derived accessors", () => {
     await initializePersistence(ctx);
 
     // Seed a user domain mapping that carries a serviceTag and service display name but references no channels. getAllServiceTags scans user domain mappings in
-    // addition to channels, so a freshly-created service surfaces in the filter before any channel is assigned to it. The domain is non-builtin, so its metadata
+    // addition to channels, so a freshly-created service surfaces in the service list before any channel is assigned to it. The domain is non-builtin, so its metadata
     // is taken from the user mapping rather than shadowed by DOMAIN_CONFIG.
     await mutateProfiles((data) => {
 

@@ -17,8 +17,8 @@ describe("generateWizardModal", () => {
 
     const html = generateWizardModal({ buttons: [], id: "mywiz", title: "My Wizard" });
 
-    assert.match(html, /<div id="mywiz" class="wizard-modal" style="display: none;">/);
-    assert.match(html, /<h3>My Wizard<\/h3>/);
+    assert.match(html, /<div id="mywiz" class="wizard-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="mywiz-title">/);
+    assert.match(html, /<h3 id="mywiz-title">My Wizard<\/h3>/);
     // The X close button. Attributes are emitted in the order they appear in the alphabetically-authored object literal (serializeAttrs preserves insertion
     // order), so the sequence is aria-label, class, type, and the button carries no inline onclick.
     assert.match(html, /<button aria-label="Close" class="wizard-close" type="button">/);

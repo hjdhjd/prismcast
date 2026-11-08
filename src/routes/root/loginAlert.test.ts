@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service
- * filter: who it names, by which name, with which domain and icon URL, and in what order. renderLoginAlert is read for the view's strings: the badge's words,
+ * list: who it names, by which name, with which domain and icon URL, and in what order. renderLoginAlert is read for the view's strings: the badge's words,
  * the service display span and the escaping of each name, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are
  * read through the status stream: one emit per change, a seeded install that sends nothing the page already shows, a health event refreshing the alert, and
  * the unsubscribe ending that. renderLoginCheck is read for each state's text, kind and state, and for naming a service as the alert does, and reportLoginCheck
@@ -31,7 +31,7 @@ const FIOS_DOMAIN = "verizon.com";
 const FOX_DOMAIN = "fox.com";
 const HULU_DOMAIN = "hulu.com";
 
-// The domains and icon URLs the service list carries for Fios TV and Hulu, the ones the service filter's chips draw each service's icon from.
+// The domains and icon URLs the service list carries for Fios TV and Hulu, the ones the Services link draws each service's icon from.
 const FIOS_ICON_URL = "https://tv.verizon.com/favicon.ico";
 const FIOS_SERVICE_DOMAIN = "tv.verizon.com";
 const HULU_ICON_URL = "https://www.hulu.com/static/icons/apple-touch-icon.png";
@@ -41,7 +41,7 @@ let dispose: () => Promise<void>;
 
 beforeEach(async () => {
 
-  // Every row starts from an empty store on a test clock, so the flush a mark arms waits on virtual time, and from no service filter, so every service is enabled.
+  // Every row starts from an empty store on a test clock, so the flush a mark arms waits on virtual time, and from no service list, so every service is enabled.
   dispose = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
   setServiceOrder([]);
 });
@@ -99,7 +99,7 @@ describe("collectLoginAlerts", () => {
     assert.deepEqual(collectLoginAlerts(), [{ domain: FIOS_SERVICE_DOMAIN, iconUrl: FIOS_ICON_URL, name: "Fios TV", tag: "fios" }]);
   });
 
-  test("omits a provider whose service the running filter turns off", () => {
+  test("omits a provider whose service the running list turns off", () => {
 
     markDomainAuthRequired(FIOS_DOMAIN);
     markDomainAuthRequired(HULU_DOMAIN);
@@ -108,7 +108,7 @@ describe("collectLoginAlerts", () => {
     assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "only the enabled service is named");
   });
 
-  test("carries the domain and icon URL the service list gives the service, the ones the service filter's chips draw from, rather than its login domain", () => {
+  test("carries the domain and icon URL the service list gives the service, the ones the Services link draws from, rather than its login domain", () => {
 
     // Fios TV's login is recorded under its registrable domain, which differs from the service's own, so an entry carrying the login domain reads apart here.
     markDomainAuthRequired(FIOS_DOMAIN);

@@ -565,7 +565,7 @@ describe("channelsMigrations.5 (apply): the reset of every service selection", (
     assert.deepEqual(data.legacySelections, {});
     assert.deepEqual(data.channelSources, {}, "the reset names no source");
     assert.deepEqual(notes, [{ level: "warn",
-      message: "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Channels tab." }]);
+      message: "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Services tab." }]);
   });
 
   test("says channel in the singular for one", () => {
@@ -575,7 +575,7 @@ describe("channelsMigrations.5 (apply): the reset of every service selection", (
     channelsMigrations[5]?.apply(makeChannelsData({}, { legacySelections: { abc: "abc-hulu" }, schemaVersion: 4 }), notes);
 
     assert.deepEqual(notes, [{ level: "warn",
-      message: "The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Channels tab." }]);
+      message: "The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Services tab." }]);
   });
 
   test("writes no line for a file with no selections", () => {

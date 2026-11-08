@@ -30,7 +30,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
 import { createIntegrationContext, initializePersistence, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { deleteChannelStreamId, setChannelStreamId } from "../../../src/streaming/lifecycle.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { getStream, registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { LOG } from "../../../src/utils/index.ts";
@@ -316,7 +316,7 @@ describe("pretune scheduling state machine", () => {
     const clock = new TestClock(BASE_TIME_MS);
     const deps = makeDeps(clock);
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     deviceGuideMap = new Map([[ "200", "abc" ]]);
 
@@ -350,7 +350,7 @@ describe("pretune scheduling state machine", () => {
 
       assert.equal(initializeStreamSpy.mock.callCount(), 1, "the first attempt ran");
 
-      await setFirstSource("abc", "abc-yttv");
+      await mutateChannels((data) => { promoteSource(data, "abc", "abc-yttv"); });
 
       clock.advance(5000);
       await settle();
@@ -374,7 +374,7 @@ describe("pretune scheduling state machine", () => {
    *
    * The tests below close coverage gaps adjacent to the "already-streaming" rule above. Each asserts what pretune does when the DVR job's resolved channel
    * is not currently streamable from PrismCast - either because the channel does not exist (the missing-channel row), is structurally hidden by the user's
-   * service filter (the filtered-channel row), or is on the user's predefined-disabled list (the disabled-predefined row). The predefined positive control
+   * service list (the left-out-channel row), or is on the user's predefined-disabled list (the disabled-predefined row). The predefined positive control
    * proves these rows' assertions are informative: a normally-available predefined channel still pretunes through the same code paths the negative tests share.
    *
    * The pretune entry point is pretuneChannel(channelId, jobName, startTimeMs, deps), which calls validateChannel(channelId) to gate the actual capture. The decision
@@ -382,7 +382,7 @@ describe("pretune scheduling state machine", () => {
    *
    *   - Channel not in catalog: validateChannel returns invalid (Channel not found, 404). Pretune short-circuits before initializeStream.
    *   - Channel disabled via disabledPredefined: validateChannel returns invalid (Channel is disabled, 404). Pretune short-circuits.
-   *   - Channel filtered by serviceOrder: validateChannel returns invalid (Channel not available, 404) via the isChannelAvailableByService gate. Pretune
+   *   - Channel serviceOrder leaves out: validateChannel returns invalid (Channel not available, 404) via the isChannelAvailableByService gate. Pretune
    *     short-circuits before initializeStream - same end-to-end rule as the M3U playlist, the HDHomeRun lineup, and getAllChannels.
    *
    * Test setup discipline: each test explicitly resets module-level CONFIG state at the top (mutateServiceOrder, enablePredefinedChannels) because the
@@ -401,7 +401,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    // Reset CONFIG state. The temp-dir-per-test pattern does not roll back module-level singletons; we explicitly clear the filter and re-enable any historically
+    // Reset CONFIG state. The temp-dir-per-test pattern does not roll back module-level singletons; we explicitly clear the list and re-enable any historically
     // disabled predefined keys to insulate this test from prior-test mutations of the same module-state cache.
     await mutateServiceOrder([]);
     await enablePredefinedChannels([ "abcnews", "cnn", "nbc" ]);
@@ -433,16 +433,16 @@ describe("pretune scheduling state machine", () => {
     assert.equal(initializeStreamSpy.mock.callCount(), 0, "pretune must NOT call initializeStream when the resolved channel does not exist in the catalog");
   });
 
-  test("scheduled job for a channel filtered out by serviceOrder does NOT trigger pretune", async () => {
+  test("scheduled job for a channel left out by serviceOrder does NOT trigger pretune", async () => {
 
-    /* Filtered channel. serviceOrder is the user's "I do not subscribe to / am not interested in this service" signal. A channel whose every
+    /* A channel the list leaves out. serviceOrder is the user's "I do not subscribe to / am not interested in this service" signal. A channel whose every
      * variant tag is excluded is not actionable for the user - pretuning it would capture a browser tab the user cannot see, increment the recovery budget on a
      * service the user explicitly excluded, and diverge from the M3U playlist (built on getVisibleChannels), the HDHomeRun lineup (iterates getAllChannels), and
-     * getAllChannels itself - all three of which already exclude filtered-out channels.
+     * getAllChannels itself - all three of which already exclude left-out channels.
      *
      * The end-to-end rule is enforced at the streaming boundary by validateChannel via isChannelAvailableByService - the same canonical predicate used by
-     * getVisibleChannels, the channel table renderer, and the bulk-action allowlist builders. The negative case: any future caller of validateChannel
-     * (HLS direct tuning, MPEG-TS for HDHomeRun, pretune) gets the same rejection for filtered-out channels, so the bug class cannot resurface from a new
+     * getVisibleChannels and the bulk-action allowlist builders. The negative case: any future caller of validateChannel
+     * (HLS direct tuning, MPEG-TS for HDHomeRun, pretune) gets the same rejection for left-out channels, so the bug class cannot resurface from a new
      * streaming entry point as long as it routes through validateChannel.
      */
     await using ctx = await createIntegrationContext();
@@ -451,14 +451,14 @@ describe("pretune scheduling state machine", () => {
 
     await enablePredefinedChannels([ "abcnews", "cnn", "nbc" ]);
 
-    // Set a filter that excludes every variant of abcnews. abcnews has no `direct` tag (no site URL), so isChannelAvailableByService(abcnews) is false: this is
-    // structurally a filtered-out channel from the user's perspective, and validateChannel, which pretuneChannel calls, rejects it with "Channel not available."
-    // Use a known tag, which the running filter keeps, that no abcnews variant carries, so we are unambiguously outside every abcnews variant's tag set.
+    // Set a list that excludes every variant of abcnews. abcnews has no `direct` tag (no site URL), so isChannelAvailableByService(abcnews) is false: this is
+    // structurally a left-out channel from the user's perspective, and validateChannel, which pretuneChannel calls, rejects it with "Channel not available."
+    // Use a known tag, which the running list keeps, that no abcnews variant carries, so we are unambiguously outside every abcnews variant's tag set.
     await mutateServiceOrder(["paramountplus"]);
 
     ctx.registerCleanup(async () => {
 
-      // Reset module-level filter so subsequent tests see an empty filter.
+      // Reset the module-level list so subsequent tests see an empty list.
       await mutateServiceOrder([]);
     });
 
@@ -536,7 +536,7 @@ describe("pretune scheduling state machine", () => {
 
   test("scheduled job for a normally-available predefined channel triggers exactly one pretune call", async () => {
 
-    /* Positive control adjacent to the negative tests above. A clean state (no filter, nothing disabled), a predefined channel (cnn) that
+    /* Positive control adjacent to the negative tests above. A clean state (no list, nothing disabled), a predefined channel (cnn) that
      * structurally exists in PREDEFINED_CHANNELS, and a job within the horizon. Pretune resolves the channel, validates it, and fires initializeStream. This
      * asserts that the negative-test assertions are informative - if the positive path were broken, all negative-test 0-counts would pass for the wrong reason.
      *
@@ -573,7 +573,7 @@ describe("pretune scheduling state machine", () => {
     await settle();
     await settle();
 
-    assert.equal(initializeStreamSpy.mock.callCount(), 1, "predefined cnn with no filter and not disabled must pretune exactly once");
+    assert.equal(initializeStreamSpy.mock.callCount(), 1, "predefined cnn with no list and not disabled must pretune exactly once");
 
     const [options] = initializeStreamSpy.mock.calls[0]?.arguments ?? [];
 

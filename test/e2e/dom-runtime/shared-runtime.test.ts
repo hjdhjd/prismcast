@@ -97,7 +97,7 @@ function applyPatch(ctx: DisposableDomTestContext, patch: Partial<ChannelTablePa
 
 /**
  * Opens a channel's edit form as config.ts's showEditForm does in every part the hold reads: the form the booted server builds for the channel, fetched from
- * the route the opener fetches it from, placed through channelTable.placeEditRow, the display row hidden, and the form's serialization recorded through
+ * the route the opener fetches it from, placed in the one shell through channelTable.placeEditForm, and the form's serialization recorded through
  * channelTable.recordEditForm. This suite runs shared.ts alone, so window.showEditForm, the global applyPatch asks to load an untouched form again, stands as a
  * recorder: each call's arguments land in window.harnessReloads, and the open form stays as it is.
  * @param ctx - The DOM test context.
@@ -106,29 +106,27 @@ function applyPatch(ctx: DisposableDomTestContext, patch: Partial<ChannelTablePa
 async function openEditForm(ctx: DisposableDomTestContext, key: string): Promise<void> {
 
   const response = await fetch(ctx.urlFor("/config/channels/" + key + "/edit-form"));
-  const { editRow } = await response.json() as { editRow?: string };
+  const { editor } = await response.json() as { editor?: string };
 
-  assert.ok(editRow, "the route should answer " + key + "'s edit form");
+  assert.ok(editor, "the route should answer " + key + "'s edit form");
 
   ctx.evaluate(
     "window.harnessReloads ??= [];" +
     "window.showEditForm = (...args) => { window.harnessReloads.push(args); };" +
-    "window.channelTable.placeEditRow('" + key + "', " + JSON.stringify(editRow) + ");" +
-    "document.getElementById('display-row-" + key + "').style.display = 'none';" +
+    "window.channelTable.placeEditForm('" + key + "', " + JSON.stringify(editor) + ");" +
     "window.channelTable.recordEditForm('" + key + "');"
   );
 }
 
 /**
- * Closes a channel's edit form as config.ts's hideEditForm does: the display row shown, the edit form removed, and the row's held update released.
+ * Closes a channel's edit form as config.ts's hideEditForm does: the edit form removed from the shell, and the row's held update released.
  * @param ctx - The DOM test context.
  * @param key - The channel key whose editor closes.
  */
 function closeEditForm(ctx: DisposableDomTestContext, key: string): void {
 
   ctx.evaluate(
-    "document.getElementById('display-row-" + key + "').style.display = '';" +
-    "window.channelTable.removeEditRow('" + key + "');" +
+    "window.channelTable.removeEditForm('" + key + "');" +
     "window.channelTable.releaseRow('" + key + "');"
   );
 }
@@ -790,6 +788,18 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
     assert.match(html, /No Logo/);
   });
 
+  test("serviceIconHtml's image loads lazily in each mode, because a row Show disabled hides has no need of it yet", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    for(const mode of [ "both", "logo" ]) {
+
+      const html = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', '" + mode + "', '')") as string;
+
+      assert.match(html, /^<img loading="lazy" /, mode + " mode loads its image lazily");
+    }
+  });
+
   test("serviceIconHtml builds the apple-touch-icon and favicon fallback chain from the domain", async () => {
 
     /* Service icons derive their URL chain from the domain: primary src is the supplied iconUrl (or apple-touch-icon when iconUrl is unset), fallbacks are
@@ -801,6 +811,29 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
 
     assert.match(html, /src="https:\/\/example\.test\/icon\.png"/, "iconUrl wins as the primary src");
     assert.match(html, /data-fallbacks="https:\/\/cnn\.com\/apple-touch-icon\.png\|https:\/\/cnn\.com\/favicon\.ico"/);
+  });
+
+  test("serviceIconHtml's logo mode names the service in its icon's title and alt, and holds the name's initial in a hidden tile behind it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<span id=\"logo-scope\">' + window.serviceIconHtml('cnn.com', 'Hulu & Co', 'icon-cl', 'text-cl', " +
+      "'logo', '') + '</span>');");
+
+    const drawn = ctx.evaluateJson("(() => { const scope = document.getElementById('logo-scope'); const img = scope.querySelector('img'); " +
+      "const tile = img.nextElementSibling; return { alt: img.getAttribute('alt'), className: tile.className, display: tile.style.display, " +
+      "initial: tile.textContent, text: scope.querySelectorAll('.text-cl').length, tileTitle: tile.getAttribute('title'), title: img.getAttribute('title') }; })()");
+
+    assert.deepEqual(drawn, { alt: "Hulu & Co", className: "provider-icon-tile", display: "none", initial: "H", text: 0, tileTitle: "Hulu & Co", title: "Hulu & Co" });
+  });
+
+  test("serviceIconHtml's logo mode draws a service with no domain as its initial in a tile titled with the name, where 'both' mode draws the name", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    assert.equal(ctx.evaluate("window.serviceIconHtml('', '&Co', 'icon-cl', 'text-cl', 'logo', '')"),
+      "<span class=\"provider-icon-tile\" title=\"&amp;Co\">&amp;</span>", "the initial and the title are escaped as the name is");
+    assert.equal(ctx.evaluate("window.serviceIconHtml('', 'Hulu', 'icon-cl', 'text-cl', 'both', '')"), "<span class=\"text-cl\">Hulu</span>");
   });
 });
 
@@ -831,10 +864,10 @@ describe("shared.ts: imgFallback", () => {
     assert.equal(ctx.document.getElementById("fb-img")?.getAttribute("data-fb-idx"), "2");
   });
 
-  test("hides the image and reveals the hidden text sibling when the fallback chain is exhausted", async () => {
+  test("hides the image and reveals the hidden sibling when the fallback chain is exhausted", async () => {
 
-    /* End-of-chain behavior: image gets display:none, the next sibling (which had display:none from logo-mode rendering) is revealed by setting
-     * display:inline. This is the visible-text-only state after every URL in the chain failed.
+    /* End-of-chain behavior: image gets display:none, and the next sibling, which logo-mode rendering hid with display:none, is revealed by clearing its inline
+     * display, so it takes its own class's: a channel's text reads inline as a span does, and a service's tile keeps its icon box.
      */
     await using ctx = await setupSharedRuntime();
 
@@ -846,7 +879,26 @@ describe("shared.ts: imgFallback", () => {
     ctx.evaluate("window.imgFallback(document.getElementById('fb-img2'))");
 
     assert.equal(ctx.evaluate("document.getElementById('fb-img2').style.display"), "none", "image should be hidden when fallbacks exhausted");
-    assert.equal(ctx.evaluate("document.querySelector('#fb-wrap .sib').style.display"), "inline", "hidden text sibling should be revealed");
+    assert.equal(ctx.evaluate("document.querySelector('#fb-wrap .sib').style.display"), "", "the hidden sibling's inline display should be cleared");
+  });
+
+  test("reveals a service icon's initial tile once every fallback fails, the tile keeping its own class's display", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<style>.provider-icon-tile { display: inline-flex; }</style><span id=\"tile-scope\">' + " +
+      "window.serviceIconHtml('cnn.com', 'Hulu', 'icon-cl', 'text-cl', 'logo', 'https://example.test/icon.png') + '</span>');");
+
+    // The icon URL is followed by the touch icon and the favicon, so the third failure exhausts the chain.
+    for(let failure = 0; failure < 3; failure++) {
+
+      assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "none", "the tile stays hidden while a fallback remains");
+      ctx.evaluate("window.imgFallback(document.querySelector('#tile-scope img'))");
+    }
+
+    assert.equal(ctx.evaluate("document.querySelector('#tile-scope img').style.display"), "none", "the icon hides");
+    assert.equal(ctx.evaluate("document.querySelector('#tile-scope .provider-icon-tile').style.display"), "", "the tile's inline display is cleared");
+    assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#tile-scope .provider-icon-tile')).display"), "inline-flex", "so it takes its class's box");
   });
 });
 
@@ -906,6 +958,271 @@ describe("shared.ts: processServiceDisplays", () => {
   });
 });
 
+describe("shared.ts: window.modalDialog", () => {
+
+  /**
+   * Inserts a modal of the shell's shape at the end of the body, its X counting the clicks that reach it, so a row can tell Escape reached the X.
+   * @param ctx - The DOM test context.
+   * @param id - The modal's id.
+   * @param content - The markup of its content.
+   */
+  function seedModal(ctx: DisposableDomTestContext, id: string, content = ""): void {
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '" +
+      "<div id=\"" + id + "\" class=\"wizard-modal\" style=\"display: none;\">" +
+      "<div class=\"wizard-header\"><button class=\"wizard-close\" id=\"" + id + "-x\">X</button></div>" +
+      "<div class=\"wizard-content\">" + content + "</div></div>');" +
+      "window.harnessXClicks = window.harnessXClicks || {}; window.harnessXClicks['" + id + "'] = 0;" +
+      "document.getElementById('" + id + "-x').addEventListener('click', () => { window.harnessXClicks['" + id + "']++; });");
+  }
+
+  /**
+   * Dispatches a cancelable keydown from an element, or from the focused element, as a key press reaches the document.
+   * @param ctx - The DOM test context.
+   * @param init - The key event's fields, as a source text object literal's body.
+   * @param from - The expression naming the element the event starts at.
+   * @returns Whether a listener prevented the default.
+   */
+  function press(ctx: DisposableDomTestContext, init: string, from = "(document.activeElement || document.body)"): boolean {
+
+    return ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " + init + " }); " + from + ".dispatchEvent(event); " +
+      "return event.defaultPrevented; })()") as boolean;
+  }
+
+  const activeId = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.activeElement ? document.activeElement.id : ''") as string;
+  const displayOf = (ctx: DisposableDomTestContext, id: string): string => ctx.evaluate("document.getElementById('" + id + "').style.display") as string;
+  const scrollLock = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.body.style.overflow") as string;
+
+  test("open shows the modal with the scroll lock and the focus on its content; close hides it, releases the lock and gives the focus to the opener", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+
+    assert.equal(displayOf(ctx, "m1"), "flex");
+    assert.equal(scrollLock(ctx), "hidden");
+    assert.equal(activeId(ctx), "m1-first", "the first control in the content takes the focus ahead of the X");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+
+    assert.equal(displayOf(ctx, "m1"), "none");
+    assert.equal(scrollLock(ctx), "");
+    assert.equal(activeId(ctx), "opener");
+  });
+
+  test("a modal with no control in its content focuses its first control", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-x");
+  });
+
+  test("a repeat open keeps the opener it has, and a close with none open changes nothing", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
+    seedModal(ctx, "m2");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener-a\">A</button><button id=\"opener-b\">B</button>');");
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m2'));");
+
+    assert.equal(displayOf(ctx, "m2"), "none", "a close with none open leaves the modal as it was");
+    assert.equal(scrollLock(ctx), "", "and no lock is touched");
+
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-a'));");
+    ctx.evaluate("document.getElementById('m1-x').focus();");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener-b'));");
+
+    assert.equal(activeId(ctx), "m1-x", "a repeat open moves no focus");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m2'));");
+
+    assert.equal(displayOf(ctx, "m1"), "flex", "closing a modal that is not open leaves the open one");
+    assert.equal(scrollLock(ctx), "hidden", "and its lock");
+    assert.equal(activeId(ctx), "m1-x", "and the focus");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "opener-a", "the first open's opener stands");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "opener-a", "a second close changes nothing");
+  });
+
+  test("an opener a rebuild took off the page gets no focus", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
+    ctx.evaluate("window.harnessOpener = document.getElementById('opener'); window.modalDialog.open(document.getElementById('m1'), window.harnessOpener);");
+    ctx.evaluate("window.harnessOpener.remove(); window.modalDialog.close(document.getElementById('m1'));");
+
+    assert.notEqual(activeId(ctx), "opener");
+    assert.equal(displayOf(ctx, "m1"), "none", "the close still lands");
+  });
+
+  test("Tab and Shift+Tab wrap at the modal's ends, skip what Tab cannot reach, bring back a focus that left, and leave every other step to the browser", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"a\\\"><input type=\\\"hidden\\\" id=\\\"gone-hidden\\\"><button id=\\\"gone-disabled\\\" disabled>D</button>" +
+      "<button id=\\\"gone-negative\\\" tabindex=\\\"-1\\\">N</button><div style=\\\"display: none;\\\"><button id=\\\"gone-shown\\\">S</button></div>" +
+      "<button id=\\\"b\\\">B</button>");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"outside\">Outside</button>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("document.getElementById('b').focus();");
+
+    assert.equal(press(ctx, "key: 'Tab'"), true, "Tab at the last stop is the namespace's");
+    assert.equal(activeId(ctx), "m1-x", "and wraps to the first, the X");
+    assert.equal(press(ctx, "key: 'Tab', shiftKey: true"), true, "Shift+Tab at the first stop is the namespace's");
+    assert.equal(activeId(ctx), "b", "and wraps to the last control Tab reaches");
+
+    ctx.evaluate("document.getElementById('a').focus();");
+
+    assert.equal(press(ctx, "key: 'Tab'"), false, "a step between the ends is the browser's");
+    assert.equal(activeId(ctx), "a");
+
+    ctx.evaluate("document.getElementById('outside').focus();");
+
+    assert.equal(press(ctx, "key: 'Tab'"), true, "a focus outside the modal comes back");
+    assert.equal(activeId(ctx), "m1-x");
+  });
+
+  test("Escape clicks the X, unless a control already handled it or an input method is composing, and a modal with no X keeps it to itself", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"a\\\">");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    press(ctx, "key: 'Escape', isComposing: true");
+
+    assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 0, "a composing Escape is the input method's");
+
+    ctx.evaluate("document.getElementById('a').addEventListener('keydown', (event) => { event.preventDefault(); }, { once: true });");
+    press(ctx, "key: 'Escape'");
+
+    assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 0, "a handled Escape is the control's");
+
+    press(ctx, "key: 'Escape'");
+
+    assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 1, "any other Escape is the X");
+
+    press(ctx, "key: 'Enter'");
+
+    assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 1, "no other key reaches the X");
+
+    ctx.evaluate("document.getElementById('m1-x').remove();");
+
+    assert.equal(press(ctx, "key: 'Escape'"), false, "with no X Escape does nothing");
+    assert.equal(displayOf(ctx, "m1"), "flex", "and the modal stays");
+  });
+
+  test("a modal in a hidden tab holds no scroll lock, focus or keys until tabactivated finds it shown, and hiding it again lets go", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const clicks = "document.querySelector('#setup-modal .wizard-close')";
+
+    ctx.evaluate("window.harnessX = 0; " + clicks + ".addEventListener('click', () => { window.harnessX++; });");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('setup-modal'));");
+
+    assert.equal(displayOf(ctx, "setup-modal"), "flex", "the open stands");
+    assert.equal(scrollLock(ctx), "", "the served page's Overview shows, so no lock");
+    assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), false, "and no focus");
+    assert.equal(press(ctx, "key: 'Escape'"), false, "Escape on the Overview is not the wizard's");
+    assert.equal(ctx.evaluate("window.harnessX"), 0, "so the hidden X is not clicked");
+    assert.equal(press(ctx, "key: 'Tab'"), false, "Tab is not held inside the hidden modal");
+
+    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
+
+    assert.equal(scrollLock(ctx), "hidden", "the shown modal takes the lock");
+    assert.equal(ctx.evaluate("document.getElementById('setup-modal').contains(document.activeElement)"), true, "and the focus");
+    assert.equal(press(ctx, "key: 'Escape'"), true, "and the keys");
+    assert.equal(ctx.evaluate("window.harnessX"), 1);
+
+    ctx.evaluate("document.getElementById('panel-channels').classList.remove('active'); document.getElementById('panel-overview').classList.add('active');");
+    ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'overview' } }));");
+
+    assert.equal(scrollLock(ctx), "", "a browser Back that hides the tab releases the lock");
+    assert.equal(press(ctx, "key: 'Escape'"), false, "and the keys");
+    assert.equal(displayOf(ctx, "setup-modal"), "flex", "the modal stays open for its tab's return");
+  });
+
+  test("a subtab switch re-reads the served modal, so a modal in a hidden subtab holds nothing", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('setup-modal'));");
+
+    assert.equal(scrollLock(ctx), "hidden", "precondition: the Channels subtab shows the wizard");
+
+    ctx.evaluate("window.harnessSwitch = window.createSubtabSwitcher({ btnSelector: '.channels-subtab-btn', dataAttr: 'data-channels-subtab', " +
+      "hashFn: (s) => '#channels/' + s, panelPrefix: 'channels-subtab-', panelSelector: '.channels-subtab-panel', storageKey: 'harness-subtab' });");
+    ctx.evaluate("window.harnessSwitch('custom-profiles', false);");
+
+    assert.equal(scrollLock(ctx), "", "a hidden subtab's modal lets go of the lock");
+
+    ctx.evaluate("window.harnessSwitch('channels', false);");
+
+    assert.equal(scrollLock(ctx), "hidden", "and takes it back when its subtab shows");
+  });
+
+  test("the login box over Browse is the served modal: the keys are the box's, and closing it serves Browse again with the focus on the box's opener", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
+    ctx.evaluate("window.harnessX = 0; document.querySelector('#browse-modal .wizard-close').addEventListener('click', () => { window.harnessX++; });");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('browse-modal'));");
+
+    assert.equal(activeId(ctx), "card-login", "Browse's content takes the first focus");
+
+    ctx.evaluate("window.modalDialog.open(document.getElementById('login-modal'), document.getElementById('card-login'));");
+
+    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the box takes the focus");
+    assert.equal(press(ctx, "key: 'Tab'"), true, "Done is the box's one stop, so Tab stays on it");
+    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the focus stays in the box");
+    assert.equal(press(ctx, "key: 'Escape'"), false, "the box has no X, so Escape stays its own");
+    assert.equal(ctx.evaluate("window.harnessX"), 0, "and it never reaches Browse's X beneath it");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('login-modal'));");
+
+    assert.equal(activeId(ctx), "card-login", "the focus returns to the card's Log in");
+    assert.equal(scrollLock(ctx), "hidden", "Browse keeps the lock");
+    assert.equal(press(ctx, "key: 'Escape'"), true, "and takes the keys again");
+    assert.equal(ctx.evaluate("window.harnessX"), 1);
+  });
+
+  test("a modal closing beneath the served one takes no focus from it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "low");
+    seedModal(ctx, "high");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('low'), document.getElementById('opener'));");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('high'));");
+
+    assert.equal(activeId(ctx), "high-x");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('low'));");
+
+    assert.equal(activeId(ctx), "high-x", "the served modal keeps the focus");
+    assert.equal(scrollLock(ctx), "hidden", "and the lock");
+  });
+});
+
 describe("shared.ts: createWizardController", () => {
 
   /**
@@ -934,6 +1251,32 @@ describe("shared.ts: createWizardController", () => {
       "</div>');"
     );
   }
+
+  test("open renders before it shows the modal, so the first focus lands on the rendered step", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizF", 2);
+
+    ctx.evaluate(
+      "document.body.insertAdjacentHTML('beforeend', '<button id=\"wizF-opener\">Open</button>');" +
+      "window.harnessCtrl = window.createWizardController({" +
+      "  contentId: 'wizF-content', errorId: 'wizF-error', modalId: 'wizF'," +
+      "  onRender: (s) => { document.getElementById('wizF-content').innerHTML = '<input id=\"wizF-field-' + s + '\">'; }," +
+      "  onValidate: () => '' " +
+      "});"
+    );
+
+    ctx.evaluate("window.harnessCtrl.open({ opener: document.getElementById('wizF-opener') });");
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizF-field-1", "the rendered step's control holds the focus");
+    assert.equal(ctx.evaluate("document.getElementById('wizF').style.display"), "flex");
+
+    ctx.evaluate("window.harnessCtrl.close();");
+
+    assert.equal(ctx.evaluate("document.getElementById('wizF').style.display"), "none");
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizF-opener", "the close gives the focus to the opener the open passed");
+  });
 
   test("open displays the modal, renders step 1, and back/next/goToStep navigate between steps", async () => {
 
@@ -1119,28 +1462,27 @@ describe("shared.ts: createWizardController", () => {
 
 describe("shared.ts: window.channelTable namespace", () => {
 
-  test("removeRow detaches both the display row AND the edit row for the given key", async () => {
+  test("removeRow detaches the display row and closes the editor the shell holds for the given key, saying why", async () => {
 
-    /* Both rows must go: display-row-{key} AND edit-row-{key}. Removing only the display row would leave a stale edit row that, on subsequent inserts, could
-     * mismatch the new display row. The page carries an edit row only while its editor is open, so abc's editor opens first on the form the server builds for
-     * it, and we verify the display row and the edit row each vanish after a single removeRow call.
-     *
-     * We rely on the one edit-row-abc the open places rather than seeding a synthetic one: seeding a second element with the same id creates a duplicate-id
-     * condition, and calling .remove() on the result of getElementById('edit-row-abc') then hangs happy-dom (likely a parser-state issue around duplicate ids).
-     * Trusting the server's rendered edit row is correct anyway - this is what production code operates against.
+    /* Each must go: display-row-{key} AND the shell's form. Leaving the form would let a save write the removed channel back. The page carries a form only while
+     * its editor is open, so abc's editor opens first on the form the server builds for it, and we verify the display row and the form each vanish after a single
+     * removeRow call, and that the toast says why the dialog closed.
      */
     await using ctx = await setupSharedRuntime();
 
     await openEditForm(ctx, "abc");
 
-    // Pre-condition: the display row and the edit row should each exist before the call.
+    // Pre-condition: the display row and the form should each exist before the call.
     assert.ok(ctx.document.getElementById("display-row-abc"), "server-rendered abc display row should exist as the precondition");
-    assert.ok(ctx.document.getElementById("edit-row-abc"), "the open abc edit row should exist as the precondition");
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "the open abc form should exist as the precondition");
 
     ctx.evaluate("window.channelTable.removeRow('abc');");
 
     assert.ok(ctx.document.getElementById("display-row-abc") === null);
-    assert.ok(ctx.document.getElementById("edit-row-abc") === null);
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc") === null);
+    assert.equal(displayOf(ctx, "channel-editor"), "none", "the dialog should close with its channel");
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.info').firstChild.nodeValue"), "This channel was removed, so its editor closed.",
+      "the toast should say why the dialog closed");
   });
 
   test("applyPatch dispatches to removeRow for action='remove' rows", async () => {
@@ -1276,120 +1618,72 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(td?.getAttribute("data-logo"), "https://example.test/logo.png");
   });
 
-  test("filter hides rows whose data-provider-tags do not include any enabled tag", async () => {
+  test("a patched row takes the class the server rendered, whichever it holds, because the page holds no pass of its own over the rows", async () => {
 
-    /* Service filter logic: a row's data-provider-tags is comma-separated. The row is "available" if any tag matches an enabled tag OR the special "direct"
-     * tag is present. Unavailable rows get the channel-unavailable class.
-     *
-     * We use a body-level synthetic table because tbody.insertAdjacentHTML('beforeend', '<tr>') is dropped by happy-dom's parser when the <tr> lacks proper
-     * table context. Body-level insertion of a complete <table><tbody>...</tbody></table> parses correctly. The filter function queries
-     * tr[data-provider-tags] from anywhere in document, so location is irrelevant.
+    /* A row's availability is the server's: a patch carries each row whose walk moved, and the page applies the row as rendered. The namespace holds no method a row's
+     * state could be recomputed through, so a page can never read apart from the server on which rows hide.
      */
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<table><tbody>' + " +
-      "'<tr data-provider-tags=\"sling\" id=\"r1\"><td></td></tr>' + " +
-      "'<tr data-provider-tags=\"yttv\" id=\"r2\"><td></td></tr>' + " +
-      "'<tr data-provider-tags=\"sling,direct\" id=\"r3\"><td></td></tr>' + " +
-      "'</tbody></table>');"
-    );
+    assert.equal(ctx.evaluate("typeof window.channelTable.filter"), "undefined", "the namespace holds no filter pass");
+    assert.equal(ctx.evaluate("typeof window.channelTable.filterSelectOptions"), "undefined");
 
-    ctx.evaluate("window.channelTable.filter([ 'yttv' ]);");
+    const row = (classes: string): string => "<tr id=\\\"display-row-abc\\\" class=\\\"" + classes + "\\\"><td data-sort-value=\\\"abc\\\">abc</td></tr>";
 
-    assert.equal(ctx.document.getElementById("r1")?.classList.contains("channel-unavailable"), true, "r1 (sling only, not enabled) should be unavailable");
-    assert.equal(ctx.document.getElementById("r2")?.classList.contains("channel-unavailable"), false, "r2 (yttv enabled) should be available");
-    assert.equal(ctx.document.getElementById("r3")?.classList.contains("channel-unavailable"), false, "r3 (direct present) should be available regardless");
+    for(const classes of [ "channel-unavailable", "channel-sources-off" ]) {
+
+      ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row(classes) + "\", key: 'abc' } ] });");
+
+      assert.ok(ctx.document.getElementById("display-row-abc")?.classList.contains(classes), classes + " should land as the server rendered it");
+    }
   });
 
-  test("filter with empty enabled tag list treats every row as available", async () => {
+  test("a patch whose rows land runs the icon pass once over them, so each rebuilt Sources cell draws its icon, and a patch with no row runs none", async () => {
 
-    /* Empty-list semantics: an empty enabledTags array means "no filter applied" - every row is available regardless of its tags. This matches the server's
-     * empty serviceOrder interpretation ("show all").
-     */
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<table><tbody><tr data-provider-tags=\"sling\" id=\"e1\" class=\"channel-unavailable\"><td></td></tr></tbody></table>');"
-    );
+    ctx.evaluate("(() => { const pass = window.processServiceDisplays; window.harnessIconPasses = 0;" +
+      " window.processServiceDisplays = () => { window.harnessIconPasses++; pass(); }; })();");
 
-    ctx.evaluate("window.channelTable.filter([]);");
+    const row = (key: string): string => "<tr id=\\\"display-row-" + key + "\\\"><td data-sort-value=\\\"" + key + "\\\">" + key + "</td><td></td>" +
+      "<td><button type=\\\"button\\\" class=\\\"sources-cell\\\">" +
+      "<span class=\\\"provider-display\\\" data-domain=\\\"example.test\\\">Example</span></button></td></tr>";
 
-    assert.equal(ctx.document.getElementById("e1")?.classList.contains("channel-unavailable"), false, "empty enabledTags should clear unavailable class");
+    ctx.evaluate("window.channelTable.applyPatch({ logos: { abc: 'https://example.test/logo.png' } });");
+
+    assert.equal(ctx.evaluate("window.harnessIconPasses"), 0, "a patch with no row has no span to draw");
+
+    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: \"" + row("abc") + "\", key: 'abc' }, " +
+      "{ action: 'update', displayRow: \"" + row("abcnews") + "\", key: 'abcnews' } ] });");
+
+    assert.equal(ctx.evaluate("window.harnessIconPasses"), 1, "the pass runs once however many rows land");
+
+    for(const key of [ "abc", "abcnews" ]) {
+
+      const span = ctx.document.getElementById("display-row-" + key)?.querySelector(".sources-cell .provider-display");
+
+      assert.equal(span?.getAttribute("data-processed"), "1", key + "'s span should be drawn");
+      assert.equal(span.querySelector("img")?.getAttribute("loading"), "lazy", key + "'s icon should load lazily, because a row Show disabled hides has no need of it");
+    }
   });
 
-  test("getEnabledFilterTags returns an empty array when every checkbox in the menu is checked", async () => {
+  test("a row held for an open editor keeps its old class until the release, which then takes the server's", async () => {
 
-    /* The "all checked" state is treated as "no filter" - returning the literal enabled-tag list would shrink the listing every time a new tag was added,
-     * which is the opposite of operator intent. Empty-when-all-checked is the SSOT semantic.
-     *
-     * The production page already renders a .provider-dropdown-menu in the channel-table header. The function picks the first match in document order, so
-     * we remove the production menu before inserting our fixture to ensure ours is the one being read.
-     */
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate("document.querySelectorAll('.provider-dropdown-menu').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"provider-dropdown-menu\">' + " +
-      "'<input type=\"checkbox\" data-tag=\"a\" checked>' + " +
-      "'<input type=\"checkbox\" data-tag=\"b\" checked>' + " +
-      "'</div>');"
-    );
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
 
-    assert.deepEqual(ctx.evaluateJson("window.channelTable.getEnabledFilterTags()"), []);
-  });
+    assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("channel-sources-off"), false, "precondition: the row is available");
 
-  test("getEnabledFilterTags returns only the checked tags when partial selection is active", async () => {
+    ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'update', displayRow: " +
+      "\"<tr id=\\\"display-row-abc\\\" class=\\\"channel-sources-off\\\"><td data-sort-value=\\\"abc\\\">abc</td></tr>\", key: 'abc' } ] });");
 
-    /* Partial state: at least one checkbox is unchecked. Returning the explicit list of checked tags is the intended filter expression.
-     */
-    await using ctx = await setupSharedRuntime();
+    assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("channel-sources-off"), false, "the held row keeps its old class behind the editor");
 
-    ctx.evaluate("document.querySelectorAll('.provider-dropdown-menu').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"provider-dropdown-menu\">' + " +
-      "'<input type=\"checkbox\" data-tag=\"a\" checked>' + " +
-      "'<input type=\"checkbox\" data-tag=\"b\">' + " +
-      "'<input type=\"checkbox\" data-tag=\"c\" checked>' + " +
-      "'</div>');"
-    );
+    closeEditForm(ctx, "abc");
 
-    assert.deepEqual(ctx.evaluateJson("window.channelTable.getEnabledFilterTags()"), [ "a", "c" ]);
-  });
-
-  test("getEnabledFilterTags reads the server's menu as the filter it saves, with every service checked, some, and none", async () => {
-
-    /* The server renders the channel websites' box checked and disabled beside a box per service, and the read skips the disabled box. Every service checked
-     * is the empty filter, which enables every service, including any a later release adds; some checked is the checked tags; and none checked is ['direct'],
-     * the channel websites alone, a state the disabled box cannot describe by itself.
-     */
-    await using ctx = await setupSharedRuntime();
-
-    ctx.evaluate("document.querySelectorAll('.provider-dropdown-menu').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<div class=\"provider-dropdown-menu\">' + " +
-      "'<input type=\"checkbox\" data-tag=\"direct\" checked disabled>' + " +
-      "'<input type=\"checkbox\" id=\"filter-cb-a\" data-tag=\"a\" checked>' + " +
-      "'<input type=\"checkbox\" id=\"filter-cb-b\" data-tag=\"b\" checked>' + " +
-      "'</div>');"
-    );
-
-    const read = (): unknown => ctx.evaluateJson("window.channelTable.getEnabledFilterTags()");
-
-    assert.deepEqual(read(), [], "every service checked is the empty filter");
-
-    ctx.evaluate("document.getElementById('filter-cb-a').checked = false;");
-
-    assert.deepEqual(read(), ["b"], "some checked is the checked tags");
-
-    ctx.evaluate("document.getElementById('filter-cb-b').checked = false;");
-
-    assert.deepEqual(read(), ["direct"], "none checked is the channel websites alone");
+    assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("channel-sources-off"), true, "the release applies the class the server rendered");
   });
 
   test("sort on a different field sets ascending; clicking the same field again flips to descending", async () => {
@@ -1550,7 +1844,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "10101" }));
 
     assert.equal(renderedStationId(ctx, "abc"), "10101", "the display row should be the update's render");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the update should place no edit form");
+    assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the update should place no edit form");
     assert.equal(displayOf(ctx, "display-row-abc"), "", "the display row should stay shown");
   });
 
@@ -1564,11 +1858,10 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "20202" }));
 
-    assert.equal(displayOf(ctx, "edit-row-abc"), "", "the open form should stay on screen while its new render loads");
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "the open form should stay on screen while its new render loads");
     assert.equal(valueOf(ctx, "edit-abc-stationId"), openStationId, "the open form should stay the render it opened on until the new one lands");
-    assert.equal(displayOf(ctx, "display-row-abc"), "none", "the update's display row should arrive hidden behind the open form");
+    assert.equal(displayOf(ctx, "display-row-abc"), "", "the update's display row should arrive shown behind the dialog");
     assert.equal(renderedStationId(ctx, "abc"), "20202", "the display row should be the update's render");
-    assert.equal(ctx.document.getElementById("display-row-abc")?.nextElementSibling.id, "edit-row-abc", "the open form should follow the update's display row");
     assert.deepEqual(ctx.evaluateJson("window.harnessReloads"), [["abc"]], "the update should ask showEditForm, with no view, to load the form again");
   });
 
@@ -1588,7 +1881,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     ctx.evaluate("document.getElementById('total-count').textContent = '';");
     applyPatch(ctx, { ...aePatch, rows: [ ...abcPatch.rows, ...aePatch.rows ] });
 
-    assert.equal(displayOf(ctx, "edit-row-abc"), "", "the editor holding a change should stay open");
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "the editor holding a change should stay open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "the typed value should be intact");
     assert.equal(renderedStationId(ctx, "abc"), original, "the held row should still show the render it had before the update");
     assert.equal(renderedStationId(ctx, "ae"), "40404", "another row in the same patch should apply on arrival");
@@ -1614,10 +1907,10 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
     assert.deepEqual(ctx.evaluateJson("window.harnessInserts"), ["abc"], "the release should rebuild the row once");
     assert.equal(renderedStationId(ctx, "abc"), "60606", "the release should apply the newest entry");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the released render should arrive with its editor closed");
+    assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the released render should arrive with its editor closed");
   });
 
-  test("a remove for a row with a changed editor removes its display and edit rows and drops the held entry", async () => {
+  test("a remove for a row with a changed editor removes its display row, closes the editor and drops the held entry", async () => {
 
     await using ctx = await setupSharedRuntime();
 
@@ -1627,7 +1920,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
 
     assert.ok(!ctx.document.getElementById("display-row-abc"), "the remove should take the display row at once");
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "the remove should take the open edit row with it");
+    assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "the remove should take the open form with it");
 
     ctx.evaluate("window.channelTable.releaseRow('abc');");
 
@@ -1691,7 +1984,7 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "12121" }));
     ctx.evaluate("window.channelTable.releaseRow('abc');");
 
-    assert.equal(displayOf(ctx, "edit-row-abc"), "", "a release while the editor is open should leave it open");
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "a release while the editor is open should leave it open");
     assert.equal(valueOf(ctx, "edit-name-abc"), "Typed Name", "a release while the editor is open should keep the typed value");
     assert.equal(renderedStationId(ctx, "abc"), original, "a release while the editor is open should leave the held entry waiting");
 
@@ -1703,10 +1996,9 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
 
 describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebuilds", () => {
 
-  /* The tag column filter hides a row none of whose data-channel-tags is checked, its open edit form with it, and every row a patch rebuilds or an open places
-   * takes the filter again, because the server renders no row with the tag-filtered class. Each row replaces the page's own tag filter checkboxes with seeded
-   * ones, because the filter reads every .tag-filter-checkbox in the document. The patches are the booted server's own renders after an inline edit of a row's
-   * tags, and a row reading an edit form opens it on the form the server builds.
+  /* The tag column filter hides a row none of whose data-channel-tags is checked, and every row a patch rebuilds takes the filter again, because the server renders
+   * no row with the tag-filtered class. Each row replaces the page's own tag filter checkboxes with seeded ones, because the filter reads every .tag-filter-checkbox
+   * in the document. The patches are the booted server's own renders after an inline edit of a row's tags.
    */
 
   test("when all checkboxes are checked, every display row clears its tag-filtered class", async () => {
@@ -1737,10 +2029,10 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     assert.equal(ctx.document.getElementById("display-row-tcr2")?.classList.contains("tag-filtered"), false);
   });
 
-  test("when only some are checked, rows lacking any of the checked tags get tag-filtered with their edit rows; rows with a checked tag do not", async () => {
+  test("when only some are checked, rows lacking any of the checked tags get tag-filtered; rows with a checked tag do not", async () => {
 
     /* The filter intersection: a row is visible iff at least one of its data-channel-tags appears in the checked set. We seed rows with different tag sets and
-     * check 'a' only. The row the filter hides carries its edit row, which the filter hides with it.
+     * check 'a' only.
      */
     await using ctx = await setupSharedRuntime();
 
@@ -1752,7 +2044,6 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
       "'<table><tbody>' + " +
       "'<tr id=\"display-row-mix1\" data-channel-tags=\"a\"><td></td></tr>' + " +
       "'<tr id=\"display-row-mix2\" data-channel-tags=\"b\"><td></td></tr>' + " +
-      "'<tr id=\"edit-row-mix2\"><td></td></tr>' + " +
       "'<tr id=\"display-row-mix3\" data-channel-tags=\"a,b\"><td></td></tr>' + " +
       "'</tbody></table>');"
     );
@@ -1761,11 +2052,10 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
     assert.equal(ctx.document.getElementById("display-row-mix1")?.classList.contains("tag-filtered"), false, "row with 'a' is visible");
     assert.equal(ctx.document.getElementById("display-row-mix2")?.classList.contains("tag-filtered"), true, "row with only 'b' (unchecked) is filtered out");
-    assert.equal(ctx.document.getElementById("edit-row-mix2")?.classList.contains("tag-filtered"), true, "the filtered row's edit row is filtered with it");
     assert.equal(ctx.document.getElementById("display-row-mix3")?.classList.contains("tag-filtered"), false, "row with 'a,b' is visible because 'a' is checked");
   });
 
-  test("a patch while a tag is unchecked filters a rebuilt row holding only that tag, edit row and all, and shows one holding a checked tag", async () => {
+  test("a patch while a tag is unchecked filters a rebuilt row holding only that tag and shows one holding a checked tag", async () => {
 
     await using ctx = await setupSharedRuntime();
 
@@ -1777,9 +2067,8 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
       "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"News\">');"
     );
 
-    // Each row's editor is open and untouched, so each update applies behind its open form.
+    // abc's editor is open and untouched, so its update applies behind the dialog, and ae has no editor.
     await openEditForm(ctx, "abc");
-    await openEditForm(ctx, "ae");
 
     const abcPatch = await fetchChannelPatch(ctx, "abc", { tags: ["News"] });
     const aePatch = await fetchChannelPatch(ctx, "ae", { tags: [ "Local", "News" ] });
@@ -1787,9 +2076,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     applyPatch(ctx, { ...aePatch, rows: [ ...abcPatch.rows, ...aePatch.rows ] });
 
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), true, "the row holding only News should be filtered");
-    assert.equal(ctx.document.getElementById("edit-row-abc")?.classList.contains("tag-filtered"), true, "its edit row should be filtered with it");
     assert.equal(ctx.document.getElementById("display-row-ae")?.classList.contains("tag-filtered"), false, "the row holding Local should show");
-    assert.equal(ctx.document.getElementById("edit-row-ae")?.classList.contains("tag-filtered"), false, "its edit row should show with it");
   });
 
   test("a patch while every tag box is checked leaves its rebuilt rows unfiltered and runs no tag filter", async () => {
@@ -1814,36 +2101,37 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { tags: ["News"] }));
 
     assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), false, "the rebuilt row should show");
-    assert.equal(ctx.document.getElementById("edit-row-abc")?.classList.contains("tag-filtered"), false, "its edit row should show with it");
     assert.equal(ctx.evaluate("window.harnessFilterRuns"), 0, "the tag filter should not run while every box is checked");
   });
 
-  test("placeEditRow places the server's form after its display row, in place of an open one, and the form takes its row's tag filter", async () => {
+  test("placeEditForm places the server's form in the shell, in place of an open one, and opens the dialog, and removeEditForm compares the shell's key", async () => {
 
     await using ctx = await setupSharedRuntime();
 
-    // News is unchecked beside Local, and abc holds only News once the server applies its edit, so its display row is filtered before its form is placed.
-    ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Local\" checked>' + " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"News\">');"
-    );
-    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { tags: ["News"] }));
-
-    assert.equal(ctx.document.getElementById("display-row-abc")?.classList.contains("tag-filtered"), true, "precondition: the display row is filtered");
-
-    await openEditForm(ctx, "abc");
+    // The dialog's tab shows, so the stack serves it, and the scroll lock tells an open dialog from a closed one.
+    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
     await openEditForm(ctx, "abc");
 
-    assert.equal(ctx.document.querySelectorAll("tr[id=\"edit-row-abc\"]").length, 1, "a placed form should replace the open one");
-    assert.equal(ctx.document.getElementById("display-row-abc")?.nextElementSibling.id, "edit-row-abc", "the form should follow its display row");
-    assert.equal(ctx.document.getElementById("edit-row-abc")?.classList.contains("tag-filtered"), true, "the placed form should take its row's filter");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the placed form should open the dialog, which takes the scroll lock");
 
-    ctx.evaluate("window.channelTable.removeEditRow('abc');");
+    await openEditForm(ctx, "abc");
 
-    assert.ok(!ctx.document.getElementById("edit-row-abc"), "removeEditRow should take the form away");
-    assert.ok(ctx.document.getElementById("display-row-abc"), "removeEditRow should leave the display row");
+    assert.equal(ctx.document.querySelectorAll("form[id=\"edit-channel-form-abc\"]").length, 1, "a placed form should replace the open one");
+    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), "abc", "the shell should name the channel it holds");
+    assert.equal(ctx.evaluate("document.getElementById('channel-editor-title').textContent"), "Edit ABC", "the header should take the form's title");
+
+    ctx.evaluate("window.channelTable.removeEditForm('ae');");
+
+    assert.ok(ctx.document.getElementById("edit-channel-form-abc"), "removeEditForm for another channel should leave the form");
+    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), "abc", "removeEditForm for another channel should leave the shell's key");
+
+    ctx.evaluate("window.channelTable.removeEditForm('abc');");
+
+    assert.ok(!ctx.document.getElementById("edit-channel-form-abc"), "removeEditForm should take the form away");
+    assert.equal(ctx.evaluate("window.channelTable.editorKey()"), null, "the shell should name no channel");
+    assert.equal(displayOf(ctx, "channel-editor"), "none", "removeEditForm should close the dialog");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "the closed dialog should release the scroll lock");
+    assert.ok(ctx.document.getElementById("display-row-abc"), "removeEditForm should leave the display row");
   });
 
   test("a change on a tag filter checkbox filters the rows through the action dispatcher", async () => {

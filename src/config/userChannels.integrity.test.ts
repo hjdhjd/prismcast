@@ -37,7 +37,7 @@ describe("detectIdentityFieldLoss", () => {
 
   test("returns empty array when the entire entry was deleted (intentional removal, not silent drop)", () => {
 
-    /* Whole-entry deletion is the user-driven path (removeUserChannel, clearChannelOverrides). The validator treats the absence of an after-entry as legitimate
+    /* Whole-entry deletion is the user-driven path (removeUserChannel, clearSourceOverrides). The validator treats the absence of an after-entry as legitimate
      * and never flags it.
      */
     const before: StoredChannelMap = { abc: { name: "ABC Custom", stationId: "12345", url: "https://abc.com" } };

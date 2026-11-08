@@ -8,8 +8,8 @@
  * Two limits are worth stating, because they bound what a green row means. Shorthands are compared as the longhands happy-dom expands them, so a `padding`
  * shorthand is judged as its four sides and a rule that restates one side of an inherited shorthand reads as four declarations rather than one. And a rule
  * that matches nothing the two pages render is not judged at all - it is unobserved, not alive - so a rule whose markup appears only behind an interaction
- * this tier does not drive falls outside the row's reach. A channel's edit form is markup of that kind the audit places itself: the server builds it when the
- * user opens Edit, so the audit fetches one channel's form from that route and places it on the landing page before it judges the page.
+ * this tier does not drive falls outside the row's reach. A channel's edit form and its login panel are markup of that kind the audit places itself: the server builds
+ * each when the user asks, so the audit fetches one channel's from those routes and places them on the landing page before it judges the page.
  */
 import { CSSMediaRule, CSSStyleRule } from "happy-dom";
 import type { CSSRule, Document, Element } from "happy-dom";
@@ -424,31 +424,37 @@ function mergeByRule(declarations: Declaration[]): Declaration[] {
 }
 
 /**
- * Places one channel's edit form on the landing page: the form the booted server builds for abc, fetched from the route the channel table fetches it from when
- * the user opens Edit, after abc's display row. The page carries no edit form until then, so without it the audit would leave the form's rules unjudged, and
- * one channel's form matches every rule the forms of the whole catalog match.
+ * Places what the landing page fills in only as the user acts, so the audit judges those rules: abc's edit form in the channel editor's dialog, from the route the
+ * dialog fetches it from when the user opens Edit, and abc's login panel in the source panel, from the route its Log in icon fetches. One channel's markup matches every
+ * rule the whole catalog's matches. The health sentence and the ranked service list are in the page as served.
  * @param ctx - The DOM test context rendering the landing page.
  */
-async function placeEditForm(ctx: DisposableDomTestContext): Promise<void> {
+async function placeInteractiveMarkup(ctx: DisposableDomTestContext): Promise<void> {
 
-  const response = await fetch(ctx.urlFor("/config/channels/abc/edit-form"));
-  const { editRow } = await response.json() as { editRow?: string };
+  const editForm = await fetch(ctx.urlFor("/config/channels/abc/edit-form"));
+  const { editor } = await editForm.json() as { editor?: string };
 
-  assert.ok(editRow, "the route should answer abc's edit form");
+  assert.ok(editor, "the route should answer abc's edit form");
 
-  // The row is parsed inside a table body, as channelTable.placeEditRow parses it, because a row parsed in any other context loses its table structure.
-  const body = ctx.document.createElement("tbody");
+  const content = ctx.document.getElementById("channel-editor-content");
 
-  body.innerHTML = editRow;
+  assert.ok(content, "the page should carry the channel editor's shell");
+  content.innerHTML = editor;
 
-  const row = body.firstElementChild;
+  const loginPanel = await fetch(ctx.urlFor("/config/channels/abc/login-panel"));
+  const { panelHtml } = await loginPanel.json() as { panelHtml?: string };
 
-  assert.ok(row, "the answer should parse as a row");
-  ctx.document.getElementById("display-row-abc")?.after(row);
+  assert.ok(panelHtml, "the route should answer abc's login panel");
+
+  const login = ctx.document.querySelector(".source-panel-login");
+
+  assert.ok(login, "the page should carry the source panel");
+  login.innerHTML = panelHtml;
 }
 
 /**
- * Renders the pages, with abc's edit form placed on the landing page, and judges every declaration their sheets ship against every element they render.
+ * Renders the pages, with the markup a user's actions fill in placed on the landing page, and judges every declaration their sheets ship against every element they
+ * render.
  * @returns Every declaration, merged by rule.
  */
 async function judgePages(): Promise<Declaration[]> {
@@ -462,8 +468,8 @@ async function judgePages(): Promise<Declaration[]> {
 
     if(page === "/") {
 
-      // eslint-disable-next-line no-await-in-loop -- the form is placed on this page before its elements are judged.
-      await placeEditForm(ctx);
+      // eslint-disable-next-line no-await-in-loop -- the markup is placed on this page before its elements are judged.
+      await placeInteractiveMarkup(ctx);
     }
 
     const document = ctx.document;
@@ -498,22 +504,27 @@ async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: str
 
 describe("the served stylesheets against the cascade", () => {
 
-  test("judges the rules of the edit form placed on the landing page", async () => {
+  test("judges the rules of the dialog, the panels and the service list on the landing page", async () => {
 
-    /* The edit form's cell is the channel table's one colspan cell, so its rule matching an element under the placed form shows the form was judged. The rule
-     * that keeps the form in view matching there too shows its selector reaches the form it is written for, because a rule that matches nothing passes this
-     * audit unjudged.
+    /* A rule that matches nothing passes this audit unjudged, so each surface a rule below is written for has to be on the page the audit reads. Each rule matching an
+     * element under the surface named shows that surface was judged: the placed form under the dialog, the placed login panel and the served health sentence under the
+     * source panel, and the served rows under each part of the service list.
      */
     const declarations = await (judged ??= judgePages());
-    const formRules = [ { label: "cell", rule: ".channel-table td[colspan]" }, { label: "sticky form", rule: ".channel-table td[colspan] > .channel-form" } ];
+    const surfaces = [
+      { label: "dialog", rule: "#channel-editor .channel-form", under: ">div#channel-editor." },
+      { label: "login panel", rule: ".source-panel-heading", under: ">div#channel-source-panel." },
+      { label: "health panel", rule: ".source-panel-sentence", under: ">div#channel-source-panel." },
+      { label: "ranked list", rule: ".service-list-ranked .service-row", under: ">div#channels-subtab-services." },
+      { label: "Other Services", rule: ".service-list-other .service-row", under: ">div#channels-subtab-services." }
+    ];
 
-    for(const { label, rule } of formRules) {
+    for(const { label, rule, under } of surfaces) {
 
       const declaration = declarations.find((entry) => entry.rule === rule);
 
-      assert.ok(declaration, "precondition: the landing sheet carries the edit form's " + label + " rule");
-      assert.ok(Array.from(declaration.matched).some((key) => key.startsWith("/ ") && key.includes(">tr#edit-row-abc@")),
-        "the edit form's " + label + " rule should match an element under the placed form");
+      assert.ok(declaration, "precondition: the landing sheet carries the " + label + "'s rule " + rule);
+      assert.ok(Array.from(declaration.matched).some((key) => key.startsWith("/ ") && key.includes(under)), "the " + label + "'s rule should match an element under it");
     }
   });
 

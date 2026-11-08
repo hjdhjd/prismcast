@@ -3,6 +3,7 @@
  * components.ts: Reusable UI components for PrismCast web pages.
  */
 import { escapeHtml, serializeAttrs } from "../utils/index.ts";
+import { ICON_GRIP } from "./icons.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
  * generation. Components use CSS custom properties from theme.ts for styling, ensuring automatic dark mode support.
@@ -159,16 +160,18 @@ export function generateStatusIndicator(status: string, label: string): string {
  * @param name - The service display name.
  * @param domain - The service's domain for icon fallback derivation. Undefined for services without a known domain.
  * @param iconUrl - Optional explicit icon URL to try before domain-derived fallbacks.
- * @param small - When true, uses the small icon variant for chips.
+ * @param small - When true, uses the small icon variant.
+ * @param logoOnly - When true, the pass draws the icon alone, with the name as its alternative text and as what shows if no icon loads.
  * @returns HTML span string with data attributes for client-side processing.
  */
-export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean): string {
+export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean, logoOnly?: boolean): string {
 
   const domainAttr = domain ? " data-domain=\"" + escapeHtml(domain) + "\"" : "";
   const iconAttr = iconUrl ? " data-icon-url=\"" + escapeHtml(iconUrl) + "\"" : "";
   const sizeAttr = small ? " data-sm" : "";
+  const logoAttr = logoOnly ? " data-logo-only" : "";
 
-  return "<span class=\"provider-display\"" + domainAttr + iconAttr + sizeAttr + ">" + escapeHtml(name) + "</span>";
+  return "<span class=\"provider-display\"" + domainAttr + iconAttr + sizeAttr + logoAttr + ">" + escapeHtml(name) + "</span>";
 }
 
 /**
@@ -470,8 +473,11 @@ export interface WizardModalOptions {
   // rendering. Used by simple dialogs like Import/Export that render their body at page generation time.
   body?: string;
 
-  // Footer buttons in display order.
+  // Footer buttons in display order. An empty list renders no footer, for a dialog whose body carries its own buttons.
   buttons: WizardModalButton[];
+
+  // Whether the header carries the X close button. Defaults to true. A dialog without one keeps Escape to itself, because Escape is the X.
+  closable?: boolean;
 
   // ID for the content div. Defaults to "{id}-content" when omitted.
   contentId?: string;
@@ -481,6 +487,9 @@ export interface WizardModalOptions {
 
   // JSON data blocks to embed after the modal. Each entry is a complete <script type="application/json"> element string.
   dataBlocks?: string[];
+
+  // The ID of an element in the dialog that says what it asks, which the root's aria-describedby names, for a dialog whose title leaves that to its body.
+  describedBy?: string;
 
   // Subtitle text rendered below the title inside the header. When present, the header uses flex-wrap to accommodate the description on a second line.
   description?: string;
@@ -505,7 +514,8 @@ export interface WizardModalOptions {
   // Modal title text.
   title: string;
 
-  // ID for the title element. When provided, the client can update the title dynamically (e.g., "New" vs. "Edit" mode).
+  // ID for the title element, which the root's aria-labelledby names. Defaults to "{id}-title". The client can update the title dynamically through it (e.g., "New" vs.
+  // "Edit" mode).
   titleId?: string;
 
   // The width of the modal content box in place of the default, for narrower dialogs like Import/Export. The sheet's max-width on the box still caps it.
@@ -522,10 +532,12 @@ export interface WizardModalOptions {
  */
 export function generateWizardModal(options: WizardModalOptions): string {
 
-  const { body, buttons, closeAction, contentId, dataAttributes, dataBlocks, description, errorId, id, steps, stepsId, title, titleId, width } = options;
+  const { body, buttons, closable = true, closeAction, contentId, dataAttributes, dataBlocks, describedBy, description, errorId, id, steps, stepsId, title, titleId,
+    width } = options;
 
   const resolvedContentId = contentId ?? (id + "-content");
   const resolvedStepsId = stepsId ?? (id + "-steps");
+  const resolvedTitleId = titleId ?? (id + "-title");
 
   const lines: string[] = [];
 
@@ -533,8 +545,16 @@ export function generateWizardModal(options: WizardModalOptions): string {
   const rootAttrs: string[] = [
     "id=\"" + escapeHtml(id) + "\"",
     "class=\"wizard-modal\"",
-    "style=\"display: none;\""
+    "style=\"display: none;\"",
+    "role=\"dialog\"",
+    "aria-modal=\"true\"",
+    "aria-labelledby=\"" + escapeHtml(resolvedTitleId) + "\""
   ];
+
+  if(describedBy) {
+
+    rootAttrs.push("aria-describedby=\"" + escapeHtml(describedBy) + "\"");
+  }
 
   if(dataAttributes) {
 
@@ -557,19 +577,20 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("<div class=\"" + headerClass + "\">");
 
-  const titleTag = titleId ? "<h3 id=\"" + escapeHtml(titleId) + "\">" : "<h3>";
-
-  lines.push(titleTag + escapeHtml(title) + "</h3>");
+  lines.push("<h3 id=\"" + escapeHtml(resolvedTitleId) + "\">" + escapeHtml(title) + "</h3>");
 
   // The X close button. Controller-managed modals omit closeAction and let the controller discover the button by class. Non-controller modals (Import/Export)
   // pass closeAction; the renderer emits it as a data-click-action that the project-wide action dispatcher routes to a registered handler.
-  lines.push("<button" + serializeAttrs({
+  if(closable) {
 
-    "aria-label": "Close",
-    "class": "wizard-close",
-    "data-click-action": closeAction,
-    type: "button"
-  }) + ">\u2715</button>");
+    lines.push("<button" + serializeAttrs({
+
+      "aria-label": "Close",
+      "class": "wizard-close",
+      "data-click-action": closeAction,
+      type: "button"
+    }) + ">\u2715</button>");
+  }
 
   if(description) {
 
@@ -615,25 +636,28 @@ export function generateWizardModal(options: WizardModalOptions): string {
   }
 
   // Footer buttons. Left-positioned buttons (e.g., Back) sit on the leading edge, right-positioned buttons (Cancel, Next, Save) sit on the trailing edge.
-  lines.push("<div class=\"wizard-buttons\">");
+  if(buttons.length > 0) {
 
-  const leftButtons = buttons.filter((b) => (b.position === "left"));
-  const rightButtons = buttons.filter((b) => (b.position === "right"));
+    lines.push("<div class=\"wizard-buttons\">");
 
-  for(const btn of leftButtons) {
+    const leftButtons = buttons.filter((b) => (b.position === "left"));
+    const rightButtons = buttons.filter((b) => (b.position === "right"));
 
-    lines.push(generateWizardButton(btn));
+    for(const btn of leftButtons) {
+
+      lines.push(generateWizardButton(btn));
+    }
+
+    lines.push("<div class=\"wizard-buttons-right\">");
+
+    for(const btn of rightButtons) {
+
+      lines.push(generateWizardButton(btn));
+    }
+
+    lines.push("</div>");
+    lines.push("</div>");
   }
-
-  lines.push("<div class=\"wizard-buttons-right\">");
-
-  for(const btn of rightButtons) {
-
-    lines.push(generateWizardButton(btn));
-  }
-
-  lines.push("</div>");
-  lines.push("</div>");
 
   // Close content box and modal root.
   lines.push("</div>");
@@ -649,6 +673,25 @@ export function generateWizardModal(options: WizardModalOptions): string {
   }
 
   return lines.join("\n");
+}
+
+/**
+ * Generates the grip of a ranked row, the button the shared reorder control in the page's script drags and moves with Up and Down. A service list and the channel
+ * editor's source rows render this one button, so each surface offers the same control.
+ * @param name - The name of what the row ranks, for the button's label.
+ * @param disabled - Whether the grip starts disabled, as one on a row out of its list does.
+ * @returns The grip's HTML.
+ */
+export function generateRowGrip(name: string, disabled = false): string {
+
+  return "<button" + serializeAttrs({
+
+    "aria-label": "Move " + name,
+    "class": "service-grip",
+    "data-service-control": "grip",
+    disabled,
+    type: "button"
+  }) + ">" + ICON_GRIP + "</button>";
 }
 
 /**

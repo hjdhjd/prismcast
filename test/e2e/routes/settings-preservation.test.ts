@@ -72,7 +72,7 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
     assert.deepEqual(persisted.channels.disabledPredefined, [ "abc-hulu", "nbc-yttv" ], "disabledPredefined must survive the form save");
   });
 
-  test("serviceOrder (the service filter) survives a settings-form POST", async () => {
+  test("serviceOrder (the service list) survives a settings-form POST", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -86,7 +86,7 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
       config.channels.serviceOrder = [ "hulu", "sling" ];
     });
 
-    // The filter is cleared at the end, since it outlives the context.
+    // The list is cleared at the end, since it outlives the context.
     try {
 
       const response = await fetch(urlFor("/config"), {
@@ -249,8 +249,8 @@ describe("POST /config - parameterized preservation sweep over PROCESS_FIELDS", 
     test("preserves " + fieldPath + " across a settings-form POST", async () => {
 
       /* Per-field shape: seed the value, POST a form that touches a different field, assert the seeded value survives byte-identical on disk. The seed value
-       * is looked up from SEED_VALUES (drift-checked above); we never duplicate the field list inside this loop body. Every row clears the service filter at
-       * the end, since a seeded filter outlives the context. The host field's row answers the lookups of the logo population its save starts through the shared
+       * is looked up from SEED_VALUES (drift-checked above); we never duplicate the field list inside this loop body. Every row clears the service list at
+       * the end, since a seeded list outlives the context. The host field's row answers the lookups of the logo population its save starts through the shared
        * stub, whose disposal clears the host and the show-info caches at the end.
        */
       await using ctx = await createIntegrationContext();

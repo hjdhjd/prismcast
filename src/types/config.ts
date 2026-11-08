@@ -162,7 +162,7 @@ export interface HLSConfig {
 }
 
 /**
- * Channels configuration: channel table preferences, the service filter, the setup flow's completion, and which predefined channels are disabled.
+ * Channels configuration: channel table preferences, the service list, the setup flow's completion, and which predefined channels are disabled.
  */
 export interface ChannelsConfig {
 
@@ -371,7 +371,7 @@ export interface Config {
   // Chrome executable and launch timing.
   browser: BrowserConfig;
 
-  // Channel table preferences, the service filter, setup completion, and which predefined channels are disabled.
+  // Channel table preferences, the service list, setup completion, and which predefined channels are disabled.
   channels: ChannelsConfig;
 
   // Connection settings for the user's external Channels DVR server.

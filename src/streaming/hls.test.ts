@@ -137,7 +137,7 @@ describe("validateChannel", () => {
   test("returns valid: true with the resolved channel and sourceKey for a known enabled predefined channel (success path)", () => {
 
     /* The discriminated-union success arm: a predefined channel that is not disabled, has at least one variant whose service tag is enabled, and is not
-     * blocked by login mode. With CONFIG.channels.disabledPredefined empty, no service filter active, and login mode off, "abc" resolves cleanly. The success
+     * blocked by login mode. With CONFIG.channels.disabledPredefined empty, no service list active, and login mode off, "abc" resolves cleanly. The success
      * branch returns { channel, sourceKey, valid: true }; we lock both projections so a future change that drops a field surfaces here.
      */
     const result = validateChannel("abc");

@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * crud.test.ts: Integration tests for the channel CRUD endpoints. The priority target is handlePredefinedEdit, which routes per-field edits to the correct
- * stored entry: identity fields land on the canonical entry, binding fields land on the active variant entry. Tests stand up a temporary data directory and
+ * crud.test.ts: Integration tests for the channel CRUD endpoints. The priority target is the save, which routes per-field edits to the correct stored entry:
+ * identity fields land on the canonical entry, and each source's binding fields on that source's entry. Tests stand up a temporary data directory and
  * exercise the real persistence layer end-to-end - no mocked persistence boundary - so verified behavior matches what production users see.
  */
 import type { Express, RequestHandler } from "express";
@@ -11,6 +11,8 @@ import { initializeUserChannels, mutateChannels, readChannels } from "../../../.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { LOG } from "../../../../utils/index.ts";
+import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
@@ -91,6 +93,16 @@ function makeFormBody(overrides: Partial<Record<string, string>> = {}): Record<s
   };
 }
 
+/* makeSaveBody constructs a save's body from the same overrides: the identity fields at the top, and the binding fields as the row of the named source, which is what the
+ * edit form posts for the source it shows.
+ */
+function makeSaveBody(sourceKey: string, overrides: Partial<Record<string, string>> = {}): Record<string, unknown> {
+
+  const { channelSelector, profile, url, ...identity } = makeFormBody(overrides);
+
+  return { ...identity, sources: [{ channelSelector, key: sourceKey, profile, url }] };
+}
+
 /* setupTempDataDir builds a fresh temp dir, points the data-dir resolver at it, and runs initializeUserChannels so the in-memory state matches the empty
  * channels.json that the file store will lazily create on first write. Tests use this once per test and rm() in afterEach.
  */
@@ -132,24 +144,6 @@ async function readChannelsFile(dir: string): Promise<Record<string, Record<stri
   }
 }
 
-/* Reads the channelSources map from channels.json. The stored-entry reader above strips framework metadata, so selection assertions need their own accessor
- * rather than re-parsing the file inline at each call site.
- */
-async function readServiceSelections(dir: string): Promise<Record<string, string>> {
-
-  try {
-
-    const raw = await readFile(path.join(dir, "channels.json"), "utf8");
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-
-    return Object.fromEntries(Object.entries((parsed["channelSources"] ?? {}) as Record<string, ChannelSourceChoice>)
-      .map(([ key, choice ]) => [ key, choice.first?.[0] ?? "" ]));
-  } catch {
-
-    return {};
-  }
-}
-
 describe("registerCrudRoutes", () => {
 
   test("registers each RESTful endpoint with the expected verb+path combinations", () => {
@@ -167,7 +161,7 @@ describe("registerCrudRoutes", () => {
   });
 });
 
-describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
+describe("PUT /config/channels/:key on a catalog channel", () => {
 
   let dir: string;
   let put: RequestHandler;
@@ -196,7 +190,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
   test("no-op save: submitting unchanged form values does not write a stored override and reports 'No changes to save.'", async () => {
 
     // Submission matches the resolved display channel exactly. The handler short-circuits via channelMatches and returns the no-op message without writing.
-    const formBody = makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" });
+    const formBody = makeSaveBody("abc", { name: "ABC", tags: "Local", url: "https://abc.com/watch-live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -215,7 +209,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     // The user renames ABC. Since no variant is active for this canonical, the entire delta routes to the canonical entry. The stored entry should carry the
     // renamed identity field only; URL and other binding fields stay absent (they match canonical).
-    const formBody = makeFormBody({ name: "ABC Custom Rename", tags: "Local", url: "https://abc.com/watch-live" });
+    const formBody = makeSaveBody("abc", { name: "ABC Custom Rename", tags: "Local", url: "https://abc.com/watch-live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -240,9 +234,8 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
   test("identity-vs-binding routing (variant active): identity goes to canonical, binding goes to the variant entry", async () => {
 
-    // Switch the active service for ABC to Hulu via the channels file (we set the selection before the test exercises the PUT). We don't go through the
-    // /config/channels/:key/service endpoint because the test surface is the PUT handler, not the service selector. Writing the selection file directly mirrors
-    // what setFirstSource would persist.
+    // Name Hulu first for ABC through the channels file before the test exercises the PUT, rather than through the channel's sources route, because the test surface is
+    // the PUT handler. Writing the choice directly stores what naming the source first stores.
     const { mutateChannels } = await import("../../../../config/userChannels.ts");
 
     await mutateChannels((data) => {
@@ -252,7 +245,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     // Submit a save that customizes both an identity field (name -> "ABC Custom") and a binding field (channelSelector -> "ABC-CUSTOM"). The handler must split
     // these between abc (canonical) and abc-hulu (variant).
-    const formBody = makeFormBody({ channelSelector: "ABC-CUSTOM", name: "ABC Custom", tags: "Local", url: "https://www.hulu.com/live" });
+    const formBody = makeSaveBody("abc-hulu", { channelSelector: "ABC-CUSTOM", name: "ABC Custom", tags: "Local", url: "https://www.hulu.com/live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -289,7 +282,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC Identity Only", tags: "Local", url: "https://www.hulu.com/live" });
+    const formBody = makeSaveBody("abc-hulu", { channelSelector: "ABC", name: "ABC Identity Only", tags: "Local", url: "https://www.hulu.com/live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -308,9 +301,8 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal(stored["abc-hulu"], undefined, "variant entry must NOT be written when no binding-field override applies");
   });
 
-  test("revert path: submission matching predefined exactly clears any stored override and announces revert", async () => {
+  test("a save matching the catalog's values collapses the stored override, naming the change a playlist shows", async () => {
 
-    // Pre-seed a canonical override so the test exercises the revert branch (hasCanonicalEntry = true).
     const { mutateChannels } = await import("../../../../config/userChannels.ts");
 
     await mutateChannels((data) => {
@@ -318,8 +310,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
       data.channels["abc"] = { name: "ABC Override" };
     });
 
-    // Submit values matching the predefined exactly. handlePredefinedEdit's canonicalHasChanges is false, so it routes to the revert branch.
-    const formBody = makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" });
+    const formBody = makeSaveBody("abc", { name: "ABC", tags: "Local", url: "https://abc.com/watch-live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -327,18 +318,18 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "revert message expected");
+    assert.equal(body["message"], "Channel 'abc' updated successfully." + PLAYLIST_HINT, "the stored name left the playlist, so the answer says to reload it");
 
     const stored = await readChannelsFile(dir);
 
-    assert.equal(stored["abc"], undefined, "stored override must be cleared on revert");
+    assert.equal(stored["abc"], undefined, "an entry holding nothing goes");
   });
 
   test("forceCapture round-trip: a checked box stores the flag on the canonical entry and a later unchecked save removes it", async () => {
 
-    // A rename goes along with the flag so the second save still carries a change of its own. That keeps the clear on the delta path rather than emptying the
-    // delta and routing through the revert branch, which would prove nothing about how the field itself is stored.
-    const setBody = makeFormBody({ forceCapture: "true", name: "ABC Renamed", tags: "Local", url: "https://abc.com/watch-live" });
+    // A rename goes along with the flag so the second save still leaves an entry, because an entry left empty goes whole, which would prove nothing about how the field
+    // itself is stored.
+    const setBody = makeSaveBody("abc", { forceCapture: "true", name: "ABC Renamed", tags: "Local", url: "https://abc.com/watch-live" });
     const set = makeReqRes({ body: setBody, params: { key: "abc" } });
 
     await put(set.req, set.res, () => undefined);
@@ -349,7 +340,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal(afterSet["forceCapture"], true, "a checked box stores the flag on the canonical entry");
 
     // Second save with the box clear. The stored delta is replaced wholesale, so the field goes away rather than persisting as an explicit null.
-    const clearBody = makeFormBody({ name: "ABC Renamed", tags: "Local", url: "https://abc.com/watch-live" });
+    const clearBody = makeSaveBody("abc", { name: "ABC Renamed", tags: "Local", url: "https://abc.com/watch-live" });
     const clear = makeReqRes({ body: clearBody, params: { key: "abc" } });
 
     await put(clear.req, clear.res, () => undefined);
@@ -378,7 +369,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
   test("invalid form values produce a 400 with the field-keyed errors map", async () => {
 
     // Channel name is required by validateChannelName. An empty form name with a valid URL surfaces only the name error.
-    const formBody = makeFormBody({ url: "https://abc.com/watch-live" });
+    const formBody = makeSaveBody("abc", { url: "https://abc.com/watch-live" });
     const { json, req, res, status } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -399,7 +390,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
       data.channels["abc"] = { guideTitle: "Kept Title" };
     });
 
-    const formBody = { ...makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), guideTitle: 7 };
+    const formBody = { ...makeSaveBody("abc", { name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), guideTitle: 7 };
     const { json, req, res, status } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -409,10 +400,9 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal((await readChannelsFile(dir))["abc"]?.["guideTitle"], "Kept Title", "the stored override is unchanged");
   });
 
-  /* Sibling-variant inference (no variant pre-selected). The earlier identity-vs-binding routing tests above set channelSources[key] = variantKey before
-   * invoking PUT, exercising the explicit-variant branch. The tests below cover the URL-inferred branch: no channelSources entry exists, but the submitted
-   * URL's domain matches a sibling variant. The handler routes per-field exactly like the variant-active branch and records channelSources[key] = inferred
-   * variant. This is the producer-side enforcement of the sibling-variant non-overlap rule documented in types/channels.ts (CanonicalChannel block).
+  /* Sibling-variant inference. The earlier identity-vs-binding routing tests above post a row naming the variant. The tests below cover the channel's own row: no
+   * channelSources entry exists, but its URL's domain matches a sibling variant. The handler routes per-field and records channelSources[key] = inferred variant. This
+   * is the producer-side enforcement of the sibling-variant non-overlap rule documented in types/channels.ts (CanonicalChannel block).
    */
 
   test("PUT with submitted URL matching a sibling variant's domain (no pre-existing selection) routes per-field and records the redirect", async () => {
@@ -422,7 +412,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
      * matching the abc-hulu sibling and is NOT stored on the canonical (binding matches predefined exactly so no variant override is created either),
      * channelSources.abc = "abc-hulu".
      */
-    const formBody = makeFormBody({ name: "ABC", stationId: "20456", tags: "Local", url: "https://www.hulu.com/live" });
+    const formBody = makeSaveBody("abc", { name: "ABC", stationId: "20456", tags: "Local", url: "https://www.hulu.com/live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -454,7 +444,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     /* Same as above but the user also customizes channelSelector. The matching sibling abc-hulu has predefined channelSelector "ABC"; the user submits
      * "MyCustomABC". The handler routes the divergent binding to the variant entry, leaving the canonical with identity-only fields.
      */
-    const formBody = makeFormBody({ channelSelector: "MyCustomABC", name: "ABC", stationId: "20456", tags: "Local", url: "https://www.hulu.com/live" });
+    const formBody = makeSaveBody("abc", { channelSelector: "MyCustomABC", name: "ABC", stationId: "20456", tags: "Local", url: "https://www.hulu.com/live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -473,13 +463,12 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal(variantEntry["url"], undefined, "URL not stored on variant - it matches the predefined Hulu URL");
   });
 
-  test("PUT with a truly custom URL (no sibling match) leaves the full delta on the canonical and clears channelSources", async () => {
+  test("PUT with a truly custom URL (no sibling match) leaves the full delta on the canonical and names nothing", async () => {
 
-    /* The legitimate Custom-URL case: user enters a URL whose domain matches no sibling variant. The handler treats this as a real custom override - full
-     * delta lands on the canonical, channelSources is cleared so the dropdown reflects the "Custom (domain)" state via buildServiceGroups Scenario B. This
-     * preserves backward-compatible behavior for users who have genuinely customized URLs.
+    /* The legitimate Custom-URL case: user enters a URL whose domain matches no sibling variant. The handler treats this as a real custom override - full delta lands on
+     * the canonical, and the save names nothing, the group reading a "Custom (domain)" entry via buildServiceGroups Scenario B.
      */
-    const formBody = makeFormBody({ name: "ABC", stationId: "20456", tags: "Local", url: "https://example.com/abc-mirror" });
+    const formBody = makeSaveBody("abc", { name: "ABC", stationId: "20456", tags: "Local", url: "https://example.com/abc-mirror" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
 
     await put(req, res, () => undefined);
@@ -499,249 +488,14 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const selections = (parsed["channelSources"] ?? {}) as Record<string, ChannelSourceChoice>;
 
-    assert.equal(selections["abc"], undefined, "channelSources cleared for the custom-URL case");
-  });
-
-  /* Full-value sibling matching (the implicit revert-to-a-sibling path). The submission is compared against every sibling's PURE predefined definition, so a save
-   * that reproduces a sibling's values exactly is a revert to that sibling whatever was stored beforehand: the selection moves to the match, and the canonical
-   * override, the matched sibling's own override, and the previously-active sibling's override all clear so the resolved channel equals what the user saved. The
-   * tests below cover each stored-state shape that reaches the branch - an explicit selection, a filter-computed selection, and no selection at all - plus the
-   * same-domain case that URL-domain inference cannot tell apart.
-   */
-
-  test("full-value sibling match with a different variant selected switches the selection and stores no overrides", async () => {
-
-    // Cox is the active service and nothing is stored. Submitting Hulu's exact predefined values reverts to the Hulu sibling: the selection moves and neither the
-    // old nor the new variant is left with an entry.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-
-    await mutateChannels((data) => {
-
-      data.channelSources["abc"] = { first: ["abc-cox"] };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc"], undefined, "no canonical override survives the revert");
-    assert.equal(stored["abc-cox"], undefined, "the previously-active variant keeps no override");
-    assert.equal(stored["abc-hulu"], undefined, "the matched variant keeps no override");
-
-    const selections = await readServiceSelections(dir);
-
-    assert.equal(selections["abc"], "abc-hulu", "the selection lands on the matched sibling");
-  });
-
-  test("full-value sibling match clears the override on the variant it switches away from", async () => {
-
-    // Cox is the active service and carries a binding override of its own. Reverting to the Hulu sibling moves the channel off Cox, so that override is cleared
-    // too - leaving it behind parks a customization on a service this channel has stopped resolving through, ready to resurface if the user ever switches back.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-
-    await mutateChannels((data) => {
-
-      data.channels["abc-cox"] = { canonicalKey: "abc", channelSelector: "COX-CUSTOM" };
-      data.channelSources["abc"] = { first: ["abc-cox"] };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc-cox"], undefined, "the override on the variant being switched away from is cleared");
-    assert.equal(stored["abc"], undefined, "no canonical override survives the revert");
-    assert.equal(stored["abc-hulu"], undefined, "the matched variant keeps no override");
-
-    const selections = await readServiceSelections(dir);
-
-    assert.equal(selections["abc"], "abc-hulu", "the selection lands on the matched sibling");
-  });
-
-  test("full-value sibling match with a filter-computed active variant records the match as an explicit selection", async () => {
-
-    /* No selection is stored: the active variant arises computationally because the service filter excludes the canonical's own service, leaving Cox first among
-     * the enabled siblings. A submission matching Hulu's predefined values exactly still reverts to Hulu, and the resolution is written back as an explicit
-     * stored selection.
-     */
-    const { getServiceOrder, setServiceOrder } = await import("../../../../config/services.ts");
-    const previousServices = getServiceOrder();
-
-    setServiceOrder([ "cox", "hulu" ]);
-
-    try {
-
-      const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-      const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-      await put(req, res, () => undefined);
-
-      const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-      assert.equal(body["success"], true);
-      assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-      const stored = await readChannelsFile(dir);
-
-      assert.equal(stored["abc"], undefined, "no canonical override is written");
-      assert.equal(stored["abc-cox"], undefined, "the filter-resolved variant keeps no override");
-      assert.equal(stored["abc-hulu"], undefined, "the matched variant keeps no override");
-
-      const selections = await readServiceSelections(dir);
-
-      assert.equal(selections["abc"], "abc-hulu", "the matched sibling becomes the explicit selection");
-    } finally {
-
-      // The enabled-services filter is module state shared by every test in this process, so restore it even when an assertion above throws.
-      setServiceOrder(previousServices);
-    }
-  });
-
-  test("full-value match on the active variant clears that variant's own stored override", async () => {
-
-    // The user has customized the canonical's identity and the active variant's binding, then saves the variant's exact predefined values. Both entries clear - a
-    // surviving variant override would resurface the channelSelector the user just cleared.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-
-    await mutateChannels((data) => {
-
-      data.channels["abc"] = { name: "ABC Custom" };
-      data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "MyCustomABC" };
-      data.channelSources["abc"] = { first: ["abc-hulu"] };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc"], undefined, "the canonical override is cleared");
-    assert.equal(stored["abc-hulu"], undefined, "the matched variant's own override is cleared");
-
-    const selections = await readServiceSelections(dir);
-
-    assert.equal(selections["abc"], "abc-hulu", "the selection still points at the matched variant");
-  });
-
-  test("full-value match on the active variant clears its override even with no canonical override stored", async () => {
-
-    // Only the variant carries an override. The response is what tells the two paths apart here: this is a revert, not an ordinary update that happens to leave
-    // the same stored state behind.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-
-    await mutateChannels((data) => {
-
-      data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "MyCustomABC" };
-      data.channelSources["abc"] = { first: ["abc-hulu"] };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "a full-value match reports a revert, not an update");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc-hulu"], undefined, "the matched variant's own override is cleared");
-  });
-
-  test("full-value sibling match with only a canonical override switches the selection and clears the canonical", async () => {
-
-    // The original documented case: a customized canonical, no selection, and a submission matching a sibling exactly.
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-
-    await mutateChannels((data) => {
-
-      data.channels["abc"] = { name: "ABC Override" };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc"], undefined, "the canonical override is cleared");
-
-    const selections = await readServiceSelections(dir);
-
-    assert.equal(selections["abc"], "abc-hulu", "the selection lands on the matched sibling");
-  });
-
-  test("full-value sibling match picks the exact variant when a same-domain sibling exists", async () => {
-
-    /* A user-stored sibling sits on the same domain as the Hulu variant and sorts ahead of it alphabetically, so URL-domain inference would pick that one.
-     * Full-value matching compares every submitted field against each sibling's predefined data, so it lands on abc-hulu - the sibling whose values the user
-     * actually submitted - and leaves the same-domain entry untouched.
-     */
-    const { mutateChannels } = await import("../../../../config/userChannels.ts");
-    const alphaEntry = { canonicalKey: "abc", url: "https://www.hulu.com/live/alpha" };
-
-    await mutateChannels((data) => {
-
-      data.channels["abc-alpha"] = { ...alphaEntry };
-    });
-
-    const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
-    const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
-
-    await put(req, res, () => undefined);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["success"], true);
-    assert.match(body["message"] as string, /reverted to defaults/, "the revert branch announces the revert");
-
-    const stored = await readChannelsFile(dir);
-
-    assert.equal(stored["abc"], undefined, "no canonical override is written");
-    assert.equal(stored["abc-hulu"], undefined, "the matched variant keeps no override");
-    assert.deepEqual(stored["abc-alpha"], alphaEntry, "the same-domain sibling is left untouched");
-
-    const selections = await readServiceSelections(dir);
-
-    assert.equal(selections["abc"], "abc-hulu", "the selection lands on the full-value match, not the alphabetically-first domain match");
+    assert.equal(selections["abc"], undefined, "a custom URL names nothing");
   });
 });
 
-describe("a custom URL's place in the channel's choices", () => {
+describe("a custom URL and a revert in the channel's choices", () => {
 
-  /* The rank leads with a custom source, so an edit to one names it only when the channel has an order of its own to lead, and a channel with no order keeps following
-   * the service list. A revert drops the names it made stale. Each row walks the same real channel, abcnews, whose catalog canonical sits on Cox.
+  /* The rank leads with a custom source, so a save of one names nothing, and any order or switch stands as it was until a save asks otherwise. A revert leaves what the
+   * user added and the choices alone, since nothing it clears can be named. Each row walks the same real channel, abcnews, whose catalog canonical sits on Cox.
    */
   let dir: string;
   let put: RequestHandler;
@@ -764,14 +518,14 @@ describe("a custom URL's place in the channel's choices", () => {
     await rm(dir, { force: true, recursive: true });
   });
 
-  const CUSTOM_BODY = { name: "ABC News Live", tags: "News", url: "https://example.test/my-feed" };
+  const CUSTOM_BODY = makeSaveBody("abcnews", { name: "ABC News Live", tags: "News", url: "https://example.test/my-feed" });
 
   /**
    * Runs one handler over a request naming abcnews.
    * @param handler - The route handler.
    * @param body - The request body.
    */
-  async function onAbcNews(handler: RequestHandler, body: Record<string, string> = {}): Promise<void> {
+  async function onAbcNews(handler: RequestHandler, body: Record<string, unknown> = {}): Promise<void> {
 
     const { json, req, res } = makeReqRes({ body, params: { key: "abcnews" } });
 
@@ -780,18 +534,18 @@ describe("a custom URL's place in the channel's choices", () => {
     assert.equal((json.mock.calls[0]?.arguments[0] as { success?: boolean }).success, true, "the request succeeds");
   }
 
-  test("a custom URL on a channel with no order names nothing, so the channel still follows the list after a revert", async () => {
+  test("a custom URL on a channel with no order names nothing, so the channel follows the list once the URL goes", async () => {
 
     setServiceOrder([ "direct", "cox", "hulu" ]);
 
-    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+    await onAbcNews(put, CUSTOM_BODY);
 
     assert.equal(getChannelSources()["abcnews"], undefined, "the rank already leads with the custom source");
     assert.equal(getFirstSource("abcnews"), "abcnews");
 
-    await onAbcNews(revert);
+    await onAbcNews(put, makeSaveBody("abcnews", { name: "ABC News Live", tags: "News", url: PREDEFINED_CHANNELS["abcnews"]?.url ?? "" }));
 
-    assert.equal(getChannelSources()["abcnews"], undefined, "the revert leaves no name behind");
+    assert.equal(getChannelSources()["abcnews"], undefined, "the save leaves no name behind");
     assert.equal(getFirstSource("abcnews"), "abcnews", "Cox leads while the list ranks it first");
 
     setServiceOrder([ "direct", "hulu", "cox" ]);
@@ -799,9 +553,8 @@ describe("a custom URL's place in the channel's choices", () => {
     assert.equal(getFirstSource("abcnews"), "abcnews-hulu", "ranking Hulu above Cox moves the channel, because no name holds it");
   });
 
-  test("a custom URL on a channel with an order leads that order", async () => {
+  test("a custom URL on a channel with an order leaves that order as it stands", async () => {
 
-    // The list leaves Hulu off, so the canonical is the channel's first source and the edit lands on it rather than on the active variant.
     setServiceOrder([ "direct", "cox" ]);
 
     await mutateChannels((data) => {
@@ -809,14 +562,13 @@ describe("a custom URL's place in the channel's choices", () => {
       data.channelSources["abcnews"] = { first: [ "abcnews-hulu", "abcnews" ] };
     });
 
-    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+    await onAbcNews(put, CUSTOM_BODY);
 
-    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews", "abcnews-hulu" ] }, "the custom source leads the channel's order");
+    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews-hulu", "abcnews" ] });
   });
 
-  test("a custom URL on a channel with only a switched-off source comes back on and names nothing", async () => {
+  test("a custom URL on a channel with a switched-off source leaves each switch as it stands", async () => {
 
-    // With every eligible source off the channel's first source is its own key, so the edit lands on the canonical.
     setServiceOrder([ "direct", "hulu" ]);
 
     await mutateChannels((data) => {
@@ -824,26 +576,36 @@ describe("a custom URL's place in the channel's choices", () => {
       data.channelSources["abcnews"] = { off: [ "abcnews", "abcnews-hulu" ] };
     });
 
-    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+    await onAbcNews(put, CUSTOM_BODY);
 
-    assert.deepEqual(getChannelSources()["abcnews"], { off: ["abcnews-hulu"] });
+    assert.deepEqual(getChannelSources()["abcnews"], { off: [ "abcnews", "abcnews-hulu" ] });
   });
 
-  test("a revert drops the custom source and the original it stood beside, and keeps the other names", async () => {
-
-    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+  test("a revert keeps the custom source and the original it stands beside, each with its names, and a switched-off website stays off", async () => {
 
     await mutateChannels((data) => {
 
+      data.channels["abc"] = { stationId: "99999" };
+      data.channelSources["abc"] = { off: ["abc"] };
+      data.channels["abcnews"] = { stationId: "99999", url: "https://example.test/my-feed" };
       data.channelSources["abcnews"] = { first: [ "abcnews", "abcnews-hulu" ], off: ["abcnews:predefined"] };
     });
 
     await onAbcNews(revert);
 
-    assert.deepEqual(getChannelSources()["abcnews"], { first: ["abcnews-hulu"] });
+    // The channel's own entry is its website, which abcnews has none of, so abc is the row's website: its identity goes and its switch stands.
+    const { req, res } = makeReqRes({ body: {}, params: { key: "abc" } });
+
+    await revert(req, res, () => undefined);
+
+    assert.equal("abc" in (await readChannels()).channels, false, "the website's channel reverts");
+    assert.deepEqual(getChannelSources()["abc"], { off: ["abc"] }, "the switched-off website stays off");
+
+    assert.deepEqual((await readChannels()).channels["abcnews"], { url: "https://example.test/my-feed" }, "the identity field goes and the custom binding stands");
+    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews", "abcnews-hulu" ], off: ["abcnews:predefined"] });
   });
 
-  test("an edit matching the predefined values drops the custom source and the original it stood beside, and keeps the other names", async () => {
+  test("a save of the catalog's URL ends the custom source and drops the name of the original it stood beside, keeping the other names", async () => {
 
     await mutateChannels((data) => {
 
@@ -851,27 +613,31 @@ describe("a custom URL's place in the channel's choices", () => {
       data.channelSources["abc"] = { first: [ "abc", "abc-hulu" ], off: ["abc:predefined"] };
     });
 
-    const { json, req, res } = makeReqRes({ body: makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), params: { key: "abc" } });
+    const { json, req, res } = makeReqRes({ body: makeSaveBody("abc", { name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), params: { key: "abc" } });
 
     await put(req, res, () => undefined);
 
-    assert.match((json.mock.calls[0]?.arguments[0] as { message: string }).message, /reverted to defaults/, "precondition: the edit took the revert path");
-    assert.deepEqual((await readChannels()).channelSources["abc"], { first: ["abc-hulu"] }, "the file drops the names");
-    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"] }, "and so do the running choices");
+    assert.equal((json.mock.calls[0]?.arguments[0] as { message: string }).message, "Channel 'abc' updated successfully.");
+    assert.deepEqual((await readChannels()).channelSources["abc"], { first: [ "abc", "abc-hulu" ] }, "the file drops the name");
+    assert.deepEqual(getChannelSources()["abc"], { first: [ "abc", "abc-hulu" ] }, "and so do the running choices");
   });
 
-  test("a revert drops a user-keyed variant it deleted and keeps a catalog variant's name", async () => {
+  test("a revert keeps a user-keyed variant and every name, and clears a catalog variant's binding", async () => {
 
     await mutateChannels((data) => {
 
+      data.channels["abcnews-hulu"] = { canonicalKey: "abcnews", channelSelector: "Changed Spelling" };
       data.channels["abcnews-mine"] = { canonicalKey: "abcnews", channelSelector: "Own Spelling", url: "https://www.hulu.com/live" };
       data.channelSources["abcnews"] = { first: [ "abcnews-mine", "abcnews-yttv" ] };
     });
 
     await onAbcNews(revert);
 
-    assert.equal("abcnews-mine" in (await readChannels()).channels, false, "the revert deleted the variant");
-    assert.deepEqual(getChannelSources()["abcnews"], { first: ["abcnews-yttv"] });
+    const { channels } = await readChannels();
+
+    assert.equal("abcnews-mine" in channels, true, "the source the user added stands");
+    assert.equal("abcnews-hulu" in channels, false, "the catalog variant's change goes");
+    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews-mine", "abcnews-yttv" ] });
   });
 });
 
@@ -913,14 +679,38 @@ describe("GET /config/channels/:key/edit-form", () => {
   test("answers a predefined channel's edit form, with no Revert button, in the envelope's data", async () => {
 
     const { body, headers, status } = await requestEditForm("abc");
-    const editRow = body["editRow"] as string;
+    const editor = body["editor"] as string;
 
     assert.equal(status, 200);
     assert.equal(body["success"], true);
     assert.deepEqual(headers, [[ "Cache-Control", "no-store" ]], "the answer is the channel as it stands, so no cache keeps it");
-    assert.ok(editRow.startsWith("<tr id=\"edit-row-abc\">"), "the answer is abc's edit row, shown as placed");
-    assert.ok(editRow.includes("id=\"edit-channel-form-abc\""), "the row holds abc's form");
-    assert.equal(editRow.includes("Revert to Defaults"), false, "a channel with no override has no Revert button");
+    assert.ok(editor.startsWith("<div class=\"channel-form\">"), "the answer is what the shell shows, with no table row around it");
+    assert.ok(editor.includes("id=\"edit-channel-form-abc\""), "the answer holds abc's form");
+    assert.equal(editor.includes("Revert to Defaults"), false, "a channel with no override has no Revert button");
+  });
+
+  test("the form lists every source the list holds in the order the next tune walks, a switched-off one in its place, each with its own binding", async () => {
+
+    const rowKeysOf = async (): Promise<string[]> => Array.from(((await requestEditForm("abc")).body["editor"] as string)
+      .matchAll(/<li class="source-row[^"]*" data-source-key="([^"]*)"/g), ([ , key ]) => key ?? "");
+
+    assert.equal((await rowKeysOf())[0], "abc", "a channel with no order leads with its own");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: [ "abc-yttv", "abc-hulu" ], off: ["abc-yttv"] };
+    });
+
+    const rows = await rowKeysOf();
+
+    assert.deepEqual(rows.slice(0, 2), [ "abc-yttv", "abc-hulu" ], "the first source named leads though it is off");
+
+    const editor = (await requestEditForm("abc")).body["editor"] as string;
+
+    assert.match(editor, /id="edit-url-abc-hulu"[^>]*value="https:\/\/www\.hulu\.com\/live"/, "and each row's fields show that source");
+    assert.match(editor, /<input type="checkbox"[^>]*name="on" value="abc-yttv"(?![^>]*checked)/, "a source switched off shows its box off");
+    assert.match(editor, /<input type="checkbox"[^>]*name="on" value="abc-hulu"[^>]* checked/, "and one switched on shows its box on");
+    assert.equal(editor.includes("data-source-key=\"abc\" data-default-rank=\"0\""), true, "the rows carry the places they take with no order of their own");
   });
 
   test("answers an override's edit form with its customized value and its Revert button", async () => {
@@ -931,11 +721,11 @@ describe("GET /config/channels/:key/edit-form", () => {
     });
 
     const { body, status } = await requestEditForm("abc");
-    const editRow = body["editRow"] as string;
+    const editor = body["editor"] as string;
 
     assert.equal(status, 200);
-    assert.match(editRow, /id="edit-abc-channelNumber"[^>]*value="7"/, "the form carries the override's channel number");
-    assert.ok(editRow.includes("Revert to Defaults"), "an override's form has its Revert button");
+    assert.match(editor, /id="edit-abc-channelNumber"[^>]*value="7"/, "the form carries the override's channel number");
+    assert.ok(editor.includes("Revert to Defaults"), "an override's form has its Revert button");
   });
 
   test("answers a user channel's edit form", async () => {
@@ -946,11 +736,11 @@ describe("GET /config/channels/:key/edit-form", () => {
     });
 
     const { body, status } = await requestEditForm("crud-user-channel");
-    const editRow = body["editRow"] as string;
+    const editor = body["editor"] as string;
 
     assert.equal(status, 200);
-    assert.ok(editRow.startsWith("<tr id=\"edit-row-crud-user-channel\">"), "the answer is the user channel's edit row");
-    assert.match(editRow, /id="edit-url-crud-user-channel"[^>]*value="https:\/\/example\.test\/crud-user"/, "the form carries the user channel's URL");
+    assert.ok(editor.includes("id=\"edit-channel-form-crud-user-channel\""), "the answer holds the user channel's form");
+    assert.match(editor, /id="edit-url-crud-user-channel"[^>]*value="https:\/\/example\.test\/crud-user"/, "the form carries the user channel's URL");
   });
 
   test("answers 404 with the rule for a key the channel list lacks", async () => {
@@ -958,7 +748,7 @@ describe("GET /config/channels/:key/edit-form", () => {
     const { body, status } = await requestEditForm("definitely-not-a-real-channel");
 
     assert.equal(status, 404);
-    assert.equal(body["editRow"], undefined, "no form is answered");
+    assert.equal(body["editor"], undefined, "no form is answered");
     assert.equal(body["error"], "Only a channel in the channel list has an edit form.");
   });
 });
@@ -1253,7 +1043,7 @@ describe("forceCapture on the user-channel path (POST /config/channels, PUT /con
     assert.equal(afterCreate["forceCapture"], true, "a checked box stores the flag on the user record");
 
     // The standalone-channel PUT replaces the record wholesale, so leaving the box clear drops the field.
-    const clearBody = makeFormBody({ key: "forced-user", name: "Forced", url: "https://example.com/live.m3u8" });
+    const clearBody = makeSaveBody("forced-user", { name: "Forced", url: "https://example.com/live.m3u8" });
     const cleared = makeReqRes({ body: clearBody, params: { key: "forced-user" } });
 
     await put(cleared.req, cleared.res, () => undefined);
@@ -1455,7 +1245,7 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
   test("a key neither store holds answers 404 with the change sentence once its body is valid, and the store gains nothing", async () => {
 
     const key = "not-a-held-channel";
-    const formBody = makeFormBody({ name: "Unheld", url: "https://example.com/live.m3u8" });
+    const formBody = makeSaveBody(key, { name: "Unheld", url: "https://example.com/live.m3u8" });
     const putCall = makeReqRes({ body: formBody, params: { key } });
 
     await put(putCall.req, putCall.res, () => undefined);
@@ -1472,7 +1262,7 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
     assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
 
     // The held-key check runs after each route's own validation, so an invalid body on the same key still answers that validation's 400.
-    const invalidPut = makeReqRes({ body: makeFormBody(), params: { key } });
+    const invalidPut = makeReqRes({ body: makeSaveBody(key), params: { key } });
 
     await put(invalidPut.req, invalidPut.res, () => undefined);
 
@@ -1486,6 +1276,19 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
     assert.equal(emptyPatch.status.mock.calls[0]?.arguments[0], 400, "a body with no field answers 400 first");
   });
 
+  test("PUT refuses __proto__ with 404 and the change sentence, and no object gains the field", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: makeSaveBody("__proto__", { name: "Unheld", stationId: "12345", url: "https://example.com/live.m3u8" }),
+      params: { key: "__proto__" } });
+
+    await put(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 404);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Only a channel in the channel list can be changed.");
+    assert.equal(Object.hasOwn(Object.prototype, "stationId"), false, "Object.prototype gains no stationId");
+    assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
+  });
+
   test("a saved key outside the channel key rule is edited by PUT and PATCH and then deleted", async () => {
 
     // The key rule governs a new name, so a channel saved before the rule stays editable and deletable under the key it holds.
@@ -1496,7 +1299,7 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
       data.channels[key] = { name: "Legacy", url: "https://example.com/legacy.m3u8" };
     });
 
-    const edited = makeReqRes({ body: makeFormBody({ name: "Legacy Renamed", url: "https://example.com/legacy.m3u8" }), params: { key } });
+    const edited = makeReqRes({ body: makeSaveBody(key, { name: "Legacy Renamed", url: "https://example.com/legacy.m3u8" }), params: { key } });
 
     await put(edited.req, edited.res, () => undefined);
 
@@ -1518,6 +1321,28 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
     assert.equal(Object.hasOwn(await readChannelsFile(dir), key), false, "the store holds no entry under the key");
   });
 
+  test("a PUT issued behind a DELETE of the user-keyed source it names answers with the sentence, and the source does not come back as a channel", async () => {
+
+    const url = "https://example.com/mine.m3u8";
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { stationId: "20456" };
+      data.channels["abc-mine"] = { canonicalKey: "abc", url };
+    });
+
+    const deletion = makeReqRes({ params: { key: "abc-mine" } });
+    const body = { name: "ABC", sources: [{ channelSelector: "Other", key: "abc-mine", url }], stationId: "20456", tags: "Local" };
+    const edit = makeReqRes({ body, params: { key: "abc" } });
+
+    await Promise.all([ del(deletion.req, deletion.res, () => undefined), put(edit.req, edit.res, () => undefined) ]);
+
+    assert.equal((deletion.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "the delete applies");
+    assert.equal(edit.status.mock.calls[0]?.arguments[0], 400, "the edit is refused");
+    assert.equal((edit.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "This channel's sources changed. Open its editor again.");
+    assert.equal(Object.hasOwn(await readChannelsFile(dir), "abc-mine"), false, "the store holds no entry under the source's key");
+  });
+
   /* An edit racing a delete of the same user channel. The requests are issued without awaiting, as concurrent requests arrive, and each passes every check
    * made before a write, so the store's queue orders them: the delete's write runs first and the edit's mutation then reads the file the delete left. The
    * delete answers once its write has landed, and the edit's write cannot land before the I/O its own read of the file waits on, so the main file and its .bak
@@ -1526,7 +1351,7 @@ describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not
    */
   for(const [ method, editBody ] of [
 
-    [ "PUT", makeFormBody({ name: "Racing Rename", url: "https://example.com/racing.m3u8" }) ],
+    [ "PUT", makeSaveBody("racing-channel", { name: "Racing Rename", url: "https://example.com/racing.m3u8" }) ],
     [ "PATCH", { stationId: "12345" } ]
   ] as const) {
 

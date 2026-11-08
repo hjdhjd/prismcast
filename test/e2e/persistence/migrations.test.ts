@@ -657,7 +657,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
 
       assert.equal(serviceSelections, undefined, "the reset leaves no selection in the file");
       assert.deepEqual(resetLines, (resetCount === 0) ? [] : ["The upgrade to channel sources reset the service choice of " + String(resetCount) +
-        ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Channels tab."], "the reset counts the selections the step left");
+        ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Services tab."], "the reset counts the selections the step left");
       assert.deepEqual(lines, removals.map(([ removed, kept ]) => removalLine(removed, kept)), "each removal logs one line");
     });
   }
@@ -689,7 +689,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
 
     assert.deepEqual(warnings.filter((line) => line.includes("no longer hold")), [], "the group's check finds nothing stale");
     assert.deepEqual(warnings.filter((line) => line.startsWith("The upgrade to channel sources")),
-      ["The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Channels tab."],
+      ["The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Services tab."],
       "the reset counts the selection the step moved");
     assert.deepEqual(getServiceGroup("mine")?.variants.map((variant) => variant.key), [ "mine", "mine-a" ], "the group holds the entries that stay");
   });

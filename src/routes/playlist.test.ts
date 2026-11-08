@@ -7,11 +7,13 @@
  */
 import { after, before, describe, test } from "node:test";
 import { generatePlaylistContent, resolveBaseUrl, setupPlaylistEndpoint } from "./playlist.ts";
+import { getChannelServiceLabel, getSourceLabel, getTuneWalk } from "../config/services.ts";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
+import { getAllChannels } from "../config/userChannels.ts";
 import { makeReqRes } from "./express.helpers.ts";
 
 function makeServer(): Promise<{ port: number; server: Server }> {
@@ -304,6 +306,53 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
     const body = await res.text();
 
     assert.match(body, /^#EXTM3U/);
+  });
+
+  test("sorts by Sources in the order of each channel's first source name, the channel name ascending within a name whatever the direction", async () => {
+
+    // The first name each channel's Sources cell shows: the label of the walk's head, the channel's own label for a head its list does not name.
+    const channels = getAllChannels();
+    const readOrder = async (direction: string): Promise<{ name: string; source: string }[]> => {
+
+      const res = await fetch(urlFor("/playlist?sort=service&direction=" + direction));
+
+      assert.equal(res.status, 200);
+
+      return Array.from((await res.text()).matchAll(/\/hls\/([^/\n]+)\/stream\.m3u8$/gm), (match) => {
+
+        const key = match[1] ?? "";
+        const channel = channels[key];
+        const first = getTuneWalk(key)[0];
+
+        assert.ok(channel, "precondition: the playlist names a channel the map holds");
+
+        const source = (first === undefined) ? "zz" : (getSourceLabel(first) ?? getChannelServiceLabel(channel)).toLowerCase();
+
+        return { name: (channel.name ?? key).toLowerCase(), source };
+      });
+    };
+
+    const orders = await Promise.all([ "asc", "desc" ].map(async (direction) => ({ direction, order: await readOrder(direction) })));
+
+    for(const { direction, order } of orders) {
+
+      assert.ok(new Set(order.map(({ source }) => source)).size > 1, "precondition: the channels name more than one first source");
+
+      for(const [ index, entry ] of order.entries()) {
+
+        const next = order[index + 1];
+
+        if(!next) {
+
+          continue;
+        }
+
+        const cmp = (direction === "asc") ? entry.source.localeCompare(next.source) : next.source.localeCompare(entry.source);
+
+        assert.ok((cmp < 0) || ((cmp === 0) && (entry.name.localeCompare(next.name) <= 0)), direction + ": " + entry.source + " (" + entry.name + ") before " +
+          next.source + " (" + next.name + ")");
+      }
+    }
   });
 
   test("accepts mixed-case direction (lowercased before validation)", async () => {

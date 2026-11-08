@@ -10,7 +10,7 @@
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getChannelCustomizations, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
+import { getChannelCustomizations, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 
 describe("getChannelCustomizations - provenance reporting", () => {
@@ -103,7 +103,7 @@ describe("getChannelCustomizations - provenance reporting", () => {
 
     /* Set a service selection to switch active variant from canonical (abc) to abc-hulu, then write a stored binding override on abc-hulu.
      */
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     await mutateChannels((data) => {
 
@@ -129,7 +129,7 @@ describe("getChannelCustomizations - provenance reporting", () => {
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
     /* Write a stored variant entry with both binding (channelSelector, allowed) and identity (name, NOT allowed on variants). Pass 2 should surface only the
      * binding field.
@@ -145,29 +145,56 @@ describe("getChannelCustomizations - provenance reporting", () => {
     assert.equal(customizations.customizations.has("name"), false, "identity field on variant entry is silently dropped");
   });
 
-  test("Pass 2 variant-stored override wins over Pass 1 canonical-stored override on the same field name (last-overlay-wins matches resolution)", async () => {
+  test("a binding field reads the named source's entry alone and identity the canonical's, so no source shows a mark for what another stores", async () => {
 
-    /* If the same field name is set on both canonical and variant entries, the variant overlay applies last during resolution. The customizations accessor
-     * mirrors that: Pass 2 entries overwrite Pass 1 entries on the same key. This asserts the order-of-overlay rule for the customization map.
+    /* A source's dot and reset speak for that source. A canonical holding its own binding says nothing about a variant, whose reset would otherwise write the canonical's
+     * value into the variant, and a variant's change says nothing about the source beside it. Identity is the channel's, so every source reads the canonical's.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abc", "abc-hulu");
-
     await mutateChannels((data) => {
 
-      // Pass 1: a canonical-stored binding override (channelSelector). Normally this would route to a variant via the form router, but a stored entry can carry
-      // it directly via direct mutation. The point is to seed both layers with the same field name to force the precedence test.
-      data.channels["abc"] = { channelSelector: "FROM-CANONICAL" };
+      data.channels["abc"] = { channelSelector: "FROM-CANONICAL", name: "Own Name", url: "https://abc.com/mine" };
       data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "FROM-VARIANT" };
     });
 
-    const customizations = getChannelCustomizations("abc");
-    const entry = customizations.customizations.get("channelSelector");
+    const hulu = getChannelCustomizations("abc", "abc-hulu");
 
-    assert.ok(entry, "channelSelector is in the customizations map");
-    assert.equal(entry.storedIn, "variant", "Pass 2 (variant) wins over Pass 1 (canonical) on the same field name");
+    assert.equal(hulu.activeVariantKey, "abc-hulu", "the source named is the one its binding fields read");
+    assert.equal(hulu.customizations.get("channelSelector")?.storedIn, "variant", "the variant's own change marks its row");
+    assert.equal(hulu.customizations.has("url"), false, "the canonical's URL is no change of the variant's");
+    assert.equal(hulu.customizations.get("name")?.storedIn, "canonical", "identity reads the canonical's entry");
+
+    const cox = getChannelCustomizations("abc", "abc-cox");
+
+    assert.equal(cox.customizations.has("channelSelector"), false, "a source holding nothing shows nothing, whatever its siblings hold");
+    assert.equal(cox.customizations.has("url"), false);
+    assert.equal(cox.customizations.has("name"), true);
+
+    const own = getChannelCustomizations("abc", "abc");
+
+    assert.equal(own.activeVariantKey, undefined, "the channel's own source names no variant");
+    assert.equal(own.customizations.get("channelSelector")?.storedIn, "canonical", "the canonical's binding marks its own row");
+    assert.equal(own.customizations.has("url"), true);
+  });
+
+  test("with no source named, the binding fields read the first source of the channel's order", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      promoteSource(data, "abc", "abc-hulu");
+      data.channels["abc"] = { channelSelector: "FROM-CANONICAL" };
+    });
+
+    const { activeVariantKey, customizations } = getChannelCustomizations("abc");
+
+    assert.equal(activeVariantKey, "abc-hulu");
+    assert.equal(customizations.has("channelSelector"), false, "the canonical's change is not the leading source's");
   });
 });

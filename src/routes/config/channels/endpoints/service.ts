@@ -3,19 +3,20 @@
  * service.ts: Channel source and service order endpoints.
  *
  * A channel's sources control which variant of a multi-service channel is used at stream time (e.g., Hulu vs ESPN.com for ESPN). The service order ranks the services a
- * user has, and restricts which service tags participate in the playlist and table.
+ * user has, and restricts which service tags participate in the playlist and table. A channel's login panel answers here too, since it lists the same sources.
  */
-import type { ChannelAvailability, SourceEntry } from "../../../../config/services.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry } from "../../../../utils/index.ts";
-import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { applySourceOrder, getChannelListing, isHeldChannel, mutateChannels, parseChannelSources, setFirstSource } from "../../../../config/userChannels.ts";
-import { getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getEffectiveOrder, getResolvedChannel, getServiceGroup, getServiceOrder,
-  hasOwnOrder, isServiceTagEnabled, listChannelSources, mutateServiceOrder } from "../../../../config/services.ts";
+import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNHELD_CHANNEL_MESSAGE, refuseSourceNames } from "./crud.ts";
+import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
+import { generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
+import { getAllServiceTags, getCanonicalKey, getChannelAvailability, getResolvedChannel, getServiceOrder, getTuneWalk, hasOwnOrder, listChannelSources,
+  mutateServiceOrder } from "../../../../config/services.ts";
+import type { ChannelAvailability } from "../../../../config/services.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
-import { UNHELD_CHANNEL_MESSAGE } from "./crud.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
 import { route } from "../http/handler.ts";
@@ -26,41 +27,17 @@ export const UNKNOWN_SERVICE_MESSAGE = "Each service on the list must be one Pri
 // The sentence the service order endpoint refuses a service the list names twice with. The running list takes each tag once, so the file holds what it runs.
 export const REPEATED_SERVICE_MESSAGE = "A service can be on the list only once.";
 
-/**
- * Reads the source names a write of a channel's order or switches names against the channel's sources.
- * @param sources - The channel's entries.
- * @param names - The body's fields, each a list of source keys when present.
- * @returns The sentence refusing the names, or undefined when they stand.
- */
-export function refuseSourceNames(sources: readonly SourceEntry[], { off, order }: { readonly off?: readonly string[]; readonly order?: readonly string[] }):
-string | undefined {
-
-  const keys = new Set(sources.map((source) => source.key));
-
-  for(const names of [ off, order ]) {
-
-    if(names && (new Set(names).size !== names.length)) {
-
-      return "A source can be named only once.";
-    }
-
-    if(names?.some((name) => !keys.has(name))) {
-
-      return "Each source must be one of the channel's sources.";
-    }
-  }
-
-  // An order places sources a tune walks, and a source on a service the list has since left out has no place in it, so the page asking holds an old list.
-  if(order?.some((name) => !sources.some((source) => (source.key === name) && isServiceTagEnabled(source.listTag)))) {
-
-    return "This channel's sources changed. Open its editor again.";
-  }
-
-  return undefined;
-}
-
 // Reports whether a whole-table write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
 const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => getChannelAvailability(key) !== was);
+
+// What a channel's row shows of the list: the walk its cell names, or with nothing to walk why, because a channel can move from one reason to the other with its walk
+// standing empty. A first list changes the walk with the order standing, since no list cuts the walk to its head.
+const readRowWalk = (key: string): readonly string[] | ChannelAvailability => {
+
+  const walk = getTuneWalk(key);
+
+  return (walk.length > 0) ? walk : getChannelAvailability(key);
+};
 
 // The singular and plural of the count a whole-table order write answers with, so one channel reads as a sentence about one channel.
 const followingMessage = (count: number): string => (count === 1) ? "1 channel now follows your service order." :
@@ -72,6 +49,24 @@ const ownOrderMessage = (count: number): string => (count === 1) ? "1 channel ha
  * @param app - The Express application.
  */
 export function registerServiceRoutes(app: Express): void {
+
+  // GET /config/channels/:key/login-panel - The login panel the channel's row opens, one row per source. It holds each source's login as it stands at this request, so
+  // the answer is never stored: a cache answering a later open would say a source needs a login the user has since made.
+  app.get("/config/channels/:key/login-panel", route("load channel login panel", (req: Request, res: Response): void => {
+
+    const canonicalKey = getCanonicalKey((req.params as { key?: string }).key?.trim() ?? "");
+
+    res.setHeader("Cache-Control", "no-store");
+
+    if(!isHeldChannel(canonicalKey, getUserChannels())) {
+
+      sendNotFoundError(res, "Only a channel in the channel list has a login panel.");
+
+      return;
+    }
+
+    sendSuccess(res, { data: { panelHtml: generateLoginPanel(canonicalKey) } });
+  }));
 
   // PUT /config/channels/:key/sources - Save a channel's whole source order and its switches. A field the body leaves out keeps what is stored. A channel with one source
   // takes a switch here as any other does.
@@ -150,8 +145,8 @@ export function registerServiceRoutes(app: Express): void {
 
     LOG.info("The own orders of %d channels were reset.", before.size);
 
-    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size, previous }, message: followingMessage(before.size),
-      playlistHint: availabilityMoved(before) });
+    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(),
+      previous }, message: followingMessage(before.size), playlistHint: availabilityMoved(before) });
   }));
 
   /* POST /config/channels/restore-sources - Put back the orders a reset answered with, each merged over what the channel holds. A channel a write has since removed
@@ -190,68 +185,8 @@ export function registerServiceRoutes(app: Express): void {
 
     LOG.info("The own orders of %d channels were restored.", before.size);
 
-    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size }, message: ownOrderMessage(before.size),
-      playlistHint: availabilityMoved(before) });
-  }));
-
-  // PUT /config/channels/:key/service - Update service selection for a multi-service channel.
-  app.put("/config/channels/:key/service", route("update service", async (req: Request, res: Response) => {
-
-    const body = readRequestBody<{ service?: string }>(req, res);
-
-    if(!body) {
-
-      return;
-    }
-
-    const params = req.params as { key?: string };
-    const channelKey = params.key?.trim();
-    const serviceKey = readTextField(body.service);
-
-    if(!channelKey) {
-
-      sendValidationError(res, "Channel key is required.");
-
-      return;
-    }
-
-    if(!serviceKey) {
-
-      sendValidationError(res, "Service key is required.");
-
-      return;
-    }
-
-    // Canonicalize the channel key so selections are stored under the canonical, not variant keys.
-    const canonicalKey = getCanonicalKey(channelKey);
-    const serviceGroup = getServiceGroup(canonicalKey);
-
-    if(!serviceGroup) {
-
-      sendValidationError(res, "Only a channel offered by more than one service has a service to choose.");
-
-      return;
-    }
-
-    const validServiceKeys = serviceGroup.variants.map((v) => v.key);
-
-    if(!validServiceKeys.includes(serviceKey)) {
-
-      sendValidationError(res, "The service must be one of the channel's services.");
-
-      return;
-    }
-
-    await setFirstSource(canonicalKey, serviceKey);
-
-    const canonicalChannel = getResolvedChannel(canonicalKey);
-    const variantChannel = getResolvedChannel(serviceKey);
-    const channelName = canonicalChannel?.name ?? canonicalKey;
-    const serviceLabel = variantChannel ? getChannelServiceLabel(variantChannel) : serviceKey;
-
-    LOG.info("Service for %s changed to %s.", channelName, serviceLabel);
-
-    sendSuccess(res, { affectedKeys: [canonicalKey] });
+    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() },
+      message: ownOrderMessage(before.size), playlistHint: availabilityMoved(before) });
   }));
 
   // POST /config/service-order - Save the ranked service list. An empty array is the list a user has not chosen (all services visible).
@@ -297,15 +232,16 @@ export function registerServiceRoutes(app: Express): void {
 
     // Channel Website is always on a chosen list, and an empty body is the list a user has not chosen.
     const tags = ((given.length === 0) || given.includes("direct")) ? given : [ "direct", ...given ];
-    const before = new Map(getChannelListing().map((entry) => [ entry.key, getEffectiveOrder(entry.key) ]));
+    const before = new Map(getChannelListing().map((entry) => [ entry.key, readRowWalk(entry.key) ]));
     const { persisted } = await mutateServiceOrder(tags);
 
     LOG.info("Service order updated: %s.", tags.length > 0 ? tags.join(", ") : "all services");
 
-    // The client applies visibility changes itself, and every row whose order moved re-renders from the server, a source behind the head included, so the page and the
-    // server name one order. The answer carries the list as written, which is the record the page keeps.
-    const movedKeys = Array.from(before).filter(([ key, order ]) => !isDeepStrictEqual(getEffectiveOrder(key), order)).map(([key]) => key);
+    // Every row whose walk moved re-renders from the server, a source behind the head included, so the page and the server name one order and the table follows the list.
+    // The answer carries the list as written, which is the record the page keeps, and the Services panel and link that list renders.
+    const movedKeys = Array.from(before).filter(([ key, walk ]) => !isDeepStrictEqual(readRowWalk(key), walk)).map(([key]) => key);
 
-    sendSuccess(res, { data: { services: tags }, patch: buildChannelTablePatch(movedKeys), persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+    sendSuccess(res, { data: { linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), services: tags }, patch: buildChannelTablePatch(movedKeys),
+      persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 }

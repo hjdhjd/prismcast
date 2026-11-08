@@ -4,7 +4,7 @@
  */
 import type { ChannelSortField, SortDirection } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { VALID_SORT_FIELDS, compareChannelSort, isChannelSortField } from "../config/channelSort.ts";
+import { VALID_SORT_FIELDS, isChannelSortField, sortChannels } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
 import { getAllServiceTags, getFirstSource, getServiceTagForChannel, getSourceListTag } from "../config/services.ts";
 import { readTextField, sendValidationError } from "./config/http/envelope.ts";
@@ -159,8 +159,7 @@ export function generatePlaylistContent(baseUrl: string, serviceFilter?: Include
 
   // Sort channel entries using the specified (or saved) sort field and direction. Default is name ascending. Iterating entries rather than keys keeps channel
   // references fully typed throughout the loop, avoiding repeated Record lookups that noUncheckedIndexedAccess flags as possibly-undefined.
-  const channelEntries = Object.entries(channels)
-    .sort(([ keyA, channelA ], [ keyB, channelB ]) => compareChannelSort(channelA, keyA, channelB, keyB, sortField, sortDir));
+  const channelEntries = sortChannels(Object.entries(channels), { direction: sortDir, field: sortField, read: ([ key, channel ]) => ({ channel, key }) });
 
   for(const [ name, channel ] of channelEntries) {
 

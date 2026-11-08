@@ -101,7 +101,7 @@ export interface ChannelServiceBinding {
   // Whether to scroll to the bottom of the page before channel selection. Service-specific lazy-load handling.
   scrollToBottom?: boolean;
 
-  // Display name override for the service selection dropdown on this binding. Normally auto-derived from the URL domain via DOMAIN_CONFIG in config/profiles.ts.
+  // Display name override for the name this binding's source shows. Normally auto-derived from the URL domain via DOMAIN_CONFIG in config/profiles.ts.
   // Only needed when a binding's display name should differ from the domain-level default.
   service?: string;
 
@@ -145,8 +145,8 @@ export interface CanonicalChannel extends ChannelIdentity, ChannelServiceBinding
  *   2. Catalog source (ServiceVariant in this file): carries binding fields only. The catalog flattener cannot produce identity-bearing variants.
  *   3. Resolver (overlayVariantBinding in userChannels.ts): variant overlays apply CHANNEL_BINDING_KEYS only. Identity fields encountered in a variant entry
  *      (legacy data, hand-edited files, future migrations) are silently dropped during resolution - canonical's identity always wins.
- *   4. PUT handler routing (handlePredefinedEdit in routes/config/channels/endpoints/crud.ts): identity-field edits route to the canonical entry, binding-
- *      field edits route to the active variant entry. Users cannot create identity-on-variant state through the UI.
+ *   4. PUT handler routing (the save in routes/config/channels/endpoints/crud.ts): identity-field edits route to the canonical entry, and each source's binding fields
+ *      to that source's entry. Users cannot create identity-on-variant state through the UI.
  *
  * The structural rule the type DOES enforce is the tag: canonicalKey is required (and structurally absent on CanonicalChannel via never), so a value with
  * a string canonicalKey is unambiguously a VariantChannel.
@@ -332,7 +332,7 @@ export interface ServiceVariant {
   // Profile name override for this service. Overrides URL-based auto-detection.
   profile?: string;
 
-  // Display name override for the service selection dropdown on this specific variant.
+  // Display name override for the name this variant's source shows.
   service?: string;
 
   // CSS selector to narrow the DOM search when scrollTarget is set. Service-specific override.
@@ -354,7 +354,7 @@ export interface ServiceVariant {
  */
 export interface ChannelListingEntry {
 
-  // Whether the channel has at least one service variant available given the current service filter. When false, the channel is hidden from the playlist and guide.
+  // Whether the channel has at least one service variant available given the current service list. When false, the channel is hidden from the playlist and guide.
   availableByService: boolean;
 
   // The resolved channel with all properties (name, url, profile, etc.) populated from canonical+variant inheritance.
@@ -451,7 +451,7 @@ export interface ChannelSourceChoice {
 }
 
 /**
- * Represents a group of service variants for the same content. Used by the UI to display service selection dropdowns for multi-service channels.
+ * Represents a group of service variants for the same content. Used by the UI to list a multi-service channel's sources.
  */
 export interface ServiceGroup {
 

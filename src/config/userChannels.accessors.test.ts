@@ -227,7 +227,7 @@ describe("isVisibleChannel", () => {
     assert.equal(isVisibleChannel(makeEntry({ enabled: false })), false);
   });
 
-  test("returns false when availableByService is false (filtered out by service filter)", () => {
+  test("returns false when availableByService is false (left out by the service list)", () => {
 
     assert.equal(isVisibleChannel(makeEntry({ availableByService: false })), false);
   });

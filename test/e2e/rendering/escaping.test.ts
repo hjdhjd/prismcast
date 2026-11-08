@@ -13,17 +13,19 @@
  * changes (different escape character, percent-encoding, etc.), the test continues to assert the contract without rewrites.
  *
  * Why HTTP integration vs. function-level rendering: the channel-name, channel-URL, and tag-name escaping tests call generateChannelRowHtml /
- * generateChannelEditRow / generateTagManagerBody directly, mirroring channels-table.test.ts and variant-display.test.ts. The M3U tvg-name escaping test
+ * generateChannelEditor / generateTagManagerBody directly, mirroring channels-table.test.ts and variant-display.test.ts. The M3U tvg-name escaping test
  * hits the playlist endpoint via bootApp because the M3U generator's emission path runs through Express's response pipeline - we want wire-level bytes, not
  * the in-process function output. The export/re-import round-trip test uses the export endpoint (HTTP) for the same reason: it's the surface a regression
  * would actually hit.
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { generateChannelEditRow, generateChannelRowHtml, generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
+import { generateChannelRowHtml, generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
 import { mutateChannels, setTagRegistry } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
+import { escapeHtml } from "../../../src/utils/markup.ts";
 import { escapeM3uAttribute } from "../../../src/utils/m3u.ts";
+import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";
 
 // One fixture string with every escapeHtml-targeted character. Reusing the same fixture across tests means a regression in any single replacement (e.g., a
@@ -63,9 +65,26 @@ describe("HTML escaping guarantees - table renderer", () => {
     assert.equal(displayRow.includes("\"Test\""), false, "the literal '\"Test\"' substring must not appear unescaped");
   });
 
-  test("a channel URL with quote and ampersand characters renders with the URL safely escaped in the edit row value attribute", async () => {
+  test("a channel name with HTML special characters renders escaped in the name the edit form carries for its discard question", async () => {
 
-    /* The edit row contains the channel URL inside an <input value="..."> attribute (the edit-row builder generateChannelEditRow -> generateTextField). A URL like
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["dangerous-name-channel"] = { name: DANGEROUS_NAME, url: "https://example.test/dangerous" };
+    });
+
+    const editor = generateChannelEditor("dangerous-name-channel", getProfiles());
+
+    assert.ok(editor.includes("data-channel-name=\"" + escapeHtml(DANGEROUS_NAME) + "\""), "the form should carry the name escaped");
+    assert.equal(editor.includes("data-channel-name=\"" + DANGEROUS_NAME + "\""), false, "the raw name must not reach the attribute");
+  });
+
+  test("a channel URL with quote and ampersand characters renders with the URL safely escaped in the edit form's value attribute", async () => {
+
+    /* The edit form contains the channel URL inside an <input value="..."> attribute (the form builder generateChannelEditor -> generateTextField). A URL like
      * "https://example.test/path?a=1&b=2&c=\"3\"" carries both the ampersand (URL parameter separator) and the quote (a pathological but legal URL component
      * via percent-encoding upstream of us). The renderer must escape both so the attribute value is well-formed HTML. A regression here breaks the edit form's
      * field value (the input would render with an empty or truncated value) and is the kind of bug that only surfaces when a user happens to use unusual URLs.
@@ -81,14 +100,14 @@ describe("HTML escaping guarantees - table renderer", () => {
       data.channels["dangerous-url-channel"] = { name: "URL Test", url: dangerousUrl };
     });
 
-    const editRow = generateChannelEditRow("dangerous-url-channel", getProfiles());
+    const editor = generateChannelEditor("dangerous-url-channel", getProfiles());
 
     // The URL must appear inside an input's value="..." attribute with quotes and ampersands escaped.
-    assert.match(editRow, /value="https:\/\/example\.test\/path\?a=1&amp;b=2&amp;c=&quot;3&quot;"/,
+    assert.match(editor, /value="https:\/\/example\.test\/path\?a=1&amp;b=2&amp;c=&quot;3&quot;"/,
       "the URL's & must become &amp; and its embedded \" must become &quot; inside the value attribute");
 
     // Negative: the raw, unescaped URL must NOT appear inside any attribute value (which would corrupt the HTML by terminating the value early at the first ").
-    assert.equal(editRow.includes("value=\"" + dangerousUrl + "\""), false,
+    assert.equal(editor.includes("value=\"" + dangerousUrl + "\""), false,
       "the raw unescaped URL must not appear inside a value attribute - that would terminate the attribute at the first embedded quote");
   });
 

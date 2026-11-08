@@ -6,8 +6,8 @@
  */
 import { CONFIG, initializeConfiguration } from "../../../src/config/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { closeServicesPrompt, getChannelListing, initializeUserChannels, mutateChannels, removeUserChannel } from "../../../src/config/userChannels.ts";
 import { createIntegrationContext, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { getChannelListing, initializeUserChannels, mutateChannels, removeUserChannel } from "../../../src/config/userChannels.ts";
 import { getChannelSources, getFirstSource, getServiceOrder, isChannelAvailableByService, mutateServiceOrder, setChannelSources,
   setServiceOrder } from "../../../src/config/services.ts";
 import { getProviderBySlug, isProviderInUse } from "../../../src/browser/channelSelection.ts";
@@ -17,6 +17,7 @@ import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
 import type { LogEntry } from "../../../src/utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { ensureAllMigrated } from "../../../src/config/persistence.ts";
+import { generateUpgradePromptModal } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { initializeUserProfiles } from "../../../src/config/userProfiles.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
@@ -97,7 +98,7 @@ describe("the upgrade to channel sources across boots", () => {
     schemaVersion: 3,
     serviceSelections: { amcthrillers: "amcthrillers-sling", cnn: "cnn-yttv" }
   };
-  const ONE_RESET_LINE = "The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Channels tab.";
+  const ONE_RESET_LINE = "The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Services tab.";
 
   // The reset's lines with their levels, as an operator reads them.
   const resetLines = (): [ string, string ][] => logged.filter((entry) => entry.message.startsWith("The upgrade to channel sources"))
@@ -185,7 +186,7 @@ describe("the upgrade to channel sources across boots", () => {
 
     assert.equal(file.schemaVersion, 5);
     assert.equal(file.migrationsApplied?.length, 4, "every step ran");
-    assert.deepEqual(resetLines(), [[ "warn", "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Channels tab." ]]);
+    assert.deepEqual(resetLines(), [[ "warn", "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Services tab." ]]);
   });
 
   test("a channel's choices land in the file under their own key, list as no channel, and hold across a boot", async () => {
@@ -367,13 +368,136 @@ describe("the upgrade to Your services across boots", () => {
 
     const file = await readPersistedJson(ctx, "config.json") as PersistedConfig;
 
-    assert.equal(file.channels?.servicesUpgrade, "prompt", "the landed write takes the owed ordering off");
-    assert.deepEqual(file.channels.serviceOrder, [ "direct", "yttv", "hulu" ]);
+    assert.equal(file.channels?.servicesUpgrade, undefined, "the landed write is the user's order, which closes the prompt and takes the owed ordering off");
+    assert.equal(CONFIG.channels.servicesUpgrade, "done");
+    assert.deepEqual(file.channels?.serviceOrder, [ "direct", "yttv", "hulu" ]);
 
     await bootAsTheApp();
 
     assert.deepEqual(getServiceOrder(), [ "direct", "yttv", "hulu" ], "the next boot keeps the order the landed write made");
   });
+
+  test("Keep after a refused boot orders the list the boot owed, so a later boot does not find it unsorted for good", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const main = pathInDataDir(ctx, "config.json");
+
+    await writePersistedJson(ctx, "config.json", { channels: { enabledServices: [ "yttv", "hulu" ], setupCompleted: true }, schemaVersion: 5 });
+    await ensureAllMigrated();
+    await initializeConfiguration();
+    await initializeUserProfiles();
+    await mkdir(main + ".tmp");
+    await initializeUserChannels();
+    await rm(main + ".tmp", { recursive: true });
+
+    assert.equal((await readPersistedJson(ctx, "config.json") as PersistedConfig).channels?.servicesUpgrade, "order",
+      "precondition: the refused write left the ordering owed");
+    assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "precondition: the running state owes the prompt");
+
+    const { persisted } = await closeServicesPrompt();
+    const file = await readPersistedJson(ctx, "config.json") as PersistedConfig;
+
+    assert.equal(persisted, true);
+    assert.deepEqual(file.channels?.serviceOrder, [ "direct", "hulu", "yttv" ], "the list takes the order the boot owed it");
+    assert.equal(file.channels.servicesUpgrade, undefined, "done is the default, which the file does not hold");
+    assert.equal(CONFIG.channels.servicesUpgrade, "done");
+
+    await bootAsTheApp();
+
+    assert.deepEqual(getServiceOrder(), [ "direct", "hulu", "yttv" ]);
+    assert.equal(CONFIG.channels.servicesUpgrade, "done", "the next boot owes nothing");
+  });
+
+  test("Keep leaves a list the prompt was shown alone and closes the prompt, and a restart does not open it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { channels: { serviceOrder: [ "direct", "yttv", "hulu" ], servicesUpgrade: "prompt", setupCompleted: true },
+      schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+    await bootAsTheApp();
+
+    assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "precondition: the prompt is owed");
+    assert.ok(generateUpgradePromptModal().includes("Keep Current Setup"), "precondition: the page carries it");
+
+    await closeServicesPrompt();
+
+    const file = await readPersistedJson(ctx, "config.json") as PersistedConfig;
+
+    assert.deepEqual(file.channels?.serviceOrder, [ "direct", "yttv", "hulu" ], "the list stands");
+    assert.equal(generateUpgradePromptModal(), "", "the running page's next render carries none");
+
+    await bootAsTheApp();
+
+    assert.equal(CONFIG.channels.servicesUpgrade, "done");
+    assert.equal(generateUpgradePromptModal(), "");
+    assert.deepEqual(getServiceOrder(), [ "direct", "yttv", "hulu" ]);
+  });
+
+  test("Keep with no list saved writes no list, so every channel stays as it tunes today", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { channels: { servicesUpgrade: "prompt", setupCompleted: true }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+    await bootAsTheApp();
+    await closeServicesPrompt();
+
+    assert.equal((await readPersistedJson(ctx, "config.json") as PersistedConfig).channels?.serviceOrder, undefined,
+      "the empty list is the default, which the file does not hold");
+    assert.deepEqual(getServiceOrder(), []);
+    assert.equal(CONFIG.channels.servicesUpgrade, "done");
+  });
+
+  test("a refused close holds until the restart, which opens the prompt once more", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const main = pathInDataDir(ctx, "config.json");
+
+    await writePersistedJson(ctx, "config.json", { channels: { serviceOrder: [ "direct", "hulu" ], servicesUpgrade: "prompt", setupCompleted: true },
+      schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+    await bootAsTheApp();
+    await mkdir(main + ".tmp");
+
+    const { persisted } = await closeServicesPrompt();
+
+    await rm(main + ".tmp", { recursive: true });
+
+    assert.equal(persisted, false);
+    assert.equal(CONFIG.channels.servicesUpgrade, "done", "the close holds for this run");
+    assert.equal(generateUpgradePromptModal(), "");
+
+    await bootAsTheApp();
+
+    assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "the file still owes it");
+    assert.ok(generateUpgradePromptModal().includes("Keep Current Setup"));
+  });
+
+  // Done is the default, so the file holds no state for it.
+  for(const [ state, list, expected ] of [
+
+    [ "order", ["hulu"], "done" ],
+    [ "prompt", ["hulu"], "done" ],
+    [ "order", [], "prompt" ],
+    [ "prompt", [], "prompt" ],
+    [ undefined, ["hulu"], "done" ],
+    [ undefined, [], "done" ]
+  ] as const) {
+
+    test("a list of " + String(list.length) + " landing on a stored state of " + String(state) + " leaves " + expected, async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await writePersistedJson(ctx, "config.json", { channels: { serviceOrder: [ "direct", "yttv" ], ...(state ? { servicesUpgrade: state } : {}), setupCompleted: true },
+        schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+      await ensureAllMigrated();
+      await initializeConfiguration();
+      await mutateServiceOrder(list);
+
+      assert.equal((await readPersistedJson(ctx, "config.json") as PersistedConfig).channels?.servicesUpgrade ?? "done", expected);
+      assert.equal(CONFIG.channels.servicesUpgrade, expected);
+    });
+  }
 
   test("an unknown tag warns once on the upgrade boot and stays last in the file", async () => {
 

@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushHealthStateNow, getChannelHealth, getDomainAuthState, loadHealthState } from "../config/health.ts";
 import { getAuthDomainForChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { initializeStream, validateChannel } from "./hls.ts";
-import { initializeUserChannels, mutateChannels, setFirstSource } from "../config/userChannels.ts";
+import { initializeUserChannels, mutateChannels, promoteSource } from "../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { InitializeStreamDeps } from "./hls.ts";
 import type { Page } from "puppeteer-core";
@@ -242,9 +242,9 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     const hulu = getAuthDomainForChannel("abc-hulu");
     const yttv = getAuthDomainForChannel("abc-yttv");
 
-    await setFirstSource("abc", "abc-hulu");
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-hulu"); });
 
-    await tune("abc", { duringSetup: async () => { await setFirstSource("abc", "abc-yttv"); } });
+    await tune("abc", { duringSetup: async () => { await mutateChannels((data) => { promoteSource(data, "abc", "abc-yttv"); }); } });
 
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup was handed the source validation chose");
     assert.equal(getDomainAuthState(hulu)?.status, "verified", "the domain the tune reached is signed in");

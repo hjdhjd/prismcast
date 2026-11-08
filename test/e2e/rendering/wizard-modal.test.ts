@@ -61,7 +61,7 @@ describe("generateWizardModal - shell HTML structure", () => {
 
     // Header with title and the X close button.
     assert.match(html, /<div class="wizard-header[^"]*">/, "header carries the wizard-header class");
-    assert.match(html, /<h3>Test Wizard<\/h3>/, "header includes the title in an h3");
+    assert.match(html, /<h3 id="test-wizard-title">Test Wizard<\/h3>/, "header includes the title in an h3");
     // Attribute order follows the object-literal key order serializeAttrs preserves (alphabetical here by house style, not enforced by the helper), so rather
     // than asserting an exact byte sequence we slice the button tag and check attributes independently.
     const closeMatch = /<button [^>]*class="wizard-close"[^>]*>✕<\/button>/.exec(html);
@@ -140,7 +140,7 @@ describe("generateWizardModal - shell HTML structure", () => {
 
     // Wizard root and basic structure are present.
     assert.match(html, /<div [^>]*id="test-dialog"[^>]*class="wizard-modal"/, "dialog still has the modal root");
-    assert.match(html, /<h3>Test Dialog<\/h3>/, "dialog has the title");
+    assert.match(html, /<h3 id="test-dialog-title">Test Dialog<\/h3>/, "dialog has the title");
 
     // Step indicator block is absent.
     assert.doesNotMatch(html, /class="wizard-steps"/, "dialog mode emits no wizard-steps block");
@@ -157,6 +157,50 @@ describe("generateWizardModal - shell HTML structure", () => {
       "non-controller dialog binds the X close via data-click-action carrying the closeAction");
     assert.doesNotMatch(html, /<button [^>]*class="wizard-close"[^>]*onclick=/,
       "X close button must not carry an inline onclick attribute");
+  });
+});
+
+describe("generateWizardModal - the dialog's roles and optional chrome", () => {
+
+  test("the root is a modal dialog labeled by its title, whose id defaults to the modal's id with -title", () => {
+
+    const html = generateWizardModal(FOUR_STEP_OPTIONS);
+
+    assert.match(html, /<div [^>]*id="test-wizard"[^>]*role="dialog"[^>]*>/, "the root takes the dialog role");
+    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-modal="true"[^>]*>/, "the root is modal");
+    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-labelledby="test-wizard-title"[^>]*>/, "the root names its title");
+    assert.match(html, /<h3 id="test-wizard-title">/, "the title carries the id the root names");
+  });
+
+  test("a titleId names the title element and the root's label alike", () => {
+
+    const html = generateWizardModal({ ...FOUR_STEP_OPTIONS, titleId: "own-title" });
+
+    assert.match(html, /<div [^>]*id="test-wizard"[^>]*aria-labelledby="own-title"[^>]*>/);
+    assert.match(html, /<h3 id="own-title">/);
+    assert.doesNotMatch(html, /test-wizard-title/, "the default id is not used beside a given one");
+  });
+
+  test("describedBy names the root's description, and a dialog with none names no description", () => {
+
+    assert.match(generateWizardModal({ ...FOUR_STEP_OPTIONS, describedBy: "own-message" }), /<div [^>]*id="test-wizard"[^>]*aria-describedby="own-message"[^>]*>/);
+    assert.doesNotMatch(generateWizardModal(FOUR_STEP_OPTIONS), /aria-describedby/);
+  });
+
+  test("closable: false omits the X, and the header renders one otherwise", () => {
+
+    assert.doesNotMatch(generateWizardModal({ ...FOUR_STEP_OPTIONS, closable: false }), /wizard-close/, "closable: false renders no X");
+    assert.match(generateWizardModal({ ...FOUR_STEP_OPTIONS, closable: true }), /class="wizard-close"/, "closable: true renders the X");
+    assert.match(generateWizardModal(FOUR_STEP_OPTIONS), /class="wizard-close"/, "the X is the default");
+  });
+
+  test("an empty buttons list omits the footer, so a body carrying its own buttons has no empty bar", () => {
+
+    const html = generateWizardModal({ body: "<form></form>", buttons: [], id: "no-footer", title: "No Footer" });
+
+    assert.doesNotMatch(html, /wizard-buttons/, "no footer and no right-side container");
+    assert.match(html, /<div class="wizard-content wizard-content-compact" id="no-footer-content"><form><\/form><\/div>/, "the body still renders");
+    assert.match(generateWizardModal(FOUR_STEP_OPTIONS), /<div class="wizard-buttons">/, "a modal with buttons keeps its footer");
   });
 });
 

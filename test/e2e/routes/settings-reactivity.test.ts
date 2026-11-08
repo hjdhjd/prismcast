@@ -10,7 +10,7 @@
  *   3. A save whose candidate fails validation answers 400 with the reason, and the file's bytes and CONFIG stay as they were.
  *   4. A leaf the process writes and the file holds - the setup flag - keeps its running value across a save that does not change it.
  *   5. An import of channel display state takes effect live and schedules no restart.
- *   6. An import of the service filter and the Channels DVR host takes effect live: the running filter and the running host follow it, and nothing is held
+ *   6. An import of the service list and the Channels DVR host takes effect live: the running list and the running host follow it, and nothing is held
  *      for a restart.
  *   7. A save that changes the stream limit sends the page header one status event carrying the new limit, and a save that changes nothing the header
  *      renders sends none.
@@ -173,13 +173,13 @@ describe("POST /config/import - channel display state takes effect live", () => 
   });
 });
 
-describe("POST /config/import - the service filter and the DVR host take effect live", () => {
+describe("POST /config/import - the service list and the DVR host take effect live", () => {
 
-  test("an import changing the service filter and the DVR host answers both paths as applied, schedules no restart, and the running values follow", async () => {
+  test("an import changing the service list and the DVR host answers both paths as applied, schedules no restart, and the running values follow", async () => {
 
-    /* The filter and the host sit outside the settings metadata and their running copies are not CONFIG alone: the running filter is the services module's cache, and the
+    /* The list and the host sit outside the settings metadata and their running copies are not CONFIG alone: the running list is the services module's cache, and the
      * DVR host is read through getDvrHost. Each has a handler that realizes the candidate's value, so the import lands live. A fetch stub answers the imported
-     * host at once with an empty list and passes every other request through, so the logo population the host change starts reaches no DVR. The filter is
+     * host at once with an empty list and passes every other request through, so the logo population the host change starts reaches no DVR. The list is
      * cleared at the end, since it outlives the context, and disposing the stub clears the host and the show-info caches the population filled and puts the
      * real fetch back.
      */
@@ -187,7 +187,7 @@ describe("POST /config/import - the service filter and the DVR host take effect 
     const app = await boot(ctx);
     const importedHost = "settings-dvr.example.invalid";
 
-    assert.deepEqual(getServiceOrder(), [], "precondition: no service filter is running");
+    assert.deepEqual(getServiceOrder(), [], "precondition: no service list is running");
     assert.equal(getDvrHost(), null, "precondition: no DVR host is known");
 
     await using dvrStub = stubDvrHostFetch(importedHost);
@@ -197,10 +197,10 @@ describe("POST /config/import - the service filter and the DVR host take effect 
       const { body, status } = await postJson(app, "/config/import", { channels: { serviceOrder: ["hulu"] }, channelsDvr: { host: importedHost } });
 
       assert.equal(status, 200);
-      assert.deepEqual(changesOf(body).applied, [ "channels.serviceOrder", "channelsDvr.host" ], "the filter and the host are realized live");
+      assert.deepEqual(changesOf(body).applied, [ "channels.serviceOrder", "channelsDvr.host" ], "the list and the host are realized live");
       assert.deepEqual(changesOf(body).deferred, [], "nothing is held for a restart");
       assert.equal(body["willRestart"], false, "no restart is scheduled");
-      assert.deepEqual(getServiceOrder(), ["hulu"], "the running filter follows the import");
+      assert.deepEqual(getServiceOrder(), ["hulu"], "the running list follows the import");
       assert.equal(getDvrHost(), importedHost, "the running DVR host follows the import");
     } finally {
 

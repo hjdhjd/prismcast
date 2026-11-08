@@ -11,10 +11,11 @@ import { LOG, generateChannelKey, isPlainObject, ownEntry, sanitizeString } from
 import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { dropSourceNames, enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
   validateChannelUrl } from "../../../../config/userChannels.ts";
-import { findServiceEntries, findServiceEntry, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
+import { findServiceEntries, findServiceEntry, getResolvedChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
+import type { ResolvedChannel } from "../../../../types/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
-import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
+import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
 import { route } from "../http/handler.ts";
 
 // The actions a browse batch entry carries. An entry with no action is an add.
@@ -112,7 +113,7 @@ export function registerBrowseRoutes(app: Express): void {
   // POST /config/channels/modify - Apply channel modifications from the browse modal. Every supported action type is handled here: 'add' creates new user
   // channels, 'enable' re-enables a disabled predefined channel and lets it use the service, 'switch' lets an existing channel use the service, and 'remove' turns
   // the service off for the channel. Channel writes and source choices are batched into single saves to avoid redundant file I/O.
-  app.post("/config/channels/modify", route("apply changes", async (req: Request, res: Response) => {
+  app.post("/config/channels/modify", route("apply the changes", async (req: Request, res: Response) => {
 
     const body = readRequestBody<{ channels?: unknown }>(req, res);
 
@@ -141,15 +142,17 @@ export function registerBrowseRoutes(app: Express): void {
     const affectedKeys = new Set<string>();
     const keysToEnable: string[] = [];
     // Per-entry validation failures are collected here so an invalid entry skips itself without aborting the batch, but they are intentionally not surfaced in
-    // the response. The envelope reports only what succeeded (the added/switched/removed counts) and falls back to "No changes made." when nothing applied,
-    // matching the no-change behavior of the sibling endpoints.
+    // the response. The envelope reports only what succeeded, one count per kind of change, and falls back to "No changes made." when nothing applied, matching the
+    // no-change behavior of the sibling endpoints.
     const errors: string[] = [];
     let added = 0;
-    let removed = 0;
+    let deleted = 0;
     let switched = 0;
+    let turnedOff = 0;
 
-    // The first channel the loop adds, which the service-filter warning reads once the write has landed.
-    let firstAddedChannel: UserChannel | undefined;
+    // The first source the batch lets a channel use, which the warning reads once the write has landed. Every entry of a browse batch shares one service, so one source
+    // answers for the batch. A switch that changes nothing counts too...the channel still will not tune this service while the list leaves it out, so the user hears it.
+    let warningChannel: Pick<ResolvedChannel, "profile" | "url"> | undefined;
 
     // The channels the loop adds, by key. The service groups hold only what is committed, so a later add of a key this batch added reads the draft entry here.
     const addedChannels = new Map<string, UserChannel>();
@@ -217,9 +220,12 @@ export function registerBrowseRoutes(app: Express): void {
            * canonical.
            */
           const heldEntries = findServiceEntries(canonicalKey, serviceSlug);
+          const [firstHeld] = heldEntries;
           let changed = false;
 
-          if(heldEntries.length > 0) {
+          if(firstHeld !== undefined) {
+
+            warningChannel ??= getResolvedChannel(firstHeld);
 
             const choice = ownEntry(data.channelSources, canonicalKey);
 
@@ -259,7 +265,10 @@ export function registerBrowseRoutes(app: Express): void {
                 continue;
               }
 
-              data.channels[variantKey] = buildUserChannel(entry, name, url, channelSelector, canonicalKey);
+              const variant = buildUserChannel(entry, name, url, channelSelector, canonicalKey);
+
+              data.channels[variantKey] = variant;
+              warningChannel ??= variant;
               allKeys.add(variantKey);
               dropSourceNames(data, canonicalKey, [variantKey]);
               changed = true;
@@ -274,13 +283,15 @@ export function registerBrowseRoutes(app: Express): void {
             continue;
           }
 
-          // The predefined enable runs after this mutation, so it takes exactly the enable entries the loop applied.
+          // The predefined enable runs after this mutation, so it takes exactly the enable entries the loop applied, and they are what the answer counts as enabled.
           if(action === "enable") {
 
             keysToEnable.push(canonicalKey);
+          } else {
+
+            switched++;
           }
 
-          switched++;
           affectedKeys.add(canonicalKey);
 
           continue;
@@ -328,14 +339,15 @@ export function registerBrowseRoutes(app: Express): void {
           if(!isPredefinedChannel(canonicalKey) && !hasAlternativeService(canonicalKey, serviceSlug)) {
 
             removeUserChannel(data.channels, canonicalKey);
+            deleted++;
           } else {
 
             const choice = ownEntry(data.channelSources, canonicalKey) ?? {};
 
             data.channelSources[canonicalKey] = { ...choice, off: [...new Set([ ...(choice.off ?? []), ...onService ])] };
+            turnedOff++;
           }
 
-          removed++;
           affectedKeys.add(canonicalKey);
 
           continue;
@@ -410,7 +422,7 @@ export function registerBrowseRoutes(app: Express): void {
         allKeys.add(key);
         addedChannels.set(key, newChannel);
         added++;
-        firstAddedChannel ??= newChannel;
+        warningChannel ??= newChannel;
 
         // A name the choice still holds for a variant this creates goes with the creation, as it does on a switch, so the variant comes back on and unranked.
         if(key !== baseKey) {
@@ -428,31 +440,43 @@ export function registerBrowseRoutes(app: Express): void {
     // visible in the lineup. A batch with no key to enable writes nothing.
     const { persisted } = await enablePredefinedChannels(keysToEnable);
 
+    const enabled = keysToEnable.length;
+    const channelCount = (count: number): string => String(count) + " channel" + ((count === 1) ? "" : "s") + ".";
     const parts: string[] = [];
 
     if(added > 0) {
 
-      parts.push("Added " + String(added) + " channel" + (added === 1 ? "" : "s") + ".");
+      parts.push("Added " + channelCount(added));
     }
 
     if(switched > 0) {
 
-      parts.push("Switched " + String(switched) + " channel" + (switched === 1 ? "" : "s") + ".");
+      parts.push("Added this service as a source for " + channelCount(switched));
     }
 
-    if(removed > 0) {
+    if(enabled > 0) {
 
-      parts.push("Reverted " + String(removed) + " channel" + (removed === 1 ? "" : "s") + ".");
+      parts.push("Enabled " + channelCount(enabled));
+    }
+
+    if(turnedOff > 0) {
+
+      parts.push("Turned this service off for " + channelCount(turnedOff));
+    }
+
+    if(deleted > 0) {
+
+      parts.push("Deleted " + channelCount(deleted));
     }
 
     // Append the playlist-reload hint only when the batch actually produced changes. "No changes made." needs no reload, and the envelope's playlistHint option
     // is the canonical append path - matches bulk.ts and crud.ts no-change responses which also skip the hint.
-    const hasChanges = (added + switched + removed) > 0;
+    const hasChanges = (added + deleted + enabled + switched + turnedOff) > 0;
 
-    LOG.info("Browse channels completed: %d added, %d switched, %d removed.", added, switched, removed);
+    LOG.info("Browse channels completed: %d added, %d added as a source, %d enabled, %d turned off, %d deleted.", added, switched, enabled, turnedOff, deleted);
 
-    // Check if the browsed service isn't in the active filter. All channels in a browse batch share the same service - read it from the first add the batch applied.
-    const serviceWarning = firstAddedChannel ? buildServiceFilterWarning(firstAddedChannel) : undefined;
+    // The warning is once per batch, and only a source the batch lets a channel use reads it, so a batch that only turns the service off stays quiet.
+    const serviceWarning = warningChannel ? buildServiceOrderWarning(warningChannel) : undefined;
 
     sendSuccess(res, {
 

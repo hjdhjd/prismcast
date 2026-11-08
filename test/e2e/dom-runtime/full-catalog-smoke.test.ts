@@ -2,7 +2,7 @@
  *
  * full-catalog-smoke.test.ts: The one page test that runs the page's scripts over the whole builtin channel catalog. Every other page test renders the page-test
  * catalog, a few builtin channels with their service variants (test/helpers/catalog.helpers.ts), which keeps each page's parse cheap and leaves the scripts' walks
- * over every row - their initialization, the column sorts, the service and tag column filters and the logo pass - unexercised against the row markup only the
+ * over every row - their initialization, the column sorts, the tag column filter and the logo pass - unexercised against the row markup only the
  * whole catalog renders. This file never calls usePageTestCatalog(), so it imports PrismCast statically, every module it loads reads the whole catalog, and the
  * row check createDomTestContext runs passes its page.
  *
@@ -161,9 +161,22 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
     }
   });
 
-  test("the service filter turns one service off and on again over every row", async () => {
+  test("Save My Order and then one service on and off again answer over every row", async () => {
 
-    await toggleOffAndOn(SERVICE_BOX_SELECTOR, "a service filter checkbox");
+    // The page is served with no list, so its first save is the press, and from there a box saves at once. The file's process ends with the page, so the list stays.
+    const ctx = onePage();
+
+    ctx.evaluate("document.querySelector('.services-save').click();");
+    await settleWhole("the first save of the list");
+
+    for(const checked of [ true, false ]) {
+
+      ctx.evaluate("(() => { const box = document.querySelector(" + JSON.stringify(SERVICE_BOX_SELECTOR) + "); box.checked = " + String(checked) + ";" +
+        " box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+
+      // eslint-disable-next-line no-await-in-loop -- each change settles before the next one, as a user's clicks would.
+      await settleWhole("a service " + (checked ? "checked" : "unchecked"));
+    }
   });
 
   test("the tag column filter turns one tag off and on again over every row", async () => {

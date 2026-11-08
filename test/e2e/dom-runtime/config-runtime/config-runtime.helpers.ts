@@ -8,7 +8,7 @@
  * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a fetch URL, a stale closure capturing the wrong field key,
  * a wrong dot-path-to-id substitution in field-error rendering, a missed branch in willRestart vs deferred restart routing. These regressions ship past the unit
  * suite (the string shape is still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks Save Settings or
- * imports a config file. config.ts owns the entire configuration tab - settings form, presets, import/export, channel CRUD, service filter, restart dialog,
+ * imports a config file. config.ts owns the entire configuration tab - settings form, presets, import/export, channel CRUD, service list, restart dialog,
  * changelog modal, login mode - so these suites' coverage is the structural complement to channels.ts: between the two, almost every interactive control on the
  * page is exercised end-to-end at the runtime layer.
  *
@@ -37,9 +37,9 @@ import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts
 import { createDomTestContext } from "../../../helpers/dom.helpers.ts";
 
 /**
- * The selector of the served filter menu's service boxes: every box but the channel websites' own, which the server renders checked and disabled.
+ * The selector of the Services tab's service boxes: every box but Channel Website's own, which the server renders checked and disabled.
  */
-export const SERVICE_BOX_SELECTOR = ".provider-dropdown-menu input[type=\"checkbox\"]:not(:disabled)";
+export const SERVICE_BOX_SELECTOR = "#channels-subtab-services .service-box:not(:disabled)";
 
 /**
  * The service boxes' selector as a script literal, for the selector a row's evaluated script passes to querySelectorAll.
@@ -96,6 +96,50 @@ export async function setupConfigRuntime(options?: DomTestContextOptions & {
 }
 
 /**
+ * Has the page's stubbed fetch answer a list save with the list it was sent, as the route answers the list it wrote, so the record a save lands takes from the answer
+ * holds what the row posted. The stub keeps recording each call and answering its other fields.
+ * @param ctx - A page whose fetch is stubbed.
+ */
+export function answerListSaves(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { const stub = window.fetch; window.fetch = (url, options) => (url === '/config/service-order') ? stub(url, options).then((answer) => " +
+    "answer.json()" +
+    ".then((body) => ({ ok: answer.ok, json: () => Promise.resolve({ ...body, services: JSON.parse(options.body).services }) }))) : stub(url, options); })();");
+}
+
+/**
+ * Boots the page with the channels script running beside the configuration script, each with the shared and data scripts it reads, in the page's own order,
+ * for the rows where an action of the channels script lands in the service list. The Setup Wizard is marked complete first, so it does not open as the
+ * channels script loads, and the active stream count is seeded as setupConfigRuntime seeds it.
+ * @param options - The page's options: beforeScripts is given the page just before the scripts run, so a row can plant what a script meets as it runs.
+ * @returns The page with both scripts run.
+ */
+export async function setupPageScripts(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
+
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext());
+  const markers = [ "window.channelTable = {", "var channelSelectorsByDomain", "window.__wizardStrategies", "window.openTagManager", "window.submitSettingsForm" ];
+
+  ctx.evaluate("window.activeStreamCount = 0; document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true');");
+
+  options?.beforeScripts?.(ctx);
+
+  const ran = ctx.runScripts((script) => markers.some((marker) => script.content.includes(marker)));
+
+  if(ran.length !== markers.length) {
+
+    throw new Error("setupPageScripts: expected the shared, data, channels and configuration scripts; got " + String(ran.length));
+  }
+
+  stack.move();
+
+  return ctx;
+}
+
+/**
  * Installs a fetch spy on the Window. Captured calls are JSON-introspectable via ctx.evaluateJson("window.harnessFetchCalls"). The default response is the
  * supplied responseBody serialized as JSON. Use the spy whenever a test cares only about the call shape (URL, method, body) and not about the server response.
  */
@@ -105,7 +149,7 @@ export function installFetchSpy(ctx: DisposableDomTestContext, responseBody: Rec
     "window.harnessFetchCalls = []; " +
     "window.fetch = (url, opts) => { " +
     "  window.harnessFetchCalls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body, " +
-    "    contentType: opts && opts.headers && opts.headers['Content-Type'] }); " +
+    "    contentType: opts && opts.headers && opts.headers['Content-Type'], keepalive: opts && opts.keepalive }); " +
     "  return Promise.resolve({ ok: true, json: () => Promise.resolve(" + JSON.stringify(responseBody) + ") }); " +
     "};"
   );
@@ -118,6 +162,7 @@ export interface CapturedFetchCall {
 
   body?: string;
   contentType?: string;
+  keepalive?: boolean;
   method: string;
   url: string;
 }
@@ -169,14 +214,37 @@ export function rowHdhrRendered(ctx: DisposableDomTestContext, key: string): boo
 }
 
 /**
- * Opens a channel's edit form through the page's own showEditForm and settles, so the form the server built for the channel is placed when this returns.
+ * Shows the Channels tab, which the page's stack reads as rendered, so a modal its Channels subtab holds takes the focus and the keys. A page opens on the Overview.
+ * @param ctx - The DOM test context.
+ */
+export function showChannelsTab(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active'); " +
+    "window.modalDialog.refresh();");
+}
+
+/**
+ * Opens a channel's edit form through the page's own showEditForm and settles, on the Channels tab, where a user opens one, so the form the server built for the
+ * channel is in the dialog when this returns.
  * @param ctx - The DOM test context.
  * @param key - The channel key.
  */
 export async function openEditForm(ctx: DisposableDomTestContext, key: string): Promise<void> {
 
+  showChannelsTab(ctx);
   ctx.evaluate("window.showEditForm('" + key + "');");
   await ctx.flushAsync();
+}
+
+/**
+ * Reads the channel whose form the open channel editor holds: the shell shown, naming a channel, and holding that channel's form.
+ * @param ctx - The DOM test context.
+ * @returns The channel key, or null while the dialog is closed.
+ */
+export function openEditor(ctx: DisposableDomTestContext): string | null {
+
+  return ctx.evaluate("(() => { const shell = document.getElementById('channel-editor'); const key = shell.dataset.channelKey ?? null; " +
+    "return ((shell.style.display === 'flex') && document.getElementById('edit-channel-form-' + key)) ? key : null; })()") as string | null;
 }
 
 /**
@@ -327,25 +395,23 @@ export function saveCellEditor(ctx: DisposableDomTestContext, key: string, value
 }
 
 /**
- * Reads whether a channel's edit form shows its Show Advanced Options section open.
+ * Reads whether the add form shows its Show Advanced Options section open.
  * @param ctx - The DOM test context.
- * @param key - The channel key.
  * @returns Whether the section carries its open class.
  */
-export function advancedOpen(ctx: DisposableDomTestContext, key: string): boolean {
+export function advancedOpen(ctx: DisposableDomTestContext): boolean {
 
-  return ctx.evaluate("document.getElementById('edit-" + key + "-advanced').classList.contains('show')") as boolean;
+  return ctx.evaluate("document.getElementById('add-advanced').classList.contains('show')") as boolean;
 }
 
 /**
- * Reads the label of a channel's Show Advanced Options toggle.
+ * Reads the label of the add form's Show Advanced Options toggle.
  * @param ctx - The DOM test context.
- * @param key - The channel key.
  * @returns The toggle's text.
  */
-export function advancedLabel(ctx: DisposableDomTestContext, key: string): string {
+export function advancedLabel(ctx: DisposableDomTestContext): string {
 
-  return ctx.evaluate("document.querySelector('#edit-row-" + key + " .advanced-toggle').textContent") as string;
+  return ctx.evaluate("document.querySelector('#add-channel-form .advanced-toggle').textContent") as string;
 }
 
 /**
@@ -546,4 +612,175 @@ export async function resetAllWithService(service: string | undefined): Promise<
 
     assign(original);
   }
+}
+
+/**
+ * Stands in for what the synthetic DOM does not compute, for a row that holds a list row by its grip. Every tab panel shows, because a hold reads whether its row is
+ * shown. Each list row reads a rect by its place among its shown siblings, 40 tall from 100 down, 200 with its Settings open, or what its data-harness-height says, less
+ * the scroll of whatever holds it and plus what its inline transform and any running glide draw. A list reads the same way around its rows, with their sum its
+ * clientHeight and a 1-pixel border around them, as a real list has, and anything else, whatever scrolls among it, reads from 0 to 800. A glide stands at its first
+ * keyframe until something cancels it and is recorded for readGlides, window.harnessOnGlide hears each one as it starts, and window.harnessReducedMotion answers the
+ * preference. The frames are the row's to run, through window.harnessRunFrame, so a held row's loop neither outlasts the row nor races it, and
+ * window.harnessPendingFrames reads what a hold has left waiting.
+ * @param ctx - The page.
+ */
+export function installHoldRig(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { const frames = new Map(); let nextFrame = 1;" +
+    " for(const panel of document.querySelectorAll('.tab-panel, .channels-subtab-panel')) panel.classList.add('active');" +
+    " window.requestAnimationFrame = (callback) => { frames.set(nextFrame, callback); return nextFrame++; };" +
+    " window.cancelAnimationFrame = (id) => { frames.delete(id); };" +
+    " window.harnessPendingFrames = () => frames.size;" +
+    " window.harnessRunFrame = () => { const due = Array.from(frames.values()); frames.clear(); for(const callback of due) callback(0); };" +
+    " window.harnessGlides = [];" +
+    " window.harnessOnGlide = () => {};" +
+    " window.harnessReducedMotion = false;" +
+    " const matchMedia = window.matchMedia.bind(window);" +
+    " window.matchMedia = (query) => query.includes('prefers-reduced-motion') ? { matches: window.harnessReducedMotion } : matchMedia(query);" +
+    " Element.prototype.animate = function(keyframes, timing) {" +
+    "   window.harnessOnGlide(this);" +
+    "   const glide = { cancel() { glide.running = false; }, keyframes, row: this, running: true, timing };" +
+    "   window.harnessGlides.push(glide);" +
+    "   return glide;" +
+    " };" +
+    " Element.prototype.getAnimations = function() { return window.harnessGlides.filter((glide) => glide.running && (glide.row === this)); };" +
+    " const shiftOf = (transform) => Number(/translateY\\((-?[0-9.]+)px\\)/.exec(transform)?.[1] ?? 0);" +
+    " const scrollOf = (element) => {" +
+    "   let scroll = 0;" +
+    "   for(let node = element.parentElement; node; node = node.parentElement) scroll += node.scrollTop;" +
+    "   return scroll;" +
+    " };" +
+    " const shownRows = (list) => Array.from(list.children).filter((row) => !row.classList.contains('source-row-removed'));" +
+    " const heightOf = (row) => Number(row.dataset.harnessHeight ?? (row.classList.contains('source-row-expanded') ? 200 : 40));" +
+    " const listHeight = (list) => shownRows(list).reduce((total, row) => total + heightOf(row), 0);" +
+    " const isList = (element) => element.matches('.service-list-ranked, .source-rows');" +
+    " Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return isList(this) ? listHeight(this) : 0; } });" +
+    " Object.defineProperty(HTMLElement.prototype, 'clientTop', { configurable: true, get() { return isList(this) ? 1 : 0; } });" +
+    " Element.prototype.getBoundingClientRect = function() {" +
+    "   if(isList(this)) { const height = listHeight(this) + 2; const top = 99 - scrollOf(this); return { bottom: top + height, height, top }; }" +
+    "   if(!this.matches('.service-row, .source-row')) return { bottom: 800, height: 800, top: 0 };" +
+    "   let top = 100 - scrollOf(this);" +
+    "   for(const sibling of shownRows(this.parentElement)) {" +
+    "     const height = heightOf(sibling);" +
+    "     if(sibling === this) {" +
+    "       const drawn = top + shiftOf(this.style.transform) + this.getAnimations().reduce((sum, glide) => sum + shiftOf(glide.keyframes[0].transform), 0);" +
+    "       return { bottom: drawn + height, height, top: drawn };" +
+    "     }" +
+    "     top += height;" +
+    "   }" +
+    " }; })();");
+}
+
+// How long the Services tab's list stands unchanged before it saves, as the page's script names it.
+const ORDER_SETTLE_MS = 750;
+
+/**
+ * Plants the timer of the Services tab's settling list, as installHoldRig plants frames, so a row runs the delay out itself. A page's every other timeout stays the
+ * harness's, which a flush runs at once, and so does this one on a page with no rig, for a row that only reads what a change ends in.
+ * @param ctx - The page.
+ */
+export function installSettleRig(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { const timers = new Map();" +
+    " const setTimer = window.setTimeout.bind(window);" +
+    " const clearTimer = window.clearTimeout.bind(window);" +
+    " window.setTimeout = (callback, delay, ...rest) => {" +
+    "   if(delay !== " + String(ORDER_SETTLE_MS) + ") return setTimer(callback, delay, ...rest);" +
+    "   const id = {};" +
+    "   timers.set(id, { callback, left: delay });" +
+    "   return id;" +
+    " };" +
+    " window.clearTimeout = (id) => { if(!timers.delete(id)) clearTimer(id); };" +
+    " window.harnessSettleTimers = () => timers.size;" +
+    " window.harnessRunSettle = (ms) => {" +
+    "   for(const [ id, timer ] of Array.from(timers)) {" +
+    "     timer.left -= ms;" +
+    "     if(timer.left > 0) continue;" +
+    "     timers.delete(id);" +
+    "     timer.callback();" +
+    "   }" +
+    " }; })();");
+}
+
+/**
+ * Runs a planted settle timer's delay out, or part of it.
+ * @param ctx - The page, with the settle rig installed.
+ * @param ms - How long passes, the whole delay by default.
+ */
+export function runSettle(ctx: DisposableDomTestContext, ms = ORDER_SETTLE_MS): void {
+
+  ctx.evaluate("window.harnessRunSettle(" + String(ms) + ");");
+}
+
+/**
+ * Reads how many settle timers stand.
+ * @param ctx - The page, with the settle rig installed.
+ * @returns The count.
+ */
+export function settleTimers(ctx: DisposableDomTestContext): number {
+
+  return ctx.evaluate("window.harnessSettleTimers()") as number;
+}
+
+/**
+ * One glide a row has started under installHoldRig.
+ */
+export interface RowGlide {
+
+  // The pixels the row starts from where it stands, negative for above.
+  readonly distance: number;
+
+  // The row's service tag or source key.
+  readonly key: string;
+
+  // Whether its keyframes carry the lift, which marks the row that moved.
+  readonly lifted: boolean;
+
+  // Whether nothing has cancelled it.
+  readonly running: boolean;
+}
+
+/**
+ * Reads every glide a row has started under installHoldRig, in the order they started.
+ * @param ctx - The page.
+ * @returns The glides.
+ */
+export function readGlides(ctx: DisposableDomTestContext): readonly RowGlide[] {
+
+  return ctx.evaluateJson("window.harnessGlides.map((glide) => ({ distance: Number(/translateY\\((-?[0-9.]+)px\\)/.exec(glide.keyframes[0].transform)[1]), " +
+    "key: glide.row.dataset.tag ?? glide.row.dataset.sourceKey, lifted: [ 'backgroundColor', 'boxShadow', 'zIndex' ].every((name) => name in glide.keyframes[0]), " +
+    "running: glide.running }))") as RowGlide[];
+}
+
+/**
+ * Dispatches a pointer event as a hold takes it. A real capture sends a held pointer's events to the grip, which bubble to the document, and to whatever is under the
+ * pointer once the grip has left the page, so the document is where every event but the press lands.
+ * @param ctx - The page.
+ * @param type - The event.
+ * @param y - The pointer's height.
+ * @param options - What the event differs by.
+ * @param options.button - The button, the primary one by default.
+ * @param options.buttons - The buttons down, the primary one on a move and none on anything else by default.
+ * @param options.ctrlKey - Whether Control is down, as it is not by default.
+ * @param options.isPrimary - Whether the pointer is the primary one, as it is by default.
+ * @param options.pointerId - The pointer, the one a hold's press uses by default.
+ * @param options.target - The script expression of what takes the event, the document by default.
+ */
+export function pointerEvent(ctx: DisposableDomTestContext, type: string, y: number,
+  { button = 0, buttons = (type === "pointermove") ? 1 : 0, ctrlKey = false, isPrimary = true, pointerId = 1, target = "document" }: {
+    readonly button?: number; readonly buttons?: number; readonly ctrlKey?: boolean; readonly isPrimary?: boolean; readonly pointerId?: number;
+    readonly target?: string; } = {}): void {
+
+  ctx.evaluate(target + ".dispatchEvent(new PointerEvent(" + JSON.stringify(type) + ", { bubbles: true, button: " + String(button) + ", buttons: " + String(buttons) +
+    ", cancelable: true, clientY: " + String(y) + ", ctrlKey: " + String(ctrlKey) + ", isPrimary: " + String(isPrimary) + ", pointerId: " + String(pointerId) + " }));");
+}
+
+/**
+ * The height a hold's pointer takes to land on a row's top half under installHoldRig, for lists whose rows all stand closed.
+ * @param place - The row's place, counted from zero.
+ * @returns The height.
+ */
+export function rowTop(place: number): number {
+
+  return 105 + (place * 40);
 }

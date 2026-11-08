@@ -11,7 +11,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
-import { mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
+import { mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { setServiceOrder } from "../../../src/config/services.ts";
 
@@ -69,7 +69,7 @@ describe("GET /playlist?service= - the source the next tune tries first", () => 
 
     const { urlFor } = await bootApp(ctx);
 
-    await setFirstSource("cnn", "cnn-yttv");
+    await mutateChannels((data) => { promoteSource(data, "cnn", "cnn-yttv"); });
 
     assert.equal((await playlistKeys(urlFor, "yttv")).includes("cnn"), true, "the channel's first source is on the filter's service");
     assert.equal((await playlistKeys(urlFor, "direct")).includes("cnn"), false, "its own website is no longer first");

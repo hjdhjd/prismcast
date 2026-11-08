@@ -1,14 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * service.test.ts: Tests for the channel source and service-order endpoints. The endpoints validate input shape and route to setFirstSource /
- * mutateServiceOrder helpers. Each endpoint describe builds the real channel store in a temp data directory, and we drive the validation paths and the success
- * responses with mock req/res against it; one filter row reads the unsaved-change warning a success carries when the configuration file refuses the write.
+ * service.test.ts: Tests for the channel source and service-order endpoints. The endpoints validate input shape and route to the channel store's
+ * mutateChannels and mutateServiceOrder. Each endpoint describe builds the real channel store in a temp data directory, and we drive the validation paths and the success
+ * responses with mock req/res against it; one list row reads the unsaved-change warning a success carries when the configuration file refuses the write.
  */
 import type { Express, RequestHandler } from "express";
 import { REPEATED_SERVICE_MESSAGE, UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getServiceOrder, mutateServiceOrder, setServiceOrder } from "../../../../config/services.ts";
+import { getChannelSource, getServiceOrder, mutateServiceOrder, setServiceOrder } from "../../../../config/services.ts";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { UNHELD_CHANNEL_MESSAGE } from "./crud.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
@@ -20,7 +21,7 @@ import path from "node:path";
 interface CapturedRoute {
 
   handler: RequestHandler;
-  method: "delete" | "patch" | "post" | "put";
+  method: "delete" | "get" | "patch" | "post" | "put";
   path: string;
 }
 
@@ -38,7 +39,7 @@ function makeMockApp(): { app: Express; routes: CapturedRoute[] } {
     };
   }
 
-  const app = { delete: capture("delete"), patch: capture("patch"), post: capture("post"), put: capture("put") } as unknown as Express;
+  const app = { delete: capture("delete"), get: capture("get"), patch: capture("patch"), post: capture("post"), put: capture("put") } as unknown as Express;
 
   return { app, routes };
 }
@@ -60,19 +61,19 @@ describe("registerServiceRoutes", () => {
 
     registerServiceRoutes(app);
 
+    assert.ok(routes.find((r) => (r.method === "get") && (r.path === "/config/channels/:key/login-panel")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/reset-sources")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/restore-sources")));
     assert.ok(routes.find((r) => (r.method === "put") && (r.path === "/config/channels/:key/sources")));
-    assert.ok(routes.find((r) => (r.method === "put") && (r.path === "/config/channels/:key/service")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-order")));
     assert.equal(routes.length, 5, "the service routes are these and no other");
   });
 });
 
-describe("PUT /config/channels/:key/service", () => {
+describe("PUT /config/channels/:key/sources", () => {
 
   let dir: string;
-  let updateService: RequestHandler;
+  let updateSources: RequestHandler;
 
   beforeEach(async () => {
 
@@ -84,7 +85,7 @@ describe("PUT /config/channels/:key/service", () => {
 
     registerServiceRoutes(app);
 
-    updateService = findRoute(routes, "put", "/config/channels/:key/service");
+    updateSources = findRoute(routes, "put", "/config/channels/:key/sources");
   });
 
   afterEach(async () => {
@@ -92,78 +93,65 @@ describe("PUT /config/channels/:key/service", () => {
     await rm(dir, { force: true, recursive: true });
   });
 
-  test("rejects when key is missing", async () => {
+  test("a request with no key names no channel the list holds, answering 404 with its sentence", async () => {
 
-    const { json, req, res, status } = makeReqRes({ body: { service: "abc-hulu" }, params: {} });
+    const { json, req, res, status } = makeReqRes({ body: { order: ["abc-hulu"] }, params: {} });
 
-    await updateService(req, res, () => undefined);
+    await updateSources(req, res, () => undefined);
 
-    assert.equal(status.mock.calls[0]?.arguments[0], 400);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.match(body["error"] as string, /Channel key is required/);
+    assert.equal(status.mock.calls[0]?.arguments[0], 404);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], UNHELD_CHANNEL_MESSAGE);
   });
 
-  test("rejects when service is missing", async () => {
+  test("a key the list does not hold answers 404 with its sentence, and stores no choice for it", async () => {
 
-    const { json, req, res, status } = makeReqRes({ body: {}, params: { key: "abc" } });
+    const { json, req, res, status } = makeReqRes({ body: { order: ["not-a-real-channel-key"] }, params: { key: "not-a-real-channel-key" } });
 
-    await updateService(req, res, () => undefined);
+    await updateSources(req, res, () => undefined);
 
-    assert.equal(status.mock.calls[0]?.arguments[0], 400);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.match(body["error"] as string, /Service key is required/);
+    assert.equal(status.mock.calls[0]?.arguments[0], 404);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], UNHELD_CHANNEL_MESSAGE);
+    assert.equal(getChannelSource("not-a-real-channel-key"), undefined);
   });
 
-  test("a service that is not text reads as empty, answering 400 with the required-service sentence", async () => {
+  test("an order that is not a list answers 400 with its sentence", async () => {
 
-    const { json, req, res, status } = makeReqRes({ body: { service: 7 }, params: { key: "abc" } });
+    const { json, req, res, status } = makeReqRes({ body: { order: 7 }, params: { key: "abc" } });
 
-    await updateService(req, res, () => undefined);
-
-    assert.equal(status.mock.calls[0]?.arguments[0], 400);
-    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Service key is required.");
-  });
-
-  test("rejects when channel does not have multiple services", async () => {
-
-    // Use a key that's not in any service group. The handler queries getServiceGroup and rejects with the documented message.
-    const { json, req, res, status } = makeReqRes({ body: { service: "whatever" }, params: { key: "not-a-real-channel-key" } });
-
-    await updateService(req, res, () => undefined);
+    await updateSources(req, res, () => undefined);
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["error"], "Only a channel offered by more than one service has a service to choose.");
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "order must be an array.");
   });
 
-  test("rejects when service is not a valid variant for the channel", async () => {
+  test("an order naming a source the channel does not list answers 400 with its sentence", async () => {
 
-    const { json, req, res, status } = makeReqRes({ body: { service: "abc-not-a-real-service" }, params: { key: "abc" } });
+    const { json, req, res, status } = makeReqRes({ body: { order: ["abc-not-a-real-service"] }, params: { key: "abc" } });
 
-    await updateService(req, res, () => undefined);
+    await updateSources(req, res, () => undefined);
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
-
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
-
-    assert.equal(body["error"], "The service must be one of the channel's services.");
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Each source must be one of the channel's sources.");
   });
 
-  test("succeeds when given a valid channel key + service variant pair", async () => {
+  test("a body naming neither field leaves the channel as it stands", async () => {
 
-    const { json, req, res } = makeReqRes({ body: { service: "abc-hulu" }, params: { key: "abc" } });
+    const { json, req, res } = makeReqRes({ body: {}, params: { key: "abc" } });
 
-    await updateService(req, res, () => undefined);
+    await updateSources(req, res, () => undefined);
 
-    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true);
+    assert.equal(getChannelSource("abc")?.first?.length ?? 0, 0, "nothing was named first");
+  });
 
-    assert.equal(body["success"], true);
+  test("a valid channel key and order store the source ahead of the rest", async () => {
+
+    const { json, req, res } = makeReqRes({ body: { order: ["abc-hulu"] }, params: { key: "abc" } });
+
+    await updateSources(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true);
+    assert.deepEqual(getChannelSource("abc")?.first, ["abc-hulu"]);
   });
 });
 
@@ -188,6 +176,19 @@ describe("POST /config/service-order", () => {
   afterEach(async () => {
 
     await rm(dir, { force: true, recursive: true });
+  });
+
+  test("a server exception on the save reads the sentence a failed request does", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { get services(): never {
+
+      throw new Error("The list could not be read");
+    } } });
+
+    await filter(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 500);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Failed to save your services: The list could not be read");
   });
 
   test("rejects when services is not an array", async () => {
@@ -242,7 +243,7 @@ describe("POST /config/service-order", () => {
     assert.equal(body["error"], UNKNOWN_SERVICE_MESSAGE);
   });
 
-  test("accepts an empty array (no filter, all services visible)", async () => {
+  test("accepts an empty array (no list, all services visible)", async () => {
 
     const { json, req, res } = makeReqRes({ body: { services: [] } });
 
@@ -254,13 +255,13 @@ describe("POST /config/service-order", () => {
 
     const patch = body["patch"] as Record<string, unknown>;
 
-    assert.ok(patch, "the filter's success response should include a patch object");
+    assert.ok(patch, "the list's success response should include a patch object");
     assert.deepEqual(patch["rows"], [], "counts-only patch (rows empty)");
   });
 
-  test("saves the channel websites alone as the running filter and in the configuration file", async () => {
+  test("saves the channel websites alone as the running list and in the configuration file", async () => {
 
-    // The filter dropdown saves ["direct"] with every service unchecked, a list distinct from the empty filter, which enables every service.
+    // The Services tab saves ["direct"] with every service unchecked, a list distinct from the empty list, which enables every service.
     const { json, req, res } = makeReqRes({ body: { services: ["direct"] } });
 
     await filter(req, res, () => undefined);
@@ -269,7 +270,7 @@ describe("POST /config/service-order", () => {
     const saved = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")) as { channels?: { serviceOrder?: unknown } };
 
     assert.equal(body["success"], true);
-    assert.deepEqual(getServiceOrder(), ["direct"], "the running filter reads the channel websites alone");
+    assert.deepEqual(getServiceOrder(), ["direct"], "the running list reads the channel websites alone");
     assert.deepEqual(saved.channels?.serviceOrder, ["direct"], "the configuration file reads them back");
   });
 
@@ -303,7 +304,7 @@ describe("POST /config/service-order", () => {
   test("answers its success with the unsaved-change warning when the configuration file refuses the write", async () => {
 
     // A directory standing where the configuration file belongs fails the store's read, so the process write applies to the running configuration alone. Any
-    // file the boot already wrote there is removed first. The row writes the list the row above left running, so the describes after it keep that filter.
+    // file the boot already wrote there is removed first. The row writes the list the row above left running, so the describes after it keep that list.
     await rm(path.join(dir, "config.json"), { force: true });
     await mkdir(path.join(dir, "config.json"));
 

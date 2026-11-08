@@ -4,7 +4,7 @@
  */
 import { REACTIVITY_BADGES, RESTART_TIMING, SAVE_SETTINGS_LABEL } from "../config/vocabulary.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelsPanel, generateCustomProfilesPanel, generateProfileWizardModal,
-  generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
+  generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
 import { getEnvOverrides, getUITabs } from "../../config/userConfig.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -72,13 +72,14 @@ function generateBackupPanel(): string {
     "<div class=\"backup-group-title\">Channels Backup</div>",
     "<div class=\"backup-section\">",
     "<h3>Download Channels</h3>",
-    "<p>Download your custom channel definitions as a JSON file. This includes only user-defined channels, not the predefined channels ",
-    "built into PrismCast.</p>",
+    "<p>Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each channel's source order ",
+    "and switches.</p>",
     "<button type=\"button\" class=\"btn btn-export\" data-click-action=\"" + ACTIONS.exportChannels + "\">Download Channels</button>",
     "</div>",
     "<div class=\"backup-section\">",
     "<h3>Import Channels</h3>",
-    "<p>Import channel definitions from a previously saved file. This will <strong>replace all existing user channels</strong>.</p>",
+    "<p>Import channel definitions from a previously saved file. This will <strong>replace all existing user channels</strong>, and their source orders when the file ",
+    "holds them.</p>",
     "<button type=\"button\" class=\"btn btn-import\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\">Import Channels</button>",
     "<input type=\"file\" id=\"import-channels-file\" accept=\".json\" data-change-action=\"" + ACTIONS.importChannels + "\">",
     "</div>",
@@ -152,7 +153,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<li>Enter the playlist URL: <code id=\"overview-playlist-url\">" + baseUrl + "/playlist</code> ",
     "<button class=\"btn-copy-inline\" data-click-action=\"" + ACTIONS.copyOverviewPlaylistUrl + "\" title=\"Copy URL\">Copy</button></li>",
     "<li>Set <strong>Stream Format</strong> to <strong>HLS</strong>.</li>",
-    "<li>Optionally, go to the <a href=\"#channels\">Channels tab</a> and set the <strong>service filter</strong> to only include streaming services you ",
+    "<li>Optionally, go to the <a href=\"#channels/services\">Services tab</a> of the <a href=\"#channels\">Channels tab</a> and rank the streaming services you ",
     "subscribe to. This controls which channels Channels DVR sees in the playlist.</li>",
     "<li>Your configured channels will be imported automatically.</li>",
     "</ol>",
@@ -211,8 +212,8 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<p>Many streaming channels require a TV provider login before content can be accessed. To log in:</p>",
     "<ol>",
     "<li>Go to the <a href=\"#channels\">Channels tab</a>.</li>",
-    "<li>Click the <strong>login icon</strong> next to the channel you want to log in to.</li>",
-    "<li>A browser window will open with the channel's streaming page.</li>",
+    "<li>Click the <strong>login icon</strong> next to the channel, then <strong>Log in</strong> beside the source you want.</li>",
+    "<li>A browser window will open with that source's page.</li>",
     "<li>Finish logging in to your TV provider in the browser.</li>",
     "<li>Click <strong>Done</strong> when your login is complete.</li>",
     "</ol>",
@@ -239,15 +240,14 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "enable what you watch and disable the rest. You can also override any predefined channel with your own custom definition ",
     "(see <em>Overriding Predefined Channels</em> below).</p>",
 
-    "<h4>Service Variants</h4>",
-    "<p>Some channels (Comedy Central, Fox, NBC, etc.) are available from multiple streaming services. The <strong>service dropdown</strong> on each ",
-    "channel lets you choose which service to use for that channel. Different services may offer different tuning performance.</p>",
+    "<h4>Channel Sources</h4>",
+    "<p>Some channels (Comedy Central, Fox, NBC, etc.) are available from several sources. Click a channel's <strong>Sources</strong> in the table to give it an order ",
+    "of its own, switch a source off, or add a custom source. Otherwise it follows <strong>Your Services</strong>.</p>",
 
-    "<h4>Service Filter</h4>",
-    "<p>If you only subscribe to certain streaming services, use the <strong>service filter</strong> on the ",
-    "<a href=\"#channels\">Channels tab</a> toolbar to show only relevant channels. This filter also controls which channels appear in the playlist ",
-    "that Channels DVR imports &mdash; set it before adding the playlist source in the <a href=\"#overview\">Quick Start</a>. You can also filter ",
-    "programmatically using the <code>?service=</code> query parameter on the playlist URL.</p>",
+    "<h4>Your Services</h4>",
+    "<p>Rank the services you subscribe to on the <a href=\"#channels/services\">Services tab</a>. A channel appears in the playlist that Channels DVR imports when one ",
+    "of its sources is on your list, so set this before adding the playlist source in the <a href=\"#overview\">Quick Start</a>. With no list saved, each channel tunes ",
+    "from its usual source and does not fall back. You can also narrow a playlist with the <code>?service=</code> query parameter on its URL.</p>",
 
     "<h4>User-Defined Channels</h4>",
     "<p>You can add custom channels for any streaming site. Provide a URL, select a site profile, and PrismCast will capture it. For sites with ",
@@ -262,8 +262,8 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "import packs that others have created.</p>",
 
     "<h4>Overriding Predefined Channels</h4>",
-    "<p>To override a predefined channel, create a user-defined channel with the same channel key. Both versions will appear in the service ",
-    "dropdown &mdash; yours labeled <em>Custom</em> and the original with its service name. You can switch between them at any time.</p>",
+    "<p>To override a predefined channel, create a user-defined channel with the same channel key. Both versions appear among the channel's ",
+    "<strong>Sources</strong> &mdash; yours labeled <em>Custom</em> and the original with its service name. You can reorder them at any time.</p>",
     "<p class=\"description-hint\">For automation and integration with other workflows, see the <a href=\"#api\">API Reference</a> tab for the full HTTP API.</p>",
     "</div>",
 
@@ -502,10 +502,14 @@ export function generateApiReferenceContent(): string {
 
     "<div class=\"api-index-group\">",
     "<a href=\"#api-services\" class=\"api-index-heading\">Services</a>",
-    "<span class=\"api-index-desc\">Channel discovery, service selection, and playlist filtering.</span>",
+    "<span class=\"api-index-desc\">Channel discovery, the service list, and channel source orders.</span>",
     "<a href=\"#api-services\"><code>GET /services/:slug/channels</code></a>",
-    "<a href=\"#api-services\"><code>PUT /config/channels/:key/service</code></a>",
     "<a href=\"#api-services\"><code>POST /config/service-order</code></a>",
+    "<a href=\"#api-services\"><code>PUT /config/channels/:key/sources</code></a>",
+    "<a href=\"#api-services\"><code>GET /config/channels/:key/login-panel</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/channels/reset-sources</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/channels/restore-sources</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/channels/services-prompt-closed</code></a>",
     "</div>",
 
     "<div class=\"api-index-group\">",
@@ -596,13 +600,12 @@ export function generateApiReferenceContent(): string {
     "<td class=\"endpoint\"><a href=\"/playlist\"><code>GET /playlist</code></a></td>",
     "<td>M3U playlist of all channels in Channels DVR format. Use this URL when adding PrismCast as a custom channel source. " +
     "Optional query parameters: " +
-    "<code>?service=</code> filters by streaming service (<code>?service=yttv</code>, <code>?service=yttv,sling</code>, " +
-    "<code>?service=-hulu</code>). " +
+    "<code>?service=</code> keeps the channels whose next tune would try one of these services first. It does not change which service a tune uses. " +
+    "Examples: <code>?service=yttv</code>, <code>?service=yttv,sling</code>, <code>?service=-hulu</code>. " +
     "<code>?sort=</code> overrides sort field (<code>name</code>, <code>key</code>, <code>channelNumber</code>, <code>service</code>," +
     "<code>profile</code>, <code>stationId</code>, <code>channelSelector</code>). " +
     "<code>?direction=</code> overrides sort direction (<code>asc</code> or <code>desc</code>). " +
-    "All parameters are optional and can be combined. " +
-    "<strong>Service filter only controls which channels appear in the playlist, not which service is used for tuning.</strong></td>",
+    "All parameters are optional and can be combined.</td>",
     "</tr>",
     "</table>",
     "</div>",
@@ -618,12 +621,13 @@ export function generateApiReferenceContent(): string {
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels</code></td>",
     "<td>Create a new user channel. Body is the channel object (<code>key</code>, <code>name</code>, <code>url</code>, and optional fields). " +
-    "Returns a channel table patch and a <code>serviceWarning</code> when the new channel's service isn't in the active filter.</td>",
+    "Returns a channel table patch and a <code>serviceWarning</code> when the new channel's service isn't on your list.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key</code></td>",
-    "<td>Replace an existing channel. Body is the full channel object. For predefined channels, the handler computes a delta against the canonical " +
-    "definition; submitting values matching the canonical or a sibling variant implicitly reverts the override.</td>",
+    "<td>Save a channel. Body holds its identity fields, and optionally sources, order, off, reset and remove. Each entry of <code>sources</code> is " +
+    "<code>{ \"channelSelector\": \"\", \"key\": \"nbc-hulu\", \"profile\": \"\", \"url\": \"https://www.hulu.com/live\" }</code>. For predefined channels, the " +
+    "handler computes a delta against the canonical definition. A top-level <code>url</code>, <code>profile</code> or <code>channelSelector</code> is refused.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PATCH /config/channels/:key</code></td>",
@@ -637,15 +641,15 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/:key/revert</code></td>",
-    "<td>Remove a predefined channel override, restoring the predefined defaults.</td>",
+    "<td>Remove a predefined channel's changes, keeping every source you added.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/config/channels/export\"><code>GET /config/channels/export</code></a></td>",
-    "<td>Export user-defined channels as a JSON file download.</td>",
+    "<td>Export the channels you added, your changes to predefined channels, and each channel's source order and switches as a JSON file download.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/import</code></td>",
-    "<td>Import channels from JSON, replacing all existing user channels.</td>",
+    "<td>Import channels from JSON, replacing all existing user channels, and their source orders when the file holds them.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/import-m3u</code></td>",
@@ -674,7 +678,7 @@ export function generateApiReferenceContent(): string {
     // Service endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-services\">Services</h3>",
-    "<p>Channel discovery, service selection, and filtering for multi-service channels.</p>",
+    "<p>Channel discovery, the service list, and channel source orders.</p>",
     "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
@@ -696,14 +700,33 @@ export function generateApiReferenceContent(): string {
     "<code>X-PrismCast-Login: needed</code>, which a refresh that answers the cached lineup carries beside <code>X-PrismCast-Refresh: incomplete</code>.</td>",
     "</tr>",
     "<tr>",
-    "<td class=\"endpoint\"><code>PUT /config/channels/:key/service</code></td>",
-    "<td>Update service selection for a multi-service channel. Body: <code>{ \"service\": \"nbc-hulu\" }</code></td>",
+    "<td class=\"endpoint\"><code>POST /config/service-order</code></td>",
+    "<td>Set your services, in rank order. Body: <code>{ \"services\": [\"direct\", \"hulu\", \"yttv\"] }</code>. A service can be on the list only once. An empty " +
+    "array means no list is saved, and <code>[\"direct\"]</code> the channel websites alone. Each service the new list adds has its channel guide read at once, even " +
+    "while a stream runs. Returns the list as written in <code>services</code>, and a channel table patch of every row whose order moved.</td>",
     "</tr>",
     "<tr>",
-    "<td class=\"endpoint\"><code>POST /config/service-order</code></td>",
-    "<td>Set your services, in rank order. Body: <code>{ \"services\": [\"direct\", \"hulu\", \"yttv\"] }</code>. An empty array enables every service, and " +
-    "<code>[\"direct\"]</code> the channel websites alone. " +
-    "Each service the new list adds has its channel guide read at once, even while a stream runs.</td>",
+    "<td class=\"endpoint\"><code>PUT /config/channels/:key/sources</code></td>",
+    "<td>Save a channel's whole source order and its switches. Body: <code>{ \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. A field the body " +
+    "leaves out keeps what is stored.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>GET /config/channels/:key/login-panel</code></td>",
+    "<td>The login panel a channel's login icon opens, with one row per source. Never cached, because it holds each source's login as it stands.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/channels/reset-sources</code></td>",
+    "<td>Clear every channel's own order and switches, so each follows the service list. Returns what it cleared in <code>previous</code>, for " +
+    "<code>POST /config/channels/restore-sources</code>.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/channels/restore-sources</code></td>",
+    "<td>Restore channel orders and switches. Body: <code>{ \"channelSources\": { \"nbc\": { \"first\": [\"nbc-hulu\"] } } }</code>, each channel's entry merging over " +
+    "its current one.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/channels/services-prompt-closed</code></td>",
+    "<td>Close the prompt the first visit after an upgrade opens, keeping the service list as it is.</td>",
     "</tr>",
     "</table>",
     "</div>",
@@ -869,8 +892,8 @@ export function generateApiReferenceContent(): string {
 }
 
 /**
- * Generates the Channels tab content. This wraps the channels panel from routes/config/channels/table.ts, the Custom Profiles panel and
- * profile wizard modal from routes/config/services.ts, and includes the profile-test dialog.
+ * Generates the Channels tab content. This wraps the channels panel from routes/config/channels/table.ts, the Services panel from
+ * routes/config/channels/servicesPanel.ts, the Custom Profiles panel and profile wizard modal from routes/config/services.ts, and includes the profile-test dialog.
  * @returns HTML content for the Channels tab.
  */
 export function generateChannelsTabContent(): string {
@@ -880,6 +903,7 @@ export function generateChannelsTabContent(): string {
     // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs.
     "<div class=\"channels-subtab-bar\" role=\"tablist\">",
     "<button type=\"button\" class=\"channels-subtab-btn active\" data-channels-subtab=\"channels\" role=\"tab\" aria-selected=\"true\">Channels</button>",
+    "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"services\" role=\"tab\" aria-selected=\"false\">Services</button>",
     "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"custom-profiles\" role=\"tab\" aria-selected=\"false\">Custom Profiles</button>",
     "</div>",
 
@@ -887,6 +911,13 @@ export function generateChannelsTabContent(): string {
     "<div id=\"channels-subtab-channels\" class=\"channels-subtab-panel active\">",
     "<div class=\"section\">",
     generateChannelsPanel(),
+    "</div>",
+    "</div>",
+
+    // Services subtab panel. The section outlives each panel the server answers a write with, because the list control's listeners are delegated on it.
+    "<div id=\"channels-subtab-services\" class=\"channels-subtab-panel\">",
+    "<div class=\"section\">",
+    generateServicesPanel(),
     "</div>",
     "</div>",
 
@@ -901,9 +932,9 @@ export function generateChannelsTabContent(): string {
     generateProfileWizardModal(),
 
     // Test flow dialog. Shown when the user starts a profile test to check selectors against a live page.
-    "<div id=\"test-modal\" class=\"login-modal\" style=\"display: none;\">",
+    "<div id=\"test-modal\" class=\"login-modal\" style=\"display: none;\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"test-modal-title\">",
     "<div class=\"login-modal-content\">",
-    "<h3>Profile Test</h3>",
+    "<h3 id=\"test-modal-title\">Profile Test</h3>",
     "<p id=\"test-modal-status\">A Chrome window has been opened on the PrismCast server. Navigate to the site and verify that your profile works.</p>",
     "<div id=\"test-selector-results\" style=\"display: none;\"></div>",
     "<div class=\"login-modal-buttons\" style=\"gap: 8px;\">",

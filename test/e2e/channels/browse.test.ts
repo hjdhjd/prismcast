@@ -21,14 +21,17 @@
  * alternative) and "amcthrillers" (multi-service, its canonical is its sling service beside a yttv variant, so with no selection removing "sling" leaves it on
  * the removed service, and once overridden on hulu.com its group carries a :predefined entry for the sling service).
  */
-import { PREDEFINED_SUFFIX, getEffectiveOrder, getFirstSource, getServiceGroup, getServiceTagForChannel,
-  isChannelAvailableByService } from "../../../src/config/services.ts";
+import { PREDEFINED_SUFFIX, findServiceEntry, getEffectiveOrder, getFirstSource, getServiceGroup, getServiceTagForChannel, isChannelAvailableByService,
+  setServiceOrder } from "../../../src/config/services.ts";
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { disablePredefinedChannels, isPredefinedChannelDisabled, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { registerConfigChangeHandler } from "../../../src/config/reactivity.ts";
+
+// What a batch that changed something ends its message with.
+const RELOAD_HINT = " Reload the playlist in Channels DVR to see this change.";
 
 // channels.json as a row reads it: the channel records at the top level beside the source choices, which the index signature's records carry too.
 type PersistedFile = Record<string, { canonicalKey?: string; channelSelector?: string; url?: string } | undefined> & {
@@ -395,7 +398,7 @@ describe("POST /config/channels/modify - remove turns the service off and delete
 
     const { file, message } = await postRemove(ctx, "abc", "hulu");
 
-    assert.ok(message.includes("Reverted 1 channel."), "the response should report one reverted channel: " + message);
+    assert.equal(message, "Turned this service off for 1 channel." + RELOAD_HINT);
     assert.deepEqual(file.channelSources?.["abc"], { first: ["abc-directv"], off: ["abc-hulu"] }, "the entry goes off and the named source stays");
     assert.deepEqual(await readDisabledPredefined(ctx), [], "a remove writes no disabled list");
   });
@@ -466,9 +469,27 @@ describe("POST /config/channels/modify - remove turns the service off and delete
 
     const { file, message } = await postRemove(ctx, "mine", "hulu");
 
-    assert.ok(message.includes("Reverted 1 channel."), "the response should report one reverted channel: " + message);
+    assert.equal(message, "Deleted 1 channel." + RELOAD_HINT, "a deleted channel counts apart from a source turned off");
     assert.equal("mine" in file, false, "the channel is deleted");
     assert.equal(file.channelSources?.["mine"], undefined, "no choice is left for a recreated key");
+  });
+
+  test("a batch names a source turned off and a channel deleted apart, each with its own count", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+      data.channels["yours"] = { name: "Yours", url: "https://www.hulu.com/watch/yours" };
+    });
+
+    const remove = (canonicalKey: string): Record<string, string> => ({ action: "remove", canonicalKey, name: canonicalKey, serviceSlug: "hulu" });
+    const { body } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: [ remove("abc"), remove("mine"), remove("yours") ] });
+
+    assert.equal(body["message"], "Turned this service off for 1 channel. Deleted 2 channels." + RELOAD_HINT);
   });
 
   test("removing the service every entry of a user channel is on deletes each of them", async () => {
@@ -587,13 +608,14 @@ describe("POST /config/channels/modify - a batch's enables land as one configura
       return [];
     });
 
-    const { status } = await postJson({ urlFor }, "/config/channels/modify", { channels: [
+    const { body, status } = await postJson({ urlFor }, "/config/channels/modify", { channels: [
       { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" },
       { action: "enable", canonicalKey: "nbc", name: "NBC", serviceSlug: "hulu" },
       { action: "remove", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" }
     ] });
 
     assert.equal(status, 200, "the batch should succeed");
+    assert.equal(body["message"], "Enabled 2 channels. Turned this service off for 1 channel." + RELOAD_HINT, "the enables count apart, ahead of the turn-off");
     assert.equal(dispatches, 1, "the enables were one write, dispatched once");
     assert.deepEqual(await readDisabledPredefined(ctx), ["cnn"], "the file's disabled list holds the kept key, and the remove added none");
   });
@@ -658,7 +680,7 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
 
     const { file, message } = await postEntry(ctx, switchToHulu);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
+    assert.ok(message.includes("Added this service as a source for 1 channel."), "the response should report the one source: " + message);
     assert.equal(file["amcthrillers-hulu"]?.canonicalKey, "amcthrillers", "the new variant binds to its canonical");
     assert.equal(file["amcthrillers-hulu"].url, HULU_GUIDE_URL, "the new variant carries the switch's guide URL");
     assert.equal(file.channelSources?.["amcthrillers"], undefined, "the new variant is not ranked");
@@ -749,7 +771,7 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
     const switchAbc = { action: "switch", canonicalKey: "abc", channelSelector: "ABC", name: "ABC", serviceSlug: "hulu", url: HULU_GUIDE_URL };
     const { file, message } = await postEntry(ctx, switchAbc);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
+    assert.ok(message.includes("Added this service as a source for 1 channel."), "the response should report the one source: " + message);
     assert.deepEqual(file.channelSources?.["abc"], { first: ["abc-yttv"], off: ["abc-directv"] }, "both hulu entries come back on, and the rest of the choice stays");
     assert.equal(file["abc-custom"]?.url, "https://www.hulu.com/watch/abc-custom", "the user's own variant stands as it was");
     assert.equal("abc-hulu" in file, false, "no user entry is written for the catalog's variant");
@@ -804,7 +826,7 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
       url: YTTV_GUIDE_URL };
     const { file, message } = await postEntry(ctx, enable);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
+    assert.equal(message, "Enabled 1 channel." + RELOAD_HINT, "the response should report the one enable");
     assert.equal((await readDisabledPredefined(ctx)).includes("bloombergoriginals"), false, "the enable takes the channel off the disabled list");
     assert.equal("bloombergoriginals-yttv" in file, false, "no variant is written on the canonical's own service");
     assert.equal(file.channelSources?.["bloombergoriginals"], undefined, "nothing is named first");
@@ -902,7 +924,8 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
       { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" }
     ] });
 
-    assert.ok(String(body["message"]).includes("Switched 1 channel."), "only the switch that changed something counts: " + String(body["message"]));
+    assert.ok(String(body["message"]).includes("Added this service as a source for 1 channel."), "only the switch that changed something counts: " +
+      String(body["message"]));
     assert.ok(getEffectiveOrder("abc").includes("abc-hulu"), "and its source came back on");
   });
 
@@ -919,7 +942,7 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
 
     const { file, message } = await postEntry(ctx, switchToHulu);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
+    assert.ok(message.includes("Added this service as a source for 1 channel."), "the response should report the one source: " + message);
     assert.equal(file["amcthrillers-hulu"]?.url, HULU_GUIDE_URL, "the variant is written");
     assert.deepEqual(file.channelSources?.["amcthrillers"], { first: ["amcthrillers-yttv"] }, "its names are gone and the rest of the order stands");
     assert.ok(getEffectiveOrder("amcthrillers").includes("amcthrillers-hulu"), "the variant is on");
@@ -961,8 +984,110 @@ describe("POST /config/channels/modify - a switch or an enable lets the channel 
       url: YTTV_GUIDE_URL };
     const { file, message } = await postEntry(ctx, switchExample);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
+    assert.ok(message.includes("Added this service as a source for 1 channel."), "the response should report the one source: " + message);
     assert.equal(file["examplelive-yttv"]?.url, YTTV_GUIDE_URL, "the yttv variant is written");
     assert.equal(file.channelSources?.["examplelive"], undefined, "nothing is named first");
+  });
+});
+
+describe("POST /config/channels/modify - a batch on a service the list leaves out warns once", () => {
+
+  const HULU_WARNING = { serviceLabel: "Hulu", serviceTag: "hulu" };
+  const LIST = [ "direct", "sling" ];
+  const HULU_GUIDE_URL = "https://www.hulu.com/live";
+
+  /**
+   * Posts a batch of Hulu entries under a list, set after the boot because a boot sets the running list from its configuration, and clears it at the end.
+   * @param ctx - The integration context.
+   * @param list - The service list.
+   * @param entries - The batch, each entry naming a canonical key and an action.
+   * @returns The answer's body.
+   */
+  async function postOnHulu(ctx: Parameters<typeof bootApp>[0], list: readonly string[], entries: readonly { action: string; canonicalKey: string }[]):
+  Promise<Record<string, unknown>> {
+
+    const app = await bootApp(ctx);
+
+    setServiceOrder(list);
+
+    try {
+
+      const channels = entries.map(({ action, canonicalKey }) => ({ action, canonicalKey, channelSelector: canonicalKey, name: canonicalKey, serviceSlug: "hulu",
+        url: HULU_GUIDE_URL }));
+      const { body, status } = await postJson(app, "/config/channels/modify", { channels });
+
+      assert.equal(status, 200);
+
+      return body;
+    } finally {
+
+      setServiceOrder([]);
+    }
+  }
+
+  test("a switch that changes nothing warns, because the channel still will not tune the service, and its answer says nothing changed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.notEqual(findServiceEntry("abc", "hulu"), undefined, "precondition: abc holds an entry on the service");
+
+    const body = await postOnHulu(ctx, LIST, [{ action: "switch", canonicalKey: "abc" }]);
+
+    assert.equal(body["message"], "No changes made.");
+    assert.deepEqual(body["serviceWarning"], HULU_WARNING);
+  });
+
+  test("a switch that turns a held source back on warns, reading the entry on the service", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: ["abc-hulu"] };
+    });
+
+    const body = await postOnHulu(ctx, LIST, [{ action: "switch", canonicalKey: "abc" }]);
+
+    assert.equal(body["message"], "Added this service as a source for 1 channel." + RELOAD_HINT);
+    assert.deepEqual(body["serviceWarning"], HULU_WARNING);
+  });
+
+  test("a switch that creates the service's variant warns, and so does an enable", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal(findServiceEntry("amcthrillers", "hulu"), undefined, "precondition: amcthrillers holds no entry on the service");
+
+    assert.deepEqual((await postOnHulu(ctx, LIST, [{ action: "switch", canonicalKey: "amcthrillers" }]))["serviceWarning"], HULU_WARNING);
+    assert.deepEqual((await postOnHulu(ctx, LIST, [{ action: "enable", canonicalKey: "abc" }]))["serviceWarning"], HULU_WARNING);
+  });
+
+  test("a batch of several entries answers one warning", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const body = await postOnHulu(ctx, LIST, [ { action: "switch", canonicalKey: "abc" }, { action: "switch", canonicalKey: "amcthrillers" },
+      { action: "add", canonicalKey: "" } ]);
+
+    assert.deepEqual(body["serviceWarning"], HULU_WARNING);
+  });
+
+  test("a batch that only turns the service off asks nothing of the list, and a service on the list warns none", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal((await postOnHulu(ctx, LIST, [{ action: "remove", canonicalKey: "abc" }]))["serviceWarning"], undefined);
+    assert.equal((await postOnHulu(ctx, [ "direct", "hulu" ], [{ action: "switch", canonicalKey: "abc" }]))["serviceWarning"], undefined);
+    assert.equal((await postOnHulu(ctx, [], [{ action: "switch", canonicalKey: "abc" }]))["serviceWarning"], undefined, "with no list, no service is off it");
   });
 });

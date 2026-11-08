@@ -43,14 +43,19 @@ export function generateChannelsSubtabScript(): string {
     "  });",
     "  window.switchChannelsSubtab = switchChannelsSubtab;",
 
-    // Replace the Custom Profiles panel content with server-rendered HTML. Called after profile mutations to update the panel without a page reload.
-    // Re-runs processServiceDisplays() so dynamically swapped service icon elements render correctly.
-    "  function applyProfilePanel(html) {",
+    /* Show the answer a profile write landed with, without a page reload: the Custom Profiles panel, the Services panel, its link and the channel rows, whose service
+     * tags and labels read the profiles and domain mappings the write changed. Re-runs processServiceDisplays() so dynamically swapped service icon elements render
+     * correctly.
+     * The panel replaced here holds the import and export modals, and replacing one that is open would leave the stack serving a detached element, holding the scroll
+     * lock and the keys, so every caller closes its modal first.
+     */
+    "  function applyProfilePanel(answer) {",
     "    const panel = document.querySelector('#channels-subtab-custom-profiles .section');",
-    "    if(panel) {",
-    "      panel.innerHTML = html;",
+    "    if(panel && answer.panelHtml) {",
+    "      panel.innerHTML = answer.panelHtml;",
     "      if(window.processServiceDisplays) { processServiceDisplays(); }",
     "    }",
+    "    if(window.applySavedServiceOrder) { window.applySavedServiceOrder({ linkHtml: answer.linkHtml, panelHtml: answer.servicesPanelHtml, patch: answer.patch }); }",
     "  }",
 
     // Delete a user profile with confirmation.
@@ -61,13 +66,13 @@ export function generateChannelsSubtabScript(): string {
     "      const data = await res.json();",
     "      if(data.success) {",
     "        showToast(data.message || 'Profile deleted.', 'success');",
-    "        if(data.panelHtml) { applyProfilePanel(data.panelHtml); }",
+    "        applyProfilePanel(data);",
     "      } else { showToast('Failed to delete profile: ' + extractErrorMessage(data, 'Unknown error.'), 'error'); }",
     "    } catch(err) { console.error('Profile delete request failed.', err); showToast('Failed to delete profile.', 'error'); }",
     "  };",
 
     // Edit an existing user profile by pre-populating the wizard.
-    "  window.editUserProfile = async (key) => {",
+    "  window.editUserProfile = async (key, opener) => {",
     "    try {",
     "      const res = await fetch('/config/profiles');",
     "      const data = await res.json();",
@@ -106,7 +111,7 @@ export function generateChannelsSubtabScript(): string {
     "        domains: domains, editKey: key, editMode: true, fieldValues: fieldValues, flags: flags,",
     "        profileName: key, strategy: strat, strategyFields: strategyFields",
     "      };",
-    "      profileWizard.open({ highestStep: 5, title: 'Edit Service Profile' });",
+    "      profileWizard.open({ highestStep: 5, opener, title: 'Edit Service Profile' });",
     "    } catch(e) { console.error('Profile data failed to load.', e); showToast('Failed to load profile data.', 'error'); }",
     "  };",
 
@@ -114,7 +119,7 @@ export function generateChannelsSubtabScript(): string {
     "  let pendingImportData = null;",
 
     // Import a service pack via file picker - shows a preview modal before importing.
-    "  window.startServiceImport = () => {",
+    "  window.startServiceImport = (opener) => {",
     "    const input = document.createElement('input');",
     "    input.type = 'file';",
     "    input.accept = '.json,application/json';",
@@ -145,7 +150,7 @@ export function generateChannelsSubtabScript(): string {
     "            html += '<div class=\"export-hint\">Import the channel definitions from this pack. Uncheck to import only the service profiles and domains.</div>';",
     "          }",
     "          document.getElementById('import-modal-body').innerHTML = html;",
-    "          document.getElementById('import-modal').style.display = 'flex';",
+    "          window.modalDialog.open(document.getElementById('import-modal'), opener);",
     "        } catch(e) {",
     "          console.error('Service pack JSON failed to parse.', e);",
     "          showToast('Invalid JSON file.', 'error');",
@@ -158,7 +163,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Close the import preview modal.
     "  window.closeImportModal = () => {",
-    "    document.getElementById('import-modal').style.display = 'none';",
+    "    window.modalDialog.close(document.getElementById('import-modal'));",
     "    pendingImportData = null;",
     "  };",
 
@@ -183,7 +188,7 @@ export function generateChannelsSubtabScript(): string {
     "          plural(result.summary.domainsAdded, 'domain') + ', ' + plural(result.summary.channelsAdded, 'channel') + '.';",
     "        if(result.warnings && result.warnings.length > 0) msg += ' Warnings: ' + result.warnings.join('; ');",
     "        showToast(msg, 'success');",
-    "        if(result.panelHtml) { applyProfilePanel(result.panelHtml); }",
+    "        applyProfilePanel(result);",
     "      } else {",
     "        showToast('Import failed: ' + extractErrorMessage(result, 'Unknown error.'), 'error');",
     "      }",
@@ -192,7 +197,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Export a service pack. Opens a modal with profile checklist and options. Shows service name prominently for each profile with domain and channel counts.
     // The select-all row is hidden when there is only one profile since the single checkbox makes it redundant.
-    "  window.startServiceExport = async () => {",
+    "  window.startServiceExport = async (opener) => {",
     "    try {",
     "      const res = await fetch('/config/profiles');",
     "      const data = await res.json();",
@@ -222,7 +227,7 @@ export function generateChannelsSubtabScript(): string {
     "      document.getElementById('export-select-all').checked = true;",
     "      document.getElementById('export-select-all-row').style.display = (profiles.length > 1) ? '' : 'none';",
     "      document.getElementById('export-include-channels').checked = false;",
-    "      document.getElementById('export-modal').style.display = 'flex';",
+    "      window.modalDialog.open(document.getElementById('export-modal'), opener);",
     "    } catch(e) { console.error('Profiles failed to load for export.', e); showToast('Failed to load profiles.', 'error'); }",
     "  };",
 
@@ -234,7 +239,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Close the export modal.
     "  window.closeExportModal = () => {",
-    "    document.getElementById('export-modal').style.display = 'none';",
+    "    window.modalDialog.close(document.getElementById('export-modal'));",
     "  };",
 
     // Execute the export by building the download URL from the selected profiles.
@@ -402,7 +407,7 @@ export function generateChannelsSubtabScript(): string {
     "        html += '<div class=\"field-group\">';",
     "        html += '<label class=\"wizard-label\">Service Tag <span style=\"color: var(--text-muted);\">(auto-filled)</span></label>';",
     "        html += '<input type=\"text\" class=\"provider-tag-input\" value=\"' + escapeHtml(d.serviceTag) + '\" placeholder=\"auto-generated\">';",
-    "        html += '<div class=\"field-hint\">Identifier for the service filter. Auto-generated from service name.</div>';",
+    "        html += '<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>';",
     "        html += '</div>';",
     "        html += '</div>';",
     "      }",
@@ -551,13 +556,13 @@ export function generateChannelsSubtabScript(): string {
     "  }",
 
     // Open the profile builder wizard and reset state for a new profile.
-    "  window.openWizard = () => {",
+    "  window.openWizard = (opener) => {",
     "    profileWizard.state = {",
     "      baseProfile: '', baseProfileFields: {}, description: '',",
     "      domains: [{ config: {}, domain: '', service: '', serviceTag: '' }], editKey: null, editMode: false,",
     "      fieldValues: {}, flags: {}, profileName: '', strategy: 'none', strategyFields: {}",
     "    };",
-    "    profileWizard.open({ title: 'New Service Profile' });",
+    "    profileWizard.open({ opener, title: 'New Service Profile' });",
     "  };",
 
     // Add another domain row to step 4 and re-render.
@@ -626,7 +631,7 @@ export function generateChannelsSubtabScript(): string {
     "      const data = await res.json();",
     "      if(data.success) {",
     "        profileWizard.close();",
-    "        if(data.panelHtml) { applyProfilePanel(data.panelHtml); }",
+    "        applyProfilePanel(data);",
     "        if(andTest && s.domains[0] && s.domains[0].domain) {",
     "          startProfileTest(s.domains[0].domain);",
     "        }",
@@ -659,7 +664,7 @@ export function generateChannelsSubtabScript(): string {
     "      });",
     "      const data = await res.json();",
     "      if(data.success) {",
-    "        document.getElementById('test-modal').style.display = 'flex';",
+    "        window.modalDialog.open(document.getElementById('test-modal'));",
     "        document.getElementById('test-selector-results').style.display = 'none';",
     "        document.getElementById('test-check-btn').style.display = ",
     "          Object.keys(testSelectors).length > 0 ? '' : 'none';",
@@ -710,11 +715,11 @@ export function generateChannelsSubtabScript(): string {
     "    try {",
     "      const res = await fetch('/config/profiles/test/done', { method: 'POST' });",
     "      const data = await res.json();",
-    "      document.getElementById('test-modal').style.display = 'none';",
-    "      if(data.panelHtml) { applyProfilePanel(data.panelHtml); }",
+    "      window.modalDialog.close(document.getElementById('test-modal'));",
+    "      applyProfilePanel(data);",
     "    } catch(err) {",
     "      console.error('Profile test end request failed.', err);",
-    "      document.getElementById('test-modal').style.display = 'none';",
+    "      window.modalDialog.close(document.getElementById('test-modal'));",
     "    }",
     "  };",
 
@@ -739,27 +744,26 @@ export function generateChannelsSubtabScript(): string {
     "    titleId: 'browse-title'",
     "  });",
 
-    // Open the browse modal. If only one service is available (or in the filter), skip step 1 and open directly on step 2 with the service pre-selected.
-    "  window.openBrowseModal = () => {",
+    // Open the browse modal. If only one service is available (or on the list), skip step 1 and open directly on step 2 with the service pre-selected.
+    "  window.openBrowseModal = (opener) => {",
 
-    // Determine which services to show: the ones the service filter last accepted names, read from the configuration script's record, as the Setup Wizard reads
-    // it. The reader is the configuration script's, reached through window because each page script keeps its own scope, and a page without that script reads
-    // as the empty filter.
-    "    const savedFilter = window.readSavedServiceFilter ? window.readSavedServiceFilter() : [];",
-    "    let available = browseServices.filter((p) => savedFilter.includes(p.slug));",
+    // Determine which services to show: the ones the service list last accepted names, read from the configuration script's record, as the Setup Wizard reads it. The
+    // reader is the configuration script's, reached through window because each page script keeps its own scope, and a page without that script reads as no list.
+    "    const savedOrder = window.readSavedServiceOrder ? window.readSavedServiceOrder() : [];",
+    "    let available = browseServices.filter((p) => savedOrder.includes(p.slug));",
 
-    // If no discoverable services match the filter, show all services.
+    // If no discoverable services match the list, show all services.
     "    if(available.length === 0) available = browseServices;",
 
     // If exactly one service is available, skip the picker and go straight to channel discovery on step 2.
     "    if(available.length === 1) {",
     "      browseWizard.state = { available: available, label: available[0].label, slug: available[0].slug };",
-    "      browseWizard.open({ highestStep: 2, step: 2 });",
+    "      browseWizard.open({ highestStep: 2, opener, step: 2 });",
     "      return;",
     "    }",
 
     "    browseWizard.state = { available: available, label: null, slug: null };",
-    "    browseWizard.open();",
+    "    browseWizard.open({ opener });",
     "  };",
 
     // Select a service from the picker grid and advance to step 2.
@@ -898,7 +902,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Build the channel list HTML with hint, legend, search filter, and three-state checkboxes.
     "    let html = '';",
-    "    html += '<p class=\"wizard-hint\">Check to add or switch to this service. Uncheck to remove. Changes take effect when you click Apply.</p>';",
+    "    html += '<p class=\"wizard-hint\">Check to add this service as a source. Uncheck to turn that source off. Changes take effect when you click Apply.</p>';",
     "    html += '<div class=\"browse-toolbar\">';",
     "    html += '<label class=\"browse-select-all\">';",
     "    html += '<input type=\"checkbox\" id=\"browse-select-all-cb\">';",
@@ -907,8 +911,8 @@ export function generateChannelsSubtabScript(): string {
     "    html += '</div>';",
     "    html += '<div class=\"browse-legend\">';",
     "    html += '<span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>';",
-    "    html += '<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> Available via another service</span>';",
-    "    html += '<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Active on this service</span>';",
+    "    html += '<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> On another service</span>';",
+    "    html += '<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Uses this service</span>';",
     "    html += '</div>';",
     "    html += '<div class=\"browse-channel-list\" id=\"browse-channel-list\">';",
 
@@ -916,8 +920,9 @@ export function generateChannelsSubtabScript(): string {
     "    for(const ch of channels) {",
     "      const lu = ch.lineup;",
 
-    // Determine the channel's state from the server-provided lineup annotation: new (no lineup data), disabled (predefined but disabled),
-    // switch (exists via a different service), or current (already using this service).
+    // Determine the channel's state from the server-provided lineup annotation: new (no lineup data), disabled (predefined but disabled), switch (exists on a different
+    // service, or on none it can tune while every source is off), or current (already using this service). An empty currentService is the server saying nothing is
+    // eligible.
     "      let state = 'new';",
     "      let stateLabel = '';",
     "      if(lu) {",
@@ -929,7 +934,7 @@ export function generateChannelsSubtabScript(): string {
     "          stateLabel = lu.source === 'predefined' ? 'Predefined' : 'User channel';",
     "        } else {",
     "          state = 'switch';",
-    "          stateLabel = 'via ' + lu.currentService;",
+    "          stateLabel = lu.currentService ? 'via ' + lu.currentService : 'No available sources';",
     "        }",
     "      }",
 
@@ -993,41 +998,57 @@ export function generateChannelsSubtabScript(): string {
     "    updateBrowseCount();",
     "  }",
 
-    // Handle checkbox state changes. On uncheck, the visual depends on the channel's state: switch channels restore to indeterminate (they arrived that
-    // way). Current channels show indeterminate if alternatives exist (channel persists elsewhere) or empty if not (channel will be deleted). New and
-    // disabled channels stay empty on uncheck.
+    /* Set one box and every box of its channel. A channel with several selectors on the service shows a row for each, and the server applies a service's change to the
+     * whole channel, so the rows move together rather than one reading off while another reads on until the modal reopens. On uncheck, the visual depends on the
+     * channel's state: switch channels restore to indeterminate (they arrived that way). Current channels show indeterminate if alternatives exist (channel persists
+     * elsewhere) or empty if not (channel will be deleted). New and disabled channels stay empty on uncheck.
+     */
+    "  function setBrowseChannel(cb, checked) {",
+    "    const canonical = cb.getAttribute('data-canonical');",
+    "    const boxes = canonical ? Array.from(document.querySelectorAll('.browse-channel-cb')).filter((box) => box.getAttribute('data-canonical') === canonical) : [cb];",
+    "    for(const box of boxes) {",
+    "      const original = box.getAttribute('data-original');",
+    "      const hasAlt = box.getAttribute('data-has-alternatives') === 'true';",
+    "      box.checked = checked;",
+    "      box.indeterminate = !checked && ((original === 'switch') || ((original === 'current') && hasAlt));",
+    "    }",
+    "  }",
+
+    // Read one box per channel among the rows a filter leaves showing, because what a press counts and sends is a channel's change, which its rows share.
+    "  function shownBrowseChannels() {",
+    "    const seen = new Set();",
+    "    return Array.from(document.querySelectorAll('.browse-channel-cb')).filter((cb) => {",
+    "      if(cb.closest('.browse-channel-item')?.style.display === 'none') return false;",
+    "      const canonical = cb.getAttribute('data-canonical');",
+    "      if(!canonical) return true;",
+    "      if(seen.has(canonical)) return false;",
+    "      seen.add(canonical);",
+    "      return true;",
+    "    });",
+    "  }",
+
+    // Handle a box's change.
     "  function onBrowseCheckboxChange(cb) {",
-    "    if(!cb.checked) {",
-    "      const original = cb.getAttribute('data-original');",
-    "      const hasAlt = cb.getAttribute('data-has-alternatives') === 'true';",
-    "      if((original === 'switch') || ((original === 'current') && hasAlt)) {",
-    "        cb.indeterminate = true;",
-    "      }",
-    "    }",
+    "    setBrowseChannel(cb, cb.checked);",
     "    updateBrowseCount();",
     "  }",
 
-    // Toggle all actionable checkboxes. Select-all checks all channels and clears indeterminate. Deselect-all unchecks new and disabled channels, and restores
-    // switch channels and current channels with alternatives to indeterminate (indicating the channel exists but is not selected for this service).
+    // Set every channel showing. An uncheck that would turn this service off for a channel asks first, since one click reaches every row and a list scrolled past shows
+    // no sign of it. Declining leaves the rows alone, and the count's pass puts Select All back as they read it.
     "  function toggleBrowseSelectAll(checked) {",
-    "    const cbs = document.querySelectorAll('.browse-channel-cb');",
-    "    for(const cb of cbs) {",
-    "      const original = cb.getAttribute('data-original');",
-    "      const row = cb.closest('.browse-channel-item');",
-    "      if(row && row.style.display === 'none') continue;",
-    "      if(checked) {",
-    "        cb.checked = true;",
-    "        cb.indeterminate = false;",
-    "      } else {",
-    "        const hasAlt = cb.getAttribute('data-has-alternatives') === 'true';",
-    "        cb.checked = false;",
-    "        cb.indeterminate = (original === 'switch') || ((original === 'current') && hasAlt);",
+    "    const shown = shownBrowseChannels();",
+    "    if(!checked) {",
+    "      const turningOff = shown.filter((cb) => (cb.getAttribute('data-original') === 'current') && cb.checked).length;",
+    "      if((turningOff > 0) && !confirm('Turn this service off for ' + plural(turningOff, 'channel') + '?')) {",
+    "        updateBrowseCount();",
+    "        return;",
     "      }",
     "    }",
+    "    for(const cb of shown) setBrowseChannel(cb, checked);",
     "    updateBrowseCount();",
     "  }",
 
-    // Filter the channel list by search text. Hides rows whose channel name does not contain the search term.
+    // Filter the channel list by search text. Hides rows whose channel name does not contain the search term, and the count follows, because a hidden row is not sent.
     "  function filterBrowseChannels() {",
     "    const query = normalizeChannelName(document.getElementById('browse-search').value || '');",
     "    const rows = document.querySelectorAll('.browse-channel-item');",
@@ -1035,56 +1056,45 @@ export function generateChannelsSubtabScript(): string {
     "      const name = row.getAttribute('data-name') || '';",
     "      row.style.display = (!query || name.includes(query)) ? '' : 'none';",
     "    }",
+    "    updateBrowseCount();",
     "  }",
 
-    // Update the apply button text with categorized action counts. Computes add, switch, and remove counts based on checkbox state vs data-original.
+    // Update the apply button text with categorized action counts. Computes add, turn-on and turn-off counts based on checkbox state vs data-original. An apply that is
+    // out holds the button, because a box or a filter refreshing the count would otherwise wake it and let the same changes go twice.
     "  function updateBrowseCount() {",
-    "    const cbs = document.querySelectorAll('.browse-channel-cb');",
+    "    if(browseWizard.state.applying) return;",
+    "    const shown = shownBrowseChannels();",
     "    let addCount = 0;",
-    "    let switchCount = 0;",
-    "    let removeCount = 0;",
-    "    for(const cb of cbs) {",
+    "    let turnOnCount = 0;",
+    "    let turnOffCount = 0;",
+    "    for(const cb of shown) {",
     "      const original = cb.getAttribute('data-original');",
-    "      const row = cb.closest('.browse-channel-item');",
-    "      if(row && row.style.display === 'none') continue;",
     "      if((original === 'new' || original === 'disabled') && cb.checked) addCount++;",
-    "      if(original === 'switch' && cb.checked && !cb.indeterminate) switchCount++;",
-    "      if(original === 'current' && !cb.checked) removeCount++;",
+    "      if(original === 'switch' && cb.checked && !cb.indeterminate) turnOnCount++;",
+    "      if(original === 'current' && !cb.checked) turnOffCount++;",
     "    }",
     "    const btn = document.getElementById('browse-add-btn');",
-    "    const total = addCount + switchCount + removeCount;",
+    "    const total = addCount + turnOnCount + turnOffCount;",
     "    const parts = [];",
     "    if(addCount > 0) parts.push('add ' + addCount);",
-    "    if(switchCount > 0) parts.push('switch ' + switchCount);",
-    "    if(removeCount > 0) parts.push('remove ' + removeCount);",
+    "    if(turnOnCount > 0) parts.push('turn on ' + turnOnCount);",
+    "    if(turnOffCount > 0) parts.push('turn off ' + turnOffCount);",
     "    btn.textContent = total > 0 ? 'Apply (' + parts.join(', ') + ')' : 'Apply';",
     "    btn.disabled = total === 0;",
 
     // Update select-all checkbox state.
-    "    const allCbs = document.querySelectorAll('.browse-channel-cb');",
-    "    let allChecked = true;",
-    "    let visibleCount = 0;",
-    "    for(const ac of allCbs) {",
-    "      const r = ac.closest('.browse-channel-item');",
-    "      if(r && r.style.display === 'none') continue;",
-    "      visibleCount++;",
-    "      if(!ac.checked) allChecked = false;",
-    "    }",
     "    const selectAll = document.getElementById('browse-select-all-cb');",
-    "    if(selectAll) selectAll.checked = (visibleCount > 0) && allChecked;",
+    "    if(selectAll) selectAll.checked = (shown.length > 0) && shown.every((cb) => cb.checked);",
     "  }",
 
-    // Submit channel changes via the modify endpoint. Collects the applicable action for each visible checkbox by comparing its checked/indeterminate state
-    // to data-original: add (new channels checked), enable (disabled channels checked), switch (switched-to channels checked), or remove (current channels
+    // Submit channel changes via the modify endpoint. Collects the applicable action for each channel showing by comparing its checked/indeterminate state to
+    // data-original: add (new channels checked), enable (disabled channels checked), switch (channels on another service checked), or remove (current channels
     // unchecked). Each entry includes an action field so the server can handle them appropriately.
     "  window.submitBrowseChannels = () => {",
-    "    const cbs = document.querySelectorAll('.browse-channel-cb');",
     "    const guideUrl = browseGuideUrls[browseWizard.state.slug] || '';",
     "    const entries = [];",
-    "    for(const cb of cbs) {",
+    "    for(const cb of shownBrowseChannels()) {",
     "      const original = cb.getAttribute('data-original');",
-    "      const row = cb.closest('.browse-channel-item');",
-    "      if(row && row.style.display === 'none') continue;",
     "      let action = null;",
     "      if(original === 'new' && cb.checked) action = 'add';",
     "      if(original === 'disabled' && cb.checked) action = 'enable';",
@@ -1109,6 +1119,7 @@ export function generateChannelsSubtabScript(): string {
     "    const btn = document.getElementById('browse-add-btn');",
     "    btn.disabled = true;",
     "    btn.textContent = 'Applying...';",
+    "    browseWizard.state.applying = true;",
 
     "    (async () => {",
     "      try {",
@@ -1120,57 +1131,64 @@ export function generateChannelsSubtabScript(): string {
     "        const data = await res.json();",
     "        if(data.success) {",
     "          browseWizard.close();",
-    "          showToast(data.message || 'Channels added.', 'success');",
+    "          showToast(data.message || 'Channels updated.', 'success');",
     "          if(data.patch) { channelTable.applyPatch(data.patch); }",
-    // The service filter warning is the configuration script's, reached through window because each page script keeps its own scope.
-    "          if(data.serviceWarning && window.showServiceFilterWarning) { window.showServiceFilterWarning(data.serviceWarning); }",
+    // The service list warning is the configuration script's, reached through window because each page script keeps its own scope.
+    "          if(data.serviceWarning && window.showServiceOrderWarning) { window.showServiceOrderWarning(data.serviceWarning); }",
     "          if(data.persistenceWarning) { showToast(data.persistenceWarning, 'warning'); }",
     "        } else {",
-    "          btn.disabled = false;",
+    "          browseWizard.state.applying = false;",
     "          updateBrowseCount();",
-    "          showToast('Failed to add channels: ' + extractErrorMessage(data, 'Unknown error.'), 'error');",
+    // The envelope composes a server exception's whole sentence, so a 500's answer shows as it stands and only a refusal takes the prefix.
+    "          const reason = extractErrorMessage(data, 'Unknown error.');",
+    "          showToast((res.status === 500) ? reason : ('Failed to apply the changes: ' + reason), 'error');",
     "        }",
     "      } catch(err) {",
     "        console.error('Browse channels request failed.', err);",
-    "        btn.disabled = false;",
+    "        browseWizard.state.applying = false;",
     "        updateBrowseCount();",
-    "        showToast('Failed to add channels.', 'error');",
+    "        showToast('Failed to apply the changes.', 'error');",
     "      }",
     "    })();",
     "  };",
 
-    // Read embedded service data for the setup wizard. Each entry includes domain, iconUrl, displayName, tag, and enabled state from the server.
+    // Read embedded service data for the setup wizard. Each entry includes domain, iconUrl, displayName and tag from the server.
     "  let setupServices = [];",
     "  try {",
     "    const spEl = document.getElementById('setup-services-data');",
     "    if(spEl) setupServices = JSON.parse(spEl.textContent || '[]');",
     "  } catch(e) { console.warn('Embedded setup services data failed to parse.', e); }",
 
-    // Validate the current setup step. Step 1 collects selected services, validates at least one is selected, and saves the service filter to the server
-    // asynchronously. A save the server refuses resolves to the refusal's reason, so the wizard stays on the step and shows it. Returns a Promise that resolves
-    // to an error string or empty string. Step 2+ always passes (no validation needed).
+    // The wizard's list, which saves nothing until Next, and the rows as the server offered them, which an open with no saved list goes back to.
+    "  const setupListRoot = document.getElementById('setup-service-list');",
+    "  const setupList = setupListRoot ? createServiceList(setupListRoot, { onChange: () => {} }) : null;",
+    "  const setupOffered = setupList ? setupList.order() : [];",
+
+    // Validate the current setup step. Step 1 requires a service besides Channel Website, which is always on the list, and saves the whole list to the server
+    // asynchronously. The login steps walk the list less Channel Website, which has no login, so their count is of the services the user has. A save the server refuses
+    // resolves to the refusal's reason, so the wizard stays on the step and shows it. Returns a Promise that resolves to an error string or empty string. Step 2+ always
+    // passes (no validation needed).
     "  async function validateSetupStep(step) {",
     "    if(step === 1) {",
-    "      const selected = [];",
-    "      const cbs = document.querySelectorAll('.setup-provider-cb:checked');",
-    "      for(const cb of cbs) selected.push(cb.value);",
+    "      const services = setupList.order();",
+    "      const selected = services.filter((tag) => tag !== 'direct');",
     "      if(selected.length === 0) return 'Select at least one service.';",
     "      setupWizard.state.selectedServices = selected;",
     "      setupWizard.state.authIndex = 0;",
     "      try {",
     "        const res = await fetch('/config/service-order', {",
-    "          body: JSON.stringify({ services: selected }),",
+    "          body: JSON.stringify({ services }),",
     "          headers: { 'Content-Type': 'application/json' },",
     "          method: 'POST'",
     "        });",
     "        const result = await res.json();",
-    "        if(!res.ok || !result.success) { return extractErrorMessage(result, 'Failed to save the service selection.'); }",
+    "        if(!res.ok || !result.success) { return extractErrorMessage(result, 'Failed to save your services.'); }",
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
-    // The step's save is the service filter's save, so one that lands shows its filter in the filter menu, the chips and the rows, and applies the counts it
-    // answers with, through the configuration script's own function, as the menu's save does, whichever way the wizard is left afterward.
-    "        if(window.applySavedServiceFilter) { window.applySavedServiceFilter(result.services, result.patch); }",
+    // The step's save is the service list's save, so one that lands shows its list in the link, the rows and the Services tab, and applies the counts
+    // it answers with, through the configuration script's own function, as that script's save does, whichever way the wizard is left afterward.
+    "        if(window.applySavedServiceOrder) { window.applySavedServiceOrder(result); }",
     "        return '';",
-    "      } catch(e) { console.error('Service selection save failed.', e); return 'Failed to save the service selection.'; }",
+    "      } catch(e) { console.error('Service list save failed.', e); return 'Failed to save your services.'; }",
     "    }",
     "    return '';",
     "  }",
@@ -1178,7 +1196,7 @@ export function generateChannelsSubtabScript(): string {
     // Service Setup wizard. Uses the shared wizard controller for step navigation and indicator updates. The state object tracks selected services and
     // the current auth index for the sequential sign-in flow.
     "  const setupWizard = createWizardController({",
-    "    contentId: 'setup-content',",
+    "    contentId: 'setup-body',",
     "    errorId: 'setup-error',",
     "    modalId: 'setup-modal',",
     "    onClose: () => {",
@@ -1190,14 +1208,14 @@ export function generateChannelsSubtabScript(): string {
     "    titleId: 'setup-title'",
     "  });",
 
-    // Open the setup wizard and render the first step, each service the current service filter names pre-checked, so re-running the wizard shows that filter.
-    // The filter is the configuration script's record of the one the server last accepted, which a save in this page updates. Before that script runs, as when
-    // a first visit opens the wizard, or without it, the embedded enabled state the page loaded with stands in, marking the same services for the same filter.
-    "  window.openSetupWizard = () => {",
-    "    const savedFilter = window.readSavedServiceFilter ? window.readSavedServiceFilter() : null;",
-    "    const preSelected = setupServices.filter((p) => (savedFilter ? savedFilter.includes(p.tag) : p.enabled)).map((p) => p.tag);",
-    "    setupWizard.state = { selectedServices: preSelected, authIndex: 0 };",
-    "    setupWizard.open();",
+    // Open the setup wizard on its first step, its list reading the service list as it stands, so re-running the wizard shows that list in its order and a close that
+    // saved nothing leaves no trace on the next open. The list is the configuration script's record of the one the server last accepted, which a save in this page
+    // updates. Before that script runs, as when a first visit opens the wizard, or with no list saved, the rows the server offered stand in.
+    "  window.openSetupWizard = (opener) => {",
+    "    const saved = window.readSavedServiceOrder ? window.readSavedServiceOrder() : [];",
+    "    setupList.show((saved.length > 0) ? saved : setupOffered);",
+    "    setupWizard.state = { selectedServices: [], authIndex: 0 };",
+    "    setupWizard.open({ opener });",
     "  };",
 
     // Skip the entire setup flow and mark as completed. The response is read for the unsaved-change warning, shown once the wizard has closed.
@@ -1284,23 +1302,14 @@ export function generateChannelsSubtabScript(): string {
     "    if(step < 3) { setupWizard.show('setup-next'); setupWizard.show('setup-skip'); }",
     "    else { setupWizard.hide('setup-next'); setupWizard.hide('setup-skip'); }",
     "    if(step === 3) { setupWizard.show('setup-finish'); } else { setupWizard.hide('setup-finish'); }",
+    "    setupListRoot.hidden = step !== 1;",
 
     "    let html = '';",
 
-    // Step 1: Service selection with multi-select cards.
+    // Step 1: The ranked list, which stands beside this content and shows on this step alone.
     "    if(step === 1) {",
-    "      html += '<p class=\"wizard-hint\">Select the streaming services you subscribe to. " +
-      "This determines which channels are available in your lineup.</p>';",
-    "      html += '<div class=\"wizard-provider-grid\">';",
-    "      for(const p of setupServices) {",
-    "        const checked = setupWizard.state.selectedServices.includes(p.tag) ? ' checked' : '';",
-    "        html += '<label class=\"wizard-provider-card\">';",
-    "        html += '<input type=\"checkbox\" class=\"setup-provider-cb\" value=\"' + p.tag + '\"' + checked + '>';",
-    // serviceIconHtml escapes its name argument internally, so displayName is passed raw; escaping it here too would double-encode.
-    "        html += serviceIconHtml(p.domain || '', p.displayName, 'provider-icon', 'provider-icon-text', 'both', p.iconUrl || '');",
-    "        html += '</label>';",
-    "      }",
-    "      html += '</div>';",
+    "      html += '<p class=\"wizard-hint\">Check the streaming services you have and put them in the order you want. " +
+      "PrismCast tunes each channel from the first one that carries it.</p>';",
     "    }",
 
     // Step 2: Sequential authentication prompts.
@@ -1360,14 +1369,14 @@ export function generateChannelsSubtabScript(): string {
     "    if(toast && window.showToast) { window.showToast(toast); }",
     "  };",
 
-    "  window.openTagManager = () => {",
+    "  window.openTagManager = (opener) => {",
     "    const modal = document.getElementById('tag-manager-modal');",
-    "    if(modal) { modal.style.display = 'flex'; }",
+    "    if(modal) { window.modalDialog.open(modal, opener); }",
     "  };",
 
     "  window.closeTagManager = () => {",
     "    const modal = document.getElementById('tag-manager-modal');",
-    "    if(modal) { modal.style.display = 'none'; }",
+    "    if(modal) { window.modalDialog.close(modal); }",
     "  };",
 
     // Create a new tag via the API, then update the modal incrementally and show a toast.
@@ -1524,7 +1533,7 @@ export function generateChannelsSubtabScript(): string {
     "    openSetupWizard();",
     "  }",
 
-    // Process channel logos and service icons on page load. These shared functions are also called after DOM mutations (row insertion, chip rebuild) to ensure
+    // Process channel logos and service icons on page load. These shared functions are also called after DOM mutations (row insertion, a placed panel) to ensure
     // dynamically added elements get the same icon rendering as the initial server-rendered content.
     "  channelTable.processLogos();",
     "  processServiceDisplays();",
@@ -1561,21 +1570,21 @@ export function generateChannelsSubtabScript(): string {
     "  });",
     "  window.registerAction('" + ACTIONS.deleteTag + "', (target) => deleteTag(target.dataset.tagName));",
     "  window.registerAction('" + ACTIONS.deleteUserProfile + "', (target) => deleteUserProfile(target.dataset.profileKey));",
-    "  window.registerAction('" + ACTIONS.editUserProfile + "', (target) => editUserProfile(target.dataset.profileKey));",
+    "  window.registerAction('" + ACTIONS.editUserProfile + "', (target) => editUserProfile(target.dataset.profileKey, target));",
     "  window.registerAction('" + ACTIONS.endProfileTest + "', () => endProfileTest());",
     "  window.registerAction('" + ACTIONS.executeExport + "', () => executeExport());",
     "  window.registerAction('" + ACTIONS.executeImport + "', () => executeImport());",
     "  window.registerAction('" + ACTIONS.finishSetup + "', () => finishSetup());",
-    "  window.registerAction('" + ACTIONS.openBrowseModal + "', () => openBrowseModal());",
-    "  window.registerAction('" + ACTIONS.openSetupWizard + "', () => openSetupWizard());",
-    "  window.registerAction('" + ACTIONS.openTagManager + "', () => openTagManager());",
-    "  window.registerAction('" + ACTIONS.openWizard + "', () => openWizard());",
+    "  window.registerAction('" + ACTIONS.openBrowseModal + "', (target) => openBrowseModal(target));",
+    "  window.registerAction('" + ACTIONS.openSetupWizard + "', (target) => openSetupWizard(target));",
+    "  window.registerAction('" + ACTIONS.openTagManager + "', (target) => openTagManager(target));",
+    "  window.registerAction('" + ACTIONS.openWizard + "', (target) => openWizard(target));",
     "  window.registerAction('" + ACTIONS.restoreTag + "', (target) => restoreTag(target.dataset.tagName));",
     "  window.registerAction('" + ACTIONS.saveProfile + "', (target) => saveProfile(target.dataset.withTest === 'true'));",
     "  window.registerAction('" + ACTIONS.showPlaylistHint + "', (target) => showPlaylistHint(target));",
     "  window.registerAction('" + ACTIONS.skipSetup + "', () => skipSetup());",
-    "  window.registerAction('" + ACTIONS.startServiceExport + "', () => startServiceExport());",
-    "  window.registerAction('" + ACTIONS.startServiceImport + "', () => startServiceImport());",
+    "  window.registerAction('" + ACTIONS.startServiceExport + "', (target) => startServiceExport(target));",
+    "  window.registerAction('" + ACTIONS.startServiceImport + "', (target) => startServiceImport(target));",
     "  window.registerAction('" + ACTIONS.startTagRename + "', (target) => startTagRename(target, target.dataset.tagName));",
     "  window.registerAction('" + ACTIONS.submitBrowseChannels + "', () => submitBrowseChannels());",
     "  window.registerAction('" + ACTIONS.toggleExportAll + "', (target) => toggleExportAll(target));",

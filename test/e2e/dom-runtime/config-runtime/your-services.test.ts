@@ -1,0 +1,2334 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * your-services.test.ts: DOM-runtime coverage for the Services tab: the list control in the shared script, the record, the save and the reset in the configuration
+ * script, the panel the server answers each with, and what a profile write's answer places. The harness and the guidance for adding tests sit in
+ * config-runtime.helpers.ts. A row saving a list on the booted server clears it at its end, because the configuration outlives a page context.
+ */
+import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
+import { describe, test } from "node:test";
+import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
+import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
+
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const { answerListSaves, failHeld, holdRequests, installFetchSpy, installHoldRig, installSettleRig, pointerEvent, readGlides, releaseHeld, routeFetch, rowTop, runSettle,
+  settleTimers, settled, setupConfigRuntime, setupPageScripts } =
+  await import("./config-runtime.helpers.ts");
+const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/scripts/rowLanding.ts");
+const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
+const { generateLeaveNoticeLabelDeclaration, generateServiceList, generateServicesPanel, leaveNoticeLabel, offeredServiceOrder } =
+  await import("../../../../src/routes/config/channels/servicesPanel.ts");
+const { getProviderBySlug, resolveProviderAuthDomain } = await import("../../../../src/browser/channelSelection.ts");
+const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
+const { markDomainAuth, markDomainAuthRequired } = await import("../../../../src/config/health.ts");
+const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
+const { postJson } = await import("../../../helpers/integration.helpers.ts");
+
+// The request a list save makes, and how many of it the held-answer harness has seen.
+const SAVE: HeldRequest = { method: "POST", urlEnd: "/config/service-order" };
+const SAVES_SEEN = "window.harnessHeldCounts['POST /config/service-order']";
+
+// What a move's save says once it lands, and what a check's does.
+const MOVE_TOAST = "Your order is saved. New tunes follow it, and running streams stay as they are.";
+const CHECK_TOAST = "Your services are saved. Reload the playlist in Channels DVR to see this change.";
+
+/**
+ * A selector under the Services tab's section, as a script literal, so a row never reads a list another surface renders.
+ * @param selector - The selector.
+ * @returns The script literal.
+ */
+function inTab(selector: string): string {
+
+  return JSON.stringify("#channels-subtab-services .section " + selector);
+}
+
+/**
+ * The script expression reaching an element under the Services tab's section.
+ * @param selector - The selector.
+ * @returns The expression.
+ */
+function one(selector: string): string {
+
+  return "document.querySelector(" + inTab(selector) + ")";
+}
+
+/**
+ * The script expression reading an attribute or the text of every element under the Services tab's section.
+ * @param selector - The selector.
+ * @param read - The expression over `el`.
+ * @returns The expression.
+ */
+function all(selector: string, read: string): string {
+
+  return "Array.from(document.querySelectorAll(" + inTab(selector) + "), (el) => " + read + ")";
+}
+
+/**
+ * Reads the tags a part of the list holds, in its order.
+ * @param ctx - The page.
+ * @param part - Which part of the list.
+ * @returns The tags.
+ */
+function rowsIn(ctx: DisposableDomTestContext, part: "other" | "ranked"): string[] {
+
+  return ctx.evaluateJson(all(".service-list-" + part + " .service-row", "el.getAttribute('data-tag')")) as string[];
+}
+
+/**
+ * The script expression reaching a row's control.
+ * @param tag - The row's service tag.
+ * @param name - The control, the grip or the box.
+ * @returns The expression.
+ */
+function control(tag: string, name: "box" | "grip"): string {
+
+  return one(".service-row[data-tag=\"" + tag + "\"] [data-service-control=\"" + name + "\"]");
+}
+
+/**
+ * Reads whether a row's control holds the focus.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @param name - The control.
+ * @returns Whether it does.
+ */
+function focused(ctx: DisposableDomTestContext, tag: string, name: "box" | "grip"): boolean {
+
+  return ctx.evaluate("document.activeElement === " + control(tag, name)) as boolean;
+}
+
+/**
+ * Presses Up or Down on a row's grip with the focus on it.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @param direction - The key's direction.
+ */
+function press(ctx: DisposableDomTestContext, tag: string, direction: "down" | "up"): void {
+
+  ctx.evaluate("(() => { const grip = " + control(tag, "grip") + "; grip.focus(); grip.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " +
+    "key: '" + ((direction === "up") ? "ArrowUp" : "ArrowDown") + "' })); })();");
+}
+
+/**
+ * Checks or unchecks a row's box through the page's delegated dispatcher, with the focus on it, as a click on a real box leaves it.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @param checked - Whether the box ends checked.
+ */
+function setBox(ctx: DisposableDomTestContext, tag: string, checked: boolean): void {
+
+  ctx.evaluate("(() => { const box = " + control(tag, "box") + "; box.focus(); box.checked = " + String(checked) + "; " +
+    "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+}
+
+/**
+ * Presses a button of the tab through the page's delegated dispatcher.
+ * @param ctx - The page.
+ * @param selector - The button's selector.
+ */
+function clickIn(ctx: DisposableDomTestContext, selector: string): void {
+
+  ctx.evaluate(one(selector) + ".click();");
+}
+
+/**
+ * Picks a row up by its grip.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @param y - The pointer's height.
+ */
+function pickUp(ctx: DisposableDomTestContext, tag: string, y: number): void {
+
+  pointerEvent(ctx, "pointerdown", y, { target: control(tag, "grip") });
+}
+
+/**
+ * Reads the list saves the fetch spy holds, in the order they went.
+ * @param ctx - The page, with the fetch spy installed.
+ * @returns Each save's list and whether it goes on a request that outlives the page.
+ */
+function saveCalls(ctx: DisposableDomTestContext): { keepalive: boolean; services: string[] }[] {
+
+  const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-order");
+
+  return saves.map((call) => ({ keepalive: call.keepalive ?? false, services: (JSON.parse(call.body ?? "{}") as { services: string[] }).services }));
+}
+
+/**
+ * Reads the bodies of the list saves the fetch spy holds, in the order they went.
+ * @param ctx - The page, with the fetch spy installed.
+ * @returns Each save's list.
+ */
+function savedLists(ctx: DisposableDomTestContext): string[][] {
+
+  return saveCalls(ctx).map(({ services }) => services);
+}
+
+/**
+ * Reads the services a page offers beside Channel Website, for a row needing real tags to rank.
+ * @param ctx - The page, served with no list.
+ * @returns The tags, at least three.
+ */
+function offeredTags(ctx: DisposableDomTestContext): [ string, string, string, ...string[] ] {
+
+  const tags = rowsIn(ctx, "other");
+
+  assert.ok(tags.length > 2, "precondition: the catalog offers several services");
+
+  return tags as [ string, string, string, ...string[] ];
+}
+
+/**
+ * Runs a row on a page served with a list saved, the list named from the tags a first page offers, and clears the list at its end, so the rows after it are served
+ * none.
+ * @param list - Composes the list from the offered tags.
+ * @param body - The row, given the page and the offered tags.
+ */
+async function withSavedList(list: (tags: [ string, string, string, ...string[] ]) => readonly string[],
+  body: (ctx: DisposableDomTestContext, tags: [ string, string, string, ...string[] ]) => Promise<void> | void): Promise<void> {
+
+  await using saving = await setupConfigRuntime();
+
+  const tags = offeredTags(saving);
+
+  await postJson(saving, "/config/service-order", { services: list(tags) });
+
+  await using ctx = await setupConfigRuntime();
+
+  try {
+
+    await body(ctx, tags);
+  } finally {
+
+    await postJson(ctx, "/config/service-order", { services: [] });
+  }
+}
+
+describe("the Services tab as the server serves it", () => {
+
+  test("with a list saved, each listed service ranks in its order, every other sits in Other Services by name, and the panel carries the list", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", second, first ], (ctx, [ first, second ]) => {
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "the ranked rows read the list's order");
+      assert.deepEqual(ctx.evaluateJson("JSON.parse(" + one("[data-service-order]") + ".getAttribute('data-service-order'))"), [ "direct", second, first ],
+        "the panel carries the list the record seeds from");
+      assert.deepEqual(ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")), [ "1", "2", "3" ], "the ranks number the ranked rows");
+      assert.equal(ctx.evaluate(control(second, "box") + ".checked"), true, "a ranked row's box is checked");
+
+      const others = rowsIn(ctx, "other");
+      const names = ctx.evaluateJson(all(".service-list-other .service-row", "el.getAttribute('data-name')")) as string[];
+
+      assert.ok(!others.includes(first) && !others.includes(second) && !others.includes("direct"), "a ranked service is not also in Other Services");
+      assert.deepEqual(names, names.toSorted((left, right) => left.localeCompare(right)), "Other Services reads by name");
+      assert.equal(ctx.evaluate(one(".service-list-other .service-box") + ".checked"), false, "an other row's box is unchecked");
+      assert.equal(ctx.evaluate(one(".services-save")), null, "with a list saved there is no Save My Order");
+      assert.equal(ctx.evaluate(one(".service-leave-notice")), null, "with a list saved the tab shows no leave notice");
+    });
+  });
+
+  test("Channel Website takes the globe ahead of a span keeping its text, its note, and a box checked and disabled", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    assert.match(ctx.evaluate(one(".service-row[data-tag=\"direct\"]") + ".outerHTML") as string,
+      /<span class="provider-generic-icon"><svg[^]*<\/svg><\/span><span class="provider-display"[^>]*>/, "the globe sits in its own span ahead of the display span");
+    assert.equal(ctx.evaluate(one(".service-row[data-tag=\"direct\"] .service-note") + ".textContent"),
+      "Each channel's own website. Always included, and it can sit anywhere in the list.", "the row carries the note");
+    assert.equal(ctx.evaluate(control("direct", "box") + ".disabled"), true, "its box is disabled");
+    assert.equal(ctx.evaluate(control("direct", "box") + ".checked"), true, "its box is checked");
+    assert.equal(ctx.evaluate(control("direct", "grip") + ".getAttribute('aria-label')"), "Move Channel Website", "the grip names the service");
+    assert.equal(ctx.evaluate(control("direct", "grip") + ".tagName"), "BUTTON", "the grip is a real button");
+  });
+
+  test("a list leaving Channel Website out still ranks it first, each row carries a grip and no arrow, and no row is draggable", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [tag] = offeredTags(ctx);
+    const list = generateServiceList({ idPrefix: "a", order: [tag] });
+    const other = generateServiceList({ idPrefix: "b", order: [tag] });
+
+    assert.ok(list.indexOf("data-tag=\"direct\"") < list.indexOf("data-tag=\"" + tag + "\""), "Channel Website ranks ahead of the list's first");
+    assert.equal(list.split("class=\"service-grip\"").length - 1, list.split("class=\"service-row\"").length - 1, "each row carries a grip");
+    assert.ok(!list.includes("draggable") && !list.includes("service-arrow"), "no row is draggable and none holds an arrow");
+    assert.ok(other.includes("id=\"b-direct\"") && list.includes("id=\"a-direct\""), "the prefix keeps each list's ids its own");
+  });
+
+  test("with no list saved the panel says so, starts from Channel Website, and offers Save My Order", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const panel = ctx.evaluate(one("") + ".textContent") as string;
+
+    for(const words of [ "Your Services",
+      "PrismCast tunes each channel from the first service on this list that carries it, and moves down the list when a source fails. Drag a service by its grip, or " +
+      "focus the grip and press Up or Down, to change the order.",
+      "You have not set an order yet, so each channel tunes from its usual source and does not fall back. Save this list to set your order.",
+      "This list starts with Channel Website and the services you have logged in to.", "Other Services", "What This Order Does", "Save My Order" ]) {
+
+      assert.ok(panel.includes(words), "the panel reads: " + words);
+    }
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), ["direct"], "with no login recorded the list starts from Channel Website alone");
+    assert.deepEqual(ctx.evaluateJson("JSON.parse(" + one("[data-service-order]") + ".getAttribute('data-service-order'))"), [],
+      "the panel carries the empty list, so the record reads not chosen");
+  });
+
+  test("the offered list holds Channel Website and each service with a login recorded, a needs-login entry counting, and a saved list stands alone", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const providers = rowsIn(ctx, "other").filter((tag) => getProviderBySlug(tag));
+    const [ verified, lapsed ] = providers;
+
+    assert.ok((verified !== undefined) && (lapsed !== undefined), "precondition: the catalog offers two provider services");
+
+    const domainOf = (slug: string): string => resolveProviderAuthDomain(getProviderBySlug(slug)!);
+
+    markDomainAuth(domainOf(verified));
+    markDomainAuthRequired(domainOf(lapsed));
+
+    const offered = offeredServiceOrder();
+
+    assert.equal(offered[0], "direct", "the list opens on Channel Website");
+    assert.ok(offered.includes(verified), "a verified service is offered");
+    assert.ok(offered.includes(lapsed), "a service needing login is offered");
+    assert.ok(providers.some((tag) => !offered.includes(tag)), "a service with no login recorded is not");
+
+    setServiceOrder([ "direct", verified ]);
+
+    try {
+
+      assert.deepEqual(offeredServiceOrder(), [ "direct", verified ], "a saved list is what is offered");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("the offered list takes a service with no provider through its own domain", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await mutateChannels((data) => {
+
+      data.channels["my-service-channel"] = { name: "My Channel", url: "https://www.disneyplus.com/live" };
+    });
+
+    try {
+
+      assert.equal(getProviderBySlug("disneyplus"), undefined, "precondition: no provider serves this tag");
+      assert.equal(offeredServiceOrder().includes("disneyplus"), false, "precondition: no login is recorded for it");
+
+      markDomainAuth("disneyplus.com");
+
+      assert.ok(offeredServiceOrder().includes("disneyplus"), "a login recorded on its domain offers it");
+    } finally {
+
+      await mutateChannels((data) => {
+
+        delete data.channels["my-service-channel"];
+      });
+    }
+  });
+
+  test("the examples are the visible channels with the longest order, ties by name, each naming its walk, and with no list the head alone", async () => {
+
+    await withSavedList((tags) => [ "direct", ...tags ], (ctx) => {
+
+      const examples = ctx.evaluateJson(all(".service-example", "({ name: el.querySelector('.service-example-name').textContent, " +
+        "walk: el.querySelector('.service-example-walk').textContent })")) as { name: string; walk: string }[];
+      const lengths = examples.map((example) => example.walk.split("→").length);
+
+      assert.equal(examples.length, 3, "three channels are named");
+      assert.ok(lengths.every((length) => length > 1), "each names more than its head under a list");
+      assert.deepEqual(lengths, lengths.toSorted((left, right) => right - left), "the longest order leads");
+      assert.ok(examples.every((example, index) => (index === 0) || (lengths[index] !== lengths[index - 1]) ||
+        ((examples[index - 1]?.name.localeCompare(example.name) ?? 0) <= 0)), "a tie reads by name");
+    });
+
+    await using ctx = await setupConfigRuntime();
+
+    const heads = ctx.evaluateJson(all(".service-example-walk", "el.textContent")) as string[];
+
+    assert.ok((heads.length > 0) && heads.every((walk) => !walk.includes("→")), "with no list each names its head alone, since no list means no fallback");
+    assert.equal(getTuneWalk("abc").length, 1, "the walk the examples name is one source with no list");
+  });
+  test("the examples are the channels with the longest order whatever their names read, a tie reading by name", async () => {
+
+    await withSavedList((tags) => [ "direct", ...tags ], async () => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { off: getTuneWalk("abc").slice(1, 3) };
+        data.channelSources["cnn"] = { off: getTuneWalk("cnn").slice(1, 2) };
+      });
+
+      try {
+
+        const names = Array.from(generateServicesPanel().matchAll(/service-example-name">([^<]*)</g), ([ , name ]) => name);
+
+        assert.ok(getTuneWalk("abc").length < getTuneWalk("cnn").length, "precondition: abc's walk is the shortest");
+        assert.ok(getTuneWalk("cnn").length < getTuneWalk("nbc").length, "precondition: cnn's walk is shorter than nbc's");
+        assert.deepEqual(names, [ "A&amp;E", "NBC", "CNN" ], "by name alone, ABC would take a place its walk does not earn");
+      } finally {
+
+        await mutateChannels((data) => {
+
+          delete data.channelSources["abc"];
+          delete data.channelSources["cnn"];
+        });
+      }
+    });
+  });
+});
+
+describe("the leave notice", () => {
+
+  const SETS = [ { count: 3, tags: [ "cox", "hulu" ] }, { count: 2, tags: ["direct"] }, { count: 1, tags: ["sling"] } ];
+
+  test("no list: names how many of how many leave, and at zero says every channel stays", () => {
+
+    assert.equal(leaveNoticeLabel({ chosen: false, services: ["direct"], sets: SETS }), "If you save this list, 4 of your 6 channels leave your playlist and lineup, " +
+      "because they are only on services left off it. Check a service to keep its channels.");
+    assert.equal(leaveNoticeLabel({ chosen: false, services: [ "direct", "hulu", "sling" ], sets: SETS }),
+      "Every channel stays in your playlist and lineup with this list.");
+    assert.equal(leaveNoticeLabel({ chosen: false, services: [ "direct", "cox" ], sets: SETS }), "If you save this list, 1 of your 6 channels leaves your playlist and " +
+      "lineup, because it is only on services left off it. Check a service to keep its channels.");
+  });
+
+  test("a list chosen: names how many leave, and shows nothing at zero", () => {
+
+    assert.equal(leaveNoticeLabel({ chosen: true, services: ["direct"], sets: SETS }),
+      "If you save this list, 4 of your channels leave your playlist and lineup, because they are only on services you unchecked.");
+    assert.equal(leaveNoticeLabel({ chosen: true, services: [ "direct", "cox", "sling" ], sets: SETS }), "");
+    assert.equal(leaveNoticeLabel({ chosen: true, services: [ "direct", "cox" ], sets: SETS }),
+      "If you save this list, 1 of your channels leaves your playlist and lineup, because it is only on services you unchecked.");
+  });
+
+  test("the page's copy of the sentence is the server's", () => {
+
+    const shipped = runInNewContext("(function() {\n" + generateLeaveNoticeLabelDeclaration() + "\n  return leaveNoticeLabel;\n})()") as typeof leaveNoticeLabel;
+
+    assert.equal(shipped({ chosen: false, services: ["direct"], sets: SETS }), leaveNoticeLabel({ chosen: false, services: ["direct"], sets: SETS }));
+  });
+
+  test("the count holds the visible channels alone, so a disabled channel neither leaves nor counts toward the total", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const total = (page: DisposableDomTestContext): number => (page.evaluateJson("JSON.parse(" + one(".service-leave-notice") +
+      ".getAttribute('data-channel-tag-sets'))") as { count: number }[]).reduce((sum, set) => sum + set.count, 0);
+    const before = total(ctx);
+
+    assert.ok(before > 1, "precondition: the page's channels count");
+
+    await postJson(ctx, "/config/channels/toggle-predefined", { enabled: false, key: "abc" });
+
+    try {
+
+      await using after = await setupConfigRuntime();
+
+      assert.equal(total(after), before - 1, "a disabled channel leaves the notice's sets");
+    } finally {
+
+      await postJson(ctx, "/config/channels/toggle-predefined", { enabled: true, key: "abc" });
+    }
+  });
+
+  test("a change on the tab recounts from the sets the notice carries, and the words follow", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const text = (): string => ctx.evaluate(one(".service-leave-text") + ".textContent") as string;
+    const [ first, second ] = offeredTags(ctx);
+    const sets = [ { count: 2, tags: [first] }, { count: 1, tags: [second] }, { count: 1, tags: [ "direct", first ] } ];
+
+    ctx.evaluate(one(".service-leave-notice") + ".setAttribute('data-channel-tag-sets', " + JSON.stringify(JSON.stringify(sets)) + ");");
+    setBox(ctx, first, true);
+
+    assert.equal(text(), "If you save this list, 1 of your 4 channels leaves your playlist and lineup, because it is only on services left off it. Check a service " +
+      "to keep its channels.", "the notice counts what the rows now leave out");
+
+    setBox(ctx, second, true);
+
+    assert.equal(text(), "Every channel stays in your playlist and lineup with this list.", "every service on the list leaves none");
+    assert.equal(ctx.evaluate(one(".service-leave-notice") + ".hidden"), false, "the notice stays in view with no list");
+
+    setBox(ctx, first, false);
+
+    assert.equal(text(), "If you save this list, 2 of your 4 channels leave your playlist and lineup, because they are only on services left off it. Check a service " +
+      "to keep its channels.", "a set holding Channel Website never leaves");
+  });
+});
+
+describe("the list control", () => {
+
+  test("Up and Down on a grip move its row one place, renumber, and speak where it went, through the role=status node", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    setBox(ctx, first, true);
+    setBox(ctx, second, true);
+    press(ctx, second, "up");
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "the row moves one place up");
+    assert.deepEqual(ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")), [ "1", "2", "3" ], "the ranks follow");
+    assert.equal(ctx.evaluate(one(".service-list-status") + ".getAttribute('role')"), "status", "the speaker is a status node");
+    assert.ok((ctx.evaluate(one(".service-list-status") + ".textContent") as string).endsWith(" moved to 2 of 3."), "it says where the row went");
+
+    press(ctx, second, "down");
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the row moves one place down");
+    assert.ok((ctx.evaluate(one(".service-list-status") + ".textContent") as string).endsWith(" moved to 3 of 3."), "it says where the row went");
+  });
+
+  test("a grip keeps the focus through its moves, and a press at an end moves nothing, says nothing and leaves the page unscrolled", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    setBox(ctx, first, true);
+    setBox(ctx, second, true);
+    press(ctx, second, "up");
+
+    assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip");
+
+    press(ctx, second, "up");
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ second, "direct", first ], "the row reached the top");
+    assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip at the top");
+
+    ctx.evaluate("window.harnessStatus = " + one(".service-list-status") + ".textContent;");
+
+    const atTheTop = ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }); " + control(second, "grip") +
+      ".dispatchEvent(event); return event.defaultPrevented; })()");
+
+    assert.equal(atTheTop, true, "the press leaves the page unscrolled");
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ second, "direct", first ], "the press moves nothing");
+    assert.equal(ctx.evaluate(one(".service-list-status") + ".textContent === window.harnessStatus"), true, "it says nothing new");
+    assert.equal(focused(ctx, second, "grip"), true, "the focus stays on the grip");
+
+    const otherKey = ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }); " +
+      control(second, "grip") + ".dispatchEvent(event); return event.defaultPrevented; })()");
+
+    assert.equal(otherKey, false, "another key is left to the page");
+  });
+
+  test("checking a box moves its row to the bottom of the list, unchecking moves it to its name's place, and the box keeps the focus through each", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const others = offeredTags(ctx);
+    const [ first, second ] = others;
+
+    setBox(ctx, second, true);
+    setBox(ctx, first, true);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "each check lands at the bottom");
+    assert.equal(focused(ctx, first, "box"), true, "the checked box holds the focus");
+
+    setBox(ctx, first, false);
+
+    assert.deepEqual(rowsIn(ctx, "other"), others.filter((tag) => tag !== second), "the unchecked row is back in its name's place");
+    assert.equal(focused(ctx, first, "box"), true, "the unchecked box holds the focus");
+    assert.equal(ctx.evaluate(control(first, "grip") + ".disabled"), true, "a row out of the list holds its grip disabled");
+
+    setBox(ctx, first, true);
+
+    assert.equal(ctx.evaluate(control(first, "grip") + ".disabled"), false, "a row back on the list takes its grip back");
+  });
+
+  /**
+   * Reads what a hold leaves on the page.
+   * @param ctx - The page.
+   * @returns The frames waiting, the rows lifted, the rows with a transform of their own, and the lists sliding.
+   */
+  const holdMarks = (ctx: DisposableDomTestContext): { displaced: number; frames: number; lifted: number; sliding: number } => ctx.evaluateJson("({ displaced: " +
+    "Array.from(document.querySelectorAll('.service-row'), (row) => row.style.transform).filter((transform) => transform !== '').length, " +
+    "frames: window.harnessPendingFrames(), lifted: document.querySelectorAll('.service-row-lifted').length, " +
+    "sliding: document.querySelectorAll('.service-list-sliding').length })") as { displaced: number; frames: number; lifted: number; sliding: number };
+
+  const NO_HOLD = { displaced: 0, frames: 0, lifted: 0, sliding: 0 };
+
+  /**
+   * Reads each ranked row's inline transform, in the rows' order.
+   * @param ctx - The page.
+   * @returns The transforms.
+   */
+  const shifts = (ctx: DisposableDomTestContext): string[] => ctx.evaluateJson(all(".service-list-ranked .service-row", "el.style.transform")) as string[];
+
+  /**
+   * Reads each ranked row's number, in the rows' order.
+   * @param ctx - The page.
+   * @returns The numbers.
+   */
+  const ranks = (ctx: DisposableDomTestContext): string[] => ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")) as string[];
+
+  /**
+   * Runs the frames a hold has waiting, a given number of them.
+   * @param ctx - The page.
+   * @param count - How many.
+   */
+  const runFrames = (ctx: DisposableDomTestContext, count = 1): void => {
+
+    for(let frame = 0; frame < count; frame++) {
+
+      ctx.evaluate("window.harnessRunFrame();");
+    }
+  };
+
+  /**
+   * Ranks the first services the page offers behind Channel Website, the holding rig in place and no list saved, so a move calls no save of its own.
+   * @param ctx - The page.
+   * @returns The ranked services' tags.
+   */
+  const rigList = (ctx: DisposableDomTestContext): readonly [ string, string, string ] => {
+
+    const [ first, second, third ] = offeredTags(ctx);
+
+    for(const tag of [ first, second, third ]) {
+
+      setBox(ctx, tag, true);
+    }
+
+    installHoldRig(ctx);
+
+    return [ first, second, third ];
+  };
+
+  test("a held row lands where it is let go, down and up, both ends reachable, and renumbers, speaks and keeps the focus on its grip", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, "direct", rowTop(0));
+    pointerEvent(ctx, "pointermove", rowTop(4));
+    pointerEvent(ctx, "pointerup", rowTop(4));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ first, second, third, "direct" ], "a pointer past the last row lands it last");
+    assert.deepEqual(ctx.evaluateJson(all(".service-list-ranked .service-rank", "el.textContent")), [ "1", "2", "3", "4" ], "the ranks follow");
+    assert.equal(ctx.evaluate(one(".service-list-status") + ".textContent"), "Channel Website moved to 4 of 4.", "it says where the row went");
+    assert.equal(focused(ctx, "direct", "grip"), true, "the grip takes the focus back after its row moved");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold leaves nothing behind");
+
+    pickUp(ctx, third, rowTop(2));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, first, second, "direct" ], "a pointer above the first row's middle lands it first");
+
+    pickUp(ctx, first, rowTop(1));
+    pointerEvent(ctx, "pointerup", rowTop(3));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, second, first, "direct" ], "a pointer on a row's top half lands it above that row");
+  });
+
+  test("a release in the row's own place moves nothing and calls no change", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installFetchSpy(ctx);
+      answerListSaves(ctx);
+      installHoldRig(ctx);
+
+      pointerEvent(ctx, "pointerdown", rowTop(1), { target: control(first, "grip") });
+      pointerEvent(ctx, "pointerup", rowTop(1));
+      pointerEvent(ctx, "pointerdown", rowTop(1), { target: control(first, "grip") });
+      pointerEvent(ctx, "pointerup", rowTop(2));
+      await ctx.flushAsync();
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "above its own middle and above the next row's are both its own place");
+      assert.deepEqual(savedLists(ctx), [], "nothing saves");
+    });
+  });
+
+  test("a held row lifts and follows the pointer within the list, the rows between its home and its landing take its height, and the numbers follow", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, "direct", rowTop(0));
+
+    assert.equal(ctx.evaluate(one(".service-row-lifted") + ".getAttribute('data-tag')"), "direct", "the held row lifts");
+    assert.equal(ctx.evaluate(one(".service-list-ranked") + ".classList.contains('service-list-sliding')"), true, "the list slides its rows for the hold");
+
+    // The press stands 5 into the list, and the next row's middle at 60 of it.
+    pointerEvent(ctx, "pointermove", rowTop(1) + 20);
+    runFrames(ctx);
+
+    assert.deepEqual(shifts(ctx), [ "translateY(60px)", "translateY(-40px)", "", "" ], "past the next row's middle that row takes the held row's height");
+    assert.deepEqual(ranks(ctx), [ "2", "1", "3", "4" ], "the numbers follow the rows");
+
+    pointerEvent(ctx, "pointermove", 800);
+    runFrames(ctx);
+
+    assert.deepEqual(shifts(ctx), [ "translateY(120px)", "translateY(-40px)", "translateY(-40px)", "translateY(-40px)" ], "the held row stops at the list's end");
+    assert.deepEqual(ranks(ctx), [ "4", "1", "2", "3" ]);
+    assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 1, "one frame waits while the row is held");
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "only a release moves a node");
+
+    pointerEvent(ctx, "pointermove", 0);
+    runFrames(ctx);
+
+    assert.deepEqual(shifts(ctx), [ "translateY(0px)", "", "", "" ], "back above its own place the rows stand home, and it stops at the list's top");
+    assert.deepEqual(ranks(ctx), [ "1", "2", "3", "4" ]);
+
+    pointerEvent(ctx, "pointercancel", 0);
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    runFrames(ctx);
+
+    assert.deepEqual(shifts(ctx), [ "translateY(40px)", "translateY(40px)", "translateY(40px)", "translateY(-120px)" ], "a row going up takes the others down");
+    assert.deepEqual(ranks(ctx), [ "2", "3", "4", "1" ]);
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, "direct", first, second ], "the release moves the node");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "and the hold goes with it");
+    assert.deepEqual(ranks(ctx), [ "1", "2", "3", "4" ]);
+  });
+
+  test("a Control-press holds nothing and its release moves nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pointerEvent(ctx, "pointerdown", rowTop(3), { ctrlKey: true, target: control(third, "grip") });
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the row stands");
+
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ]);
+  });
+
+  test("a release just after a move with no button down lands, because a browser sends that move as the button lifts", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0), { buttons: 0 });
+    runFrames(ctx);
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, "direct", first, second ]);
+  });
+
+  test("a move with no button down that no release follows ends a hold whose release went missing, and moves nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0), { buttons: 0 });
+    runFrames(ctx, 7);
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the later release moves nothing");
+  });
+
+  test("the next primary press ends a stale hold, anywhere, and on a grip goes on to a clean hold of its own", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerdown", 0, { target: "document.body" });
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "a press off the rows ends the hold");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "its release moves nothing");
+
+    pickUp(ctx, third, rowTop(3));
+    pickUp(ctx, first, rowTop(1));
+
+    assert.deepEqual(ctx.evaluateJson(all(".service-row-lifted", "el.getAttribute('data-tag')")), [first], "a press on a grip holds that row alone");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ first, "direct", second, third ], "and its release lands that row");
+  });
+
+  test("a release after the list has scrolled lands by the pointer's height in the list, and the rows draw that landing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    ctx.evaluate("document.scrollingElement.scrollTop = 80;");
+    pointerEvent(ctx, "pointermove", 105);
+    runFrames(ctx);
+
+    assert.deepEqual(shifts(ctx), [ "", "", "translateY(40px)", "translateY(-40px)" ], "the scroll counts toward the landing and the row's own drawing");
+    assert.deepEqual(ranks(ctx), [ "1", "2", "4", "3" ]);
+
+    pointerEvent(ctx, "pointerup", 105);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, third, second ]);
+  });
+
+  test("a still press or a small wobble in an edge zone neither scrolls nor moves, and 10 pixels of travel starts the scroll for the rest of the hold", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+    const scrolled = (): number => ctx.evaluate("document.scrollingElement.scrollTop") as number;
+
+    // The viewport ends 20 below the press, so the row stands in the bottom's zone.
+    ctx.evaluate("Object.defineProperty(window, 'innerHeight', { configurable: true, value: " + String(rowTop(1) + 20) + " });");
+    pickUp(ctx, first, rowTop(1));
+    runFrames(ctx, 3);
+
+    assert.equal(scrolled(), 0, "a still press scrolls nothing");
+
+    pointerEvent(ctx, "pointermove", rowTop(1) + 9);
+    runFrames(ctx, 3);
+
+    assert.equal(scrolled(), 0, "nor does a wobble");
+
+    pointerEvent(ctx, "pointerup", rowTop(1) + 9);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "and the release moves nothing");
+    assert.equal(scrolled(), 0);
+
+    pickUp(ctx, first, rowTop(1));
+    pointerEvent(ctx, "pointermove", rowTop(1) + 10);
+    pointerEvent(ctx, "pointermove", rowTop(1));
+    runFrames(ctx);
+
+    assert.ok(scrolled() > 0, "travel holds for the rest of the hold, the pointer back at the press or not");
+
+    pointerEvent(ctx, "pointercancel", rowTop(1));
+  });
+
+  for(const { draws, end, name } of [
+    { draws: true, end: (ctx: DisposableDomTestContext): void => pointerEvent(ctx, "pointercancel", rowTop(0)), name: "a pointer cancel" },
+    {
+
+      draws: true,
+      end: (ctx: DisposableDomTestContext): void => {
+
+        ctx.evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+      },
+      name: "Escape"
+    },
+    {
+
+      draws: true,
+      end: (ctx: DisposableDomTestContext): void => {
+
+        ctx.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));");
+      },
+      name: "the tab hiding"
+    },
+    {
+
+      draws: true,
+      end: (ctx: DisposableDomTestContext): void => {
+
+        pointerEvent(ctx, "pointermove", rowTop(0), { buttons: 0 });
+        runFrames(ctx, 7);
+      },
+      name: "a move with no button down that no release follows"
+    },
+    { draws: true, end: (ctx: DisposableDomTestContext): void => pointerEvent(ctx, "pointerdown", 0, { target: "document.body" }), name: "the next primary press" },
+    {
+
+      draws: false,
+      end: (ctx: DisposableDomTestContext): void => {
+
+        ctx.evaluate("document.getElementById('channels-subtab-services').classList.remove('active'); window.harnessRunFrame();");
+      },
+      name: "a subtab hiding"
+    },
+    {
+
+      draws: false,
+      end: (ctx: DisposableDomTestContext): void => {
+
+        ctx.evaluate("Object.defineProperty(" + one(".service-list-ranked") + ", 'clientHeight', { configurable: true, value: 999 }); window.harnessRunFrame();");
+      },
+      name: "the list's height changing"
+    }
+  ]) {
+
+    test(name + " ends a hold with nothing moved, every transform and number written back, " + (draws ? "and the rows glide home" : "and nothing to draw"), async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const [ first, second, third ] = rigList(ctx);
+
+      pickUp(ctx, third, rowTop(3));
+      pointerEvent(ctx, "pointermove", rowTop(0));
+      runFrames(ctx);
+
+      assert.deepEqual(ranks(ctx), [ "2", "3", "4", "1" ], "precondition: the row is carried");
+
+      end(ctx);
+
+      assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+      assert.deepEqual(shifts(ctx), [ "", "", "", "" ], "every row stands with no transform");
+      assert.deepEqual(ranks(ctx), [ "1", "2", "3", "4" ], "every number is its row's place");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the order stands");
+      assert.deepEqual(readGlides(ctx).map(({ distance, key, lifted }) => ({ distance, key, lifted })), draws ? [
+        { distance: 40, key: "direct", lifted: false },
+        { distance: 40, key: first, lifted: false },
+        { distance: 40, key: second, lifted: false },
+        { distance: -120, key: third, lifted: true }
+      ] : [], draws ? "each row glides home from where it stood" : "a row out of place draws nothing");
+
+      pointerEvent(ctx, "pointerup", rowTop(0));
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "a later release moves nothing");
+    });
+  }
+
+  test("a release at the row's own place writes the numbers back and moves nothing, and a release after the rows changed moves nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+    const [unlisted] = rowsIn(ctx, "other");
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    runFrames(ctx);
+    pointerEvent(ctx, "pointerup", rowTop(3));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "its own place moves nothing");
+    assert.deepEqual(ranks(ctx), [ "1", "2", "3", "4" ], "the numbers stand back");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    runFrames(ctx);
+    setBox(ctx, unlisted ?? "", true);
+    setBox(ctx, first, false);
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, third, unlisted ], "one in and one out holds the height and still makes the homes wrong");
+    assert.deepEqual(ranks(ctx), [ "1", "2", "3", "4" ], "the numbers read the rows as they stand then");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD);
+  });
+
+  test("a held row off the page writes no number, because what took it does", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ , , third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    runFrames(ctx);
+    ctx.evaluate(control(third, "grip") + ".closest('.service-row').remove();");
+    runFrames(ctx);
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+    assert.deepEqual(ranks(ctx), [ "2", "3", "4" ], "the numbers stand as the hold left them");
+    assert.deepEqual(readGlides(ctx), [], "and nothing draws");
+  });
+
+  test("a surface's onHold hears the press, and each end of a hold after the move and the glide", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ , , third ] = rigList(ctx);
+    const grip = "document.querySelector('#harness-list .service-row[data-tag=\"" + third + "\"] .service-grip')";
+
+    ctx.evaluate("(() => { const list = document.createElement('div'); list.id = 'harness-list'; list.innerHTML = " + one("") + ".innerHTML;" +
+      " document.body.append(list); window.harnessHeard = [];" +
+      " window.harnessOnGlide = () => { if(window.harnessHeard.at(-1) !== 'glide') window.harnessHeard.push('glide'); };" +
+      " window.createServiceList(list, { onChange: (change) => { window.harnessHeard.push(change); }," +
+      " onHold: (isHeld) => { window.harnessHeard.push(isHeld); } }); })();");
+
+    const heard = (): unknown => ctx.evaluateJson("window.harnessHeard.splice(0)");
+
+    pointerEvent(ctx, "pointerdown", rowTop(3), { target: grip });
+
+    assert.deepEqual(heard(), [true], "the press says a row is held");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(heard(), [ "move", "glide", false ], "a drop says so last");
+
+    pointerEvent(ctx, "pointerdown", rowTop(0), { target: grip });
+    pointerEvent(ctx, "pointercancel", rowTop(0));
+
+    assert.deepEqual(heard(), [ true, false ], "an end with no move says so too");
+  });
+
+  test("a release moves the node and calls the surface before any glide, and the glide draws from where each row stood", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    ctx.evaluate("window.harnessAtGlide = []; window.harnessOnGlide = () => { window.harnessAtGlide.push({ rows: " +
+      all(".service-list-ranked .service-row", "el.getAttribute('data-tag')") + ", status: " + one(".service-list-status") + ".textContent }); };");
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    const atGlide = ctx.evaluateJson("window.harnessAtGlide[0]") as { rows: string[]; status: string };
+
+    assert.deepEqual(atGlide.rows, [ third, "direct", first, second ], "the node has moved by the first glide");
+    assert.match(atGlide.status, /moved to 1 of 4\.$/, "and the surface has heard");
+    assert.deepEqual(readGlides(ctx), [
+      { distance: -40, key: "direct", lifted: false, running: true },
+      { distance: -40, key: first, lifted: false, running: true },
+      { distance: -40, key: second, lifted: false, running: true },
+      { distance: 120, key: third, lifted: true, running: true }
+    ], "only the row that moved wears the lift");
+    assert.deepEqual(ctx.evaluateJson("window.harnessGlides[0].timing"), { duration: ROW_SLIDE_MS, easing: ROW_SLIDE_EASING }, "on the one duration and curve");
+    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].zIndex"), "1", "its lift reads the stylesheet's rule");
+    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].backgroundColor"), "#f9f9f9", "its background the surface resolved");
+    assert.equal(ctx.evaluate("window.harnessGlides[3].keyframes[0].boxShadow"), ROW_LIFT_SHADOW.light, "and its shadow the one the stylesheet resolves");
+    assert.equal(focused(ctx, third, "grip"), true, "its grip keeps the focus");
+  });
+
+  test("Save My Order right after a release posts the new order, with the glide still running", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+    answerListSaves(ctx);
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.ok(readGlides(ctx).every(({ running }) => running), "precondition: the glide runs");
+
+    clickIn(ctx, ".services-save");
+    await ctx.flushAsync();
+
+    assert.deepEqual(savedLists(ctx), [[ third, "direct", first, second ]]);
+  });
+
+  test("a press during a glide cancels it before it measures, so the homes it reads are true", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.ok(readGlides(ctx).every(({ running }) => running), "precondition: the rows glide");
+
+    pickUp(ctx, first, rowTop(2));
+
+    assert.equal(readGlides(ctx).some(({ running }) => running), false, "the press cancels every glide");
+
+    pointerEvent(ctx, "pointerup", rowTop(1) + 1);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, first, "direct", second ], "the landing reads the rows' true homes");
+  });
+
+  test("Up during a glide reads where the rows stand, then cancels it before the new tops are read", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    press(ctx, third, "up");
+
+    assert.deepEqual(readGlides(ctx).map(({ distance, key, lifted }) => ({ distance, key, lifted })), [
+      { distance: -40, key: second, lifted: false },
+      { distance: 40, key: third, lifted: true }
+    ], "the first press glides the rows it swapped, the pressed row lifted");
+
+    press(ctx, third, "up");
+
+    const glides = readGlides(ctx);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", third, first, second ]);
+    assert.deepEqual(glides.slice(0, 2).map(({ running }) => running), [ false, false ], "the second press cancels the first's glides");
+    assert.deepEqual(glides.slice(2).map(({ distance, key, lifted }) => ({ distance, key, lifted })), [
+      { distance: -40, key: first, lifted: false },
+      { distance: 80, key: third, lifted: true },
+      { distance: -40, key: second, lifted: false }
+    ], "each row goes on from where the running glide stood it");
+    assert.equal(focused(ctx, third, "grip"), true, "the grip keeps the focus");
+  });
+
+  test("a panel placed during a glide draws its rows from where the rows it replaces stood, the focused row lifted, and a row standing still draws nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ , second, third ] = rigList(ctx);
+
+    press(ctx, third, "up");
+    ctx.evaluate("window.harnessPanel = " + one("") + ".innerHTML;");
+
+    const before = readGlides(ctx).length;
+
+    ctx.evaluate("window.applySavedServiceOrder({ panelHtml: window.harnessPanel });");
+
+    assert.deepEqual(readGlides(ctx).slice(before).map(({ distance, key, lifted }) => ({ distance, key, lifted })), [
+      { distance: 40, key: third, lifted: true },
+      { distance: -40, key: second, lifted: false }
+    ], "the rows that moved carry on, and no other row draws");
+    assert.equal(focused(ctx, third, "grip"), true, "the new grip takes the focus");
+  });
+
+  test("a reduced-motion preference draws no glide, and the rows still take their places", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    ctx.evaluate("window.harnessReducedMotion = true;");
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, "direct", first, second ], "a release lands");
+
+    press(ctx, first, "up");
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, first, "direct", second ], "a key moves");
+    assert.deepEqual(readGlides(ctx), [], "and nothing draws");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD);
+  });
+
+  test("with the first row 1 pixel shorter, as its missing top border makes it, a row still reaches the first and last places", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    ctx.evaluate(one(".service-list-ranked .service-row") + ".dataset.harnessHeight = '39';");
+
+    // The list stands from 100 to 259, the press near the row's top and the pointer at the list's end, past where the drawing stops.
+    pickUp(ctx, "direct", rowTop(0));
+    pointerEvent(ctx, "pointerup", 259);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ first, second, third, "direct" ], "the last place");
+
+    // Landed last, it stands from 220 to 259.
+    pickUp(ctx, "direct", 225);
+    pointerEvent(ctx, "pointerup", 100);
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the first place");
+  });
+
+  test("a pointer cancel leaves the order as it stood and ends the hold, so its later release moves nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+    ctx.evaluate("window.harnessRunFrame();");
+    pointerEvent(ctx, "pointercancel", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the order stands");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the release moves nothing");
+  });
+
+  test("Escape leaves the order as it stood, marked handled so a modal's Escape stays out, and a later Escape goes back to the page", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+    const escape = (): boolean => ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }); " +
+      "document.body.dispatchEvent(event); return event.defaultPrevented; })()") as boolean;
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointermove", rowTop(0));
+
+    assert.equal(escape(), true, "a held row takes the key");
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the order stands");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+    assert.equal(ctx.evaluate(control(third, "grip") + ".hasPointerCapture(1)"), false, "the grip lets the pointer go");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the release moves nothing");
+    assert.equal(escape(), false, "with nothing held the key goes back to the page, because its listener went with the hold");
+  });
+
+  test("the tab hiding ends the hold with the order as it stood, and the tab showing does not", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+    const setHidden = (hidden: boolean): void => {
+
+      ctx.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, value: " + String(hidden) + " }); " +
+        "document.dispatchEvent(new Event('visibilitychange'));");
+    };
+
+    pickUp(ctx, third, rowTop(3));
+    setHidden(false);
+
+    assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 1, "showing the tab leaves the hold alone");
+
+    setHidden(true);
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the release moves nothing");
+  });
+
+  test("rows replaced under a hold end it on its next frame, leaving the order as the new rows read", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    ctx.evaluate("window.harnessPanel = " + one("") + ".innerHTML;");
+    pickUp(ctx, third, rowTop(3));
+    ctx.evaluate(one("") + ".innerHTML = window.harnessPanel;");
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the frame ends the hold, and asks for no other");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the release moves nothing");
+  });
+
+  test("a release after the rows were replaced and before a frame moves nothing either", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    ctx.evaluate("window.harnessPanel = " + one("") + ".innerHTML;");
+    pickUp(ctx, third, rowTop(3));
+    ctx.evaluate(one("") + ".innerHTML = window.harnessPanel;");
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the release moves nothing");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "the hold is gone");
+  });
+
+  test("a held row taken off the list, or off the page, ends the hold", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    setBox(ctx, third, false);
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "a row unchecked out of the list ends its hold");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the release moves nothing");
+
+    pickUp(ctx, second, rowTop(2));
+    ctx.evaluate(control(second, "grip") + ".closest('.service-row').remove();");
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "a row off the page ends its hold");
+  });
+
+  test("only the primary button of the primary pointer picks a row up, a row out of the list is never picked up, and a held pointer alone ends its hold", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+    const [unlisted] = rowsIn(ctx, "other");
+
+    pointerEvent(ctx, "pointerdown", rowTop(3), { button: 2, target: control(third, "grip") });
+    pointerEvent(ctx, "pointerdown", rowTop(3), { isPrimary: false, target: control(third, "grip") });
+    pointerEvent(ctx, "pointerdown", rowTop(0), { target: control(unlisted ?? "", "grip") });
+
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "none of those is a hold");
+
+    pickUp(ctx, third, rowTop(3));
+    pointerEvent(ctx, "pointerdown", rowTop(1), { isPrimary: false, pointerId: 2, target: control(second, "grip") });
+
+    assert.equal(ctx.evaluate(all(".service-row-lifted", "1") + ".length"), 1, "a second pointer picks up nothing");
+
+    pointerEvent(ctx, "pointercancel", rowTop(0), { pointerId: 2 });
+    pointerEvent(ctx, "pointerup", rowTop(0), { pointerId: 2 });
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "another pointer's release moves nothing");
+    assert.equal(ctx.evaluate(all(".service-row-lifted", "1") + ".length"), 1, "the hold stands through another pointer's end");
+
+    pointerEvent(ctx, "pointerup", rowTop(0));
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ third, "direct", first, second ], "the held pointer's release lands it");
+  });
+
+  test("Up and Down do nothing to a row while one is held", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second, third ] = rigList(ctx);
+
+    pickUp(ctx, third, rowTop(3));
+    press(ctx, second, "up");
+
+    assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the key moves nothing");
+
+    pointerEvent(ctx, "pointercancel", rowTop(3));
+  });
+
+  test("a row on the Services tab scrolls the page near its edges, by the frame and only while held", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ , , third ] = rigList(ctx);
+    const scrolled = (): number => ctx.evaluate("document.scrollingElement.scrollTop") as number;
+    const edge = ctx.evaluate("window.innerHeight") as number;
+
+    pickUp(ctx, third, rowTop(3));
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.equal(scrolled(), 0, "away from an edge it stands");
+
+    pointerEvent(ctx, "pointermove", edge);
+    ctx.evaluate("window.harnessRunFrame();");
+
+    const down = scrolled();
+
+    assert.ok(down > 0, "at the bottom of the viewport the page scrolls down");
+
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.ok(scrolled() > down, "and goes on with each frame");
+
+    pointerEvent(ctx, "pointermove", 0);
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.ok(scrolled() < (2 * down), "at the top it scrolls back up");
+
+    const atRelease = scrolled();
+
+    pointerEvent(ctx, "pointercancel", 0);
+    ctx.evaluate("window.harnessRunFrame();");
+
+    assert.equal(scrolled(), atRelease, "no frame runs past the hold");
+    assert.deepEqual(holdMarks(ctx), NO_HOLD, "and none waits");
+  });
+});
+
+describe("the record and the save", () => {
+
+  test("with no list saved a check saves nothing, and Save My Order posts the rows in their order, then a change saves once it settles", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    installFetchSpy(ctx);
+    answerListSaves(ctx);
+    setBox(ctx, first, true);
+    setBox(ctx, second, true);
+    press(ctx, second, "up");
+    await ctx.flushAsync();
+
+    assert.deepEqual(savedLists(ctx), [], "a check and a move save nothing with no list");
+    assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [], "the record still reads not chosen");
+
+    clickIn(ctx, ".services-save");
+    await ctx.flushAsync();
+
+    assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "Save My Order posts the rows, Channel Website in its place");
+    assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", second, first ], "the record takes the answer's list");
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Your order is saved.", type: "success" }], "the first save says the order is saved");
+
+    press(ctx, first, "up");
+    await ctx.flushAsync();
+
+    assert.deepEqual(savedLists(ctx).at(-1), [ "direct", first, second ], "with a list a move saves");
+  });
+
+  test("every service checked posts each by name, the list a user chose, never the empty list that means none was", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const others = offeredTags(ctx);
+
+    installFetchSpy(ctx);
+    answerListSaves(ctx);
+
+    for(const tag of others) {
+
+      setBox(ctx, tag, true);
+    }
+
+    clickIn(ctx, ".services-save");
+    await ctx.flushAsync();
+
+    assert.deepEqual(rowsIn(ctx, "other"), [], "precondition: every box is checked");
+    assert.deepEqual(savedLists(ctx), [[ "direct", ...others ]], "the save names every service");
+  });
+
+  test("a change made while Save My Order is out goes behind it rather than being lost to the answer's panel", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      holdRequests(ctx, [SAVE]);
+      setBox(ctx, first, true);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+      setBox(ctx, second, true);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the last answer's panel holds the change");
+      assert.deepEqual(getServiceOrder(), [ "direct", first, second ], "the server holds it too");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("two settled presses with the first answer held send the newest list when it lands, ending on it, with one toast and the panel placed once", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      holdRequests(ctx, [SAVE]);
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 1, "the second press waits for the first answer");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", third, first, second ], "the rows show the newest order throughout");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 2, "the first landing sends the newest list");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", third, first, second ], "a landing with a list behind it leaves the rows as they are");
+      assert.deepEqual(settled(ctx).toasts, [], "a landing with a list behind it says nothing yet");
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first, third, second ], "the record takes the first answer's list");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", third, first, second ], "the record ends on the newest list");
+      assert.deepEqual(getServiceOrder(), [ "direct", third, first, second ], "the server ends on the newest list");
+      assert.deepEqual(settled(ctx).toasts, [{ text: MOVE_TOAST, type: "success" }], "the last landing alone says so");
+    });
+  });
+
+  test("a landing behind which a list waits still applies its patch, whose rows the next answer does not repeat", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+    const counts = { disabled: 9, enabled: 1, ownOrders: 0, predefined: 1, total: 10, user: 0 };
+
+    routeFetch(ctx, { "/config/service-order": { body: { patch: { counts }, success: true } } });
+    answerListSaves(ctx);
+    installSettleRig(ctx);
+    ctx.evaluate("window.applySavedServiceOrder({ services: ['direct'] });");
+    ctx.evaluate("(() => { const apply = window.channelTable.applyPatch; window.harnessPatches = 0; " +
+      "window.channelTable.applyPatch = function(patch) { window.harnessPatches++; apply.call(this, patch); }; })();");
+    setBox(ctx, first, true);
+    runSettle(ctx);
+    setBox(ctx, second, true);
+    runSettle(ctx);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessPatches"), 2, "each landing's patch applies");
+  });
+
+  test("a move says the order is saved, and a check says the services are, with the reload hint, also when a move ran with it", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {
+
+      setBox(ctx, third, true);
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: CHECK_TOAST, type: "success" }, "a check asks for the reload");
+
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: MOVE_TOAST, type: "success" }, "a move does not");
+
+      holdRequests(ctx, [SAVE]);
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+      setBox(ctx, second, false);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: CHECK_TOAST, type: "success" }, "a run holding a check asks for the reload");
+    });
+  });
+
+  /* A move that does not land puts back the panel and the record of the list last accepted, and says why. The refusal answers UNKNOWN_SERVICE_MESSAGE, and a request that
+   * fails answers the routed stub's own error.
+   */
+  for(const { answer, outcome, toast } of [
+    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "the server refuses", toast: UNKNOWN_SERVICE_MESSAGE },
+    { answer: { throws: true }, outcome: "whose request fails", toast: "Failed to save your services: The request failed." }
+  ]) {
+
+    test("a move " + outcome + " goes back to the panel last accepted, says why, and the next change starts from that list", async () => {
+
+      await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+        routeFetch(ctx, { "/config/service-order": answer });
+        press(ctx, second, "up");
+        await ctx.flushAsync();
+
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the row goes back");
+        assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first, second ], "the record never moved");
+        assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }], "the failure says why");
+
+        installFetchSpy(ctx);
+        answerListSaves(ctx);
+        press(ctx, first, "down");
+        await ctx.flushAsync();
+
+        assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "the next save starts from the list last accepted");
+      });
+    });
+  }
+
+  test("a failure behind which a list waits drops it, because it was composed on top of the change that failed", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      holdRequests(ctx, [SAVE]);
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+      await failHeld(ctx, SAVE);
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 1, "the list behind it never goes");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the panel goes back");
+    });
+  });
+
+  test("a failure after a landing goes back to that landing's panel, the list the record holds, rather than the list the page opened on", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      holdRequests(ctx, [SAVE]);
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+      await failHeld(ctx, SAVE);
+
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first, third, second ], "the record holds the first landing's list");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, third, second ], "the panel shows it");
+    });
+  });
+
+  test("the last landing places the answer's panel, draws its icons, and keeps the focus on the same control of the same service", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second ]) => {
+
+      ctx.evaluate(one(".service-row[data-tag=\"direct\"]") + ".setAttribute('data-harness-old', '1');");
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("document.querySelector('[data-harness-old]')"), null, "the panel is the answer's");
+      assert.equal(focused(ctx, second, "grip"), true, "the focus is on the same grip of the same row");
+      assert.deepEqual((ctx.evaluateJson(all(".provider-display", "el.getAttribute('data-processed')")) as string[]).filter((mark) => mark !== "1"), [],
+        "every span in the placed panel takes the icon pass");
+
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+
+      assert.equal(focused(ctx, second, "grip"), true, "the focus holds at the top of the list");
+    });
+  });
+
+  test("a focus on a control the answer's panel no longer holds goes to the list rather than the page", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    try {
+
+      setBox(ctx, first, true);
+      ctx.evaluate("(() => { const save = " + one(".services-save") + "; save.focus(); save.click(); })();");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(one(".services-save")), null, "precondition: the answer's panel has no Save My Order");
+      assert.equal(ctx.evaluate(one("") + ".contains(document.activeElement)"), true, "the focus stays in the panel");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("a listed tag no store names shows as the tag itself, and its box takes it off the list", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    try {
+
+      setServiceOrder([ "direct", "gone-service" ]);
+      ctx.evaluate("window.applySavedServiceOrder(" + JSON.stringify({ panelHtml: generateServicesPanel(), services: [ "direct", "gone-service" ] }) + ");");
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "gone-service" ], "the tag has its row");
+      assert.equal(ctx.evaluate(one(".service-row[data-tag=\"gone-service\"] .provider-display") + ".textContent"), "gone-service", "the row names the tag itself");
+
+      setBox(ctx, "gone-service", false);
+      await ctx.flushAsync();
+
+      assert.deepEqual(getServiceOrder(), ["direct"], "the server took it off the list");
+      assert.deepEqual(rowsIn(ctx, "ranked"), ["direct"], "the row is gone");
+      assert.ok(!rowsIn(ctx, "other").includes("gone-service"), "no store names it, so it leaves the page");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("a persistence warning shows after the save's own toast", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    installFetchSpy(ctx, { persistenceWarning: "The file refused.", success: true });
+    answerListSaves(ctx);
+    ctx.evaluate("window.applySavedServiceOrder({ services: ['direct'] });");
+    setBox(ctx, first, true);
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts.map((toast) => toast.type), [ "success", "warning" ]);
+  });
+
+  test("a wizard's landed save places the Services tab's panel as well, and the hash reaches the tab", async () => {
+
+    await using ctx = await setupPageScripts({ beforeScripts: (page) => { page.evaluate("window.initialChannelsHashSubtab = 'services';"); } });
+
+    try {
+
+      assert.equal(ctx.evaluate("document.getElementById('channels-subtab-services').classList.contains('active')"), true, "the hash activates the Services panel");
+      assert.equal(ctx.evaluate("document.querySelector('[data-channels-subtab=\"services\"]').getAttribute('aria-selected')"), "true", "its button reads selected");
+
+      ctx.evaluate("window.openSetupWizard();");
+
+      const tag = ctx.evaluate("(() => { const row = document.querySelector('#setup-service-list .service-list-other .service-row'); " +
+        "row.querySelector('.service-box').click(); return row.getAttribute('data-tag'); })()") as string;
+
+      ctx.evaluate("document.querySelector('#setup-modal [data-wizard-role=\"next\"]').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", tag ], "the tab shows the list the wizard saved");
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", tag ], "the record holds it");
+      assert.equal(ctx.evaluate(one(".services-save")), null, "the tab's panel is past its first save");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+});
+
+describe("a change on the tab settles before it saves", () => {
+
+  /**
+   * Reads the tag of the row a hold has lifted.
+   * @param ctx - The page, with the holding rig installed.
+   * @returns The tag, or null with no row held.
+   */
+  const heldRow = (ctx: DisposableDomTestContext): null | string => {
+
+    return ctx.evaluate("document.querySelector('.service-row-lifted')?.getAttribute('data-tag') ?? null") as null | string;
+  };
+
+  /**
+   * Marks a row of the page's panel, so a row can read whether a new panel has replaced it.
+   * @param ctx - The page.
+   */
+  const markPanel = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate(one(".service-row[data-tag=\"direct\"]") + ".setAttribute('data-harness-old', '1');");
+  };
+
+  /**
+   * Reads whether the marked panel still stands.
+   * @param ctx - The page.
+   * @returns Whether it does.
+   */
+  const panelStands = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.querySelector('[data-harness-old]') !== null") as boolean;
+
+  /**
+   * Makes a move the page saves with the answer held, on the rigs a hold reads.
+   * @param ctx - The page, served with the list direct, first, second, third.
+   * @param tag - The row that moves up a place.
+   */
+  const moveWithSaveOut = async (ctx: DisposableDomTestContext, tag: string): Promise<void> => {
+
+    installHoldRig(ctx);
+    installSettleRig(ctx);
+    holdRequests(ctx, [SAVE]);
+    press(ctx, tag, "up");
+    runSettle(ctx);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(SAVES_SEEN), 1, "precondition: the save is out");
+
+    markPanel(ctx);
+  };
+
+  /**
+   * Dispatches what a reload or a closed tab dispatches.
+   * @param ctx - The page.
+   */
+  const hidePage = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
+  };
+
+  /**
+   * Installs what a row reading the requests themselves needs: the settle rig, the fetch spy and a stub answering each save with the list it was sent.
+   * @param ctx - The page.
+   */
+  const spyOnSaves = (ctx: DisposableDomTestContext): void => {
+
+    installSettleRig(ctx);
+    installFetchSpy(ctx);
+    answerListSaves(ctx);
+  };
+
+  test("a burst of moves and ticks sends one request once the list stands still, and shows one toast, what the strongest change asks", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
+
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      setBox(ctx, third, true);
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [], "nothing goes while the list is settling");
+      assert.equal(settleTimers(ctx), 1, "the burst stands on one timer");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", second, third, first ]], "one request holds the newest list");
+      assert.deepEqual(settled(ctx).toasts, [{ text: CHECK_TOAST, type: "success" }], "one toast says what the check asks");
+      assert.equal(settleTimers(ctx), 0, "no timer is left");
+    });
+  });
+
+  test("each change starts the delay again, so a list saves the whole delay after the last of them", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      runSettle(ctx, 500);
+      press(ctx, first, "up");
+      runSettle(ctx, 749);
+
+      assert.deepEqual(savedLists(ctx), [], "the second change started the delay again");
+
+      runSettle(ctx, 1);
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", first, second ]], "and the delay's end sends the newest list");
+    });
+  });
+
+  test("a press holds a settling list's timer off however long the hold stands, and a hold ending with no move gives it the whole delay from then", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installHoldRig(ctx);
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      runSettle(ctx, 500);
+      pickUp(ctx, first, rowTop(2));
+
+      assert.equal(settleTimers(ctx), 0, "the press stops the timer");
+
+      runSettle(ctx, 5000);
+
+      assert.deepEqual(savedLists(ctx), [], "nothing goes during the hold");
+
+      pointerEvent(ctx, "pointerup", rowTop(2));
+
+      assert.equal(settleTimers(ctx), 1, "the hold's end starts it again");
+
+      runSettle(ctx, 749);
+
+      assert.deepEqual(savedLists(ctx), [], "with the whole delay to run");
+
+      runSettle(ctx, 1);
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "and the list that was settling goes");
+      assert.equal(settleTimers(ctx), 0, "no timer is left");
+    });
+  });
+
+  test("a drop within the delay of another move is one save of the newest list, at a whole delay from the drop", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installHoldRig(ctx);
+      spyOnSaves(ctx);
+      pickUp(ctx, second, rowTop(2));
+      pointerEvent(ctx, "pointerup", rowTop(1));
+      runSettle(ctx, 500);
+      pickUp(ctx, first, rowTop(2));
+      pointerEvent(ctx, "pointerup", rowTop(0));
+
+      assert.equal(heldRow(ctx), null, "the re-grab landed");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ first, "direct", second ], "and moved its row");
+      assert.equal(settleTimers(ctx), 1, "one timer stands");
+
+      runSettle(ctx, 749);
+
+      assert.deepEqual(savedLists(ctx), [], "the drop started the delay again");
+
+      runSettle(ctx, 1);
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ first, "direct", second ]], "one request holds both moves");
+      assert.deepEqual(settled(ctx).toasts, [{ text: MOVE_TOAST, type: "success" }], "and one toast says so");
+    });
+  });
+
+  test("a landing during a hold leaves the held row in place and applies its record, and a release in place places its panel", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      pickUp(ctx, first, rowTop(1));
+      await releaseHeld(ctx, SAVE);
+      ctx.evaluate("window.harnessRunFrame();");
+
+      assert.equal(heldRow(ctx), first, "the row stays held through the landing and the next frame");
+      assert.equal(panelStands(ctx), true, "the rows stand");
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first, third, second ], "the record applies at once");
+      assert.deepEqual(settled(ctx).toasts, [{ text: MOVE_TOAST, type: "success" }], "and so does the toast");
+
+      pointerEvent(ctx, "pointerup", rowTop(1));
+
+      assert.equal(panelStands(ctx), false, "the release places the held panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, third, second ], "whose rows read true");
+      assert.equal(focused(ctx, first, "grip"), true, "the focus stays on the same grip");
+      assert.deepEqual((ctx.evaluateJson(all(".provider-display", "el.getAttribute('data-processed')")) as string[]).filter((mark) => mark !== "1"), [],
+        "the placed panel takes the icon pass");
+      assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 0, "the hold leaves no frame");
+      assert.equal(settleTimers(ctx), 0, "and no timer");
+    });
+  });
+
+  test("a drop during a hold a landing met settles what the rows show, and that save's landing places the panel", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      pickUp(ctx, first, rowTop(1));
+      await releaseHeld(ctx, SAVE);
+      pointerEvent(ctx, "pointerup", rowTop(0));
+
+      assert.equal(panelStands(ctx), true, "the drop leaves the rows standing, with a save settling");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ first, "direct", third, second ], "the drop moved its row");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 2, "the drop's list goes");
+      assert.equal(panelStands(ctx), true, "and the panel waits for its landing");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "the landing places its own panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ first, "direct", third, second ], "with the rows true");
+      assert.deepEqual(getServiceOrder(), [ first, "direct", third, second ], "and on the server");
+    });
+  });
+
+  test("a hold ending with a save still out leaves the panel it kept for that landing, whose own panel holds the newest list", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      press(ctx, third, "up");
+      runSettle(ctx);
+      pickUp(ctx, first, rowTop(2));
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 2, "precondition: the first landing kept its panel and sent the list behind it");
+
+      pointerEvent(ctx, "pointerup", rowTop(2));
+
+      assert.equal(panelStands(ctx), true, "the hold's end leaves the panel it kept, an older list than the rows show");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", third, first, second ], "so the rows stand");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "the landing places its own");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", third, first, second ]);
+    });
+  });
+
+  test("a landing with a list settling holds its panel and its toast for the landing to come, which says what the whole run asks", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      setBox(ctx, third, true);
+      runSettle(ctx);
+      await ctx.flushAsync();
+      markPanel(ctx);
+      press(ctx, second, "up");
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), true, "the landing leaves the rows standing");
+      assert.deepEqual(settled(ctx).toasts, [], "and says nothing yet");
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first, second, third ], "while its record applies");
+      assert.equal(settleTimers(ctx), 1, "the settling list's timer runs on");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "the last landing places its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first, third ], "with the rows true");
+      assert.deepEqual(settled(ctx).toasts, [{ text: CHECK_TOAST, type: "success" }], "and says what the check that landed first asks");
+    });
+  });
+
+  test("a failure clears a settling list and its timer, because it was composed on the change that failed", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      press(ctx, third, "up");
+
+      assert.equal(settleTimers(ctx), 1, "precondition: a list is settling");
+
+      await failHeld(ctx, SAVE);
+
+      assert.equal(settleTimers(ctx), 0, "the timer goes");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the rows go back to the list last accepted");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 1, "and the list goes with it");
+
+      hidePage(ctx);
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 1, "even when the page goes");
+    });
+  });
+
+  test("a failure during a hold holds the panel it puts back for the hold's end, and a release in place places it", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      pickUp(ctx, first, rowTop(1));
+      await failHeld(ctx, SAVE);
+
+      assert.equal(heldRow(ctx), first, "the row stays held");
+      assert.equal(panelStands(ctx), true, "the rows stand");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save your services: The request failed.", type: "error" }], "the failure says why at once");
+
+      pointerEvent(ctx, "pointerup", rowTop(1));
+
+      assert.equal(panelStands(ctx), false, "the hold's end places the panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the rows read the list last accepted");
+      assert.equal(ctx.evaluate("window.harnessPendingFrames()"), 0, "the hold leaves no frame");
+      assert.equal(settleTimers(ctx), 0, "and no timer");
+    });
+  });
+
+  test("a drop in a hold a failure met settles a new list from what the rows show", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      await moveWithSaveOut(ctx, third);
+      pickUp(ctx, first, rowTop(1));
+      await failHeld(ctx, SAVE);
+      pointerEvent(ctx, "pointerup", rowTop(0));
+
+      assert.equal(settleTimers(ctx), 1, "the drop settles as any change does");
+      assert.equal(panelStands(ctx), true, "and the rows stand");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), [ first, "direct", third, second ], "the server takes what the rows showed");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ first, "direct", third, second ], "and the last landing's rows read it");
+    });
+  });
+
+  test("the warning's Add within the delay sends the settling list first, with the timer cleared, and its own list holds the move and the service", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
+
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      ctx.evaluate("window.showServiceOrderWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " });");
+      ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
+
+      assert.equal(settleTimers(ctx), 0, "the timer is cleared");
+
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [ [ "direct", second, first ], [ "direct", second, first, third ] ], "the settling list goes first, and the last holds both");
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: CHECK_TOAST, type: "success" }, "the run says what the check asks");
+    });
+  });
+
+  test("the warning's Add for a service a settling tick has listed saves that list alone", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
+
+      spyOnSaves(ctx);
+      setBox(ctx, third, true);
+      ctx.evaluate("window.showServiceOrderWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(third) + " });");
+      ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", first, second, third ]], "the service goes once");
+    });
+  });
+
+  test("Save My Order saves with no delay, and with a list settling behind its first press sends that list first, with the timer cleared", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      setBox(ctx, first, true);
+      clickIn(ctx, ".services-save");
+
+      assert.equal(ctx.evaluate(SAVES_SEEN), 1, "the press saves with no delay");
+      assert.equal(settleTimers(ctx), 0, "and no timer");
+
+      setBox(ctx, second, true);
+
+      assert.equal(settleTimers(ctx), 1, "a change behind it settles");
+
+      clickIn(ctx, ".services-save");
+
+      assert.equal(settleTimers(ctx), 0, "a second press clears the timer");
+
+      await releaseHeld(ctx, SAVE);
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), [ "direct", first, second ], "the server ends on the newest list");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Your order is saved.", type: "success" }], "with one toast");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("the page going sends a settling list on a request that outlives it, even with a row held", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installHoldRig(ctx);
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      press(ctx, first, "up");
+      pickUp(ctx, second, rowTop(2));
+      hidePage(ctx);
+
+      assert.deepEqual(saveCalls(ctx), [{ keepalive: true, services: [ "direct", first, second ] }]);
+    });
+  });
+
+  test("the page going leaves its unsent list for the page a reload brings, unless the browser keeps the page to restore", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second ]) => {
+
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+      ctx.evaluate("window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));");
+
+      assert.equal(ctx.evaluate("sessionStorage.getItem('unsentServiceOrder')"), null, "a kept page still holds the list");
+
+      hidePage(ctx);
+
+      const left = JSON.parse(ctx.evaluate("sessionStorage.getItem('unsentServiceOrder')") as string) as { changes: string[]; services: string[] };
+
+      assert.deepEqual(left.changes, ["move"]);
+      assert.equal(left.services.indexOf(second) < left.services.indexOf(first), true);
+    });
+  });
+
+  for(const { age, saves, title } of [
+    { age: 0, saves: 1, title: "the page a reload brings saves a recent list it was left, once" },
+    { age: 60000, saves: 0, title: "the page a reload brings drops a list it was left long ago" }
+  ]) {
+
+    test(title, async () => {
+
+      await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+
+        page.evaluate("sessionStorage.setItem('unsentServiceOrder', JSON.stringify({ at: Date.now() - " + String(age) + ", changes: ['move'], services: ['left'] }));");
+        installFetchSpy(page);
+      } });
+
+      assert.equal(saveCalls(ctx).length, saves);
+      assert.equal(ctx.evaluate("sessionStorage.getItem('unsentServiceOrder')"), null, "the entry is read once");
+    });
+  }
+
+  test("the page going sends a save's waiting list on a request that outlives it, and a list settling behind that instead, the newest", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      spyOnSaves(ctx);
+      holdRequests(ctx, [SAVE]);
+      press(ctx, third, "up");
+      runSettle(ctx);
+      press(ctx, third, "up");
+      runSettle(ctx);
+
+      assert.deepEqual(saveCalls(ctx), [{ keepalive: false, services: [ "direct", first, third, second ] }], "precondition: a save is out and a list waits");
+
+      hidePage(ctx);
+
+      assert.deepEqual(saveCalls(ctx).at(-1), { keepalive: true, services: [ "direct", third, first, second ] }, "the waiting list goes");
+
+      press(ctx, first, "up");
+      hidePage(ctx);
+
+      assert.deepEqual(saveCalls(ctx).at(-1), { keepalive: true, services: [ "direct", first, third, second ] }, "the settling list goes ahead of the waiting one");
+    });
+  });
+
+  test("the page going with nothing unsent sends nothing", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second ]) => {
+
+      spyOnSaves(ctx);
+      hidePage(ctx);
+
+      assert.deepEqual(saveCalls(ctx), [], "an idle page has nothing to send");
+
+      holdRequests(ctx, [SAVE]);
+      press(ctx, second, "up");
+      runSettle(ctx);
+      hidePage(ctx);
+
+      assert.equal(saveCalls(ctx).length, 1, "a save out with nothing behind it is the only request");
+
+      await releaseHeld(ctx, SAVE);
+      hidePage(ctx);
+
+      assert.equal(saveCalls(ctx).length, 1, "and once it lands there is still nothing to send");
+    });
+  });
+
+  test("with no list saved a change settles nothing, and the page going sends nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    spyOnSaves(ctx);
+    setBox(ctx, first, true);
+    press(ctx, first, "up");
+    hidePage(ctx);
+
+    assert.equal(settleTimers(ctx), 0, "no timer stands");
+    assert.deepEqual(saveCalls(ctx), [], "and nothing goes");
+  });
+});
+
+describe("the count card and its reset", () => {
+
+  const RESET = "[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]";
+  const UNDO = "document.querySelector('#toast-container .toast-action')";
+
+  test("the card is hidden at zero, and a patch's count shows it, words it, and hides it again", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const hidden = (): boolean => ctx.evaluate("document.getElementById('own-order-card').hidden") as boolean;
+    const words = (): string => ctx.evaluate("document.getElementById('own-order-count').textContent") as string;
+    const apply = (ownOrders: number): void => {
+
+      ctx.evaluate("window.channelTable.applyPatch({ counts: { disabled: 0, enabled: 1, ownOrders: " + String(ownOrders) + ", predefined: 1, total: 1, user: 0 } });");
+    };
+
+    assert.equal(hidden(), true, "the card is served hidden with no own order");
+
+    apply(1);
+    assert.equal(hidden(), false, "a count shows the card");
+    assert.equal(words(), "1 channel has its own order and does not follow this list.");
+
+    apply(37);
+    assert.equal(words(), "37 channels have their own order and do not follow this list.");
+
+    apply(0);
+    assert.equal(hidden(), true, "zero hides it again");
+  });
+
+  test("Reset posts the route, the toast offers Undo for 10 seconds with the focus on it, and Undo posts back what the reset cleared", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    // A switch made through the route's own answer shows the card, and a spy on the page's timers reads what the toast arms.
+    ctx.evaluate("fetch('/config/channels/abc/sources', { body: JSON.stringify({ off: ['abc'] }), headers: { 'Content-Type': 'application/json' }, " +
+      "method: 'PUT' }).then((answer) => answer.json()).then((answer) => { window.channelTable.applyPatch(answer.patch); });");
+    await ctx.flushAsync();
+    ctx.evaluate("(() => { const arm = window.setTimeout; window.harnessDelays = []; window.setTimeout = (callback, delay) => { window.harnessDelays.push(delay); " +
+      "return arm(callback, delay); }; })();");
+
+    assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "precondition: the card shows the channel's own order");
+
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "1 channel now follows your service order.", type: "success" }]);
+    assert.equal(ctx.evaluate(UNDO + ".textContent"), "Undo", "the toast offers Undo");
+    assert.equal(ctx.evaluate("document.activeElement === " + UNDO), true, "the focus is on Undo");
+    assert.ok((ctx.evaluateJson("window.harnessDelays") as number[]).includes(10000), "the toast stands for 10 seconds");
+    assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), true, "the card is gone");
+
+    ctx.evaluate(UNDO + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "the Undo brings the card back");
+    assert.equal(settled(ctx).toasts.at(-1)?.text, "1 channel has its own order again.");
+
+    await postJson(ctx, "/config/channels/reset-sources", {});
+  });
+
+  for(const { answer, name, toast } of [
+    { answer: { body: { error: "The file is unusable.", success: false }, ok: false }, name: "refused", toast: "The file is unusable." },
+    { answer: { throws: true }, name: "failed", toast: "Failed to reset the channel orders: The request failed." }
+  ]) {
+
+    test("a " + name + " reset says why and offers no Undo", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      routeFetch(ctx, { "/config/channels/reset-sources": answer });
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }]);
+      assert.equal(ctx.evaluate(UNDO), null);
+    });
+  }
+
+  test("a failed Undo says why", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 1, message: "1 channel now follows your service order.", previous: { abc: { off: ["abc"] } },
+      success: true } } });
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+    ctx.evaluate(UNDO + ".click();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Failed to restore the channel orders: The request failed.", type: "error" });
+  });
+
+  test("a reset that finds nothing offers no Undo", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    routeFetch(ctx, { "/config/channels/reset-sources": { body: { count: 0, message: "0 channels now follow your service order.", previous: {}, success: true } } });
+    clickIn(ctx, RESET);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(UNDO), null);
+  });
+});
+
+describe("a profile write on an open page", () => {
+
+  test("a delete and a pack import place the Services panel and every row they moved, and the import's modal leaves the stack before its panel goes", async () => {
+
+    await using ctx = await setupPageScripts();
+
+    const profile = { domains: { "myservice.example.test": { profile: "follow-test", service: "MyService", serviceTag: "myservice" } }, key: "follow-test",
+      profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+
+    await mutateChannels((data) => {
+
+      data.channels["on-my-service"] = { name: "On My Service", url: "https://myservice.example.test/live" };
+    });
+    await postJson(ctx, "/config/profiles", profile);
+
+    const pack = await (await fetch(ctx.urlFor("/config/profiles/export?profile=follow-test"))).text();
+    const row = "document.getElementById('display-row-on-my-service')";
+
+    assert.equal(ctx.evaluate(row), null, "precondition: the page was served ahead of the channel");
+
+    ctx.evaluate(one("[data-service-order]") + ".setAttribute('data-harness-old', '1'); window.confirm = () => true; window.deleteUserProfile('follow-test');");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the delete places the answer's Services panel");
+    assert.ok(!(ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the patch holds every listed channel's row, this one with the service gone");
+    assert.ok(!rowsIn(ctx, "other").includes("myservice"), "the panel offers no service the delete took");
+
+    // A modal in a hidden subtab holds nothing, so the row opens the subtab holding this one. The picker's file arrives through the input the page creates, so the row
+    // holds that input and hands it the pack.
+    ctx.evaluate("document.getElementById('panel-channels').classList.add('active'); window.switchChannelsSubtab('custom-profiles', false);");
+    ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
+      "if(name === 'input') window.harnessInput = element; return element; }; window.startServiceImport(); document.createElement = create; })();");
+    ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: [ new File([" + JSON.stringify(pack) + "], 'pack.json', " +
+      "{ type: 'application/json' }) ] }); window.harnessInput.onchange();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.modalDialog._served === document.getElementById('import-modal')"), true, "precondition: the import's modal is the served one");
+
+    ctx.evaluate("window.executeImport();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no detached modal holds the keys");
+    assert.equal(ctx.evaluate("document.body.style.overflow"), "", "no detached modal holds the scroll lock");
+    assert.ok((ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the row follows the service the pack maps");
+    assert.ok(rowsIn(ctx, "other").includes("myservice"), "the panel offers the service the pack brought");
+    assert.equal(ctx.evaluate(one(".service-row[data-tag=\"myservice\"] .provider-display") + ".getAttribute('data-processed')"), "1",
+      "the placed panel takes the icon pass");
+  });
+});

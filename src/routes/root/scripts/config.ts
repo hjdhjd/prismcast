@@ -4,9 +4,9 @@
  */
 import { PENDING_PATH_ATTRIBUTE, RESTART_SETTINGS_SENTENCE, SAVE_SETTINGS_LABEL } from "../../config/vocabulary.ts";
 import { ACTIONS } from "../../clientActions.ts";
-import { ICON_FILTER } from "../../icons.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../../config/presets.ts";
-import { generateServiceFilterLabelDeclaration } from "./serviceFilterLabel.ts";
+import { generateLeaveNoticeLabelDeclaration } from "../../config/channels/servicesPanel.ts";
+import { generateSourcesViewWordsDeclaration } from "../../config/channels/editor.ts";
 
 /**
  * Generates the configuration subtab script block containing the form handling, preset auto-fill, and import/export client-side logic. Functions are exposed on
@@ -804,25 +804,42 @@ export function generateConfigSubtabScript(): string {
      */
     "  const editFormLoads = new Map();",
 
-    /* Open a channel's edit form, or load an open untouched form again on its row's new render. The server builds the form, so the open fetches it, and the
-     * display row stays on screen until the form lands. The open first lets its row's saves land, starting the inline tag dropdown's when the dropdown is open on
-     * the row, so the form is the render those saves produce rather than one their patch would land on, which the open form would hold and a save from it
+    // The selector, inside its row, of the control that opened the editor, which finds that control as the editor closes. A selector stands in for the element because
+    // an update can rebuild the row while the dialog is open. The tab a first open asks for names it: Sources opens from the row's Sources cell, whichever control asked,
+    // because the health panel's own Open Sources is hidden by then.
+    "  const editButton = '[data-click-action=\"" + ACTIONS.showEditForm + "\"]';",
+    "  const editorOpeners = { details: editButton, sources: '.sources-cell' };",
+    "  let editorOpener = editButton;",
+
+    /* Open a channel's edit form, or load an open untouched form again on its row's new render. The server builds the form, so the open fetches it, and the dialog
+     * opens when the form lands, the display row staying on screen. The open first lets its row's saves land, starting the inline tag dropdown's when the dropdown is
+     * open on the row, so the form is the render those saves produce rather than one their patch would land on, which the open form would hold and a save from it
      * would write back. The display row the fetch was made against is kept, and when the answer lands the open checks the row again, in order: a row gone drops
      * the answer; a save of the row started meanwhile loads again once it lands, ahead of the next check because that save's own render closes the cell editor
      * it was started from; a cell editor open on the row or an open form the user has since changed drops the answer, marking that form as one that missed an
      * update; and an open tag dropdown or a display row an update rebuilt meanwhile loads again on the newer render. A save can start during the wait only on a
-     * first open, because an open form hides its display row's cells and tag dropdown, so the save check never loads again over a form the user changed. Placing
-     * the form records its values, the baseline that tells an untouched editor from one holding the user's changes, and restores the view the open form had, its
-     * advanced section and then its focus, read as the new form replaces it, so a toggle or a focus move during the wait is kept. A first open has no view to
-     * restore, so it gives the focus to the form's first field, where the keyboard and the form's Escape reach it at once. A failed answer shows the reason. A
-     * failed first open leaves the row as it was. A failed reload closes an untouched editor, because its form is older than the channel it edits, and leaves a
-     * form the user changed during the wait open with the typing, marked as a reload that lands marks it, the update's display row hidden behind it until the
-     * editor closes.
+     * first open, because the dialog covers its display row's cells and tag dropdown, so the save check never loads again over a form the user changed. Placing
+     * the form records its values, the baseline that tells an untouched editor from one holding the user's changes, and restores the view the open form had, its tab,
+     * its open Settings, its scroll and then its focus, read as the new form replaces it, so a tab change or a focus move during the wait is kept. A first open has no
+     * view to restore, so it shows the tab asked for and gives the focus to that tab's first field. A failed answer shows the reason. A failed first open leaves the
+     * row as it was. A failed reload closes an untouched editor, because its form is older than the channel it edits, and leaves a form the user changed during the
+     * wait open with the typing, marked as a reload that lands marks it.
+     *
+     * One shell serves every channel. A new open marks any other channel's load closed, and an open form that loses its reload this way is marked as having missed
+     * that update. An answer that lands while the shell holds another channel's form is dropped when the user has changed that form, and otherwise closes that editor
+     * first, which applies whatever its row held.
      */
-    "  window.showEditForm = async (key) => {",
+    "  window.showEditForm = async (key, tab = 'details') => {",
     "    const joined = editFormLoads.get(key);",
     "    if(joined) return joined.done;",
-    "    const load = {};",
+    "    if(channelTable.editorKey() !== key) {",
+    "      for(const [ other, otherLoad ] of editFormLoads) {",
+    "        otherLoad.closed = true;",
+    "        editFormLoads.delete(other);",
+    "        markMissedUpdate(other);",
+    "      }",
+    "    }",
+    "    const load = { tab };",
     "    editFormLoads.set(key, load);",
     "    load.done = loadEditForm(key, load).finally(() => { if(editFormLoads.get(key) === load) editFormLoads.delete(key); });",
     "    return load.done;",
@@ -841,7 +858,7 @@ export function generateConfigSubtabScript(): string {
     "      try {",
     "        const res = await fetch('/config/channels/' + encodeURIComponent(key) + '/edit-form', { headers: { 'Accept': 'application/json' } });",
     "        const d = await res.json();",
-    "        answer = (res.ok && d.success && d.editRow) ? { editRow: d.editRow } : { error: extractErrorMessage(d, 'Failed to load the channel editor.') };",
+    "        answer = (res.ok && d.success && d.editor) ? { editor: d.editor } : { error: extractErrorMessage(d, 'Failed to load the channel editor.') };",
     "      } catch(err) {",
     "        console.error('Channel edit form request failed.', err);",
     "        answer = { error: 'Failed to load the channel editor: ' + err.message };",
@@ -851,61 +868,279 @@ export function generateConfigSubtabScript(): string {
     "      if(!current) return;",
     "      if(answer.error) {",
     "        showToast(answer.error, 'error');",
-    "        if(channelTable.editorState(key) === 'changed') markMissedUpdate(key);",
-    "        else if(document.getElementById('edit-row-' + key)) hideEditForm(key);",
+    "        const state = channelTable.editorState(key);",
+    "        if(state === 'changed') markMissedUpdate(key);",
+    "        else if(state === 'untouched') hideEditForm(key);",
     "        return;",
     "      }",
     "      if(rowSaves.has(key)) continue;",
     "      if(channelTable.editorState(key) === 'changed') { markMissedUpdate(key); return; }",
     "      if((activeTagDropdown?.key === key) || (current !== displayRow)) continue;",
+    "      const other = channelTable.editorKey();",
+    "      if((other !== null) && (other !== key)) {",
+    "        if(channelTable.editorState(other) === 'changed') return;",
+    "        hideEditForm(other);",
+    "      }",
     "      const view = readEditFormView(key);",
-    "      const opening = !document.getElementById('edit-row-' + key);",
-    "      channelTable.placeEditRow(key, answer.editRow);",
-    "      current.style.display = 'none';",
+    "      const isFirstOpen = channelTable.editorKey() !== key;",
+    "      if(isFirstOpen) editorOpener = editorOpeners[load.tab];",
+    "      channelTable.placeEditForm(key, answer.editor);",
     "      channelTable.recordEditForm(key);",
-    "      updateSelectorSuggestions('edit-url-' + key, 'edit-' + key + '-selectorList');",
-    "      const urlInput = document.getElementById('edit-url-' + key);",
-    "      urlInput?.addEventListener('input', () => { updateSelectorSuggestions('edit-url-' + key, 'edit-' + key + '-selectorList'); });",
-    "      if(view.advancedOpen) setAdvancedFields(document.querySelector('#edit-row-' + key + ' .advanced-toggle'), true);",
-    "      if(view.focusedId) document.getElementById(view.focusedId)?.focus();",
-    "      if(opening) document.getElementById('edit-channel-form-' + key)?.querySelector('input:not([type=hidden]), select, textarea')?.focus();",
+    "      settleEditForm(document.getElementById('edit-channel-form-' + key), isFirstOpen ? { ...view, tab: load.tab } : view, isFirstOpen);",
     "      return;",
     "    }",
     "  }",
 
-    /* Mark an open edit form as one that missed an update: its reload was dropped or failed while it held the user's changes, so it stays the render from before
-     * the update. A save reads the mark and loads the form again when the user has since undone those changes. The mark lives on the edit row element, so a
-     * reload that places a new form, a close and a removal each take it with the element, and only a form a reload left in place carries it.
+    /* Set what a form just placed needs and its markup does not hold: the view, its icons, and the listener that keeps a row's suggestions on its URL, which goes with
+     * the form node. The page's dispatcher carries no input event, so the form listens for it. A row's suggestions run as it expands, so a form with its rows closed
+     * asks the discovery route for nothing.
      */
-    "  function markMissedUpdate(key) {",
-    "    const editRow = document.getElementById('edit-row-' + key);",
-    "    if(editRow) editRow._missedUpdate = true;",
+    "  function settleEditForm(form, view, isFirstOpen) {",
+    "    setEditorTab(form, view.tab);",
+    "    for(const row of sourceRowsOf(form)) {",
+    "      if(view.expanded.includes(row.dataset.sourceKey)) setSourceSettings(row, true);",
+    "    }",
+    "    document.getElementById('channel-editor-content').scrollTop = view.scroll;",
+    "    processServiceDisplays();",
+    "    form.addEventListener('input', (event) => {",
+    "      if(event.target.name?.startsWith('url:')) suggestForSourceRow(event.target.closest('.source-row'));",
+    "    });",
+    "    if(view.focusedId) document.getElementById(view.focusedId)?.focus();",
+    "    else if(isFirstOpen) form.querySelector('#edit-panel-' + view.tab + ' input:not([type=\"hidden\"]), #edit-panel-' + view.tab + ' select')?.focus();",
     "  }",
 
-    /* Close a channel's edit form: the display row shows again, the form leaves the table, and the update the row held while the editor was open applies. A load
-     * in flight for the row is dropped, so its answer places no form, and marked closed first, so a save waiting on it sends nothing, even once a new Edit has
-     * opened the form again under a load of its own. A form that held the focus gives it to its row's Edit button, found once the held update has applied,
-     * because that update rebuilds the display row.
+    // Show one of the editor's tabs. The form's one attribute decides which panel and footer buttons the stylesheet shows. Each tab stays a Tab stop, because a tab is a
+    // button a keyboard reaches and presses without having to know the arrow keys.
+    "  function setEditorTab(form, tab) {",
+    "    form.dataset.editorTab = tab;",
+    "    for(const control of form.querySelectorAll('[role=\"tab\"]')) {",
+    "      control.setAttribute('aria-selected', String(control.dataset.editorTab === tab));",
+    "    }",
+    "  }",
+
+    // A tab or the Sources summary shows its tab and leaves the focus on that tab, because the summary it may have pressed goes out of sight.
+    "  function switchEditorTab(control) {",
+    "    const form = control.closest('form');",
+    "    setEditorTab(form, control.dataset.editorTab);",
+    "    form.querySelector('[role=\"tab\"][aria-selected=\"true\"]').focus();",
+    "  }",
+
+    // The arrow keys, Home and End move between the tabs, the selection following the focus, and every other key is left to the page.
+    "  function moveEditorTab(control, event) {",
+    "    const tabs = Array.from(control.parentElement.querySelectorAll('[role=\"tab\"]'));",
+    "    const index = tabs.indexOf(control);",
+    "    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, End: tabs.length - 1, Home: 0 }[event.key];",
+    "    if(next === undefined) return;",
+    "    event.preventDefault();",
+    "    switchEditorTab(tabs.at(next % tabs.length));",
+    "  }",
+
+    // The rows of an open form that a save would keep, in their order.
+    "  function sourceRowsOf(form) {",
+    "    return Array.from(form.querySelectorAll('.source-row:not(.source-row-removed)'));",
+    "  }",
+
+    // Add Custom Source places the row the server composed for it at the top, its Settings open and its URL focused, and goes out of reach, since a channel holds one.
+    "  function addCustomSource(button) {",
+    "    const form = button.closest('form');",
+    "    const row = form.querySelector('.source-custom-template').content.firstElementChild.cloneNode(true);",
+    "    form.querySelector('.source-rows').prepend(row);",
+    "    setSourceSettings(row, true);",
+    "    button.hidden = true;",
+    "    refreshSourcesView(form);",
+    "    row.querySelector('input[name^=\"url:\"]').focus();",
+    "  }",
+
+    /* Remove Source takes the row out of the save without removing the source yet: the row hides with its inputs disabled until Save, so what the form posts holds the
+     * removal and nothing else of the row, and Cancel brings it all back. A custom source not yet saved has no removal to post, so its row goes and Add Custom Source
+     * comes back to take the focus. The profile reference goes home first either way...a saved row's disabled buttons would take its close with them, and a row that goes
+     * would take the panel.
      */
-    "  window.hideEditForm = (key) => {",
-    "    const displayRow = document.getElementById('display-row-' + key);",
-    "    const focused = !!document.getElementById('edit-row-' + key)?.contains(document.activeElement);",
-    "    if(displayRow) displayRow.style.display = '';",
-    "    channelTable.removeEditRow(key);",
+    "  function removeSourceRow(button) {",
+    "    const row = button.closest('.source-row');",
+    "    const form = row.closest('form');",
+    "    const removal = row.querySelector('[name=\"remove\"]');",
+    "    const add = form.querySelector('.source-add-custom');",
+    "    channelTable.releaseProfileReference(row);",
+    "    if(removal) {",
+    "      for(const control of row.querySelectorAll('input, select, button')) control.disabled = control !== removal;",
+    "      row.classList.add('source-row-removed');",
+    "    } else {",
+    "      row.remove();",
+    "      add.hidden = false;",
+    "    }",
+    "    refreshSourcesView(form);",
+    "    (removal ? (sourceRowsOf(form)[0]?.querySelector('[name=\"on\"]') ?? form.querySelector('#edit-tab-sources')) : add).focus();",
+    "  }",
+
+    // Fill a row's selector suggestions from its URL.
+    "  function suggestForSourceRow(row) {",
+    "    const { sourceKey } = row.dataset;",
+    "    updateSelectorSuggestions('edit-url-' + sourceKey, 'edit-' + sourceKey + '-selectorList');",
+    "  }",
+
+    // Open or close a row's Settings. Its suggestions run the first time it opens and then follow its URL.
+    "  function setSourceSettings(row, open) {",
+    "    row.classList.toggle('source-row-expanded', open);",
+    "    row.querySelector('.source-settings-toggle').setAttribute('aria-expanded', String(open));",
+    "    if(open && !row.dataset.suggested) {",
+    "      row.dataset.suggested = 'true';",
+    "      suggestForSourceRow(row);",
+    "    }",
+    "  }",
+
+    /* Derive everything the Sources tab shows from its rows: each row's number, the words on the tab, the Details summary and Next Tune Tries, and whether the channel
+     * still follows the list, which also decides Reset's state. A tune walks only its head with no list saved, because no list means no fallback. Rows at the places they
+     * take by default read as following unless the channel holds a choice they cannot show, which only Reset clears.
+     */
+    "  function refreshSourcesView(form) {",
+    "    const rows = sourceRowsOf(form);",
+    "    for(const [ index, row ] of rows.entries()) {",
+    "      row.querySelector('.service-rank').textContent = String(index + 1);",
+    "      row.classList.toggle('source-row-off', !row.querySelector('[name=\"on\"]').checked);",
+    "    }",
+    "    const onRows = rows.filter((row) => row.querySelector('[name=\"on\"]').checked);",
+    "    const ranks = rows.map((row) => Number(row.dataset.defaultRank));",
+    "    const inDefaultPlace = (onRows.length === rows.length) && ranks.every((rank, index) => (index === 0) || (ranks[index - 1] < rank));",
+    "    const resetAsked = form.querySelector('[name=\"reset\"]').value === 'true';",
+    "    const following = inDefaultPlace && (resetAsked || (form.dataset.holdsHiddenChoice !== 'true'));",
+    "    const labels = onRows.map((row) => row.dataset.label);",
+    "    const words = sourcesViewWords({ following, labels: (form.dataset.hasList === 'true') ? labels : labels.slice(0, 1), rowCount: rows.length });",
+    "    form.querySelector('#edit-tab-sources').textContent = words.tab;",
+    "    form.querySelector('.sources-summary-walk').textContent = words.summary;",
+    "    form.querySelector('.source-next-tune-walk').textContent = words.nextTune;",
+    "    form.querySelector('.source-mode').textContent = words.mode;",
+    "    form.querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').disabled = following;",
+    "  }",
+
+    // The Sources tab's rows move through the shared reorder control, on the shell that outlives each form placed in it, and what a landed move does here is hold the new
+    // order in the form and refresh what the tab derives from it.
+    "  const channelEditorContent = document.getElementById('channel-editor-content');",
+    "  if(channelEditorContent) {",
+    "    window.createRowReorder(channelEditorContent, {",
+    "      onMove: (row) => {",
+    "        const form = row.closest('form');",
+    "        refreshSourcesView(form);",
+    "        window.announceRowMove(form.querySelector('.source-rows-status'), row.dataset.label, sourceRowsOf(form), row);",
+    "      },",
+    "      rowsOf: (row) => sourceRowsOf(row.closest('form'))",
+    "    });",
+    "  }",
+
+    // Reset puts every row back at the place it takes by default with its box on, and asks the save to clear what the channel holds, the names rows cannot show among
+    // it. The button goes disabled as it reads following, so the focus goes to the first row.
+    "  function resetSourceRows(button) {",
+    "    const form = button.closest('form');",
+    "    const rows = sourceRowsOf(form).toSorted((a, b) => Number(a.dataset.defaultRank) - Number(b.dataset.defaultRank));",
+    "    for(const row of rows) {",
+    "      row.querySelector('[name=\"on\"]').checked = true;",
+    "      row.parentElement.append(row);",
+    "    }",
+    "    form.querySelector('[name=\"reset\"]').value = 'true';",
+    "    refreshSourcesView(form);",
+    "    rows[0]?.querySelector('[name=\"on\"]').focus();",
+    "  }",
+
+    // Show a control the form needs the user at: its tab, its row's Settings and then the control itself.
+    "  function revealEditorControl(form, control) {",
+    "    setEditorTab(form, control.closest('#edit-panel-sources') ? 'sources' : 'details');",
+    "    const row = control.closest('.source-row');",
+    "    if(row) setSourceSettings(row, true);",
+    "    control.focus();",
+    "  }",
+
+    // Reveal the control of the first error a save's answer names, each keyed by the field or by <sourceKey>.<field>, which is the name:key the control posts under.
+    "  function revealFirstError(form, errors) {",
+    "    const names = new Set(Object.keys(errors).map((field) => {",
+    "      const dot = field.lastIndexOf('.');",
+    "      return (dot === -1) ? field : field.slice(dot + 1) + ':' + field.slice(0, dot);",
+    "    }));",
+    "    const control = Array.from(form.elements).find((element) => names.has(element.name));",
+    "    if(control) revealEditorControl(form, control);",
+    "  }",
+
+    /* Read the body of a save from its form: identity at the top, as the form's text, and one row per source whose fields are live, the original beside a custom source
+     * having none. An order and switches go only when they differ from what the form opened with, so a save from a form whose list moved since it opened names no order
+     * the user never set. The form's own opening serialization is what they compare against.
+     */
+    "  function readEditorBody(form) {",
+    "    const formData = new FormData(form);",
+    "    const opened = new URLSearchParams(form._formAtOpen);",
+    "    const data = {};",
+    "    for(const [ name, value ] of formData.entries()) {",
+    "      if(!name.includes(':') && ![ 'on', 'order', 'remove', 'reset' ].includes(name)) data[name] = value;",
+    "    }",
+    "    const order = formData.getAll('order');",
+    "    const offOf = (keys, on) => keys.filter((sourceKey) => !on.includes(sourceKey)).toSorted();",
+    "    const off = offOf(order, formData.getAll('on'));",
+    "    data.sources = order.filter((sourceKey) => formData.has('url:' + sourceKey)).map((sourceKey) => ({",
+    "      channelSelector: formData.get('channelSelector:' + sourceKey), key: sourceKey, profile: formData.get('profile:' + sourceKey),",
+    "      url: formData.get('url:' + sourceKey)",
+    "    }));",
+    "    if(order.join() !== opened.getAll('order').join()) data.order = order;",
+    "    if(off.join() !== offOf(opened.getAll('order'), opened.getAll('on')).join()) data.off = off;",
+    "    if(formData.get('reset') === 'true') data.reset = true;",
+    "    if(formData.has('remove')) data.remove = formData.getAll('remove');",
+    "    return data;",
+    "  }",
+
+    /* Mark an open edit form as one that missed an update: its reload was dropped or failed while it held the user's changes, so it stays the render from before
+     * the update. A save reads the mark and loads the form again when the user has since undone those changes. The mark lives on the form node, so a reload that
+     * places a new form, a close and a removal each take it with the node, and only a form a reload left in place carries it, never the next channel's form in the
+     * one shell.
+     */
+    "  function markMissedUpdate(key) {",
+    "    const form = document.getElementById('edit-channel-form-' + key);",
+    "    if(form) form._missedUpdate = true;",
+    "  }",
+
+    /* Close a channel's editor: the form leaves the shell, the dialog closes, and the update the row held while the editor was open applies, followed by the patch of
+     * the save or revert that closed it. A load in flight for the row is dropped, so its answer places no form, and marked closed first, so a save waiting on it sends
+     * nothing, even once a new Edit has opened the form again under a load of its own. A dialog holding the focus gives it to the control that opened the editor,
+     * found last because the held update and the patch each rebuild the display row. A focus on the page's body counts as the dialog's, because a click on a button
+     * focuses nothing in some browsers, as does one on the discard question above it, which closes with it, and a focus on a control outside the dialog stays there.
+     */
+    "  window.hideEditForm = (key, patch) => {",
+    "    const active = document.activeElement;",
+    "    const focused = (channelTable.editorKey() === key) && ((active === document.body) || active.closest('#channel-editor, #channel-discard'));",
+    "    channelTable.removeEditForm(key);",
     "    const load = editFormLoads.get(key);",
     "    if(load) load.closed = true;",
     "    editFormLoads.delete(key);",
     "    channelTable.releaseRow(key);",
-    "    if(focused) document.getElementById('display-row-' + key)?.querySelector('[data-click-action=\"" + ACTIONS.showEditForm + "\"]')?.focus();",
+    "    if(patch) channelTable.applyPatch(patch);",
+    "    if(focused) document.getElementById('display-row-' + key)?.querySelector(editorOpener)?.focus();",
     "  };",
 
-    // Read the part of a channel's open edit form that its values do not carry: whether its Show Advanced Options section is open, and the id of the control
-    // inside it holding the focus, '' when the focus sits elsewhere or on a control with no id. showEditForm reads it as a reloaded form replaces the open one,
-    // and restores it on the new render.
+    /* The dialog's X, which its Escape clicks. A stray press of a key or a corner should lose no typing, so a changed editor asks first, and Cancel, which says what it
+     * does, discards at once. The question is a modal of the page's own rather than a native confirm, because Safari drops a confirm opened from an Escape keydown as
+     * soon as it shows. It stacks over the editor and starts on Keep Editing, so a second stray key still loses nothing, and the focus goes back to what held it in the
+     * editor, or with nothing there, as a Safari click on the X leaves it, to the X.
+     */
+    "  window.closeChannelEditor = () => {",
+    "    const key = channelTable.editorKey();",
+    "    if(key === null) return;",
+    "    if(channelTable.editorState(key) !== 'changed') {",
+    "      hideEditForm(key);",
+    "      return;",
+    "    }",
+    "    const editor = document.getElementById('channel-editor');",
+    "    const active = document.activeElement;",
+    "    const name = document.getElementById('edit-channel-form-' + key).dataset.channelName;",
+    "    document.getElementById('channel-discard-message').textContent = 'Your changes to ' + name + ' have not been saved.';",
+    "    window.modalDialog.open(document.getElementById('channel-discard'), editor.contains(active) ? active : editor.querySelector('.wizard-close'));",
+    "    document.getElementById('channel-discard-keep').focus();",
+    "  };",
+
+    // Read the part of a channel's open edit form that its values do not carry: its tab, its open Settings, its scroll, and the id of the control inside it holding the
+    // focus, '' when the focus sits elsewhere or on a control with no id. showEditForm reads it as a reloaded form replaces the open one, and restores it on the new
+    // render.
     "  window.readEditFormView = (key) => {",
-    "    const editRow = document.getElementById('edit-row-' + key);",
+    "    const form = document.getElementById('edit-channel-form-' + key);",
     "    const focused = document.activeElement;",
-    "    return { advancedOpen: !!editRow?.querySelector('.advanced-fields.show'), focusedId: editRow?.contains(focused) ? focused.id : '' };",
+    "    return { expanded: form ? sourceRowsOf(form).filter((row) => row.classList.contains('source-row-expanded')).map((row) => row.dataset.sourceKey) : [],",
+    "      focusedId: form?.contains(focused) ? focused.id : '', scroll: form ? document.getElementById('channel-editor-content').scrollTop : 0,",
+    "      tab: form?.dataset.editorTab ?? 'details' };",
     "  };",
 
     // Reset a single channel edit form field to its predefined default. Reads the data-default attribute, sets the value, removes the modified treatment
@@ -952,7 +1187,7 @@ export function generateConfigSubtabScript(): string {
     "  };",
 
     // Hide the add form as its Cancel and its Escape do, leaving what it holds for its next open. A form that held the focus gives it to the Manage Channels
-    // button, whose menu opens the form, as an edit form gives it to its row's Edit button.
+    // button, whose menu opens the form, as the channel editor gives it to the control that opened it.
     "  function hideAddChannelForm() {",
     "    const addForm = document.getElementById('add-channel-form');",
     "    const focused = addForm.contains(document.activeElement);",
@@ -973,19 +1208,25 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Open or close a channel form's advanced fields section, its toggle's label following. The toggle's click flips the section through this, a service pill
-    // opens the add form's through this, and showEditForm opens an edit form's again when an untouched editor reopens on a new render with the section open.
+    // Open or close the add form's advanced fields section, its toggle's label following. The toggle's click flips the section through this, and a service pill opens it
+    // through this.
     "  function setAdvancedFields(toggle, open) {",
     "    document.getElementById(toggle.dataset.advancedId)?.classList.toggle('show', open);",
     "    toggle.textContent = open ? 'Hide Advanced Options' : 'Show Advanced Options';",
     "  }",
 
-    // Profile reference toggle.
-    "  window.toggleProfileReference = () => {",
+    // Profile reference toggle. A link in the channel editor shows the one panel beside itself, because the page behind the dialog is out of reach, and a press on the
+    // link it already sits beside closes it, as the panel's own close button and the add form's link do wherever it stands.
+    "  window.toggleProfileReference = (control) => {",
     "    const ref = document.getElementById('profile-reference');",
-    "    if(ref) {",
-    "      ref.style.display = ref.style.display === 'none' ? 'block' : 'none';",
+    "    if(!ref) return;",
+    "    const hint = control.closest('#channel-editor .hint');",
+    "    const isOpen = ref.style.display !== 'none';",
+    "    if(hint && !(isOpen && (hint.nextElementSibling === ref))) {",
+    "      channelTable.showProfileReferenceAt(hint);",
+    "      return;",
     "    }",
+    "    ref.style.display = isOpen ? 'none' : 'block';",
     "  };",
 
     // Inline cell editing for channel number and station ID. Clicking an editable cell replaces its content with an input, a number input for the channel number
@@ -1081,15 +1322,16 @@ export function generateConfigSubtabScript(): string {
      * Edit has opened the form again, and a removal takes the form with its row, so the edit finds none to send. A form that missed an update while it held the
      * user's changes, and that matches the values it opened with again by the time of the save, loads again first through the same open, and the edit waits for
      * that load as it waits for any, so it sends the channel's newest values rather than the render from before the update. A marked form that still holds the
-     * user's changes saves them as they stand. An edit closes its editor before the save's patch applies, so the patch finds the row with no editor open and
-     * applies at once, rather than loading the form of an editor the save is closing again.
+     * user's changes saves them as they stand. Controls the browser would refuse are shown to the user on their own tab, because the form opts out of the browser's own
+     * check, whose bubble cannot point at a control on a tab out of sight. An edit closes its editor through hideEditForm, which applies the save's patch once the form
+     * has left the shell, so the patch finds the row with no editor open and applies at once, rather than loading the form of an editor the save is closing again.
      */
     "  window.submitChannelForm = async (event, action) => {",
     "    event.preventDefault();",
     "    let form = event.target;",
     "    if(action !== 'add') {",
     "      const key = new FormData(form).get('key');",
-    "      if(document.getElementById('edit-row-' + key)?._missedUpdate && (channelTable.editorState(key) === 'untouched')) void showEditForm(key);",
+    "      if(document.getElementById('edit-channel-form-' + key)?._missedUpdate && (channelTable.editorState(key) === 'untouched')) void showEditForm(key);",
     "      const load = editFormLoads.get(key);",
     "      if(load) {",
     "        await Promise.allSettled([load.done]);",
@@ -1098,9 +1340,18 @@ export function generateConfigSubtabScript(): string {
     "        if(!form) return false;",
     "      }",
     "    }",
-    "    const formData = new FormData(form);",
     "    const data = {};",
-    "    for(const pair of formData.entries()) { data[pair[0]] = pair[1]; }",
+    "    if(action === 'add') {",
+    "      for(const pair of new FormData(form).entries()) { data[pair[0]] = pair[1]; }",
+    "    } else {",
+    "      const invalid = Array.from(form.elements).find((control) => control.willValidate && !control.checkValidity());",
+    "      if(invalid) {",
+    "        revealEditorControl(form, invalid);",
+    "        invalid.reportValidity();",
+    "        return false;",
+    "      }",
+    "      Object.assign(data, readEditorBody(form));",
+    "    }",
     // RESTful split: new channels go to POST /config/channels; edits go to PUT /config/channels/:key.
     "    const url = (action === 'add') ? '/config/channels' : ('/config/channels/' + encodeURIComponent(data.key));",
     "    const method = (action === 'add') ? 'POST' : 'PUT';",
@@ -1113,14 +1364,21 @@ export function generateConfigSubtabScript(): string {
     "      const d = await res.json();",
     "      if(res.ok && d.success) {",
     "        showToast(d.message, 'success');",
-    "        if(action !== 'add') hideEditForm(d.key);",
-    "        if(d.patch) { channelTable.applyPatch(d.patch); }",
-    "        if(action === 'add') {",
+    "        if(action !== 'add') {",
+    "          hideEditForm(d.key, d.patch);",
+    "        } else {",
+    "          if(d.patch) { channelTable.applyPatch(d.patch); }",
     "          hideAddForm();",
-    "          if(d.serviceWarning) { showServiceFilterWarning(d.serviceWarning); }",
     "        }",
+    "        if(d.serviceWarning) { showServiceOrderWarning(d.serviceWarning); }",
     "      } else {",
     "        showToast(extractErrorMessage(d, 'Failed to save channel.'), 'error');",
+    "        if((action !== 'add') && d.errors && form.isConnected) {",
+
+    // A save refused while the discard question stands closes the question first, so the focus the error takes is never beneath an overlay.
+    "          window.modalDialog.close(document.getElementById('channel-discard'));",
+    "          revealFirstError(form, d.errors);",
+    "        }",
     "      }",
     "    } catch(err) {",
     "      console.error('Channel save request failed.', err);",
@@ -1172,29 +1430,6 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Update service selection for a multi-service channel.
-    "  window.updateServiceSelection = async (selectElement) => {",
-    "    const channelKey = selectElement.getAttribute('data-channel');",
-    "    const serviceKey = selectElement.value;",
-    "    try {",
-    "      const res = await fetch('/config/channels/' + encodeURIComponent(channelKey) + '/service', {",
-    "        body: JSON.stringify({ service: serviceKey }),",
-    "        headers: { 'Content-Type': 'application/json' },",
-    "        method: 'PUT'",
-    "      });",
-    "      const result = await res.json();",
-    "      if(result.success) {",
-    "        showToast('Service updated. New streams will use the selected service.', 'success');",
-    "        if(result.patch) { channelTable.applyPatch(result.patch); }",
-    "      } else {",
-    "        showToast(extractErrorMessage(result, 'Failed to update service.'), 'error');",
-    "      }",
-    "    } catch(err) {",
-    "      console.error('Service selection update failed.', err);",
-    "      showToast('Failed to update service: ' + err.message, 'error');",
-    "    }",
-    "  };",
-
     // Bulk toggle predefined channels by the configured scope.
     "  window.bulkTogglePredefined = async (enable, scope) => {",
     "    try {",
@@ -1220,7 +1455,7 @@ export function generateConfigSubtabScript(): string {
 
     // Auto-number visible channels sequentially based on the current sort order. Reads the starting number from the input in the Quick Actions dropdown. When
     // the input is empty, clears all channel numbers from visible channels instead of assigning them. "Visible" here and in the HDHR and tag bulk actions below
-    // means the server's set - channels that are enabled and available under the service filter - because these requests send no row list. The client-side tag
+    // means the server's set - channels that are enabled and available under the service list - because these requests send no row list. The client-side tag
     // column filter does not narrow that set, so rows it hides are still numbered, toggled or tagged.
     "  window.autoNumberChannels = async () => {",
     "    const startInput = document.getElementById('auto-number-start');",
@@ -1369,6 +1604,87 @@ export function generateConfigSubtabScript(): string {
     "    activeTagDropdown = { key: td.getAttribute('data-key'), original: currentTags.toSorted().join(','), td };",
     "  };",
 
+    /* The Log in and Channel health panels, one shared dropdown a row's icon opens. It sits on the body rather than in the row, so a patch rebuilding the row while it is
+     * open leaves it open with what it holds. The record of what it shows names the channel and the view rather than resting on the icon, which that rebuild replaces,
+     * and a landing compares the record it opened under, so every close path, through the before-close hook, drops an answer still out, and so does the next open.
+     */
+    "  let shownSourcePanel = null;",
+    "  dropdowns.addHook(() => { shownSourcePanel = null; });",
+
+    "  function toggleSourcePanel(btn, view, fill) {",
+    "    const panel = document.getElementById('channel-source-panel');",
+    "    if(!panel) return;",
+    "    const key = btn.dataset.channelKey;",
+    "    const isOpen = shownSourcePanel && (shownSourcePanel.key === key) && (shownSourcePanel.view === view);",
+    "    dropdowns.close();",
+    "    if(isOpen) return;",
+    "    toggleDropdown(btn, { menu: panel, onOpen: () => {",
+    "      shownSourcePanel = { btn, key, view };",
+    "      panel.setAttribute('aria-label', btn.getAttribute('aria-label'));",
+    "      fill(panel, shownSourcePanel);",
+    "    } });",
+    "  }",
+
+    // The health view is the row's own sentence and the way to the channel's sources.
+    "  window.toggleChannelHealthPanel = (btn) => {",
+    "    toggleSourcePanel(btn, 'health', (panel) => {",
+    "      const health = panel.querySelector('.source-panel-health');",
+    "      const open = health.querySelector('button');",
+    "      panel.querySelector('.source-panel-login').innerHTML = '';",
+    "      health.hidden = false;",
+    "      panel.querySelector('.source-panel-sentence').textContent = btn.getAttribute('title');",
+    "      open.dataset.channelKey = btn.dataset.channelKey;",
+    "      open.focus({ preventScroll: true });",
+    "    });",
+    "  };",
+
+    // The login view asks the server each time it opens, so it shows each source's login as it stands.
+    "  window.toggleChannelLoginPanel = (btn) => {",
+    "    toggleSourcePanel(btn, 'login', (panel, shown) => {",
+    "      panel.querySelector('.source-panel-health').hidden = true;",
+    "      panel.querySelector('.source-panel-login').innerHTML = '';",
+    "      void loadLoginPanel(panel, shown);",
+    "    });",
+    "  };",
+
+    // The panel was positioned while empty, so a landing positions it again, unless a rebuild took the icon off the page, where it would measure as zero. The focus goes
+    // into the panel so a keyboard reaches its buttons, which sit at the end of the body rather than beside the icon.
+    "  async function loadLoginPanel(panel, shown) {",
+    "    try {",
+    "      const res = await fetch('/config/channels/' + encodeURIComponent(shown.key) + '/login-panel');",
+    "      const result = await res.json();",
+    "      if(shownSourcePanel !== shown) return;",
+    "      if(!result.success) {",
+    "        dropdowns.close();",
+    "        showToast('Failed to load the login panel: ' + extractErrorMessage(result, 'Unknown error.'), 'error');",
+    "        return;",
+    "      }",
+    "      panel.querySelector('.source-panel-login').innerHTML = result.panelHtml;",
+    "      processServiceDisplays();",
+    "      if(shown.btn.isConnected) positionPortal(panel, shown.btn);",
+    "      panel.querySelector('.source-panel-login button')?.focus({ preventScroll: true });",
+    "    } catch(err) {",
+    "      console.error('The login panel failed to load.', err);",
+    "      if(shownSourcePanel !== shown) return;",
+    "      dropdowns.close();",
+    "      showToast('Failed to load the login panel: ' + err.message, 'error');",
+    "    }",
+    "  }",
+
+    // Escape closes the panel and gives the focus back to the row's icon, found anew because a rebuild may have replaced the one that opened it.
+    "  document.addEventListener('keydown', (event) => {",
+    "    if((event.key !== 'Escape') || !shownSourcePanel || event.isComposing || event.defaultPrevented) return;",
+    "    const { key, view } = shownSourcePanel;",
+    "    dropdowns.close();",
+    "    document.getElementById('display-row-' + key)?.querySelector('.btn-icon-' + view)?.focus();",
+    "  });",
+
+    // A panel's Log in has closed its panel by the time its action runs, and a hidden button cannot take the focus back, so the row's icon opens the login box in its
+    // place.
+    "  function loginOpener(target) {",
+    "    return (target.dataset.channelKey && document.getElementById('display-row-' + target.dataset.channelKey)?.querySelector('.btn-icon-login')) || target;",
+    "  }",
+
     // Collect checked tag checkboxes into the hidden tags input for form submission. Called when any tag checkbox changes in the channel edit form.
     "  window.updateTagsHidden = (formRow) => {",
     "    const checkboxes = formRow.querySelectorAll('.tag-checkbox:checked');",
@@ -1390,8 +1706,7 @@ export function generateConfigSubtabScript(): string {
     "      const d = await res.json();",
     "      if(res.ok && d.success) {",
     "        showToast(d.message, 'success');",
-    "        hideEditForm(key);",
-    "        if(d.patch) { channelTable.applyPatch(d.patch); }",
+    "        hideEditForm(key, d.patch);",
     "      } else {",
     "        showToast(extractErrorMessage(d, 'Failed to revert channel.'), 'error');",
     "      }",
@@ -1401,148 +1716,325 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    /* The service filter the server last accepted: the one the served menu describes as the page loads, and then the one each save that lands sent. As the page
-     * loads, the chips name the services of any filter that names one, and the boxes are read only when no chip shows, to tell the empty filter from the channel
-     * websites alone. A filter naming every service checks every box, as the empty filter does, so the boxes alone would record it as the empty filter. This
-     * seed is the page's one read of the chips and its one read of the accepted filter from the boxes: after it, every read of the accepted filter goes through
-     * this record, here or through window.readSavedServiceFilter, the page-load pass and channelTable.refilter among them, and the boxes are read only to compose
-     * the filter a click saves.
+    /* The service list the server last accepted: the one the served panel carries as the page loads, and then the one each save that lands answers with. Every read of
+     * the accepted list goes through this record, here or through window.readSavedServiceOrder, and the rows and boxes are read only to compose the list a change
+     * saves. An empty record is the list a user has not chosen.
      */
-    "  const servedChipTags = Array.from(document.querySelectorAll('#provider-chips .provider-chip[data-tag]'), (chip) => chip.getAttribute('data-tag'));",
-    "  let savedServiceFilter = (servedChipTags.length > 0) ? servedChipTags : channelTable.getEnabledFilterTags();",
+    "  const servicesSection = document.querySelector('#channels-subtab-services .section');",
+    "  let savedServiceOrder = JSON.parse(servicesSection.querySelector('[data-service-order]').getAttribute('data-service-order'));",
 
-    // The services the filter last accepted names, the channel websites aside, which are the services its chips show. The answer is a new array, so a caller
-    // can extend it into the filter it saves without changing the record.
-    "  function savedFilterServices() {",
-    "    return savedServiceFilter.filter((tag) => tag !== 'direct');",
+    // The panel the server last answered, which a save that does not land puts back, and whether the rows are standing in its place until it can be placed.
+    "  let acceptedServicesPanel = servicesSection.innerHTML;",
+    "  let isPanelHeld = false;",
+
+    /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, or with a grip whose row has left the ranked
+     * list its box. A focus on a control the new panel does not hold, Save My Order or Reset among them, goes to the list's first enabled control rather than falling to
+     * the page. Each row glides from where the row of its tag stood on screen, so a save landing inside a glide carries it on from there, and a row standing where it
+     * stood draws nothing. The caller runs the icon pass, once it has placed everything its answer carries.
+     *
+     * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held or a list is settling or waiting the html only
+     * becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the hold's end places the accepted one.
+     */
+    "  function placeServicesPanel(html) {",
+    "    acceptedServicesPanel = html;",
+    "    isPanelHeld = isRowHeld || Boolean(settlingOrder || orderSave?.next);",
+    "    if(isPanelHeld) return;",
+    "    const active = servicesSection.contains(document.activeElement) ? document.activeElement : null;",
+    "    const tag = active?.closest('.service-row')?.getAttribute('data-tag');",
+    "    const control = active?.getAttribute('data-service-control');",
+    "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
+    "    servicesSection.innerHTML = html;",
+    "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
+    "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
+    "    if(active) {",
+    "      const controls = [ control, 'box' ].map((name) => row?.querySelector('[data-service-control=\"' + name + '\"]'));",
+    "      const first = servicesSection.querySelector('.service-row button:not(:disabled), .service-row input:not(:disabled)');",
+    "      (controls.find((next) => next && !next.disabled) ?? first)?.focus();",
+    "    }",
+    "    window.glideRows({ moved: row, rows, topOf: (next) => tops.get(next.getAttribute('data-tag')) });",
     "  }",
 
-    /* Show a service filter the server has saved, record it as the filter last accepted, and apply the patch its save answered with. Every box in the menu is
-     * set to the filter first, so a save made from outside the menu checks the boxes of the services it names, and then the chips, the rows and the button follow.
-     * The patch applies last, once the record holds the filter, so a refilter it runs reads the saved filter rather than the one before it.
-     * This is the one function a landed filter save goes through: the menu's own save calls it once its save lands, and so does the Setup Wizard's service step,
-     * which saves the filter itself.
+    /* Show an answer a list write landed with: the list it wrote becomes the record, its panel and link take their places, and the rows follow from the patch, which
+     * holds every row whose walk the write moved, so the page holds no pass of its own over them. The icon pass runs last, over whatever the answer placed. This is the
+     * one function a landed list write goes through: this script's save calls it, and so does the Setup Wizard's service step, which saves the list itself. An answer
+     * about channels' own orders carries no list and leaves the record as it is.
      */
-    "  window.applySavedServiceFilter = (enabledTags, patch) => {",
-    "    savedServiceFilter = enabledTags;",
-    "    channelTable.setEnabledFilterTags(enabledTags);",
-    "    updateServiceChips(enabledTags);",
-    "    channelTable.filter(enabledTags);",
-    "    updateServiceFilterButton(enabledTags);",
-    "    if(patch) { channelTable.applyPatch(patch); }",
+    "  window.applySavedServiceOrder = (answer) => {",
+    "    if(answer.services) { savedServiceOrder = answer.services; }",
+    "    if(answer.panelHtml) { placeServicesPanel(answer.panelHtml); }",
+    "    if(answer.linkHtml) { document.getElementById('services-link-row').innerHTML = answer.linkHtml; }",
+    "    if(answer.patch) { channelTable.applyPatch(answer.patch); }",
+    "    processServiceDisplays();",
     "  };",
 
-    // Read the service filter last accepted. Exposed on window so the channels script reads the same filter: the Setup Wizard checks the services it names as it
-    // opens, and Browse Channels offers them. The answer is a copy, so a caller's change to it never reaches the record.
-    "  window.readSavedServiceFilter = () => [ ...savedServiceFilter ];",
+    // Read the service list last accepted. Exposed on window so the channels script reads the same list: the Setup Wizard checks the services it names as it opens, and
+    // Browse Channels offers them. The answer is a copy, so a caller's change to it never reaches the record.
+    "  window.readSavedServiceOrder = () => [ ...savedServiceOrder ];",
 
-    /* Save the service filter. A save that lands shows the list the server answers it wrote, so a save made from outside the menu, the filter warning's Enable action
-     * among them, checks its service's box. A save the server refuses, or one whose request fails, shows why and sets every box back to the filter last accepted, the one
-     * the chips and the button still show, so the next save starts from that filter rather than carrying the change that failed.
+    // What each kind of change says once its save lands, strongest first, so a run of saves says what its strongest change asks of the user.
+    "  const ORDER_SAVE_TOASTS = new Map([",
+    "    [ 'first', 'Your order is saved.' ],",
+    "    [ 'check', 'Your services are saved.' + PLAYLIST_HINT ],",
+    "    [ 'move', 'Your order is saved. New tunes follow it, and running streams stay as they are.' ]",
+    "  ]);",
+
+    // How long the Services tab's list stands unchanged before it saves.
+    "  const ORDER_SETTLE_MS = 750;",
+
+    // The save out, if any: the kinds of change it and those queued behind it cover, and the newest list waiting for it to land.
+    "  let orderSave = null;",
+
+    // The list a change on the Services tab made, until it settles: the newest list, the kinds of change it covers and its timer. A held row holds that timer off.
+    "  let settlingOrder = null;",
+    "  let isRowHeld = false;",
+
+    /* A change on the Services tab waits for the list to stand still before it saves, so a burst of moves and ticks sends one request and shows one toast. Each change
+     * restarts the one timer, a press stops it, and the hold's end starts it again, so a drag that outlasts the delay sends nothing until the row lands.
      */
-    "  async function saveServiceFilter(enabledTags) {",
+    "  function settleServiceOrder(services, change) {",
+    "    settlingOrder ??= { changes: new Set(), services, timer: null };",
+    "    settlingOrder.changes.add(change);",
+    "    settlingOrder.services = services;",
+    "    runSettleTimer();",
+    "  }",
+
+    "  function runSettleTimer() {",
+    "    clearTimeout(settlingOrder.timer);",
+    "    settlingOrder.timer = isRowHeld ? null : setTimeout(sendSettlingOrder, ORDER_SETTLE_MS);",
+    "  }",
+
+    "  function dropSettlingOrder() {",
+    "    clearTimeout(settlingOrder?.timer);",
+    "    settlingOrder = null;",
+    "  }",
+
+    // Send the settling list, if one stands: when its timer ends, and ahead of any save that does not wait, so the list that save follows reaches the server first.
+    "  function sendSettlingOrder() {",
+    "    if(!settlingOrder) return;",
+    "    const { changes, services } = settlingOrder;",
+    "    dropSettlingOrder();",
+    "    saveServiceOrder(services, changes);",
+    "  }",
+
+    /* Save the service list, one request at a time, because a press outrunning an answer could otherwise end the list on whichever request landed last. A list sent while
+     * a save is out replaces whatever waits behind it, so only the newest list goes next, however many lists a request is out for. A save that lands while another
+     * waits or a list is settling applies its record and its patch, whose rows the next answer does not repeat, and holds its panel and its toast, because placing it
+     * would undo what the user has done since: only the last landing places, restoring the focus by tag, and it says what the whole run asks of the user.
+     */
+    "  function saveServiceOrder(services, changes) {",
+    "    if(orderSave) {",
+    "      for(const change of changes) orderSave.changes.add(change);",
+    "      orderSave.next = services;",
+    "      return;",
+    "    }",
+    "    orderSave = { changes: new Set(changes), next: null };",
+    "    void sendServiceOrder(services);",
+    "  }",
+
+    "  function postServiceOrder(services, { keepalive = false } = {}) {",
+    "    return fetch('/config/service-order', {",
+    "      body: JSON.stringify({ services }),",
+    "      headers: { 'Content-Type': 'application/json' },",
+    "      keepalive,",
+    "      method: 'POST'",
+    "    }).then((r) => r.json());",
+    "  }",
+
+    "  async function sendServiceOrder(services) {",
     "    try {",
-    "      const r = await fetch('/config/service-order', {",
-    "        body: JSON.stringify({ services: enabledTags }),",
+    "      const result = await postServiceOrder(services);",
+    "      if(result.success) {",
+    "        landServiceOrder(result);",
+    "        return;",
+    "      }",
+    "      failServiceOrder(extractErrorMessage(result, 'Failed to save your services.'));",
+    "    } catch(err) {",
+    "      console.error('The service list failed to save.', err);",
+    "      failServiceOrder('Failed to save your services: ' + err.message);",
+    "    }",
+    "  }",
+
+    "  function landServiceOrder(result) {",
+    "    applySavedServiceOrder(result);",
+    "    const { changes, next } = orderSave;",
+    "    if(next) {",
+    "      orderSave.next = null;",
+    "      void sendServiceOrder(next);",
+    "      return;",
+    "    }",
+    "    orderSave = null;",
+    "    if(settlingOrder) {",
+    "      for(const change of changes) settlingOrder.changes.add(change);",
+    "      return;",
+    "    }",
+    "    showToast(ORDER_SAVE_TOASTS.get(Array.from(ORDER_SAVE_TOASTS.keys()).find((change) => changes.has(change))), 'success');",
+    "    if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    "  }",
+
+    // A save the server refuses, or one whose request fails, shows why and puts back the panel of the list last accepted, so the next change starts from that list rather
+    // than carrying the one that failed. Whatever waited behind it or was settling was composed on top of that change, so it goes too. During a hold the panel waits for
+    // the hold's end, and a drop in that hold is a new change, composed from what the rows show.
+    "  function failServiceOrder(message) {",
+    "    orderSave = null;",
+    "    dropSettlingOrder();",
+    "    placeServicesPanel(acceptedServicesPanel);",
+    "    processServiceDisplays();",
+    "    showToast(message, 'error');",
+    "  }",
+
+    /* A reload or a closed tab takes the timer and the waiting list with the page, so the newest list not yet sent goes on a request that outlives the page. A reload
+     * serves the next page before that request leaves, so that page can show the old order, and a change made there would overwrite this one. The list is also left in
+     * session storage for it, which saves the list if it is recent and differs from what it shows, so its own landing places the rows. A page the browser keeps to
+     * restore still holds the list, and a closed tab has no next page, so neither reads the entry.
+     */
+    "  window.addEventListener('pagehide', (event) => {",
+    "    const services = settlingOrder?.services ?? orderSave?.next;",
+    "    if(!services) return;",
+    "    void postServiceOrder(services, { keepalive: true });",
+    "    if(event.persisted) return;",
+    "    const changes = [ ...(settlingOrder?.changes ?? []), ...(orderSave?.changes ?? []) ];",
+    "    try { sessionStorage.setItem('unsentServiceOrder', JSON.stringify({ at: Date.now(), changes, services })); }",
+    "    catch(e) {}",
+    "  });",
+    "  try {",
+    "    const left = JSON.parse(sessionStorage.getItem('unsentServiceOrder'));",
+    "    sessionStorage.removeItem('unsentServiceOrder');",
+    "    const isRecent = left && ((Date.now() - left.at) <= 5000);",
+    "    if(isRecent && (JSON.stringify(left.services) !== JSON.stringify(savedServiceOrder))) saveServiceOrder(left.services, left.changes);",
+    "  } catch(e) {}",
+
+    // The notice's sentence, the function the server renders it through, and the recount a list's change runs from the channels the notice carries.
+    generateLeaveNoticeLabelDeclaration(),
+    generateSourcesViewWordsDeclaration(),
+    "  function recountLeaveNotice(root, services) {",
+    "    const notice = root.querySelector('.service-leave-notice');",
+    "    const label = leaveNoticeLabel({ chosen: savedServiceOrder.length > 0, services, sets: JSON.parse(notice.getAttribute('data-channel-tag-sets')) });",
+    "    notice.hidden = (label === '');",
+    "    notice.querySelector('.service-leave-text').textContent = label;",
+    "  }",
+
+    // The Services tab's list. With no list saved a change saves nothing and recounts the notice, until Save My Order is pressed. Once that save is out the answer's
+    // panel is coming, and it would discard a change made while it waits, so such a change settles behind it as any other does. A press stops a settling list's timer
+    // and the hold's end starts it again, and with nothing settling or out that end places the panel the hold kept waiting.
+    "  const servicesList = createServiceList(servicesSection, {",
+    "    onChange: (change, services) => {",
+    "      if((savedServiceOrder.length === 0) && !orderSave) {",
+    "        recountLeaveNotice(servicesSection, services);",
+    "        return;",
+    "      }",
+    "      settleServiceOrder(services, change);",
+    "    },",
+    "    onHold: (isHeld) => {",
+    "      isRowHeld = isHeld;",
+    "      if(settlingOrder) {",
+    "        runSettleTimer();",
+    "        return;",
+    "      }",
+    "      if(!isHeld && isPanelHeld && !orderSave) {",
+    "        placeServicesPanel(acceptedServicesPanel);",
+    "        processServiceDisplays();",
+    "      }",
+    "    }",
+    "  });",
+
+    /* The upgrade prompt, on the page only while it is owed. Its list saves nothing until Save My Order, so a change only recounts its notice. Save lands as any list
+     * save does and closes the prompt, and a refusal or a failed request stays and says why, for the user to answer again. Keep closes it either way, as skipping the
+     * setup wizard does, because a close the server never took only means the next visit asks again. One answer goes out at a time, so a second press never lands a
+     * second toast.
+     */
+    "  const servicesPrompt = document.getElementById('services-prompt');",
+    "  const promptList = servicesPrompt ? createServiceList(servicesPrompt, { onChange: (change, services) => recountLeaveNotice(servicesPrompt, services) }) : null;",
+    "  let promptAnswering = false;",
+
+    "  async function saveServicesPrompt() {",
+    "    if(promptAnswering) return;",
+    "    promptAnswering = true;",
+    "    const error = document.getElementById('services-prompt-error');",
+    "    error.style.display = 'none';",
+    "    let message;",
+    "    try {",
+    "      const result = await postServiceOrder(promptList.order());",
+    "      if(result.success) {",
+    "        window.modalDialog.close(servicesPrompt);",
+    "        applySavedServiceOrder(result);",
+    "        showToast(ORDER_SAVE_TOASTS.get('first'), 'success');",
+    "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    "        return;",
+    "      }",
+    "      message = extractErrorMessage(result, 'Failed to save your services.');",
+    "    } catch(err) {",
+    "      console.error('The service list failed to save.', err);",
+    "      message = 'Failed to save your services: ' + err.message;",
+    "    }",
+    "    promptAnswering = false;",
+    "    error.textContent = message;",
+    "    error.style.display = 'block';",
+    "  }",
+
+    "  async function keepCurrentSetup() {",
+    "    if(promptAnswering) return;",
+    "    promptAnswering = true;",
+    "    let result = null;",
+    "    try { result = await (await fetch('/config/channels/services-prompt-closed', { method: 'POST' })).json(); }",
+    "    catch(err) { console.warn('The prompt close failed to persist.', err); }",
+    "    window.modalDialog.close(servicesPrompt);",
+    "    if(result?.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    "  }",
+
+    // Put the channels a reset cleared back as they were. The list is untouched, and the answer's panel and patch are what moved.
+    "  async function restoreSourceOrders(channelSources) {",
+    "    try {",
+    "      const r = await fetch('/config/channels/restore-sources', {",
+    "        body: JSON.stringify({ channelSources }),",
     "        headers: { 'Content-Type': 'application/json' },",
     "        method: 'POST'",
     "      });",
     "      const result = await r.json();",
-    "      if(result.success) {",
-    "        applySavedServiceFilter(result.services, result.patch);",
-    "        showToast('Service filter updated.' + PLAYLIST_HINT, 'success');",
-    "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    "      if(!result.success) {",
+    "        showToast(extractErrorMessage(result, 'Failed to restore the channel orders.'), 'error');",
     "        return;",
     "      }",
-    "      showToast(extractErrorMessage(result, 'Failed to update the service filter.'), 'error');",
+    "      applySavedServiceOrder(result);",
+    "      showToast(result.message, 'success');",
     "    } catch(err) {",
-    "      console.error('Service filter update failed.', err);",
-    "      showToast('Failed to update the service filter: ' + err.message, 'error');",
+    "      console.error('The channel orders failed to restore.', err);",
+    "      showToast('Failed to restore the channel orders: ' + err.message, 'error');",
     "    }",
-    "    channelTable.setEnabledFilterTags(savedServiceFilter);",
-    "  };",
-
-    // Show a toast warning when a newly added channel's service isn't in the active filter. Offers a one-click action to enable the service tag. Exposed on
-    // window so Browse Channels, which the channels script runs, warns through the same toast as the add form.
-    "  window.showServiceFilterWarning = (warning) => {",
-    "    showToast(warning.serviceLabel + ' is not in your active service filter. Channels won\\'t appear in the playlist until enabled.', 'warning', 10000,",
-    "      { label: 'Enable ' + warning.serviceLabel, onclick: () => { enableServiceInFilter(warning.serviceTag); } });",
-    "  };",
-
-    // Enable a service tag in the filter by adding it to the services the filter last accepted names and saving. Called by the service filter warning toast
-    // action button.
-    "  async function enableServiceInFilter(tag) {",
-    "    const enabledTags = savedFilterServices();",
-    "    if(!enabledTags.includes(tag)) { enabledTags.push(tag); }",
-    "    await saveServiceFilter(enabledTags);",
     "  }",
 
-    // Service filter: toggle a service tag on/off. The checkbox change has already been applied to the DOM, so getEnabledFilterTags() reads the new state directly.
-    "  window.toggleServiceTag = (checkbox) => {",
-    "    saveServiceFilter(channelTable.getEnabledFilterTags());",
-    "  };",
-
-    // Remove a service chip (uncheck the tag and update). Orphaned tags (no checkbox in the dropdown) are removed by rebuilding the list from the services the
-    // filter last accepted names.
-    "  window.removeServiceChip = (tag) => {",
-    "    const menu = document.querySelector('.provider-dropdown-menu');",
-    "    if(!menu) return;",
-    "    const cb = menu.querySelector('input[data-tag=\"' + tag + '\"]');",
-    "    if(cb) { cb.checked = false; toggleServiceTag(cb); return; }",
-
-    // No checkbox exists for this tag - it is an orphaned entry with no corresponding service. Build the enabled list from the services the filter last accepted
-    // names, less this one, and POST directly. While a filter is active each service it names that has a box has that box checked, so with no service left every
-    // service box is unchecked, the state the dropdown saves as ['direct'], the channel websites alone, rather than the empty filter, which enables every service.
-    "    const enabledTags = savedFilterServices().filter((service) => service !== tag);",
-    "    saveServiceFilter((enabledTags.length > 0) ? enabledTags : ['direct']);",
-    "  };",
-
-    // Update the service filter button text, led by the server's own filter icon and named by the label function the server's toolbar calls, installed here
-    // from its source text so the page's label and the server's never read apart.
-    "  const filterIcon = " + JSON.stringify(ICON_FILTER) + ";",
-    generateServiceFilterLabelDeclaration(),
-    "  function updateServiceFilterButton(enabledTags) {",
-    "    const btn = document.getElementById('provider-filter-btn');",
-    "    if(!btn) return;",
-    "    btn.innerHTML = filterIcon + ' ' + serviceFilterLabel(enabledTags) + ' &#9662;';",
-    "  };",
-
-    // Rebuild the service chips from the enabled tags.
-    "  function updateServiceChips(enabledTags) {",
-    "    const container = document.getElementById('provider-chips');",
-    "    if(!container) return;",
-    "    container.innerHTML = '';",
-    "    if(enabledTags.length === 0) return;",
-    "    const menu = document.querySelector('.provider-dropdown-menu');",
-    "    for(const tag of enabledTags) {",
-    "      if(tag === 'direct') continue;",
-    "      let label = tag;",
-    "      let chipDomain = '';",
-    "      let chipIconUrl = '';",
-    "      if(menu) {",
-    "        const cb = menu.querySelector('input[data-tag=\"' + tag + '\"]');",
-    "        if(cb && cb.parentElement) {",
-    "          label = cb.parentElement.textContent.trim();",
-    "          const pd = cb.parentElement.querySelector('.provider-display');",
-    "          if(pd) {",
-    "            chipDomain = pd.getAttribute('data-domain') || '';",
-    "            chipIconUrl = pd.getAttribute('data-icon-url') || '';",
-    "          }",
-    "        }",
+    // Clear every channel's own order, offering to put them back for as long as the toast shows. The page is the only place that knows an Undo was asked, so what each
+    // channel held lives in this closure and dies with the toast. The Undo takes the focus, since the button that started this has gone with its card.
+    "  async function resetSourceOrders() {",
+    "    try {",
+    "      const r = await fetch('/config/channels/reset-sources', { method: 'POST' });",
+    "      const result = await r.json();",
+    "      if(!result.success) {",
+    "        showToast(extractErrorMessage(result, 'Failed to reset the channel orders.'), 'error');",
+    "        return;",
     "      }",
-    "      const chip = document.createElement('span');",
-    "      chip.className = 'provider-chip';",
-    "      chip.setAttribute('data-tag', tag);",
-    "      const domainAttr = chipDomain ? ' data-domain=\"' + escapeHtml(chipDomain) + '\"' : '';",
-    "      const iconAttr = chipIconUrl ? ' data-icon-url=\"' + escapeHtml(chipIconUrl) + '\"' : '';",
-    "      const safeLabel = escapeHtml(label);",
-    "      chip.innerHTML = '<span class=\"provider-display\"' + domainAttr + iconAttr + ' data-sm>' + safeLabel + '</span>' +",
-    "        '<button type=\"button\" class=\"chip-close\" aria-label=\"Remove ' + safeLabel +",
-    "        '\" data-click-action=\"" + ACTIONS.removeServiceChip + "\" data-tag-name=\"' + escapeHtml(tag) + '\">\\u00d7</button>';",
-    "      container.appendChild(chip);",
+    "      applySavedServiceOrder(result);",
+    "      const undo = (result.count > 0) ? { label: 'Undo', onclick: () => { void restoreSourceOrders(result.previous); } } : undefined;",
+    "      showToast(result.message, 'success', 10000, undo)?.querySelector('.toast-action')?.focus();",
+    "    } catch(err) {",
+    "      console.error('The channel orders failed to reset.', err);",
+    "      showToast('Failed to reset the channel orders: ' + err.message, 'error');",
     "    }",
-    "    processServiceDisplays();",
+    "  }",
+
+    // Show a toast warning when a save leaves a channel on a service off the list. Offers a one-click action to add it. Exposed on window so Browse Channels, which the
+    // channels script runs, warns through the same toast as the add form.
+    "  window.showServiceOrderWarning = (warning) => {",
+    "    showToast(warning.serviceLabel + ' is not on your list, so PrismCast does not use it for this channel until you add it.', 'warning', 10000,",
+    "      { label: 'Add ' + warning.serviceLabel, onclick: () => { addServiceToOrder(warning.serviceTag); } });",
     "  };",
+
+    // Add a service to the end of the list the rows show and save it, as checking its box does, so a move still settling is not lost. Called by the warning toast's
+    // action button. The list keeps every other service in its place, Channel Website among them.
+    "  function addServiceToOrder(tag) {",
+    "    const shown = servicesList.order();",
+    "    sendSettlingOrder();",
+    "    if(!shown.includes(tag)) { saveServiceOrder([ ...shown, tag ], ['check']); }",
+    "  }",
 
     // Close dropdowns when clicking outside. After portaling, menus live on <body> outside .dropdown containers, so we also check .dropdown-menu to prevent
     // clicks on menu items (like column picker checkboxes) from triggering close.
@@ -1720,7 +2212,7 @@ export function generateConfigSubtabScript(): string {
     "    })();",
     "  };",
 
-    // Initialize disabled channel toggle, service filter, URL input listeners, and pending toast on page load.
+    // Initialize disabled channel toggle, URL input listeners, and pending toast on page load.
     "  (() => {",
 
     // Show any toast queued by showToastAfterReload() before the last page reload.
@@ -1753,9 +2245,6 @@ export function generateConfigSubtabScript(): string {
     "    const tagToggles = document.querySelectorAll('.tag-bulk-toggle[data-indeterminate=\"true\"]');",
     "    for(const tagToggle of tagToggles) tagToggle.indeterminate = true;",
 
-    // Run channelTable.filter() on page load when a service filter is active. The server renders filtered options with the hidden attribute, but Safari ignores it on
-    // option elements. This initial pass removes those options from the channel rows' selects to enforce the filter the record holds.
-    "    if(savedServiceFilter.length > 0) { channelTable.filter(savedServiceFilter); }",
     "    const addUrlInput = document.getElementById('add-url');",
     "    if(addUrlInput) {",
     "      addUrlInput.addEventListener('input', () => {",
@@ -1783,10 +2272,10 @@ export function generateConfigSubtabScript(): string {
     "            const conciseDomain = (parts.length > 2) ? parts.slice(-2).join('.') : urlHostname;",
     "            const matches = predefinedByDomain[conciseDomain];",
     "            if(matches && (matches.length > 0)) {",
-    "              const names = matches.map((m) => '<strong>' + escapeHtml(m.name) + '</strong> (' + m.serviceCount + ' service' +",
+    "              const names = matches.map((m) => '<strong>' + escapeHtml(m.name) + '</strong> (' + m.serviceCount + ' source' +",
     "                ((m.serviceCount === 1) ? '' : 's') + ')');",
-    "              predefinedHint.innerHTML = names.join(', ') + ' available as predefined ' + ((matches.length === 1) ? 'channel' : 'channels') +",
-    "                ' with multi-service support. <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\">Browse predefined channels</a>';",
+    "              predefinedHint.innerHTML = names.join(', ') + ' available as ' + ((matches.length === 1) ? 'a predefined channel' : 'predefined channels') +",
+    "                '. <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\">Browse predefined channels</a>';",
     "              predefinedHint.style.display = '';",
     "            } else {",
     "              predefinedHint.style.display = 'none';",
@@ -1831,7 +2320,7 @@ export function generateConfigSubtabScript(): string {
     // Start login mode for what the body names, a channel or a service, then open the browser window and show the modal over whichever tab is showing. Each
     // login start that opens the login box goes through here, a channel row's login icon and the login alert's Log in alike, so each takes the same answers and
     // opens the same modal; Service Setup's login step keeps its own path, showing its wizard's waiting step in place of the box.
-    "    async _start(body) {",
+    "    async _start(body, opener) {",
     "      try {",
     "        const res = await fetch('/auth/login', {",
     "          body: JSON.stringify(body),",
@@ -1841,7 +2330,7 @@ export function generateConfigSubtabScript(): string {
     "        const result = await res.json();",
     "        if(result.success) {",
     "          showToast('Browser window opened. Finish logging in.', 'info');",
-    "          this._showModal();",
+    "          this._showModal(opener);",
     "          this._startStatusPolling();",
     "        } else {",
     "          showToast(extractErrorMessage(result, 'Could not start login.'), 'error');",
@@ -1852,14 +2341,14 @@ export function generateConfigSubtabScript(): string {
     "      }",
     "    },",
 
-    // Start login mode for a channel, from its row's login icon.
-    "    startForChannel(channel) {",
-    "      return this._start({ channel });",
+    // Start login mode for a service, from the login alert's Log in or a login panel's.
+    "    startForService(service, opener) {",
+    "      return this._start({ service }, opener);",
     "    },",
 
-    // Start login mode for a service, from the login alert's Log in.
-    "    startForService(service) {",
-    "      return this._start({ service });",
+    // Start login mode at a source's own URL, from a login panel's Log in.
+    "    startForUrl(url, opener) {",
+    "      return this._start({ url }, opener);",
     "    },",
 
     // Dismiss a service's login alert, from the alert's Dismiss. The alert itself updates over the status stream once the server clears the service's flag, so
@@ -1896,16 +2385,16 @@ export function generateConfigSubtabScript(): string {
     "      }",
     "    },",
 
-    // Show the login modal.
-    "    _showModal() {",
+    // Show the login modal on the page's modal stack, so a login started from Browse's card serves the box above Browse and its Done takes the keyboard.
+    "    _showModal(opener) {",
     "      const modal = document.getElementById('login-modal');",
-    "      if(modal) modal.style.display = 'flex';",
+    "      if(modal) window.modalDialog.open(modal, opener);",
     "    },",
 
     // Hide the login modal.
     "    _hideModal() {",
     "      const modal = document.getElementById('login-modal');",
-    "      if(modal) modal.style.display = 'none';",
+    "      if(modal) window.modalDialog.close(modal);",
     "    },",
 
     // Start polling login status to detect when tab is closed externally. Errors are logged only on the first failure of each run of consecutive failures - a
@@ -2000,6 +2489,7 @@ export function generateConfigSubtabScript(): string {
      * service picker closes the dropdown only once a service is chosen. The form submit functions also call preventDefault themselves, repeating what their
      * forms' data-submit-prevent-default already does.
      */
+    "  window.registerAction('" + ACTIONS.addCustomSource + "', (target) => addCustomSource(target));",
     "  window.registerAction('" + ACTIONS.autoNumberChannels + "', () => autoNumberChannels());",
     "  window.registerAction('" + ACTIONS.bulkToggleHdhr + "', () => bulkToggleHdhr());",
     "  window.registerAction('" + ACTIONS.bulkTogglePredefined + "', (target) => {",
@@ -2011,12 +2501,17 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.cancelPendingRestart + "', () => cancelPendingRestart());",
     "  window.registerAction('" + ACTIONS.checkForUpdates + "', () => checkForUpdates());",
     "  window.registerAction('" + ACTIONS.closeChangelogModal + "', () => closeChangelogModal());",
-    // Escape closes a channel form as its Cancel does. A keydown a control inside the form has already handled, or one an input method is still composing, is
-    // left to that control, so a control that takes its own Escape keeps it.
+    "  window.registerAction('" + ACTIONS.closeChannelEditor + "', () => closeChannelEditor());",
+
+    // The discard question's Keep Editing, its X and its Escape close it alone. Its Discard closes the editor, whose close closes the question with it.
+    "  window.registerAction('" + ACTIONS.discardChannelEdits + "', () => hideEditForm(channelTable.editorKey()));",
+    "  window.registerAction('" + ACTIONS.keepEditingChannel + "', () => window.modalDialog.close(document.getElementById('channel-discard')));",
+
+    // Escape closes the add form as its Cancel does. A keydown a control inside the form has already handled, or one an input method is still composing, is left to
+    // that control, so a control that takes its own Escape keeps it.
     "  window.registerAction('" + ACTIONS.closeChannelFormOnEscape + "', (target, event) => {",
     "    if((event.key !== 'Escape') || event.isComposing || event.defaultPrevented) return;",
-    "    if(target.dataset.channelKey) hideEditForm(target.dataset.channelKey);",
-    "    else hideAddChannelForm();",
+    "    hideAddChannelForm();",
     "  });",
     "  window.registerAction('" + ACTIONS.copyStreamUrl + "', (target) => copyStreamUrl(target.dataset.protocol, target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.deleteChannel + "', (target) => deleteChannel(target.dataset.channelKey));",
@@ -2030,41 +2525,63 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.importChannels + "', (target) => importChannels(target));",
     "  window.registerAction('" + ACTIONS.importConfig + "', (target) => importConfig(target));",
     "  window.registerAction('" + ACTIONS.importM3u + "', (target) => importM3U(target));",
+    "  window.registerAction('" + ACTIONS.keepCurrentSetup + "', () => { void keepCurrentSetup(); });",
+    "  window.registerAction('" + ACTIONS.moveEditorTab + "', (target, event) => moveEditorTab(target, event));",
     "  window.registerAction('" + ACTIONS.openChangelogModal + "', () => openChangelogModal());",
+
+    // A row's Sources cell and the health panel's Open Sources open the channel's editor on its Sources tab.
+    "  window.registerAction('" + ACTIONS.openChannelSources + "', (target) => showEditForm(target.dataset.channelKey, 'sources'));",
+    "  window.registerAction('" + ACTIONS.removeSourceRow + "', (target) => removeSourceRow(target));",
     "  window.registerAction('" + ACTIONS.resetAllToDefaults + "', () => resetAllToDefaults());",
     "  window.registerAction('" + ACTIONS.resetChannelField + "', (target) => resetChannelField(target.dataset.fieldId));",
     "  window.registerAction('" + ACTIONS.resetSetting + "', (target) => resetSetting(target.dataset.settingPath));",
+    "  window.registerAction('" + ACTIONS.resetSourceOrders + "', () => { void resetSourceOrders(); });",
+    "  window.registerAction('" + ACTIONS.resetSourceRows + "', (target) => resetSourceRows(target));",
     "  window.registerAction('" + ACTIONS.resetTabToDefaults + "', (target) => resetTabToDefaults(target.dataset.tab));",
     "  window.registerAction('" + ACTIONS.revertChannel + "', (target) => revertChannel(target.dataset.channelKey));",
+    "  window.registerAction('" + ACTIONS.saveServiceOrder + "', () => {",
+    "    sendSettlingOrder();",
+    "    saveServiceOrder(servicesList.order(), ['first']);",
+    "  });",
+    "  window.registerAction('" + ACTIONS.saveServicesPrompt + "', () => { void saveServicesPrompt(); });",
     "  window.registerAction('" + ACTIONS.selectServicePill + "', (target) => selectServicePill(target));",
     "  window.registerAction('" + ACTIONS.showAddChannelForm + "', () => { document.getElementById('add-channel-form').style.display = 'block'; });",
     "  window.registerAction('" + ACTIONS.showEditForm + "', (target) => showEditForm(target.dataset.channelKey));",
-    "  window.registerAction('" + ACTIONS.startChannelLogin + "', (target) => login.startForChannel(target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.startInlineEdit + "', (target) => startInlineEdit(target));",
-    "  window.registerAction('" + ACTIONS.startServiceLogin + "', (target) => login.startForService(target.dataset.service));",
+    "  window.registerAction('" + ACTIONS.startServiceLogin + "', (target) => login.startForService(target.dataset.service, loginOpener(target)));",
+    "  window.registerAction('" + ACTIONS.startSourceLogin + "', (target) => login.startForUrl(target.dataset.url, loginOpener(target)));",
     "  window.registerAction('" + ACTIONS.startUpgrade + "', () => startUpgrade());",
     "  window.registerAction('" + ACTIONS.submitChannelFormAdd + "', (target, event) => submitChannelForm(event, 'add'));",
     "  window.registerAction('" + ACTIONS.submitChannelFormEdit + "', (target, event) => submitChannelForm(event, 'edit'));",
     "  window.registerAction('" + ACTIONS.submitSettingsForm + "', (target, event) => submitSettingsForm(event));",
+    "  window.registerAction('" + ACTIONS.switchEditorTab + "', (target) => switchEditorTab(target));",
     "  window.registerAction('" + ACTIONS.toggleAdvancedFields + "', (target) => {",
     "    setAdvancedFields(target, !document.getElementById(target.dataset.advancedId)?.classList.contains('show'));",
     "  });",
+    "  window.registerAction('" + ACTIONS.toggleChannelHealthPanel + "', (target) => toggleChannelHealthPanel(target));",
+    "  window.registerAction('" + ACTIONS.toggleChannelLoginPanel + "', (target) => toggleChannelLoginPanel(target));",
     "  window.registerAction('" + ACTIONS.toggleColumn + "', (target) => toggleColumn(target));",
     "  window.registerAction('" + ACTIONS.toggleDisabledVisibility + "', () => toggleDisabledVisibility());",
     "  window.registerAction('" + ACTIONS.toggleHdhr + "', (target) => toggleHdhr(target));",
     "  window.registerAction('" + ACTIONS.toggleInlineTagDropdown + "', (target) => toggleInlineTagDropdown(target));",
     "  window.registerAction('" + ACTIONS.togglePredefinedChannel + "', (target) => " +
     "togglePredefinedChannel(target.dataset.channelKey, target.dataset.enabled === 'true'));",
-    "  window.registerAction('" + ACTIONS.toggleProfileReference + "', () => toggleProfileReference());",
+    "  window.registerAction('" + ACTIONS.toggleProfileReference + "', (target) => toggleProfileReference(target));",
     "  window.registerAction('" + ACTIONS.toggleSection + "', (target) => toggleSection(target.dataset.sectionId));",
-    "  window.registerAction('" + ACTIONS.toggleServiceTag + "', (target) => toggleServiceTag(target));",
-    "  window.registerAction('" + ACTIONS.removeServiceChip + "', (target) => removeServiceChip(target.dataset.tagName));",
+    "  window.registerAction('" + ACTIONS.toggleSource + "', (target) => refreshSourcesView(target.closest('form')));",
+    "  window.registerAction('" + ACTIONS.toggleSourceSettings + "', (target) => {",
+    "    const row = target.closest('.source-row');",
+    "    setSourceSettings(row, !row.classList.contains('source-row-expanded'));",
+    "  });",
     "  window.registerAction('" + ACTIONS.triggerChannelsImport + "', () => document.getElementById('import-channels-file').click());",
     "  window.registerAction('" + ACTIONS.triggerM3uImport + "', () => document.getElementById('import-m3u-file').click());",
     "  window.registerAction('" + ACTIONS.triggerSettingsImport + "', () => document.getElementById('import-settings-file').click());",
     "  window.registerAction('" + ACTIONS.updateCheckboxList + "', (target) => updateCheckboxList(target));",
-    "  window.registerAction('" + ACTIONS.updateServiceSelection + "', (target) => updateServiceSelection(target));",
     "  window.registerAction('" + ACTIONS.updateTagsHidden + "', (target) => updateTagsHidden(target.closest('.form-row')));",
+
+    // The prompt opens with every action it offers registered, and never over a first visit's setup wizard, which goes first and whose first step's save closes the
+    // prompt.
+    "  if(servicesPrompt && (document.getElementById('setup-modal')?.getAttribute('data-setup-completed') !== 'false')) window.modalDialog.open(servicesPrompt);",
 
     "})();",
     "</script>"

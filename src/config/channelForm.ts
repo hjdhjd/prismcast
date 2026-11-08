@@ -2,19 +2,17 @@
  *
  * channelForm.ts: Domain logic for channel form submissions (add, edit, inline edit, revert).
  *
- * The channel save/edit flow has to answer three questions that are logically independent of HTTP concerns:
+ * The channel save/edit flow answers questions that are logically independent of HTTP concerns:
  *
- * 1. Do the submitted form values match an existing channel definition? (Used to detect no-op saves and implicit reverts.)
- * 2. How does the submission differ from the predefined base? (Delta computation for storing user overrides.)
- * 3. Do the submitted values match any sibling service variant? (Used to implicit-revert a customized channel back to a variant definition.)
+ * - Do the submitted values match an existing channel definition? (This detects no-op saves and which sources a save changed.)
+ * - How does the submission differ from the predefined base? (Delta computation for storing user overrides.)
  *
  * These decisions are kept here - in a dedicated module that the route handlers delegate to - so the handlers read as thin adapters while the comparison logic
- * stays testable, typed, and discoverable. This file imports from both userChannels.ts and services.ts but is not imported by either, so adding new comparisons
- * here never creates a circular dependency.
+ * stays testable, typed, and discoverable. This file imports from userChannels.ts but is not imported by it, so adding new comparisons here never creates a circular
+ * dependency.
  */
 import type { ChannelDelta, ResolvedChannel } from "../types/index.ts";
 import { getChannelEffectiveTags, getEffectiveHdhrEnabled, sortTags } from "./userChannels.ts";
-import { getServiceGroup, hasPredefinedSuffix, resolvePredefinedVariant } from "./services.ts";
 import { isDeepStrictEqual } from "node:util";
 
 /**
@@ -55,6 +53,9 @@ export interface ChannelFormValues {
   readonly url: string;
 }
 
+// The form values that say how one source reaches a channel, which a save holds per source.
+export type ChannelBindingValues = Pick<ChannelFormValues, "channelSelector" | "profile" | "url">;
+
 /* Scalar field list shared by channelMatches and computePredefinedDelta. Keeping these in one const ensures both functions iterate the same field set, so adding
  * a string-valued scalar field to ChannelFormValues needs only a line here. A boolean or numeric field also needs its normalization case in channelScalar, and a
  * write rule in computePredefinedDelta if it does not use the null-clearing idiom. The `satisfies` constraint validates every entry is a real key on both
@@ -67,6 +68,9 @@ const FORM_SCALAR_FIELDS = [
 ] as const satisfies readonly (keyof ResolvedChannel & keyof ChannelDelta)[];
 
 type FormScalarField = (typeof FORM_SCALAR_FIELDS)[number];
+
+// The binding half of the scalar fields, each held to the channel's own binding by bindingMatches.
+const FORM_BINDING_FIELDS = [ "channelSelector", "profile", "url" ] as const satisfies readonly (FormScalarField & keyof ChannelBindingValues)[];
 
 /**
  * Reads the comparable value for a scalar form field from a channel record. String fields default to "" when absent (matching the form's empty representation).
@@ -130,13 +134,14 @@ export function channelMatches(channel: ResolvedChannel, formValues: ChannelForm
 }
 
 /**
- * Result of computePredefinedDelta. `hasChanges` tells the caller whether the delta has any differences vs the predefined base (if false, the caller may treat
- * the submission as a no-op or implicit revert).
+ * Checks whether a source's submitted binding matches what the source resolves to, identity aside, which is what tells a save the sources it changed.
+ * @param channel - The source's resolved channel.
+ * @param binding - The binding submitted for it.
+ * @returns True when each binding field matches.
  */
-export interface PredefinedDeltaResult {
+export function bindingMatches(channel: ResolvedChannel, binding: ChannelBindingValues): boolean {
 
-  delta: ChannelDelta;
-  hasChanges: boolean;
+  return FORM_BINDING_FIELDS.every((field) => binding[field] === channelScalar(channel, field));
 }
 
 /**
@@ -147,12 +152,11 @@ export interface PredefinedDeltaResult {
  * @param predefinedBase - The canonical predefined channel to diff against.
  * @param formValues - The normalized form values.
  * @param tags - The tag array submitted with the form. Internal comparison via tagsEqual sorts defensively; caller does not need to pre-sort.
- * @returns The computed delta and a flag indicating whether any field differs from the base.
+ * @returns The computed delta.
  */
-export function computePredefinedDelta(predefinedBase: ResolvedChannel, formValues: ChannelFormValues, tags: readonly string[]): PredefinedDeltaResult {
+export function computePredefinedDelta(predefinedBase: ResolvedChannel, formValues: ChannelFormValues, tags: readonly string[]): ChannelDelta {
 
   const delta: ChannelDelta = {};
-  let hasChanges = false;
 
   // Typed delta assignment helper. The delta interface has Nullable<T> on every field; this cast bridges the FORM_SCALAR_FIELDS string iteration to the strongly
   // typed delta shape.
@@ -164,8 +168,6 @@ export function computePredefinedDelta(predefinedBase: ResolvedChannel, formValu
 
       continue;
     }
-
-    hasChanges = true;
 
     /* forceCapture stores only the enabled state and never a clearing null. No catalog entry declares the field, so the comparison base always reads false and
      * the only way to reach this write is a checked box. Turning it off is expressed by leaving the field out of the delta: every save path through here
@@ -191,49 +193,7 @@ export function computePredefinedDelta(predefinedBase: ResolvedChannel, formValu
   if(!tagsEqual(tags, getChannelEffectiveTags(predefinedBase))) {
 
     delta.tags = (tags.length > 0) ? sortTags(tags) : null;
-    hasChanges = true;
   }
 
-  return { delta, hasChanges };
-}
-
-/**
- * Searches a channel's service group for a variant whose pure predefined definition matches the submitted form values. When a match is found, the caller can
- * treat the submission as an implicit revert to that variant (removing the user override and switching the service selection) rather than storing a new custom
- * override. This handles the case where a user customizes a channel away from canonical, saves (creating an override), then edits again and reverts the change -
- * the form values no longer match canonical but do match a sibling variant.
- *
- * Variants are resolved against pure predefined data (not the user-overridden channelsRef) to avoid contamination from the current override. Synthetic
- * ":predefined" suffix entries (used for the override-vs-original UI) are skipped since they represent the same canonical data.
- * @param canonicalKey - The canonical channel key. Used to identify the service group and to skip the canonical entry itself.
- * @param formValues - The normalized form values to match against variants.
- * @param tags - The tag array submitted with the form. Forwarded to channelMatches, which sorts defensively via tagsEqual.
- * @returns The matching variant key, or undefined when no variant matches.
- */
-export function findMatchingVariant(canonicalKey: string, formValues: ChannelFormValues, tags: readonly string[]): string | undefined {
-
-  const serviceGroup = getServiceGroup(canonicalKey);
-
-  if(!serviceGroup) {
-
-    return undefined;
-  }
-
-  for(const variant of serviceGroup.variants) {
-
-    // Skip the canonical entry (handled by the no-op-save check upstream) and synthetic :predefined entries (they represent canonical data, already covered).
-    if((variant.key === canonicalKey) || hasPredefinedSuffix(variant.key)) {
-
-      continue;
-    }
-
-    const resolvedVariant = resolvePredefinedVariant(variant.key);
-
-    if(resolvedVariant && channelMatches(resolvedVariant, formValues, tags)) {
-
-      return variant.key;
-    }
-  }
-
-  return undefined;
+  return delta;
 }

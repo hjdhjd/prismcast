@@ -233,6 +233,34 @@ describe("config.ts: window.submitChannelForm", () => {
   });
 });
 
+describe("config.ts: the add form's hint for a URL on a predefined channel's site", () => {
+
+  test("it names each channel with its count of sources and offers Browse, one channel and several in their own words, and hides on a site with none", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const typeUrl = (url: string): void => {
+
+      ctx.evaluate("(() => { const input = document.getElementById('add-url'); input.value = '" + url + "'; " +
+        "input.dispatchEvent(new Event('input', { bubbles: true })); })();");
+    };
+    const hint = (): string => ctx.document.getElementById("add-predefined-hint")?.textContent ?? "";
+
+    ctx.evaluate("window.predefinedByDomain = { 'example.test': [{ name: 'Planted', serviceCount: 3 }], 'several.test': [ { name: 'One', serviceCount: 1 }, " +
+      "{ name: 'Two', serviceCount: 2 } ] };");
+
+    typeUrl("https://www.example.test/live");
+    assert.equal(hint(), "Planted (3 sources) available as a predefined channel. Browse predefined channels");
+    assert.equal(ctx.evaluate("document.querySelector('#add-predefined-hint a').dataset.clickAction"), ACTIONS.openBrowseModal);
+
+    typeUrl("https://several.test/live");
+    assert.equal(hint(), "One (1 source), Two (2 sources) available as predefined channels. Browse predefined channels");
+
+    typeUrl("https://elsewhere.test/live");
+    assert.equal(getDisplay(ctx, "add-predefined-hint"), "none");
+  });
+});
+
 describe("config.ts: window.deleteChannel", () => {
 
   test("aborts the request when confirm() returns false", async () => {

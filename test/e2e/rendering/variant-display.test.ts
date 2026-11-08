@@ -1,75 +1,139 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * variant-display.test.ts: Integration coverage for variant-dropdown rendering under the service filter. The multi-service branch of generateChannelRowHtml in
- * src/routes/config/channels/table.ts marks each <option> with the `hidden` attribute when its service tag is filtered out by isServiceTagEnabled. That is the
- * contract this suite protects: an option whose tag the running filter excludes carries hidden, so users cannot pick a service they did not enable. The unit
- * suite for services.ts asserts isServiceTagEnabled in isolation; this suite asserts the renderer's actual emission of `hidden` against a real channel listing
- * assembled by the production buildServiceGroups pipeline.
+ * variant-display.test.ts: Integration coverage for the Sources cell under the service list. generateChannelRowHtml in src/routes/config/channels/table.ts names what the
+ * next tune of a channel tries: the first source by name, each source after it as an icon, and no source a tune could not try. That is the contract this suite guards: a
+ * source switched off or on a service off the list leaves the cell, a stored order wins over the list's, Channel Website stands in when the list holds nothing else, and
+ * with no list saved the cell names the head alone, because no list means no fallback. The unit suite for services.ts asserts the rank in isolation; this suite asserts
+ * what the renderer emits against a real channel listing assembled by the production buildServiceGroups pipeline.
  *
- * The stale-selection fallback test verifies directly (rather than assuming) what the dropdown renders as `selected` when the user's stored selection points at
- * a service that is currently filtered out. getFirstSource() in services.ts answers the head of the rank, the best-ranked source whose tag is enabled;
- * this is the documented behavior, and the test asserts it. Note: a regression that re-shapes that fallback (e.g., to "leave the stored selection selected even
- * when filtered" or to "fall back to the canonical key without consulting the filter") would surface here as a different option carrying `selected`. The
- * narrative comment in that test documents the contract so a future reader knows the assertion is by design, not chance.
+ * Why no harness `bootApp`: the row is a pure server-side string-producing function (generateChannelRowHtml), exactly like channels-table.test.ts. Booting an HTTP
+ * listener would obscure the surface under test - we want to see the renderer's output, not Express's response shape.
  *
- * Why no harness `bootApp`: the dropdown rendering is a pure server-side string-producing function (generateChannelRowHtml), exactly like channels-table.test.ts.
- * Booting an HTTP listener would obscure the surface under test - we want to see the renderer's output, not Express's response shape.
- *
- * Each row that narrows the service filter clears it in a finally, since the filter outlives the context.
+ * Each row that sets the list clears it in a finally, since the list outlives the context.
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getServiceGroup, mutateServiceOrder } from "../../../src/config/services.ts";
-import { mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
+import { getAuthDomainForChannel, getChannelServiceLabel, getServiceGroup, getServiceMeta, mutateServiceOrder } from "../../../src/config/services.ts";
+import { getChannelListing, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
+import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import assert from "node:assert/strict";
 import { generateChannelRowHtml } from "../../../src/routes/config/channels/table.ts";
 
-/* Returns every <option> element from the variant dropdown rendered for the given channel key. Each entry exposes the option's value, its data-provider-tag,
- * the selected flag, and the hidden flag - the attributes the test cares about. Returns an empty array when no <select> is present (single-service channels
- * render a <span> instead, so the helper signals "not a dropdown" by returning empty rather than throwing).
- *
- * Implementation note: we parse the <option> tags via a substring scan on attribute occurrences rather than a full HTML parser. The renderer always emits
- * value, data-provider-tag, selected (optional), and hidden (optional) in a stable structure that the regex can rely on. A real HTML parser would be overkill
- * for a server-rendered string we already author.
- */
-function parseDropdownOptions(displayRow: string): { hidden: boolean; selected: boolean; tag: string; value: string }[] {
+// What a row's Sources cell says, read from the row the server renders. Every field but the label and the run is null or false when the cell does not hold it, and the
+// run is empty when nothing follows the first source.
+interface SourcesCell {
 
-  // Capture the body of the provider-select element. Anchor to the class attribute so a future renderer that adds another <select> elsewhere does not poison
-  // the parse - the variant dropdown is uniquely identified by class="provider-select".
-  const selectMatch = /<select class="provider-select"[^>]*>([\s\S]*?)<\/select>/.exec(displayRow);
+  // The cell's whole markup, which a negative assertion reads.
+  html: string;
 
-  if(!selectMatch) {
+  // The first source's service span, as the icon pass reads it.
+  icon: { domain: string | null; iconUrl: string | null } | null;
 
-    return [];
-  }
+  // The button's accessible label.
+  label: string;
 
-  const body = selectMatch[1] ?? "";
-  const optionPattern = /<option ([^>]*)>/g;
-  const results: { hidden: boolean; selected: boolean; tag: string; value: string }[] = [];
+  // The first source's name.
+  name: string | null;
 
-  let optionMatch;
+  // The names of the sources the cell shows as icons after the first, in order.
+  next: readonly string[];
 
-  while((optionMatch = optionPattern.exec(body)) !== null) {
+  // Whether the cell says the channel has no available sources.
+  none: boolean;
 
-    const attrs = optionMatch[1] ?? "";
-    const valueMatch = /value="([^"]*)"/.exec(attrs);
-    const tagMatch = /data-provider-tag="([^"]*)"/.exec(attrs);
-
-    results.push({
-
-      hidden: / hidden(\s|$)/.test(" " + attrs),
-      selected: / selected(\s|$)/.test(" " + attrs),
-      tag: tagMatch?.[1] ?? "",
-      value: valueMatch?.[1] ?? ""
-    });
-  }
-
-  return results;
+  // Whether the cell carries the Own order badge.
+  ownOrder: boolean;
 }
 
-describe("the row's select reads the channel's own choices and the tag the list ranks each source under", () => {
+/**
+ * Reads a row's Sources cell. We read the server's string with patterns rather than a full HTML parser, because the renderer authors each piece in one stable form.
+ * @param displayRow - The row's HTML.
+ * @returns The cell.
+ */
+function readCell(displayRow: string): SourcesCell {
 
-  test("a channel website's option carries the tag the list ranks it under, so a list leaving out its domain's service keeps it", async () => {
+  const html = /<button type="button" class="sources-cell"[\s\S]*?<\/button>/.exec(displayRow)?.[0];
+
+  assert.ok(html, "the row must render a Sources cell");
+
+  const span = /<span class="provider-display"([^>]*)>([^<]*)<\/span>/.exec(html);
+  const attributes = span?.[1] ?? "";
+
+  return {
+
+    html,
+    icon: span ? { domain: /data-domain="([^"]*)"/.exec(attributes)?.[1] ?? null, iconUrl: /data-icon-url="([^"]*)"/.exec(attributes)?.[1] ?? null } : null,
+    label: /aria-label="([^"]*)"/.exec(html)?.[1] ?? "",
+    name: span?.[2] ?? null,
+    next: Array.from(html.matchAll(/<span class="provider-display"[^>]* data-logo-only>([^<]*)<\/span>/g), (match) => match[1] ?? ""),
+    none: html.includes("<em class=\"no-provider-label\">No available sources</em>"),
+    ownOrder: html.includes("<span class=\"badge badge-next-stream\">Own order</span>")
+  };
+}
+
+/**
+ * Reads a source's name, as the cell names it.
+ * @param channelKey - The channel's key.
+ * @param sourceKey - The source's key.
+ * @returns The source's label.
+ */
+function labelOf(channelKey: string, sourceKey: string): string {
+
+  const label = getServiceGroup(channelKey)?.variants.find((source) => source.key === sourceKey)?.label;
+
+  assert.ok(label, "precondition: " + channelKey + " holds " + sourceKey);
+
+  return label;
+}
+
+/**
+ * Reads the value the Sources column sorts a row by: the sort value of the row's third cell, the one holding the Sources button.
+ * @param displayRow - The row's HTML.
+ * @returns The sort value.
+ */
+function sourcesSortValue(displayRow: string): string {
+
+  return /<td class="ch-key"[^>]*>[^<]*<\/td>\s*<td [^>]*>[\s\S]*?<\/td>\s*<td data-sort-value="([^"]*)">\s*<button type="button" class="sources-cell"/
+    .exec(displayRow)?.[1] ?? "";
+}
+
+/**
+ * Reads the label a channel's own binding gives it, the name a Sources key read from the listing's channel alone would sort by.
+ * @param channelKey - The channel's key.
+ * @returns The listing channel's service label.
+ */
+function bindingLabelOf(channelKey: string): string {
+
+  const entry = getChannelListing().find(({ key }) => key === channelKey);
+
+  assert.ok(entry, "precondition: the listing holds " + channelKey);
+
+  return getChannelServiceLabel(entry.channel);
+}
+
+/**
+ * Reads the class attribute the row's <tr> carries.
+ * @param displayRow - The row's HTML.
+ * @returns The row's classes.
+ */
+function rowClasses(displayRow: string): string[] {
+
+  return (/<tr [^>]*class="([^"]*)"/.exec(displayRow)?.[1] ?? "").split(" ");
+}
+
+/**
+ * Reads the title the row's health icon carries, the sentence the health panel shows.
+ * @param displayRow - The row's HTML.
+ * @returns The title.
+ */
+function healthTitle(displayRow: string): string {
+
+  return /class="btn-icon btn-icon-health[^"]*" title="([^"]*)"/.exec(displayRow)?.[1] ?? "";
+}
+
+describe("the Sources cell reads the channel's own choices and the tag the list ranks each source under", () => {
+
+  test("a channel website leads on the tag the list ranks it under, so a list leaving out its domain's service keeps it", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -77,17 +141,16 @@ describe("the row's select reads the channel's own choices and the tag the list 
 
     await mutateServiceOrder([ "direct", "hulu" ]);
 
-    const own = parseDropdownOptions(generateChannelRowHtml("usa")).find((option) => option.value === "usa");
+    try {
 
-    await mutateServiceOrder([]);
+      assert.equal(readCell(generateChannelRowHtml("usa")).name, labelOf("usa", "usa"), "Channel Website, not the domain's service, keeps the source first");
+    } finally {
 
-    assert.ok(own, "precondition: the row lists the channel's own website");
-    assert.equal(own.tag, "direct", "the client filters the option by Channel Website, not by its domain's service");
-    assert.equal(own.hidden, false, "the server leaves it eligible");
-    assert.equal(own.selected, true, "and tunes it first");
+      await mutateServiceOrder([]);
+    }
   });
 
-  test("a source switched off renders hidden though its service is on the list", async () => {
+  test("a source switched off leaves the cell though its service is on the list, and marks the channel's own order", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -99,15 +162,21 @@ describe("the row's select reads the channel's own choices and the tag the list 
     });
     await mutateServiceOrder([ "cox", "hulu" ]);
 
-    const options = parseDropdownOptions(generateChannelRowHtml("abcnews"));
+    try {
 
-    await mutateServiceOrder([]);
+      const cell = readCell(generateChannelRowHtml("abcnews"));
 
-    assert.equal(options.find((option) => option.value === "abcnews-hulu")?.hidden, true, "the source switched off is not eligible");
-    assert.equal(options.find((option) => option.value === "abcnews")?.hidden, false, "and the source left on is");
+      assert.equal(cell.name, labelOf("abcnews", "abcnews"), "the source left on leads");
+      assert.deepEqual(cell.next, [], "and nothing follows it");
+      assert.doesNotMatch(cell.label, new RegExp(labelOf("abcnews", "abcnews-hulu")), "the source switched off is named nowhere in the cell");
+      assert.equal(cell.ownOrder, true, "a switch is an order of the channel's own");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
   });
 
-  test("a channel with every source off says so in place of its sources, and a channel with one on hides the label", async () => {
+  test("a channel with every source off says so in place of its sources, and a channel with one on does not", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -116,8 +185,59 @@ describe("the row's select reads the channel's own choices and the tag the list 
     const sources = getServiceGroup("abcnews")?.variants.map((variant) => variant.key) ?? [];
 
     assert.ok(sources.length > 1, "precondition: the channel holds several sources");
-    assert.match(generateChannelRowHtml("abcnews"), /<em class="no-provider-label" style="display:none">No available services<\/em>/,
-      "a channel with a source hides the label");
+    assert.equal(readCell(generateChannelRowHtml("abcnews")).none, false, "a channel with a source names it");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { off: sources };
+    });
+
+    const cell = readCell(generateChannelRowHtml("abcnews"));
+
+    assert.equal(cell.none, true, "the table says so");
+    assert.equal(cell.name, null, "and names no source");
+    assert.match(cell.label, /^Sources for [^:]+: none available$/, "and so does its label");
+    assert.equal(cell.ownOrder, true, "the switches are the channel's own order, which the badge marks");
+  });
+
+  test("a channel with no choice of its own carries no badge, and neither does a stored empty list", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    assert.equal(readCell(generateChannelRowHtml("abcnews")).ownOrder, false, "nothing stored, nothing marked");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { first: [], off: [] };
+    });
+
+    assert.equal(readCell(generateChannelRowHtml("abcnews")).ownOrder, false, "the badge tests each list's length, as the count of own orders does");
+  });
+
+  test("the cell is the button opening the channel's sources", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { html } = readCell(generateChannelRowHtml("abcnews"));
+
+    assert.ok(html.includes("data-click-action=\"" + ACTIONS.openChannelSources + "\""), "the button takes the action the health panel's Open Sources takes");
+    assert.ok(html.includes("data-channel-key=\"abcnews\""), "and names its channel");
+  });
+});
+
+describe("a channel with no source a tune could try", () => {
+
+  test("every source off stays in view with a class of its own, its health sentence saying why", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const sources = getServiceGroup("abcnews")?.variants.map((variant) => variant.key) ?? [];
 
     await mutateChannels((data) => {
 
@@ -126,89 +246,275 @@ describe("the row's select reads the channel's own choices and the tag the list 
 
     const row = generateChannelRowHtml("abcnews");
 
-    assert.match(row, /<em class="no-provider-label">No available services<\/em>/, "the table says so");
-    assert.match(row, /<select class="provider-select"[^>]* style="display:none"/, "and the select gives way");
+    assert.ok(rowClasses(row).includes("channel-sources-off"), "the row dims and stays in view");
+    assert.equal(rowClasses(row).includes("channel-unavailable"), false, "the class hide-disabled reads stays off");
+    assert.equal(healthTitle(row), "Every source is off, so this channel has no available sources.");
   });
-});
 
-describe("variant dropdown rendering under the service filter", () => {
+  test("a source off with the rest on unchecked services reads as every source off, because a source the list holds is the user's to switch back on", async () => {
 
-  test("variant options outside serviceOrder carry the hidden attribute; enabled options do not", async () => {
-
-    /* The hidden-option rule directly: with serviceOrder = [hulu, sling], the dropdown for abcnews (a multi-service channel with cox/directv/hulu/sling/
-     * xfinity/yttv variants and no `direct` always-on tag) must mark every variant whose tag is not in {hulu, sling} as hidden, and leave hulu and sling
-     * unhidden. We use abcnews specifically because it has no `site` entry - the alphabetically-first service (cox) is its canonical, and cox-tagged variants
-     * are subject to the filter exactly like every other variant. Channels with `direct` (e.g., abc, which has a site URL) would short-circuit isServiceTagEnabled
-     * for their direct variant - that case is the subject of the direct-tag test, not this one.
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await mutateServiceOrder([ "hulu", "sling" ]);
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { off: ["abcnews-hulu"] };
+    });
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
-      const displayRow = generateChannelRowHtml("abcnews");
-      const options = parseDropdownOptions(displayRow);
+      const row = generateChannelRowHtml("abcnews");
 
-      assert.ok(options.length > 0, "abcnews must render a variant dropdown - it has multiple service variants");
-
-      // Partition the options into enabled-tag (hulu/sling) and filtered-out-tag groups, then assert hidden is absent on the first and present on the second.
-      // Iterating the partitioned arrays surfaces the offending variant in the assertion message rather than a generic "false !== true."
-      const enabled = new Set([ "hulu", "sling" ]);
-
-      for(const option of options) {
-
-        if(enabled.has(option.tag)) {
-
-          assert.equal(option.hidden, false, "tag " + option.tag + " is in serviceOrder but its option carries hidden");
-
-          continue;
-        }
-
-        assert.equal(option.hidden, true, "tag " + option.tag + " is NOT in serviceOrder but its option does not carry hidden");
-      }
+      assert.ok(rowClasses(row).includes("channel-sources-off"));
+      assert.equal(rowClasses(row).includes("channel-unavailable"), false);
+      assert.equal(readCell(row).none, true);
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("an empty serviceOrder list (no filter) renders every variant without hidden", async () => {
+  test("a channel whose every service is off the list hides until Show disabled, its health sentence saying why", async () => {
 
-    /* Filter cleared - isServiceTagEnabled returns true for every tag. Every variant option, regardless of tag, must render without the hidden attribute. This
-     * is the "no filter" baseline that the previous test's hidden-on-some assertion is measured against; a renderer that emitted hidden unconditionally (e.g.,
-     * a refactor that flipped the conditional) would pass the filtered-options test by accident on the filtered-out tags but fail this one by emitting hidden
-     * everywhere.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder(["paramountplus"]);
+
+    try {
+
+      const row = generateChannelRowHtml("abcnews");
+
+      assert.ok(rowClasses(row).includes("channel-unavailable"), "the class hide-disabled reads");
+      assert.equal(rowClasses(row).includes("channel-sources-off"), false, "and not the one that stays in view");
+      assert.equal(readCell(row).none, true, "the cell says so too");
+      assert.equal(healthTitle(row), "None of this channel&#39;s services is on your list, so it has no available sources.");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a channel with a source carries neither class", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const classes = rowClasses(generateChannelRowHtml("abcnews"));
+
+    assert.equal(classes.includes("channel-sources-off"), false);
+    assert.equal(classes.includes("channel-unavailable"), false);
+  });
+});
+
+describe("the Sources cell under the service list", () => {
+
+  test("a source off the list leaves the cell, the rest named in the list's order", async () => {
+
+    /* abcnews holds cox, directv, hulu, sling, xfinity and yttv sources and no website, so the list alone decides what the cell names. A channel with a website, abc
+     * among them, would keep that source through any list, which is the subject of its own row below.
      */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([ "sling", "hulu" ]);
+
+    try {
+
+      const row = generateChannelRowHtml("abcnews");
+      const cell = readCell(row);
+      const hulu = labelOf("abcnews", "abcnews-hulu");
+      const sling = labelOf("abcnews", "abcnews-sling");
+
+      assert.equal(cell.name, sling, "the list's first service leads");
+      assert.deepEqual(cell.next, [hulu], "the next follows");
+      assert.match(cell.label, new RegExp(": " + sling + ", " + hulu + "$"), "the label names each source the walk holds, and no other");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a longer walk shows every source after the first, in the walk's order", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([ "cox", "hulu", "sling", "yttv" ]);
+
+    try {
+
+      assert.deepEqual(readCell(generateChannelRowHtml("abcnews")).next, [ "abcnews-hulu", "abcnews-sling", "abcnews-yttv" ].map((key) => labelOf("abcnews", key)));
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a stored order wins over the list's while its service is on the list", async () => {
+
+    // The counterpart to the row below: the same channel with a stored order and a list, where only whether the list holds the stored source differs.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => { promoteSource(data, "abcnews", "abcnews-hulu"); });
+    await mutateServiceOrder([ "sling", "hulu" ]);
+
+    try {
+
+      const cell = readCell(generateChannelRowHtml("abcnews"));
+
+      assert.equal(cell.name, labelOf("abcnews", "abcnews-hulu"), "the stored source leads");
+      assert.deepEqual(cell.next, [labelOf("abcnews", "abcnews-sling")], "the list's order follows it");
+      assert.equal(cell.ownOrder, true, "and the badge marks it");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a stored source off the list leaves the head to the first source the list holds, and the cell says nothing of it", async () => {
+
+    /* With the stored order on yttv and a list of hulu alone, the walk holds hulu. The fallback is silent at the cell level: no class says unavailable, no fallback
+     * marker shows, and the stored source is named nowhere, so a change that adds such an indicator comes to this row deliberately. The badge stands, because the stored
+     * name is still the channel's own order, kept for when the service returns to the list.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => { promoteSource(data, "abcnews", "abcnews-yttv"); });
+    await mutateServiceOrder(["hulu"]);
+
+    try {
+
+      const cell = readCell(generateChannelRowHtml("abcnews"));
+
+      assert.equal(cell.name, labelOf("abcnews", "abcnews-hulu"), "the source the list holds leads");
+      assert.deepEqual(cell.next, [], "and nothing follows it");
+      assert.doesNotMatch(cell.label, new RegExp(labelOf("abcnews", "abcnews-yttv")), "the stored source is named nowhere");
+      assert.equal(cell.html.includes("class=\"unavailable\""), false, "no element carries class=\"unavailable\" inside the cell");
+      assert.equal(cell.html.includes("class=\"fallback-"), false, "no element carries a class starting with \"fallback-\" inside the cell");
+      assert.equal(cell.none, false, "and the cell does not say the channel has no sources");
+      assert.equal(cell.ownOrder, true, "the stored name is still the channel's own");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("with no stored order and the channel's own service off the list, the source the list holds leads", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder(["hulu"]);
+
+    try {
+
+      const cell = readCell(generateChannelRowHtml("abcnews"));
+
+      assert.equal(cell.name, labelOf("abcnews", "abcnews-hulu"));
+      assert.equal(cell.ownOrder, false, "nothing is stored, so nothing is marked");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a list leaving out Channel Website still leads with a channel's website, which no list can leave out", async () => {
+
+    /* isServiceTagEnabled answers true for "direct" whatever the list holds, because a network's own site needs no subscription. A change that consulted only the list
+     * would silently take the website out of every cell here.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder(["hulu"]);
+
+    try {
+
+      const cell = readCell(generateChannelRowHtml("abc"));
+
+      assert.equal(cell.name, labelOf("abc", "abc"), "the website leads");
+      assert.deepEqual(cell.next, [labelOf("abc", "abc-hulu")], "and the listed service follows");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("Channel Website stands in when the list holds none of a channel's services, whatever is stored", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => { promoteSource(data, "abc", "abc-yttv"); });
+    await mutateServiceOrder(["paramountplus"]);
+
+    try {
+
+      const cell = readCell(generateChannelRowHtml("abc"));
+
+      assert.equal(cell.name, labelOf("abc", "abc"), "the network's own website is the only source left");
+      assert.deepEqual(cell.next, [], "and nothing follows it");
+      assert.doesNotMatch(cell.label, new RegExp(labelOf("abc", "abc-yttv")), "the stored source is named nowhere");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+});
+
+describe("the Sources cell with no list saved", () => {
+
+  test("names the head alone and no fallback, because no list means no fallback", async () => {
+
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     await mutateServiceOrder([]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
-    const options = parseDropdownOptions(displayRow);
+    const cell = readCell(generateChannelRowHtml("abcnews"));
+    const first = labelOf("abcnews", "abcnews");
 
-    assert.ok(options.length > 0, "abcnews must render a variant dropdown");
-
-    for(const option of options) {
-
-      assert.equal(option.hidden, false, "with no filter, tag " + option.tag + " must render without hidden");
-    }
+    assert.equal(cell.name, first, "the channel's usual source leads");
+    assert.deepEqual(cell.next, [], "no second source is shown though the channel holds several");
+    assert.match(cell.label, new RegExp(": " + first + "$"), "and the label names the head alone");
   });
 
-  test("the direct tag is never hidden even when serviceOrder excludes everything else", async () => {
+  test("a stored order names its head alone too", async () => {
 
-    /* By-design behavior: isServiceTagEnabled returns true for tag "direct" regardless of serviceOrder, because direct-streaming sources (network-owned site
-     * URLs like abc.com) do not require a subscription and should always be available. abc has a site
-     * variant alongside its cox/directv/hulu/etc. variants; the site variant carries the `direct` tag. With serviceOrder = [hulu], every option except
-     * hulu and direct carries hidden, and the `direct` option must stay unhidden even though the filter does not name it.
-     *
-     * A regression that "tightened" isServiceTagEnabled to consult only serviceOrder.includes() would silently break this: users who set a narrow service
-     * filter would suddenly lose access to the direct sources in their dropdowns. This test fails loud at that moment.
-     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([]);
+    await mutateChannels((data) => { promoteSource(data, "abcnews", "abcnews-yttv"); });
+
+    const cell = readCell(generateChannelRowHtml("abcnews"));
+
+    assert.equal(cell.name, labelOf("abcnews", "abcnews-yttv"), "the stored source leads, since a user can choose the first source with no list");
+    assert.deepEqual(cell.next, [], "and nothing follows it");
+    assert.equal(cell.ownOrder, true, "the badge marks the choice");
+  });
+});
+
+describe("the Sources cell's icon", () => {
+
+  test("a head on a service draws the icon the service's tag names", async () => {
+
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
@@ -217,62 +523,73 @@ describe("variant dropdown rendering under the service filter", () => {
 
     try {
 
-      const displayRow = generateChannelRowHtml("abc");
-      const options = parseDropdownOptions(displayRow);
+      const meta = getServiceMeta().get("hulu");
 
-      const directOption = options.find((option) => option.tag === "direct");
-
-      assert.ok(directOption, "abc must include a direct variant (the site URL)");
-      assert.equal(directOption.hidden, false, "the direct variant must render without hidden regardless of the service filter");
+      assert.ok(meta?.domain, "precondition: the service knows its domain");
+      assert.deepEqual(readCell(generateChannelRowHtml("abcnews")).icon, { domain: meta.domain, iconUrl: meta.iconUrl ?? null });
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("when the stored selection's tag is filtered out, the dropdown selects the first-enabled variant", async () => {
+  test("a channel website, whose tag names no domain, draws its own URL's domain", async () => {
 
-    /* Documented fallback contract from src/config/services.ts getFirstSource(): when the stored serviceSelection points at a variant whose tag is no
-     * longer in serviceOrder, the resolver returns the head of the rank - the first source in the group whose tag is enabled. The
-     * multi-service branch of generateChannelRowHtml in table.ts calls getFirstSource to compute currentSelection, and marks the matching option as
-     * `selected`. Therefore, with the user's stored selection on yttv but serviceOrder excluding yttv, the rendered dropdown's `selected` option must be
-     * the first-enabled variant, not yttv.
-     *
-     * The yttv option itself still appears in the dropdown - filtered options are hidden, not removed - and it must carry `hidden`. We assert both: the
-     * `selected` flag landed on the fallback variant, and yttv's `hidden` flag is set. This asserts the resolver-renderer contract end-to-end so a future
-     * refactor that changed either side independently (e.g., a renderer that ignored getFirstSource, or a resolver that returned the stale selection) would
-     * surface the divergence.
-     *
-     * Variant-iteration order: buildServiceGroups pushes the canonical entry first, then appends the remaining variant keys sorted alphabetically
-     * (variantKeys.sort() in services.ts). For abcnews the canonical is the cox entry (keyed as bare abcnews) followed by abcnews-directv, abcnews-hulu,
-     * abcnews-sling, abcnews-xfinity, abcnews-yttv. With serviceOrder = [hulu], the rank walks the sources and leads with the first one
-     * whose tag is in serviceOrder. The asserted fallback is therefore the hulu variant (abcnews-hulu).
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    // Seed: user selected the yttv variant, then filtered services to hulu only. The yttv selection is now stale relative to the filter.
-    await setFirstSource("abcnews", "abcnews-yttv");
-    await mutateServiceOrder(["hulu"]);
+    assert.equal(readCell(generateChannelRowHtml("usa")).icon?.domain, getAuthDomainForChannel("usa"));
+  });
+
+  test("a URL the user entered leads under its own name, drawing its own domain", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: "https://mytv.example.test/live" };
+    });
+
+    const cell = readCell(generateChannelRowHtml("abc"));
+
+    assert.equal(cell.name, labelOf("abc", "abc"), "the group's label names the custom source");
+    assert.equal(cell.icon?.domain, getAuthDomainForChannel("abc"));
+    assert.ok(getAuthDomainForChannel("abc").endsWith("example.test"), "precondition: the domain is the entered URL's");
+  });
+
+  test("a channel with one source names it from the channel, drawing its URL's domain, with nothing after it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-own"] = { name: "My Own", url: "https://watch.example.test/live" };
+    });
+
+    const cell = readCell(generateChannelRowHtml("my-own"));
+
+    assert.equal(cell.icon?.domain, getAuthDomainForChannel("my-own"));
+    assert.ok(cell.name, "the one source has a name");
+    assert.deepEqual(cell.next, []);
+    assert.equal(cell.ownOrder, false);
+  });
+
+  test("a channel with no source names no icon", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder(["paramountplus"]);
 
     try {
 
-      const displayRow = generateChannelRowHtml("abcnews");
-      const options = parseDropdownOptions(displayRow);
-
-      const selectedOption = options.find((option) => option.selected);
-
-      assert.ok(selectedOption, "exactly one option must carry the selected flag");
-      assert.equal(selectedOption.tag, "hulu", "the selected option must be the first-enabled variant (hulu) - getFirstSource's fallback");
-      assert.equal(selectedOption.value, "abcnews-hulu", "the selected option's value must be the hulu variant key");
-
-      // The user's stored selection (yttv) still appears as an option but must be hidden, since its tag is not in serviceOrder.
-      const yttvOption = options.find((option) => option.tag === "yttv");
-
-      assert.ok(yttvOption, "the yttv option must still appear in the dropdown - filtered options are hidden, not removed");
-      assert.equal(yttvOption.hidden, true, "the yttv option must carry hidden because its tag is filtered out");
-      assert.equal(yttvOption.selected, false, "the yttv option must NOT carry selected when its tag is filtered out (selection moved to fallback)");
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).icon, null);
     } finally {
 
       await mutateServiceOrder([]);
@@ -280,189 +597,135 @@ describe("variant dropdown rendering under the service filter", () => {
   });
 });
 
-describe("variant fallback contract under service filter", () => {
+describe("the Sources column keeps its place and its sort", () => {
 
-  /* These tests assert the variant fallback CONTRACT - the rule the renderer uses when the user's stored selection (or the canonical's own service tag) lands
-   * outside the active serviceOrder filter. The contract is implemented in src/config/services.ts:
-   * getFirstSource() returns the head of the rank when the resolved service tag is filtered out, and falls through to the canonical/selection
-   * when no variant is enabled. The multi-service branch of generateChannelRowHtml in table.ts passes the getFirstSource output to mark `selected` on the matching
-   * <option>. The cumulative observation: the variant cell does NOT emit any cell-level indicator (banner, pill, "unavailable" badge) - the only signal of fallback
-   * is which option carries `selected` and which carry `hidden`.
-   *
-   * The tests below assert these aspects:
-   *
-   *   1. Negative observation - no cell-level "unavailable" indicator is emitted outside the dropdown. The fallback is silent at the cell level; the dropdown's
-   *      `selected` flag is the only signal.
-   *   2. Positive control - when the stored selection's tag IS enabled, no fallback applies and the stored selection wins.
-   *   3. Canonical-tag-filtered, no user selection: alphabetically-first enabled variant wins (the getFirstSource "no selection + canonical filtered" branch).
-   *   4. Direct-as-fallback - with a filter that excludes every non-direct tag, the canonical's `direct` tag is always enabled and wins as the fallback.
-   *
-   * The negative-observation test confirms directly that the cell does NOT emit an "unavailable" badge. If a future redesign adds a badge, the assertion
-   * fails and the renderer's contract change must be intentional (the test is updated alongside the renderer).
-   *
-   * The renderer's behavior matches the design intent: binding follows the service filter while identity persists. There is no cell-level "unavailable"
-   * indicator - the dropdown's `selected` and `hidden` flags are the only signal.
-   */
+  test("the third cell sorts on the first source's label, whichever source that is", async () => {
 
-  test("no cell-level unavailable indicator: variant cell renders only the dropdown when stored selection is filtered out", async () => {
-
-    /* Investigation assertion. With the user's stored selection on yttv and serviceOrder = [hulu], the variant cell <td> emits the dropdown <select>...</select> and
-     * a "no available services" <em> placeholder (always present, hidden when isAvailableByService is true), but NO additional badge, banner, or text node
-     * indicating "your selection is unavailable." We assert this with negative substring checks on the sliced variant <td>: no class="unavailable", no
-     * class="fallback-", and no static <span class="provider-name"> - any of which would signal a cell-level indicator. A future renderer that adds an
-     * "unavailable" indicator would trip one of these checks and require the test to be updated alongside the renderer change - which is the point: changes to
-     * the cell-level contract should be deliberate.
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abcnews", "abcnews-yttv");
+    const sortValue = (): string => sourcesSortValue(generateChannelRowHtml("abcnews"));
+
+    assert.equal(sortValue(), labelOf("abcnews", "abcnews").toLowerCase());
+
     await mutateServiceOrder(["hulu"]);
 
     try {
 
-      const displayRow = generateChannelRowHtml("abcnews");
-
-      /* Slice out the service column from the row. We locate the <td> that contains the provider-select element, using the select's class="provider-select" as
-       * the structural landmark. The tempered pattern - (?:[^<]|<(?!\/td>))*? on each side - matches anything except a closing </td>, ensuring the slice stays
-       * within a single <td>...</td> boundary and never crosses into an adjacent column. Anchoring on the select's class keeps this resilient to incidental
-       * column-content changes elsewhere in the row.
-       */
-      const selectMatch = /<td[^>]*>(?:[^<]|<(?!\/td>))*?<select class="provider-select"[^>]*>[\s\S]*?<\/select>(?:[^<]|<(?!\/td>))*?<\/td>/.exec(displayRow);
-
-      assert.ok(selectMatch, "service column must contain a <select class=\"provider-select\">");
-
-      const td = selectMatch[0];
-
-      /* No cell-level fallback indicator is emitted. The cell carries the no-provider-label <em>, the <select>, and nothing else cell-scoped (no
-       * <span class="unavailable">, no badge pills, no inline text indicating fallback). We use negative substring assertions rather than a positive enumeration
-       * because the negative is the contract: anything user-visible at the cell level outside the dropdown would be a behavior change worth reviewing.
-       */
-      assert.equal(td.includes("class=\"unavailable\""), false, "no element carries class=\"unavailable\" inside the variant cell");
-      assert.equal(td.includes("class=\"fallback-"), false, "no element carries a class starting with \"fallback-\" inside the variant cell");
-      assert.equal(td.includes("<span class=\"provider-name\""), false, "the static provider-name span is not emitted for a multi-service channel");
-
-      // Cross-check: the dropdown still emits both the user's stale selection AND the fallback option (visibility distinguished by hidden attribute, not by removal).
-      const options = parseDropdownOptions(displayRow);
-      const selected = options.find((o) => o.selected);
-      const yttv = options.find((o) => o.tag === "yttv");
-
-      assert.ok(selected, "exactly one option carries selected");
-      assert.equal(selected.tag, "hulu", "the selected option is the first-enabled variant");
-      assert.ok(yttv, "the user's stored selection still appears in the dropdown");
-      assert.equal(yttv.hidden, true, "the user's stored selection is hidden, not removed");
+      assert.equal(sortValue(), labelOf("abcnews", "abcnews-hulu").toLowerCase(), "a list moving the head moves the sort");
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("positive control: when the stored selection's tag is enabled, the stored selection wins (no fallback)", async () => {
+  test("a custom first source sorts on the group's label the cell names it with, apart from its URL's service", async () => {
 
-    /* Counterfactual to the fallback contract. The user has selected abcnews-hulu; serviceOrder = [hulu] makes that selection valid. The dropdown's `selected`
-     * flag must land on abcnews-hulu, not on any other variant. This asserts the "fallback only fires when the stored selection is filtered out" branch of
-     * getFirstSource - if the resolver erroneously fell back even when the selection was enabled, this test would fail loudly.
-     *
-     * Using the same channel and the same serviceOrder as the canonical-fallback test (the "no user selection + canonical's tag filtered out" test,
-     * described in the suite header) - only the stored selection differs. The dropdown rendering is otherwise identical, so the contract assertion is precise:
-     * selection-enabled vs selection-filtered is the single variable.
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setFirstSource("abcnews", "abcnews-hulu");
-    await mutateServiceOrder(["hulu"]);
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: "https://mytv.example.test/live" };
+    });
+
+    const row = generateChannelRowHtml("abc");
+    const name = readCell(row).name ?? "";
+
+    assert.equal(name, labelOf("abc", "abc"), "precondition: the cell names the custom source by its group's label");
+    assert.notEqual(bindingLabelOf("abc").toLowerCase(), name.toLowerCase(), "precondition: the channel's binding names it apart");
+    assert.equal(sourcesSortValue(row), name.toLowerCase());
+  });
+
+  test("a channel's original named first sorts on the group's label the cell names it with", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["cnn"] = { url: "https://example.test/my-cnn" };
+      data.channelSources["cnn"] = { first: ["cnn:predefined"] };
+    });
+
+    const row = generateChannelRowHtml("cnn");
+    const name = readCell(row).name ?? "";
+
+    assert.equal(name, labelOf("cnn", "cnn:predefined"), "precondition: the original leads under its group's label");
+    assert.equal(sourcesSortValue(row), name.toLowerCase());
+  });
+
+  test("with no list saved, a channel sorts on the one source its walk holds", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([]);
+    await mutateChannels((data) => { promoteSource(data, "abcnews", "abcnews-yttv"); });
+
+    const row = generateChannelRowHtml("abcnews");
+
+    assert.deepEqual(readCell(row).next, [], "precondition: the walk holds one source");
+    assert.equal(sourcesSortValue(row), labelOf("abcnews", "abcnews-yttv").toLowerCase());
+  });
+
+  test("a channel with several sources sorts on the ranked head's label", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([ "hulu", "yttv" ]);
 
     try {
 
-      const displayRow = generateChannelRowHtml("abcnews");
-      const options = parseDropdownOptions(displayRow);
-      const selected = options.find((o) => o.selected);
+      await mutateChannels((data) => { promoteSource(data, "abcnews", "abcnews-yttv"); });
 
-      assert.ok(selected, "exactly one option carries selected");
-      assert.equal(selected.value, "abcnews-hulu", "the stored selection wins when its tag is enabled");
-      assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
+      const row = generateChannelRowHtml("abcnews");
+
+      assert.ok(readCell(row).next.length > 0, "precondition: more sources follow the head");
+      assert.equal(sourcesSortValue(row), labelOf("abcnews", "abcnews-yttv").toLowerCase());
     } finally {
 
       await mutateServiceOrder([]);
     }
   });
 
-  test("no user selection + canonical's tag filtered out: alphabetically-first enabled variant wins", async () => {
+  test("a channel with nothing to walk sorts by the key a channel with no tags takes, after the channels naming a source", async () => {
 
-    /* The "no selection" branch of getFirstSource: when the channel names no source and the canonical's own tag is filtered out, the
-     * resolver returns the head of the rank. For abcnews (no site entry), the canonical's URL is the cox URL (cox is the alphabetically-first
-     * service among abcnews's variants); its tag is "cox". With serviceOrder = [hulu], the canonical is filtered out. the rank walks the
-     * group's variants in alphabetical order (set by buildServiceGroups in services.ts) and returns the first whose tag is in serviceOrder.
-     *
-     * The variants for abcnews are: abcnews (canonical, cox tag - cox is the alphabetically-first service so it keys the bare canonical and emits no
-     * abcnews-cox variant), then abcnews-directv, abcnews-hulu, abcnews-sling, abcnews-xfinity, abcnews-yttv. Iteration encounters abcnews first (cox -
-     * filtered), then abcnews-directv (filtered), then abcnews-hulu (enabled). Therefore the dropdown's `selected` lands on abcnews-hulu.
-     *
-     * Note: this test uses no setFirstSource call; channelSources holds nothing for abcnews. The resolver branches on the absence of a selection, not on the
-     * filter status of an explicit selection - distinct from the "selection-filtered" branch the stale-selection tests cover.
-     */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await mutateServiceOrder(["hulu"]);
-
-    try {
-
-      const displayRow = generateChannelRowHtml("abcnews");
-      const options = parseDropdownOptions(displayRow);
-      const selected = options.find((o) => o.selected);
-
-      assert.ok(selected, "exactly one option carries selected");
-      assert.equal(selected.value, "abcnews-hulu", "with no stored selection and canonical filtered out, the first-enabled variant (alphabetical) wins");
-      assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
-    } finally {
-
-      await mutateServiceOrder([]);
-    }
-  });
-
-  test("direct-as-fallback: when the filter excludes every non-direct tag, the canonical's direct tag wins", async () => {
-
-    /* The interaction between the always-on `direct` rule and the fallback resolver. abc has a site URL on its canonical
-     * (tag = direct), and the direct tag is enabled regardless of serviceOrder content (isServiceTagEnabled returns true for "direct" unconditionally). With a
-     * filter that names a known tag matching no abc variant (paramountplus), every non-direct variant is filtered out but the canonical (direct) is not. With the
-     * user's stored selection on a filtered tag (abc-yttv), getFirstSource returns the head of the rank, which walks alphabetically and returns the canonical
-     * abc - the only enabled variant remaining.
-     *
-     * This asserts the renderer-resolver collaboration around the direct rule: a filter that excludes all paid-service tags does NOT leave the user with no
-     * usable variant - the network-owned site URL remains accessible. A regression that "tightened" isServiceTagEnabled to drop the direct carve-out would
-     * surface here as the dropdown selecting nothing or selecting the stale yttv (depending on which side of the contract regressed first).
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    await setFirstSource("abc", "abc-yttv");
     await mutateServiceOrder(["paramountplus"]);
 
     try {
 
-      const displayRow = generateChannelRowHtml("abc");
-      const options = parseDropdownOptions(displayRow);
-      const selected = options.find((o) => o.selected);
+      const row = generateChannelRowHtml("abcnews");
 
-      assert.ok(selected, "exactly one option carries selected when direct serves as the fallback");
-      assert.equal(selected.tag, "direct", "the selected option's tag is direct (the only enabled variant)");
-      assert.equal(selected.value, "abc", "the selected option is the canonical abc entry whose URL is the network site");
-
-      // The user's filtered-out yttv selection appears with hidden but does NOT carry selected.
-      const yttv = options.find((o) => o.tag === "yttv");
-
-      assert.ok(yttv, "the yttv option still appears in the dropdown (hidden, not removed)");
-      assert.equal(yttv.hidden, true, "the yttv option carries hidden because its tag is filtered out");
-      assert.equal(yttv.selected, false, "the yttv option does not carry selected; the direct fallback won");
+      assert.equal(readCell(row).none, true, "precondition: the cell names no source");
+      assert.equal(sourcesSortValue(row), "zz", "the key a channel with no tags takes");
     } finally {
 
       await mutateServiceOrder([]);
     }
+  });
+
+  test("a channel's name reaches the label escaped once", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["my-own"] = { name: "<b>\"Mine\"</b>", url: "https://watch.example.test/live" };
+    });
+
+    assert.ok(readCell(generateChannelRowHtml("my-own")).label.startsWith("Sources for &lt;b&gt;&quot;Mine&quot;&lt;/b&gt;: "));
   });
 });

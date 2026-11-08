@@ -34,6 +34,13 @@ import { writeProcessFields } from "./index.ts";
 // strip, and the constant is exported for building a synthetic key.
 export const PREDEFINED_SUFFIX = ":predefined";
 
+/* The row a save carries for a custom source being added. Its key sits outside the channel-key pattern, so it can never name a channel, and it lasts only as far as the
+ * write, which maps it to the channel's own key. It ranks as a custom source does, and its service is unknown until the write reads its URL, so it sits under the one tag
+ * every list holds.
+ */
+export const CUSTOM_SOURCE_TOKEN = "+custom";
+export const NEW_CUSTOM_SOURCE: SourceEntry = { custom: true, key: CUSTOM_SOURCE_TOKEN, label: "Your URL", listTag: "direct", tag: "direct" };
+
 /**
  * Reports whether a channel key carries the :predefined suffix, the synthetic key of the entry that points back to the original predefined channel in a user
  * override's service group.
@@ -77,6 +84,9 @@ export type SourceRow = SourceEntry & { readonly off: boolean };
 // Why a channel can or cannot be tuned: it has an eligible source, every source the list holds is switched off, or the list holds none of its sources.
 export type ChannelAvailability = "available" | "sourcesOff" | "unlisted";
 
+// What the service list knows of each service, by tag.
+export type ServiceMeta = ReadonlyMap<string, ReturnType<typeof getAllServiceTags>[number]>;
+
 // Service Tag System.
 
 // The running service list, the one copy every reader of it consults: the persisted list in CONFIG.channels.serviceOrder, restricted to the tags the loaded channels and
@@ -92,7 +102,7 @@ let serviceOrder: string[] = [];
 export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): string {
 
   // If the channel specifies a user-defined profile, use that profile's serviceTag rather than deriving from the URL. This ensures channels with explicit profile
-  // assignments are grouped under the correct service filter even when their URL domain has a different builtin serviceTag.
+  // assignments resolve to the profile's service tag even when their URL domain has a different builtin serviceTag.
   if(channel.profile) {
 
     const profileService = resolveUserProfileService(channel.profile);
@@ -333,6 +343,16 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
 }
 
 /**
+ * Gets what the service list knows of each service by tag, for a surface that names or draws services one at a time. Building it walks the catalog, so a surface
+ * rendering many rows builds it once.
+ * @returns Each service's display name, domain and icon URL, by tag.
+ */
+export function getServiceMeta(): ServiceMeta {
+
+  return new Map(getAllServiceTags().map((info) => [ info.tag, info ]));
+}
+
+/**
  * Gets the running service list.
  * @returns Copy of the list, in rank order. Empty means the user has not chosen one (all shown).
  */
@@ -342,10 +362,10 @@ export function getServiceOrder(): string[] {
 }
 
 /**
- * Sets the running service filter, the module cache every filter reader consults, and writes nothing else. The cache is the running filter and
- * CONFIG.channels.serviceOrder is the persisted list: applyServiceOrder derives the filter from the list, at boot and in the handler a save or a process
+ * Sets the running service list, the module cache every list reader consults, and writes nothing else. The cache is the running list and
+ * CONFIG.channels.serviceOrder is the persisted list: applyServiceOrder derives the running list from the persisted one, at boot and in the handler a save or a process
  * write of the list dispatches.
- * @param tags - The service tags the filter enables. Empty array means "no filter" (all services shown).
+ * @param tags - The service tags the list enables. Empty array means "no list" (all services shown).
  */
 export function setServiceOrder(tags: readonly string[]): void {
 
@@ -353,16 +373,16 @@ export function setServiceOrder(tags: readonly string[]): void {
 }
 
 /**
- * Makes a persisted service list the running filter, restricted to the tags the loaded channels and user domains know, with one warning naming any tag it
- * ignores. This is the one statement of the rule that an unknown tag never reaches the running filter: the boot applies it to the persisted list once the
+ * Makes a persisted service list the running list, restricted to the tags the loaded channels and user domains know, with one warning naming any tag it
+ * ignores. This is the one statement of the rule that an unknown tag never reaches the running list: the boot applies it to the persisted list once the
  * service groups are built, and the handler applies it to the written list whenever a save changes the list or a process write writes it. The file keeps the
  * user's list rather than the restricted one, because a partial store load can shrink the known set, and persisting the restriction would then delete tags
- * that are legitimate once every store loads. A list whose every tag is unknown restricts to the empty filter, which shows every service.
+ * that are legitimate once every store loads. A list whose every tag is unknown restricts to the empty list, which shows every service.
  * @param tags - The persisted service list.
  */
 export function applyServiceOrder(tags: readonly string[]): void {
 
-  // An empty list is no filter, so there is nothing to restrict and no reason to collect the known tags.
+  // An empty list is no list, so there is nothing to restrict and no reason to collect the known tags.
   if(tags.length === 0) {
 
     setServiceOrder([]);
@@ -404,10 +424,10 @@ export function defaultServiceOrder(tags: readonly string[]): string[] {
 /**
  * Writes a new enabled-services list through one process write, so CONFIG holds the list as given before this resolves, and the file does too unless the store
  * refuses the write, which the answer reports and leaves the list in effect until the next restart. The write dispatches the registered handler, which makes
- * the list the running filter restricted to the tags known at that moment, as the boot and an import restrict it, so the route's same-request counts read the
- * new filter; it dispatches the handler even when the list equals the persisted one, which re-derives a running filter left narrower than the list. Empty
- * array means "no filter" (all services shown). A write that finds the upgrade's ordering still owed on disk takes it off: this list is the user's order, so a later boot
- * must not sort it.
+ * the list the running list restricted to the tags known at that moment, as the boot and an import restrict it, so the route's same-request counts read the
+ * new list; it dispatches the handler even when the list equals the persisted one, which re-derives a running list left narrower than the persisted one. Empty
+ * array means "no list" (all services shown). A list that lands is the user's order, so it closes the upgrade's prompt and takes off any ordering still owed on disk,
+ * which a later boot must not sort it for. An empty list is no order, so the prompt stands, and the ordering owed goes because that list has nothing to sort.
  * @param tags - The new enabled service tags.
  * @returns Whether the file took the write.
  */
@@ -415,70 +435,72 @@ export async function mutateServiceOrder(tags: readonly string[]): Promise<Proce
 
   const list = [...tags];
 
-  return writeProcessFields((stored) => ({
+  return writeProcessFields((stored) => {
 
-    "channels.serviceOrder": list,
-    ...((stored.channels?.servicesUpgrade === "order") ? { "channels.servicesUpgrade": "prompt" } : {})
-  }));
+    const state = stored.channels?.servicesUpgrade;
+    const upgrade = (list.length > 0) ? (((state === "order") || (state === "prompt")) ? "done" : undefined) : ((state === "order") ? "prompt" : undefined);
+
+    return { "channels.serviceOrder": list, ...(upgrade ? { "channels.servicesUpgrade": upgrade } : {}) };
+  });
 }
 
 /**
- * A change to the running service filter, measured against the running filter the write found. The sets compare the filter's lists, and an empty filter enables
- * every service, so a move to or from the empty filter reports only the tags listed on either side; a consumer that needs a service's enabled state reads
+ * A change to the running service list, measured against the running list the write found. The sets compare the lists, and an empty list enables
+ * every service, so a move to or from the empty list reports only the tags listed on either side; a consumer that needs a service's enabled state reads
  * isServiceTagEnabled.
  */
-export interface ServiceFilterChange {
+export interface ServiceOrderChange {
 
-  // The tags the new running filter lists and the previous one did not.
+  // The tags the new running list lists and the previous one did not.
   readonly added: ReadonlySet<string>;
 
-  // The tags the previous running filter listed and the new one does not.
+  // The tags the previous running list listed and the new one does not.
   readonly removed: ReadonlySet<string>;
 }
 
-// The service filter's observer, injected by the composition root (app.ts) through setServiceFilterObserver(), as the login-end observer is injected, so this
+// The service list's observer, injected by the composition root (app.ts) through setServiceOrderObserver(), as the login-end observer is injected, so this
 // module stays free of what its consumers do with a change. Null until wired.
-let serviceFilterObserver: Nullable<(change: ServiceFilterChange) => void> = null;
+let serviceOrderObserver: Nullable<(change: ServiceOrderChange) => void> = null;
 
 /**
- * Registers the observer invoked when the running service filter changes. It fires from the handler a save or a process write of the list dispatches, once for
- * each write that changes the running filter and never for a write that leaves it as it was. An ordinary boot sets the filter directly through applyServiceOrder, and
+ * Registers the observer invoked when the running service list changes. It fires from the handler a save or a process write of the list dispatches, once for
+ * each write that changes the running list and never for a write that leaves it as it was. An ordinary boot sets the list directly through applyServiceOrder, and
  * the composition root wires this after the channels load, so an upgrade boot's write of the list reaches no observer.
- * It runs before the dispatch commits the list to CONFIG, so a consumer reads the running filter, through isServiceTagEnabled or getServiceOrder, rather
+ * It runs before the dispatch commits the list to CONFIG, so a consumer reads the running list, through isServiceTagEnabled or getServiceOrder, rather
  * than CONFIG.channels.serviceOrder. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot refuse the write.
  * @param observer - Function to call with the change.
  */
-export function setServiceFilterObserver(observer: (change: ServiceFilterChange) => void): void {
+export function setServiceOrderObserver(observer: (change: ServiceOrderChange) => void): void {
 
-  serviceFilterObserver = observer;
+  serviceOrderObserver = observer;
 }
 
 /**
- * Realizes a change to the persisted service list, a save's or a process write's: the candidate's list becomes the running filter through the same restriction
- * the boot applies, and the dispatch commits the list itself to CONFIG as it was written. When the running filter changed, the service filter's observer hears
+ * Realizes a change to the persisted service list, a save's or a process write's: the candidate's list becomes the running list through the same restriction
+ * the boot applies, and the dispatch commits the list itself to CONFIG as it was written. When the running list changed, the service list's observer hears
  * what it gained and lost. Setting the cache cannot fail and a throwing observer is contained, so the handler refuses nothing.
  * @param _changes - The changes under the handler's prefix; the candidate carries the whole list, so the handler reads that instead.
  * @param next - The candidate running configuration.
  * @returns No rejections.
  */
-async function applyServiceFilterChange(_changes: readonly ConfigChange[], next: Readonly<Config>): Promise<readonly ChangeRejection[]> {
+async function applyServiceOrderChange(_changes: readonly ConfigChange[], next: Readonly<Config>): Promise<readonly ChangeRejection[]> {
 
   const previous = new Set(serviceOrder);
 
   applyServiceOrder(next.channels.serviceOrder);
 
   const current = new Set(serviceOrder);
-  const change: ServiceFilterChange = { added: current.difference(previous), removed: previous.difference(current) };
+  const change: ServiceOrderChange = { added: current.difference(previous), removed: previous.difference(current) };
 
-  // A write that leaves the running filter as it was, a repeat of the persisted list among them, changes nothing a consumer reads, so it notifies no one.
-  if(serviceFilterObserver && ((change.added.size > 0) || (change.removed.size > 0))) {
+  // A write that leaves the running list as it was, a repeat of the persisted list among them, changes nothing a consumer reads, so it notifies no one.
+  if(serviceOrderObserver && ((change.added.size > 0) || (change.removed.size > 0))) {
 
     try {
 
-      serviceFilterObserver(change);
+      serviceOrderObserver(change);
     } catch(error) {
 
-      LOG.warn("The service filter observer failed: %s.", formatError(error));
+      LOG.warn("The service list observer failed: %s.", formatError(error));
     }
   }
 
@@ -487,16 +509,16 @@ async function applyServiceFilterChange(_changes: readonly ConfigChange[], next:
 
 // Module-load side effect: register the handler once per process, as every config-change handler registers, so it is in place before the first save can reach
 // the reconcile.
-registerConfigChangeHandler("channels.serviceOrder", applyServiceFilterChange);
+registerConfigChangeHandler("channels.serviceOrder", applyServiceOrderChange);
 
 /**
- * Checks if a service tag is currently enabled. Returns true if the tag is enabled, if no filter is active (empty set), or if the tag is "direct".
+ * Checks if a service tag is currently enabled. Returns true if the tag is enabled, if no list is active (empty set), or if the tag is "direct".
  * @param tag - The service tag to check.
  * @returns True if the service is available.
  */
 export function isServiceTagEnabled(tag: string): boolean {
 
-  // No filter active - all services are enabled.
+  // No list active - all services are enabled.
   if(serviceOrder.length === 0) {
 
     return true;
@@ -1037,18 +1059,6 @@ export function isServiceVariant(key: string): boolean {
 }
 
 /**
- * Checks if a channel has multiple service options. Used to determine whether to show a service dropdown in the UI.
- * @param key - The channel key to check.
- * @returns True if the channel has more than one service variant.
- */
-export function hasMultipleServices(key: string): boolean {
-
-  const group = serviceGroups.get(key);
-
-  return (group !== undefined) && (group.variants.length > 1);
-}
-
-/**
  * Gets the canonical key for any channel key. For variant keys, returns the canonical key. For non-grouped or canonical keys, returns the input unchanged.
  * Handles the PREDEFINED_SUFFIX used when a user has overridden a predefined channel.
  * @param key - Any channel key.
@@ -1064,7 +1074,7 @@ export function getCanonicalKey(key: string): string {
 
 /**
  * Hydrates the in-memory choices cache from a serialized record. Called by mutateChannels' post-write hook (with the freshly-written disk state) and by
- * initializeUserChannels at startup. Never called by route code directly - mutations go through setFirstSource or a mutateChannels of their own.
+ * initializeUserChannels at startup. Never called by route code directly - a mutation goes through mutateChannels.
  * @param sources - Source choices keyed by canonical channel key.
  */
 export function setChannelSources(sources: Record<string, ChannelSourceChoice>): void {
@@ -1149,6 +1159,17 @@ function withSourceLabels<T extends SourceEntry>(canonicalKey: string, sources: 
 export function listChannelSources(canonicalKey: string): readonly SourceEntry[] {
 
   return withSourceLabels(canonicalKey, listSources(canonicalKey));
+}
+
+/**
+ * Gets the label a source is named by on every surface: the one its channel's list gives that key, so the Sources cell, the examples, the Streaming line and the sign-in
+ * guidance name a source alike. A key that resolves to no channel lists an entry with no label, which reads as none.
+ * @param sourceKey - The source's key: a canonical key, a variant key or a :predefined key.
+ * @returns The source's label, or null when its channel lists no source under that key.
+ */
+export function getSourceLabel(sourceKey: string): Nullable<string> {
+
+  return listChannelSources(getCanonicalKey(sourceKey)).find(({ key, label }) => (key === sourceKey) && (label !== ""))?.label ?? null;
 }
 
 // A source's place in the rank: a custom source ahead of everything, then the list's position, which a list leaving out Channel Website reads as first.
@@ -1369,10 +1390,8 @@ export function getResolvedChannel(key: string): ResolvedChannel | undefined {
 }
 
 /**
- * Resolves a variant channel key against pure predefined data (ignoring user overrides). Used for revert detection: when an edit's values match a variant's
- * predefined definition, the custom override can be dropped and the service selection switched to that variant. Predefined variant entries carry only
- * service-specific fields and canonicalKey; identity inherits from the canonical. This resolver layers the variant's service fields onto the canonical so
- * findMatchingVariant can compare form values against a fully-populated variant view.
+ * Resolves a variant channel key against pure predefined data (ignoring user overrides). Predefined variant entries carry only service-specific fields and canonicalKey;
+ * identity inherits from the canonical. This resolver layers the variant's service fields onto the canonical so a caller reads a fully-populated variant view.
  * @param key - The channel key (canonical or variant).
  * @returns The resolved predefined channel, or undefined when the key has no predefined definition.
  */
