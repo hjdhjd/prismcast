@@ -13,20 +13,22 @@ import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, cle
   deriveStreamHealth, describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod,
   isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordFailureStart, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess,
   resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
-import type { SourceAttemptStatus, StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
+import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
 import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, readFullscreenOwner,
   restoreVideoFullscreen, tuneToChannel, validateVideoElement, verifyFullscreen, watchFullscreenChanges } from "../browser/video.ts";
+import { emitStreamHealthChanged, projectSourceAttempts } from "./statusEmitter.ts";
 import { getCaptureImpairment, isLoginOnScreen, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { FullscreenRestore } from "../browser/video.ts";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { captureCodecName } from "./codec.ts";
 import { clearNativeInitState } from "./hlsSegments.ts";
 import { clearProbeCache } from "../native/probe.ts";
-import { emitStreamHealthChanged } from "./statusEmitter.ts";
 import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
 import { getShowName } from "./showInfo.ts";
@@ -62,8 +64,9 @@ import { systemClock } from "homebridge-plugin-utils";
  *    - Level 3: Full page navigation (the most disruptive option; two consecutive failures fall back to source reload, and repeated failures can trip the
  *      circuit breaker or hit the page-reload rate limit).
  *
- * 5. Circuit breaker: If too many failures occur within a time window (default: 10 failures in 5 minutes), the stream is considered fundamentally broken and the
- *    circuit breaker trips, terminating the stream. This prevents endless recovery attempts that consume resources.
+ * 5. Circuit breaker: If too many failures occur within a time window (default: 10 failures in 5 minutes), the source the stream plays is considered
+ *    fundamentally broken and the circuit breaker trips, giving up on that source, which the stream's owner answers with the channel's next source or the
+ *    stream's end. This prevents endless recovery attempts that consume resources.
  *
  * 6. Escalation reset: After SUSTAINED_PLAYBACK_REQUIRED (60 seconds) of healthy playback, the escalation level resets to 0, the source reload tracking clears, every
  *    failure counter (including the consecutive navigation-failure tally) clears, and the circuit breaker resets. This allows a stream that recovered to start fresh,
@@ -94,11 +97,13 @@ export interface MonitorStreamInfo {
   numericStreamId: number;
   serviceName: string;
 
+  /* The recovery metrics the stream keeps across the sources it plays, which the monitor of a source the stream may move to counts into, so the stream's end
+   * summary counts every source's recoveries. A stream's first monitor is given none and starts them.
+   */
+  metrics?: RecoveryMetrics;
+
   // The stream's settings. The monitor's tick interval reads them, so the monitor judges the stream by the values it started with.
   settings: StreamSettings;
-
-  // Every source the stream's tune tried, as its status lists them, composed once its tune verified, so every status the monitor reports carries the one list.
-  sourceAttempts: readonly SourceAttemptStatus[];
 
   startTime: number;
 }
@@ -186,8 +191,59 @@ interface SegmentState {
   lastSegmentAdvanceTime: number;
   preRecoveryIndex: Nullable<number>;
   productionStalled: boolean;
+
+  // The segmenter the staleness check last read, or null before it reads one, so a tick that finds a segmenter it has not seen starts the check's clock there.
+  seenSegmenter: Nullable<FMP4SegmenterResult>;
+
   waitStartTime: Nullable<number>;
 }
+
+/**
+ * A delivery window still waiting for its capture to cut a segment past the index the window started at.
+ */
+interface WaitingDeliveryWindow {
+
+  readonly phase: "waiting";
+
+  // The index the window started at, which a reading has to find the segmenter past to open the window.
+  readonly startIndex: number;
+}
+
+/**
+ * A delivery window open from its capture's first delivery, not yet read as held.
+ */
+interface OpenDeliveryWindow {
+
+  // The instant of the reading that first found the segmenter past the window's starting index, which a held window times its recovery to.
+  readonly firstDeliveryAt: number;
+
+  // The index the window's latest reading found, which the next reading has to find risen.
+  readonly lastIndex: number;
+
+  // The instant of the reading that last found the index risen, the first delivery's until a later reading finds it risen again, which a held tab's freeze
+  // check times the source's freeze from.
+  readonly lastRiseAt: number;
+
+  readonly phase: "open";
+}
+
+/**
+ * A delivery window a reading found held: its capture kept delivering for a full staleness timeout past its first delivery.
+ */
+interface HeldDeliveryWindow {
+
+  // The instant of the window's first delivery.
+  readonly firstDeliveryAt: number;
+
+  readonly phase: "held";
+}
+
+/**
+ * Whether a capture has kept delivering since an index, as each check that asks whether a capture came free reads it: waiting for a first segment past that index,
+ * open from that first delivery, or held once a reading a full staleness timeout past the first delivery finds the index still rising. A capture that cuts a
+ * segment and freezes, or cuts several inside its window and then freezes, opens a window that never holds.
+ */
+type DeliveryWindow = HeldDeliveryWindow | OpenDeliveryWindow | WaitingDeliveryWindow;
 
 /**
  * What a fullscreen episode counts in every phase, from the first correction that answers a lost fullscreen chain to the episode's close.
@@ -267,10 +323,10 @@ export interface MonitorDeps {
 const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, isLoginOnScreen, readFullscreenOwner, restoreVideoFullscreen,
   syncWindowVisibility, watchFullscreenChanges };
 
-/* The reason each way the monitor ends a stream hands to the stream's owner, keyed by the ending. The owner's termination names it in the stream's end line, so the
- * log says which failure ended each stream, and the endings that share a reason read it from one entry.
+/* The reason each way the monitor gives up on a source names, keyed by the ending it hands the stream's owner. A termination names it in the stream's end line, so
+ * the log says which failure ended each stream, and the endings that share a reason read it from one entry.
  */
-const STREAM_END_REASONS = {
+export const STREAM_END_REASONS = {
 
   breakerTripped: "recovery kept failing",
   captureStalled: "capture stalled",
@@ -278,6 +334,7 @@ const STREAM_END_REASONS = {
   recordingEnded: "recording ended",
   rendererCrashed: "renderer crashed",
   replacementFailed: "tab replacement failed",
+  streamLimit: "stream limit reached",
   tabClosed: "tab closed",
   tabStayedStuck: "tab stayed stuck",
   tabUnresponsive: "tab stopped responding",
@@ -285,18 +342,54 @@ const STREAM_END_REASONS = {
   videoNotFound: "video player not found"
 } as const;
 
+// Each way the monitor gives up on the source a stream plays, the ending it hands the stream's owner.
+export type StreamEndKind = keyof typeof STREAM_END_REASONS;
+
+/* The endings another source could fix, each with the phrase that follows the source's label when a stream moves off it: each says the source itself stopped
+ * playing, which a tune of another source answers. A stream limit screen a recovery meets is fixable as well, since a source on another service answers it, and
+ * takes the phrase a tune names a limit by, which the stream's owner reads from the tune's own phrase table, so a limit reads alike at a tune and mid-stream.
+ * Every other ending is reached only when no replacement can start, which on a stream given a replacement handler is a browser that can start no capture, and
+ * so ends the stream, since another source's tune would meet the same browser.
+ */
+export const SOURCE_FAILURE_PHRASES = {
+
+  breakerTripped: "kept failing its recovery",
+  replacementFailed: "could not replace its tab",
+  tabStayedStuck: "stayed stuck through its tab replacements",
+  videoNeverReady: "had no video ready to play",
+  videoNotFound: "lost its video player"
+} as const satisfies Partial<Record<StreamEndKind, string>>;
+
+// An ending another source could fix: one whose phrase the monitor names, or the stream limit screen a recovery met.
+export type FixableEnding = keyof typeof SOURCE_FAILURE_PHRASES | "streamLimit";
+
+/**
+ * Reads whether another source could fix an ending, the one test the stream's owner applies before it moves a stream.
+ * @param ending - The ending the monitor handed.
+ * @returns True when the ending is one another source could fix.
+ */
+export function isFixableEnding(ending: StreamEndKind): ending is FixableEnding {
+
+  return (ending === "streamLimit") || Object.hasOwn(SOURCE_FAILURE_PHRASES, ending);
+}
+
 // How many counted tab replacement rounds, each exhausting on a page still open with the tab not come free between them, end the stream, its tab stuck past what a
 // fresh capture frees. The stream's ending error line names this count in words, so the two change together.
 const STUCK_ROUNDS_TO_END = 2;
 
+// How many of a stream's own segment durations may pass with no new segment, while a ready tab of the channel's next source is held beside the stream, before the
+// source reads as frozen and the stream moves to that tab. The held tab can take over at once, so its freeze is read in segments rather than at the staleness
+// check's bound, and never later than that bound.
+const HELD_TAB_FREEZE_SEGMENTS = 3;
+
 /**
- * What a dead recording's answer writes, which the cause the tick's dead-recording check read decides: the line that announces the death, and the line that ends the
- * stream when no replacement can start.
+ * What a dead recording's answer writes, which the cause the tick's dead-recording check read decides: the line that announces the death, and the line that gives
+ * up on the source when no replacement can start.
  */
 interface DeadRecordingLines {
 
-  // The error that ends the stream when no replacement can start, formatted with the reason none can.
-  readonly terminating: string;
+  // The error that gives up on the source when no replacement can start, formatted with the reason none can.
+  readonly givingUp: string;
 
   // The warning that announces the death, or null for a death another line has already announced.
   readonly warning: Nullable<string>;
@@ -306,10 +399,10 @@ interface DeadRecordingLines {
 // already warned of it.
 const DEAD_RECORDING_LINES = {
 
-  recordingEnded: { terminating: "The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.",
+  recordingEnded: { givingUp: "The tab's recording ended and tab replacement is unavailable (%s) - giving up on this source.",
     warning: "The tab's recording ended while the stream still held it, so the capture pipeline is dead." },
-  rendererCrashed: { terminating: "The tab's renderer crashed and tab replacement is unavailable (%s) - terminating stream.", warning: null },
-  tabClosed: { terminating: "The tab closed and tab replacement is unavailable (%s) - terminating stream.",
+  rendererCrashed: { givingUp: "The tab's renderer crashed and tab replacement is unavailable (%s) - giving up on this source.", warning: null },
+  tabClosed: { givingUp: "The tab closed and tab replacement is unavailable (%s) - giving up on this source.",
     warning: "The tab closed while the stream still held it, so the capture pipeline is dead." }
 } as const satisfies Record<string, DeadRecordingLines>;
 
@@ -318,26 +411,26 @@ type DeadRecordingCause = keyof typeof DEAD_RECORDING_LINES;
 
 /**
  * What a page navigation taken for a video the monitor cannot play names, which the cause that sent the stream there decides: the issue the stream's status
- * reports, the clause the page-reload limit's line ends on, and the reason the stream's end line names when that limit ends the stream.
+ * reports, the clause the page-reload limit's line ends on, and the ending the monitor hands the stream's owner when that limit gives up on the source.
  */
 interface VideoNavigationEnding {
+
+  // The ending the monitor hands the stream's owner when the page-reload limit gives up on the source.
+  readonly ending: StreamEndKind;
 
   // The issue the stream's status names as its last.
   readonly issueType: string;
 
   // What the stream cannot recover without, the clause the page-reload limit's line ends on.
   readonly limitClause: string;
-
-  // The reason the stream's end line names when the page-reload limit ends the stream.
-  readonly reason: string;
 }
 
 // The endings of the page navigation the monitor takes for a video it cannot play: one for a page that shows no video at all, and one for a page whose video
 // exists but never becomes ready to play.
 const VIDEO_NAVIGATION_ENDINGS = {
 
-  neverReady: { issueType: "buffering", limitClause: "cannot recover without a video ready to play", reason: STREAM_END_REASONS.videoNeverReady },
-  notFound: { issueType: "video not found", limitClause: "cannot recover without video element", reason: STREAM_END_REASONS.videoNotFound }
+  neverReady: { ending: "videoNeverReady", issueType: "buffering", limitClause: "cannot recover without a video ready to play" },
+  notFound: { ending: "videoNotFound", issueType: "video not found", limitClause: "cannot recover without video element" }
 } as const satisfies Record<string, VideoNavigationEnding>;
 
 /**
@@ -346,17 +439,34 @@ const VIDEO_NAVIGATION_ENDINGS = {
  */
 export interface MonitorCallbacks {
 
-  // Terminates the stream when the circuit breaker trips, or when a stream nothing else can recover is given up on. The reason names the ending in the stream's
-  // end line.
-  readonly onCircuitBreak: (reason: string) => void;
+  /* Hands the stream's owner the ending whenever the monitor gives up on the source the stream plays, the ending naming why. The monitor stops before it hands
+   * the ending, and the owner moves the stream to the channel's next source where another source could fix the ending, or ends the stream under its reason.
+   */
+  readonly onSourceFailed: (ending: StreamEndKind) => void;
 
   /* Receives the stream's first-minute observation: the size its channel delivered, learned once the first healthy minute closes, and any larger size a later
    * reading raises it to. Optional, because only a stream with a channel identity has records to keep, so a monitor given none observes nothing.
    */
   readonly onDeliveredSize?: (event: DeliveredSizeEvent) => void;
 
+  /* Tells the stream's owner that the source the stream plays came free: a stuck-round tally that stood was cleared by a delivery window that held, whether a
+   * replacement's capture or the stream's own resumed capture filled it. Optional, because only an owner that tunes ahead of a struggling source listens.
+   */
+  readonly onSourceRecovered?: () => void;
+
+  /* Tells the stream's owner that the source the stream plays struggles: a failed stuck round raised the stuck-round tally short of the round that gives the
+   * source up, so the owner may tune the channel's next source in the background while the source's next replacement runs. Optional, as its partner is.
+   */
+  readonly onSourceStruggling?: () => void;
+
+  /* Answers a stream limit screen the tune of a page navigation met, as the stream's owner: whether the limit ends the source, which it does only while PrismCast
+   * holds the stream's peers on the service, the stream's own session and another device's screen reading alike with none held. The owner learns the limit it
+   * ends the source on. Optional, because only an owner of the stream's sources answers it, so a monitor given none fails such a navigation as any other.
+   */
+  readonly onStreamLimit?: () => boolean;
+
   /* Replaces the stream's tab with a fresh page and capture. When none is supplied, or the browser is marked as unable to start captures, a tab that stays
-   * unresponsive past the timeout threshold terminates the stream through the circuit breaker, because nothing else can recover it.
+   * unresponsive past the timeout threshold gives up on the source, an ending that ends the stream, because nothing else can recover it.
    */
   readonly onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
 
@@ -383,19 +493,63 @@ function isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace }:
 }
 
 /**
+ * Releases what a native relay left on a stream's entry once a capture has taken the stream over, a native fallback's replacement or a switch to another source
+ * spliced in where the relay stood, so every capture that takes a relay's place answers its end with the one release.
+ *
+ * The relay's separate audio state clears, so the HLS handler serves the capture segmenter's variant playlist rather than a master playlist whose audio and video
+ * variants point at segments nothing updates. Its initialization segments are released, because they belong to a source the stream has left and the
+ * memory report reads their byte counter with no mode gate. The probe cache for the channel clears, so the channel's next tune does not attempt native streaming
+ * again. The nativeContainer label needs no reset, since it lives on the native identity the entry has left.
+ *
+ * The identity is then labeled with the codec the entry carries, the decision the capture was established in, and with the acceleration of the encoder that
+ * capture resolved. The splice carried forward the label the outgoing identity held, which here is the pending shape a fallback's pre-flip installed, and before
+ * that the label read off the service's manifest, a feed the stream has left. This is the one sanctioned within-variant spread: the capture session
+ * and the page the splice installed are left exactly as they are.
+ * @param entry - The stream's registry entry, holding the capture that took the stream over.
+ */
+export function releaseRelayState(entry: StreamRegistryEntry): void {
+
+  entry.hls.hasAudio = false;
+  entry.hls.audioPlaylist = "";
+  entry.hls.audioSegments.clear();
+  entry.hls.audioSegmentBytes = 0;
+  entry.hls.videoPlaylist = "";
+
+  clearNativeInitState(entry.id);
+  clearProbeCache(entry.info.storeKey);
+
+  if(isCaptureIdentity(entry)) {
+
+    entry.identity = { ...entry.identity, captureCodec: captureCodecName(entry.codec), hardwareAccelerated: entry.identity.captureSession?.encoder.hardware ?? false };
+  }
+}
+
+/**
  * Monitors video playback health and attempts escalating recovery when issues are detected. This function runs on an interval, checking video state and triggering
  * increasingly aggressive recovery actions when playback stalls, pauses, or errors occur.
  *
- * The monitor includes a circuit breaker that terminates the stream after a configurable number of consecutive failures within a time window. This prevents endless
- * recovery attempts on fundamentally broken streams.
+ * The monitor includes a circuit breaker that gives up on the source the stream plays after a configurable number of consecutive failures within a time window,
+ * handing the stream's owner that ending. This prevents endless recovery attempts on fundamentally broken sources.
  *
  * Tab replacement recovery: When the browser tab becomes unresponsive (3+ consecutive evaluate timeouts), the monitor triggers tab replacement via the
- * onTabReplacement callback. On a service that declares it holds one stream, the stuck tab is closed before the fresh one tunes, and a round that fails ends the
- * stream. On every other service, a fresh tab with its own capture tunes while the hung one keeps serving, then is swapped in, and the stream continues. This is
+ * onTabReplacement callback. On a service that declares it holds one stream, the stuck tab is closed before the fresh one tunes, and a round that fails gives up
+ * on the source. On every other service, a fresh tab with its own capture tunes while the hung one keeps serving, then is swapped in, and the stream continues. This is
  * more reliable than page.goto-based recovery because a hung tab may not respond to navigation commands.
  *
  * The first-minute observation: a capture stream given an onDeliveredSize callback reports the largest size its first healthy minute delivered once that minute
  * closes with no recovery begun inside it, and every larger size a later reading shows after that.
+ *
+ * The struggling source: a failed stuck round that leaves the source short of its end tells the owner the source struggles, a delivery window that clears a
+ * standing tally tells it the source recovered, and the handle answers whether such a window is open. While the owner holds a ready tab of the channel's next
+ * source beside the stream, the hold's freeze check reads the open window's latest segment against HELD_TAB_FREEZE_SEGMENTS of the stream's own segment
+ * duration and answers the source's freeze, the staleness check starting no replacement meanwhile.
+ *
+ * A tick acts only while the stream's entry holds no page or holds the page this monitor watches, so the monitor of a tab the owner holds beside the stream
+ * reports and recovers nothing until the stream moves to that tab.
+ *
+ * A stream limit screen a recovery meets: a limit the replacement handler learned ends its round with no retry, a resolution round's stream playing on as at an
+ * exhausted round and every other round giving up on the source with the limit's ending, while a page navigation's limit gives up on the source only when the
+ * owner's answer says it ends the source, and otherwise fails the navigation as any failed navigation does.
  *
  * The fullscreen correction: on a profile whose sequence requests the video's fullscreen, the monitor restores the fullscreen chain that sequence set up when a
  * site takes it or it drops out, at once on the page's own fullscreen change and on the steady ticks as the backstop, each episode's later attempts waiting on a
@@ -409,11 +563,13 @@ function isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace }:
  * @param url - The URL of the stream, needed for page reload recovery.
  * @param streamId - A concise identifier for the stream, used in log messages.
  * @param streamInfo - Stream metadata for status updates.
- * @param callbacks - The stream owner's hand-offs: the circuit-break termination, the optional delivered-size recorder, and the optional tab replacement.
+ * @param callbacks - The stream owner's hand-offs: the ending that gives up on the source, the optional delivered-size recorder, the optional word that the source
+ *                    struggles or recovered, the optional answer to a page navigation's limit screen, and the optional tab replacement.
  * @param deps - The injected browser-boundary collaborators; defaults to defaultMonitorDeps. Threaded so a test drives the ladder's availability decision, the
  *               window sync and the fullscreen correction without a live Chrome.
- * @returns A MonitorHandle exposing the live recovery metrics (getMetrics) and a self-contained dispose that stops the monitor's polling interval and removes its
- *          enrollment in the page's fullscreen watch.
+ * @returns A MonitorHandle exposing the live recovery metrics (getMetrics), whether a delivery window that clears the stuck-round tally is open
+ *          (deliveryWindowOpen), the held tab's freeze check (holdReadyTab), and a self-contained dispose that stops the monitor's polling interval and removes
+ *          its enrollment in the page's fullscreen watch.
  */
 export function monitorPlaybackHealth(
   page: Page,
@@ -426,7 +582,7 @@ export function monitorPlaybackHealth(
   deps: MonitorDeps = defaultMonitorDeps
 ): MonitorHandle {
 
-  const { onCircuitBreak, onDeliveredSize, onTabReplacement, replacementClosesFirst = false } = callbacks;
+  const { onDeliveredSize, onSourceFailed, onSourceRecovered, onSourceStruggling, onStreamLimit, onTabReplacement, replacementClosesFirst = false } = callbacks;
 
   /* Monitor state. These track the video's behavior over time and control recovery decisions. Mutable variables are organized into typed state objects by subsystem
    * (recovery, segments, native health, resolution) to clarify ownership and interaction boundaries. Variables that don't belong to a specific subsystem remain as
@@ -532,18 +688,36 @@ export function monitorPlaybackHealth(
    */
   let tickInProgress = false;
 
+  // Whether the tick has returned at its held-off gate, the stream's entry holding a page other than this monitor's, since the monitor last acted. The held-off
+  // gate sets it, and the first tick past the gate clears it.
+  let heldOff = false;
+
   // The current video context (page or frame). This can change after a page navigation recovery, when we need to find the new video context.
   let currentContext: Frame | Page = context;
 
   // Circuit breaker state. Tracks total failures within a time window and trips (terminates the stream) when too many failures occur.
   const circuitBreaker: CircuitBreakerState = { firstFailureTime: null, totalFailureCount: 0 };
 
-  /* The stuck-round tally: how many counted tab replacement rounds have exhausted since the tab last came free, each on a page still open, and the segment index
-   * the latest one ended at. The stream reports an error while the tally stands and ends at STUCK_ROUNDS_TO_END. The tally clears on a successful replacement and
-   * once the segment index moves past the one recorded, and never on the sustained-healthy stretch that clears the breaker, because a stalled capture under a page
-   * whose video keeps playing reads healthy on every tick and would clear the tally the stall's own round raised.
+  /* The stuck-round tally: how many counted tab replacement rounds have failed since the tab last came free, each on a page still open, and the delivery window
+   * from the segment index the latest one ended at. A round fails when its attempts exhaust, or when its replacement's capture has not kept delivering by the
+   * time the next replacement begins. The stream reports an error while the tally stands and ends at STUCK_ROUNDS_TO_END. The tally clears once a capture keeps
+   * delivering past the index recorded, the window holding whether a replacement's capture or the stream's own resumed one fills it, and never on the
+   * sustained-healthy stretch that clears the breaker, because a stalled capture under a page whose video keeps playing reads healthy on every tick and would
+   * clear the tally the stall's own round raised.
    */
-  const stuckRounds = { count: 0, endedAtIndex: 0 };
+  const stuckRounds: { count: number; window: DeliveryWindow } = { count: 0, window: { phase: "waiting", startIndex: 0 } };
+
+  /* The last tab replacement while its fresh capture has not kept delivering: the delivery window from the segment index the capture's segmenter started at, and
+   * the round its trigger began. A replacement recovers the stream once that window holds, and a replacement that begins, or a death the monitor answers,
+   * before then finds this one's round failed. Null while no replacement awaits its window.
+   */
+  let undeliveredReplacement: Nullable<{ readonly round: TabReplacementRound; readonly window: DeliveryWindow }> = null;
+
+  /* The held tab's freeze check while the owner holds a ready tab of the channel's next source beside the stream: the answer that moves the stream to the held tab,
+   * or null while no tab is held. Every reading of an open delivery window reads it, and the reading that finds the window's latest segment older than the freeze
+   * bound clears it and calls the answer, so the answer runs once. The hold's disposal clears it, and so does the monitor's stop.
+   */
+  let heldTabFreeze: Nullable<{ readonly answer: () => void }> = null;
 
   // Counter for consecutive "video not found" occurrences. We apply a grace period before triggering recovery to handle momentary context invalidation or readyState
   // fluctuations. Reset to 0 when video is found.
@@ -568,8 +742,8 @@ export function monitorPlaybackHealth(
   // Last known video state for status reporting.
   let lastVideoState: Nullable<VideoState> = null;
 
-  // Recovery metrics tracked throughout the stream's lifetime.
-  const metrics = createRecoveryMetrics();
+  // Recovery metrics tracked throughout the stream's lifetime, the stream's own when it moved here from another source.
+  const metrics = streamInfo.metrics ?? createRecoveryMetrics();
 
   // Last issue tracking for UI display. Stores what triggered recovery and when, so users can see stream history.
   let lastIssueType: Nullable<string> = null;
@@ -589,6 +763,10 @@ export function monitorPlaybackHealth(
   // data events fire. A fragment arrives once per keyframe interval, which is the segment duration, so the 20-second threshold is twice the longest interval the
   // segment duration setting admits, which keeps normal delivery from reading as stale.
   const SEGMENT_STALENESS_TIMEOUT = 20000;
+
+  // How long a delivery window's latest segment may stand before the held tab's freeze check reads the source as frozen: HELD_TAB_FREEZE_SEGMENTS of the stream's
+  // own segment duration, which its settings carry in seconds, or the staleness timeout when that is sooner.
+  const HELD_TAB_FREEZE_MS = Math.min(HELD_TAB_FREEZE_SEGMENTS * streamInfo.settings.segmentDuration * 1000, SEGMENT_STALENESS_TIMEOUT);
 
   // Resolution degradation detection. When the video element's intrinsic resolution falls well below the best the stream has delivered, the service's ABR is stuck
   // on a low rendition. The threshold is a fraction of that best reading by pixel area. The field's stuck renditions read 3 to 11 percent of their peaks - 320x180
@@ -665,6 +843,7 @@ export function monitorPlaybackHealth(
     lastSegmentAdvanceTime: deps.clock.now(),
     preRecoveryIndex: null,
     productionStalled: false,
+    seenSegmenter: null,
     waitStartTime: null
   };
 
@@ -929,7 +1108,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: nativeHealthState.recoveryAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
-      sourceAttempts: streamInfo.sourceAttempts,
+      sourceAttempts: projectSourceAttempts(entry.sourceAttempts),
       sourceFrameRate: null,
       sourceResolution: null,
       startTime: new Date(streamInfo.startTime).toISOString(),
@@ -1039,7 +1218,7 @@ export function monitorPlaybackHealth(
     if(!canReplaceTab()) {
 
       LOG.warn("Capture fallback not available for %s: %s.", entry.info.storeKey, tabReplacementUnavailableReason());
-      onCircuitBreak(STREAM_END_REASONS.fallbackUnavailable);
+      onSourceFailed("fallbackUnavailable");
 
       return;
     }
@@ -1063,51 +1242,23 @@ export function monitorPlaybackHealth(
     // Use the existing tab replacement infrastructure. It begins a disruption through beginDisruption(), which raises the in-progress flag, and lowers the flag in
     // finalizeTabReplacement. It creates a new page with capture, navigates, sets up playback, creates a segmenter, and swaps the registry entry over to the new
     // page and capture session.
-    const outcome = await executeTabReplacement("native fallback to capture", { countsAsStuck: false });
+    const outcome = await executeTabReplacement("native fallback to capture", { kind: "nativeFallback" });
 
     /* An exhaustive switch rather than a chain, so a future outcome cannot be absorbed silently into a catch-all. No rejection handling wraps the await above:
-     * executeTabReplacement's attempt helper answers a handler's throw as a failed attempt, so every answer a handler gives arrives here as an outcome, through the one
-     * success path or the exhaustion, and only a throw from the bookkeeping itself would reject. The success helper is in-memory bookkeeping, and the exhaustion adds
-     * only reads of the monitor's own collaborators and, on a tripped breaker, a round that left nothing to serve or a stuck tab's last round, the termination through
-     * the owner's onCircuitBreak. The void dispatch from the native health check holds no catch, so a throw from any of them would reach the process's
+     * executeTabReplacement's attempt helper answers a handler's throw as a failed attempt, or as the round's limit when the throw is a limit the handler learned,
+     * so every answer a handler gives arrives here as an outcome, through the one success path, the limit's end or the exhaustion, and only a throw from the
+     * bookkeeping itself would reject. The success helper is in-memory bookkeeping, and the limit's end and the exhaustion add only reads of the monitor's own
+     * collaborators and the ending each may hand through the owner's onSourceFailed: the limit's, a tripped breaker's, a round's that left nothing to serve, or
+     * a stuck tab's last round's. The void dispatch from the native health check holds no catch, so a throw from any of them would reach the process's
      * unhandled-rejection handler, which logs it.
      */
     switch(outcome.outcome) {
 
       case "success": {
 
-        /* The handler set the page and the new capture session (with its segmenter attached) on the entry, and capture mode was declared before the replacement,
-         * so what remains is the state the native path left behind.
-         *
-         * Clear separate audio state from the native proxy. Without this, hasAudio remains true and the HLS handler continues serving the master playlist
-         * (referencing video.m3u8 and audio.m3u8) instead of the capture segmenter's variant playlist. Clients that cached the master playlist structure would
-         * request stale audio and video variant playlists pointing to segments that are no longer being updated.
-         */
-        entry.hls.hasAudio = false;
-        entry.hls.audioPlaylist = "";
-        entry.hls.audioSegments.clear();
-        entry.hls.audioSegmentBytes = 0;
-        entry.hls.videoPlaylist = "";
-
-        // Release the relay's initialization segments. They belong to a source this stream no longer consumes, and the memory report reads their byte counter with
-        // no mode gate, so state left here would be counted for the rest of the stream's life. The nativeContainer label needs no matching reset: it lives on the
-        // native identity this entry no longer holds.
-        clearNativeInitState(entry.id);
-
-        // Clear the probe cache so subsequent tunes to this channel don't re-attempt native streaming.
-        clearProbeCache(entry.info.storeKey);
-
-        /* Label the identity with the codec the entry carries, the decision the replacement capture was established in, and with the acceleration of the encoder
-         * that capture resolved. The identity the handler wrote carried forward the codec label the pre-swap identity held, which on this path is the pending
-         * shape the pre-flip installed - and before that, the label read off the service's manifest, which describes a feed this stream is no longer consuming.
-         * The status display would otherwise report that stale label for the rest of the stream's life. This is the one sanctioned within-variant spread: the
-         * capture session and the page the handler installed are left exactly as they are.
-         */
-        if(isCaptureIdentity(entry)) {
-
-          entry.identity = { ...entry.identity, captureCodec: captureCodecName(entry.codec),
-            hardwareAccelerated: entry.identity.captureSession?.encoder.hardware ?? false };
-        }
+        // The handler set the page and the new capture session (with its segmenter attached) on the entry, and capture mode was declared before the replacement,
+        // so what remains is the state the native path left behind.
+        releaseRelayState(entry);
 
         LOG.info("Switched to capture mode for %s: native streaming failed.", entry.info.storeKey);
 
@@ -1160,9 +1311,10 @@ export function monitorPlaybackHealth(
 
       case "terminated": {
 
-        // The replacement's round ended the stream synchronously, through the circuit breaker tripping or the failed-replacement net, again while the registry
-        // held the pending identity, so nothing else can reach the proxy.
-        LOG.warn("Capture fallback failed for %s: the stream ended.", entry.info.storeKey);
+        // The replacement's round gave up on the source synchronously, through the service's stream limit, the circuit breaker tripping or the failed-replacement
+        // net, handing the stream's owner its ending while the registry held the pending identity, so the owner's next source or the stream's end takes the stream
+        // and nothing else can reach the proxy.
+        LOG.warn("Capture fallback failed for %s, so the stream leaves this source.", entry.info.storeKey);
 
         break;
       }
@@ -1273,7 +1425,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: recoveryState.totalAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
-      sourceAttempts: streamInfo.sourceAttempts,
+      sourceAttempts: projectSourceAttempts(entry?.sourceAttempts ?? []),
       sourceFrameRate: videoRate?.deliveredFps ?? null,
       sourceResolution,
       startTime: new Date(streamInfo.startTime).toISOString(),
@@ -1297,25 +1449,35 @@ export function monitorPlaybackHealth(
 
   /**
    * Resets all segment monitoring state variables. Called after successful recovery or sustained healthy playback to clear tracking for both post-recovery index
-   * monitoring and continuous staleness monitoring.
+   * monitoring and continuous staleness monitoring. The segmenter it reads counts as seen, so the staleness clock it starts here is the one the next tick reads,
+   * and a swap's fresh segmenter has the whole timeout from the swap.
    */
   function resetSegmentMonitoringState(): void {
 
     segmentState.preRecoveryIndex = null;
     segmentState.waitStartTime = null;
     segmentState.productionStalled = false;
-    segmentState.lastCheckedIndex = readSegmentIndex();
+    segmentState.seenSegmenter = readSegmenter();
+    segmentState.lastCheckedIndex = segmentState.seenSegmenter?.getSegmentIndex() ?? 0;
     segmentState.lastSegmentAdvanceTime = deps.clock.now();
   }
 
   /**
-   * Reads the segment index the stream's segmenter has reached at this instant, the reading a segment monitoring reset starts from and a failed stuck round
-   * records.
+   * Reads the segmenter the registry holds for the stream at this instant.
+   * @returns The stream's segmenter, or null when the registry holds none for the stream.
+   */
+  function readSegmenter(): Nullable<FMP4SegmenterResult> {
+
+    return getStreamSegmenter(getStream(streamInfo.numericStreamId));
+  }
+
+  /**
+   * Reads the segment index the stream's segmenter has reached at this instant, the reading a swap's delivery and a failed stuck round are measured from.
    * @returns The segmenter's index, or 0 when the registry holds no segmenter for the stream.
    */
   function readSegmentIndex(): number {
 
-    return getStreamSegmenter(getStream(streamInfo.numericStreamId))?.getSegmentIndex() ?? 0;
+    return readSegmenter()?.getSegmentIndex() ?? 0;
   }
 
   /**
@@ -1418,6 +1580,19 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Reports whether the stream's entry holds a page other than the one this monitor watches: a tab the stream's owner holds beside the stream, whose monitor
+   * reports and recovers nothing and whose crash writes nothing to the stream's recovery figures until the stream moves to it. A stream whose setup has not filled
+   * its entry holds no page, and its monitor acts.
+   * @returns True while the entry holds another page.
+   */
+  function isHeldBesideStream(): boolean {
+
+    const entryPage = getStream(streamInfo.numericStreamId)?.page ?? null;
+
+    return (entryPage !== null) && (entryPage !== currentPage);
+  }
+
+  /**
    * Reports whether the stream is inside its setup's window: the registry holds a capture identity whose session no segmenter has attached to yet. The setup
    * installs its capture session on the entry and attaches the first segmenter only once the native attempt that runs in between has declined, so a replacement
    * committed in that window would dispose the session the setup is about to attach to. One state, read by the replacement primitive's entry gate and by the
@@ -1434,10 +1609,10 @@ export function monitorPlaybackHealth(
 
   /**
    * Stops the monitoring interval. Pairs the operations that must always happen together: setting intervalCleared so any in-flight async tick short-circuits at
-   * its next stop check, clearing the interval so no further ticks fire, and removing the monitor's enrollment in its page's fullscreen watch so a fullscreen
-   * change on the page dispatches nothing for a stopped monitor. Every path that stops the monitor - the tick's own guards, the circuit-breaker terminations, and
-   * dispose() - routes through here, so a stopped monitor can never look un-stopped to a resuming await, which would go on to act on a stream that has already
-   * been terminated.
+   * its next stop check, clearing the interval so no further ticks fire, removing the monitor's enrollment in its page's fullscreen watch so a fullscreen
+   * change on the page dispatches nothing for a stopped monitor, and disarming the held tab's freeze check, so a resuming reading moves no stream. Every path that
+   * stops the monitor - the tick's own guards, each ending that gives up on the source, and dispose() - routes through here, so a stopped monitor can never look
+   * un-stopped to a resuming await, which would go on to act on a stream that has already been terminated.
    */
   function stopMonitoring(): void {
 
@@ -1445,6 +1620,7 @@ export function monitorPlaybackHealth(
     interval[Symbol.dispose]();
     removeFullscreenWatch?.();
     removeFullscreenWatch = null;
+    heldTabFreeze = null;
   }
 
   /**
@@ -1470,11 +1646,12 @@ export function monitorPlaybackHealth(
   };
 
   /**
-   * Tab replacement result type. Indicates whether the replacement succeeded, failed (but stream continues), terminated (the round ended the stream: the circuit
-   * breaker tripped, the failed-replacement net fired, or a stuck tab's last round failed), was abandoned because the monitor stopped while the replacement was in
-   * flight (stopped - nothing was applied and the caller must not act on it), or was declined before it started because the previous attempt's grace window is
-   * still open or the stream's setup has not yet attached its first segmenter (deferred - nothing was attempted, no attempt was counted, and the trigger will be
-   * back).
+   * Tab replacement result type. Indicates whether the replacement swapped in a fresh capture (success, which recovers the stream once that capture keeps
+   * delivering for a full window), failed (but stream continues), terminated (the stream ended: the failed-replacement net fired, this round met the service's
+   * stream limit, or this round, or the last replacement's undelivered round as it was settled before this one began, tripped the circuit breaker or was a stuck
+   * tab's last round), was abandoned because the monitor stopped while the replacement was in flight (stopped - nothing was applied and the caller must not act on
+   * it), or was declined before it started because the previous attempt's grace window is still open or the stream's setup has not yet attached its first
+   * segmenter (deferred - nothing was attempted, no attempt was counted, and the trigger will be back).
    *
    * Deferred is its own arm rather than a shade of failed because the difference matters to every consumer's narration: a failure is evidence about the stream and
    * warrants a warning and a breaker count, while a deferral is a gate working as designed and warrants neither.
@@ -1482,26 +1659,29 @@ export function monitorPlaybackHealth(
   type TabReplacementOutcome = { outcome: "success" } | { outcome: "failed" } | { outcome: "terminated" } | { outcome: "stopped" } | { outcome: "deferred" };
 
   /**
-   * What a tab replacement round is, as its trigger reads it. A round counts as stuck when its trigger says the tab itself stopped serving: a dead recording,
-   * segment staleness, a stalled capture pipeline or an unresponsive tab. A round for a degraded resolution has a stream playing throughout, and the native
-   * fallback's leaves a relay that may be healthy, so neither counts, and a stream playing at a low resolution never ends on its rounds.
+   * What a tab replacement round is, as its trigger reads it. A round is stuck when its trigger says the tab itself stopped serving: a dead recording, segment
+   * staleness, a stalled capture pipeline or an unresponsive tab. A resolution round answers a degraded resolution, its stream playing throughout, and a native
+   * fallback round answers a relay that errored or stalled, which may still recover on its own, so neither counts toward the stream's end, and a stream playing
+   * at a low resolution never ends on its rounds. The kind decides the answer to a stream limit screen as well: a resolution round's stream plays on, and every
+   * other round gives up on the source.
    */
   interface TabReplacementRound {
 
-    // Whether an exhaustion of this round on a page still open raises the stuck-round tally.
-    readonly countsAsStuck: boolean;
+    // The round's kind, the one field the stuck-round tally and the answer to a limit screen read.
+    readonly kind: "nativeFallback" | "resolution" | "stuck";
   }
 
   /**
-   * Handles tab replacement failure by checking the circuit breaker. If the breaker trips, terminates the stream. Returns the appropriate outcome for the caller.
+   * Handles tab replacement failure by checking the circuit breaker. If the breaker trips, gives up on the source, handing the stream's owner the breaker's ending.
+   * Returns the appropriate outcome for the caller.
    * @param context - Description of the failure for logging.
    * @returns The tab replacement outcome (failed or terminated).
    */
   function handleTabReplacementFailure(context: string): TabReplacementOutcome {
 
     // Entry stop check, mirroring the tick's intervalCleared-first ordering (see the main interval's check-order note): a settlement that resumed after the monitor
-    // stopped must return the stopped outcome and trip nothing, because the breaker accounting, the logs, and the termination would all describe a stream that
-    // has already ended.
+    // stopped must return the stopped outcome and trip nothing, because the breaker accounting, the logs, and the ending would all describe a stream that has
+    // already ended.
     if(intervalCleared) {
 
       return { outcome: "stopped" };
@@ -1511,10 +1691,10 @@ export function monitorPlaybackHealth(
 
     if(cbResult.shouldTrip) {
 
-      LOG.error("Recovery exhausted (%s) - terminating stream.", context);
+      LOG.error("Recovery exhausted (%s) - giving up on this source.", context);
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
+      onSourceFailed("breakerTripped");
 
       return { outcome: "terminated" };
     }
@@ -1524,12 +1704,13 @@ export function monitorPlaybackHealth(
 
   /**
    * Applies successful tab replacement state. Updates page and context references, clears the retired page's crash and arms the crash answer on the fresh page,
-   * moves the fullscreen watch's enrollment to the fresh page, logs recovery duration, records metrics, and resets all failure/escalation state for the fresh tab.
-   * Consolidated here so executeTabReplacement's success path is one, whichever attempt produced the result: its attempt helper answers a handler's throw as a
-   * failed attempt, so a result reaches this one path alone.
+   * moves the fullscreen watch's enrollment to the fresh page, resets all failure/escalation state for the fresh tab, and records the replacement as awaiting its
+   * capture's delivery window, whose holding confirms the recovery. Consolidated here so executeTabReplacement's success path is one, whichever attempt produced
+   * the result: its attempt helper answers a handler's throw as a failed attempt, so a result reaches this one path alone.
    * @param result - The successful tab replacement result containing the new page and context.
+   * @param round - The round the replacement's trigger began, which fails if the fresh capture's window has not held before the next replacement or its death.
    */
-  function applyTabReplacementSuccess(result: TabReplacementResult): void {
+  function applyTabReplacementSuccess(result: TabReplacementResult, round: TabReplacementRound): void {
 
     currentPage = result.page;
     currentContext = result.context;
@@ -1545,26 +1726,244 @@ export function monitorPlaybackHealth(
     }
 
     const settledAt = deps.clock.now();
-    const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime ?? settledAt, settledAt);
 
-    LOG.info("Recovered in %s via %s.", duration, RECOVERY_METHODS.tabReplacement);
-
-    recordRecoverySuccess(metrics, RECOVERY_METHODS.tabReplacement, settledAt);
-
-    /* Reset the fresh tab's state, every tally but the circuit breaker's. The breaker keeps counting across the swap, because a fault that recurs on every fresh
-     * capture would otherwise be cleared by each success and re-tune the stream without bound; the sustained-healthy reset in the tick is the breaker's one reset,
-     * reached once the replaced stream plays a clean stretch. The recovery instant is written at the success rather than left at the attempt's start, so that
-     * stretch is measured from the swap: a tune longer than the sustained window would otherwise clear the count on the first healthy tick after it. The fresh tab
-     * is free of whatever held the tab it took over from, so the stuck-round tally clears with the rest.
+    /* Reset the fresh tab's state, every tally but the circuit breaker's and the stuck-round tally. The breaker keeps counting across the swap, because a fault
+     * that recurs on every fresh capture would otherwise be cleared by each swap and re-tune the stream without bound; the sustained-healthy reset in the tick is
+     * the breaker's one reset, reached once the replaced stream plays a clean stretch. The recovery instant is written at the swap rather than left at the
+     * attempt's start, so that stretch is measured from the swap: a tune longer than the sustained window would otherwise clear the count on the first healthy
+     * tick after it. The swap is not yet the recovery: the fresh capture's delivery window holding confirms it, writing the recovery line and clearing the
+     * stuck-round tally, and a capture whose window has not held when the next replacement begins or the capture dies fails this round. The staleness clock
+     * restarts here, so the fresh capture has the whole staleness timeout to deliver.
      */
-    lastPageNavigationTime = deps.clock.now();
+    lastPageNavigationTime = settledAt;
     recoveryState.lastRecoveryTime = settledAt;
-    stuckRounds.count = 0;
     resetRecoveryCounters();
     resetEscalationState();
     resetSegmentMonitoringState();
     resetResolutionState();
     setRecoveryGracePeriod(3);
+
+    undeliveredReplacement = { round, window: { phase: "waiting", startIndex: readSegmentIndex() } };
+  }
+
+  /**
+   * Takes one reading of a delivery window, the one rule every check that clears the stuck-round tally reads. A waiting window opens at the first reading of an
+   * index past the one it started at, that reading's instant the first delivery, and an open window holds at a reading at or after the first delivery plus
+   * SEGMENT_STALENESS_TIMEOUT that finds the index risen since the reading before it, which says the capture kept delivering for a whole staleness window. A
+   * capture that cuts segments inside its window and then freezes never holds, however few gaps its delivery left before the freeze, because no reading past
+   * the window's close finds its index rising. An open window keeps the instant of its latest rise, which a held tab's freeze check reads.
+   * @param options - The reading.
+   * @param options.index - The segment index the reading finds.
+   * @param options.now - The reading's instant.
+   * @param options.window - The window as the reading before this one left it.
+   * @returns The window as this reading leaves it.
+   */
+  function readDeliveryWindow({ index, now, window }: { index: number; now: number; window: DeliveryWindow }): DeliveryWindow {
+
+    switch(window.phase) {
+
+      case "waiting": {
+
+        return (index > window.startIndex) ? { firstDeliveryAt: now, lastIndex: index, lastRiseAt: now, phase: "open" } : window;
+      }
+
+      case "open": {
+
+        if((now >= (window.firstDeliveryAt + SEGMENT_STALENESS_TIMEOUT)) && (index > window.lastIndex)) {
+
+          return { firstDeliveryAt: window.firstDeliveryAt, phase: "held" };
+        }
+
+        return { ...window, lastIndex: index, lastRiseAt: (index > window.lastIndex) ? now : window.lastRiseAt };
+      }
+
+      case "held": {
+
+        return window;
+      }
+    }
+  }
+
+  /**
+   * The held tab's freeze check, read after each reading of a delivery window: while the owner holds a ready tab beside the stream, an open window whose latest
+   * segment is older than HELD_TAB_FREEZE_MS reads as the source's freeze, and the check disarms and answers it once. The open window says the capture delivered,
+   * so the check reads inside the recovery grace as well. The answer can move the stream off this monitor's source, which stops the monitor, so every caller
+   * reads the stop after it.
+   * @param window - The window as the reading just left it.
+   * @param now - The reading's instant.
+   */
+  function readHeldTabFreeze(window: DeliveryWindow, now: number): void {
+
+    if((heldTabFreeze === null) || (window.phase !== "open") || ((now - window.lastRiseAt) <= HELD_TAB_FREEZE_MS)) {
+
+      return;
+    }
+
+    const { answer } = heldTabFreeze;
+
+    heldTabFreeze = null;
+    answer();
+  }
+
+  /**
+   * Clears the stuck-round tally once a delivery window holds, and tells the stream's owner the source recovered when a tally stood, so the owner can drop the
+   * next source it tunes or holds for a source that came free on its own.
+   */
+  function clearStuckRounds(): void {
+
+    if(stuckRounds.count === 0) {
+
+      return;
+    }
+
+    stuckRounds.count = 0;
+    onSourceRecovered?.();
+  }
+
+  /**
+   * Whether a delivery window that clears the stuck-round tally is open: a replacement's capture, or the stream's own capture resuming past the index a stuck round
+   * ended at, has delivered and its window has not yet held.
+   * @returns True while a window that clears the tally is open.
+   */
+  function isDeliveryWindowOpen(): boolean {
+
+    return (undeliveredReplacement?.window.phase === "open") || ((stuckRounds.count > 0) && (stuckRounds.window.phase === "open"));
+  }
+
+  /**
+   * Whether the held tab's freeze check is armed: the owner holds a ready tab beside the stream and a delivery window is open, which the check reads.
+   * @returns True while a tab is held and a window is open.
+   */
+  function isHeldTabArmed(): boolean {
+
+    return (heldTabFreeze !== null) && isDeliveryWindowOpen();
+  }
+
+  /**
+   * Reads the last tab replacement's delivery window, and confirms the replacement once that window holds. The recovery line and the success are written then,
+   * timed to the window's first delivery while the replacement is still the pending recovery, so the line reads how long the stream was out, and the
+   * stuck-round tally clears, because the tab came free. A reading before then confirms nothing, and the held tab's freeze check reads it. A recovery the fresh
+   * page needed after the swap took the pending recovery over and is confirmed on its own evidence, so the window's holding closes the record with no line of its
+   * own.
+   */
+  function confirmReplacementDelivery(): void {
+
+    if(undeliveredReplacement === null) {
+
+      return;
+    }
+
+    const now = deps.clock.now();
+    const window = readDeliveryWindow({ index: readSegmentIndex(), now, window: undeliveredReplacement.window });
+
+    if(window.phase !== "held") {
+
+      undeliveredReplacement = { ...undeliveredReplacement, window };
+      readHeldTabFreeze(window, now);
+
+      return;
+    }
+
+    undeliveredReplacement = null;
+    clearStuckRounds();
+
+    if(metrics.currentRecoveryMethod !== RECOVERY_METHODS.tabReplacement) {
+
+      return;
+    }
+
+    const deliveredAt = window.firstDeliveryAt;
+
+    LOG.info("Recovered in %s via %s.", formatRecoveryDuration(metrics.currentRecoveryStartTime ?? deliveredAt, deliveredAt), RECOVERY_METHODS.tabReplacement);
+
+    recordRecoverySuccess(metrics, RECOVERY_METHODS.tabReplacement, deliveredAt);
+  }
+
+  /**
+   * Settles the last tab replacement's round as the next replacement begins, which is the stall the last one's capture did not get ahead of. The reading taken
+   * here confirms a capture whose window holds at this instant. Any other capture, one that delivered nothing or one whose delivery stopped inside its window,
+   * brought no delivery that lasted, so its round is charged as failed.
+   * @returns The terminated outcome when the count ended the stream, the stopped outcome when the monitor has stopped, or null when the next replacement may begin.
+   */
+  function failUndeliveredReplacement(): Nullable<TabReplacementOutcome> {
+
+    // Entry stop check, mirroring the tick's intervalCleared-first ordering (see the main interval's check-order note): a settle that resumed after the monitor
+    // stopped must return the stopped outcome and confirm or count nothing, because the recovery line, the warning and the breaker accounting would all describe a
+    // stream that has already ended.
+    if(intervalCleared) {
+
+      return { outcome: "stopped" };
+    }
+
+    confirmReplacementDelivery();
+
+    // A held tab's freeze the reading answered may have moved the stream off this source, which stopped the monitor, and the stream then has no round to settle.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the reading's hand-off can stop the monitor; TS can't track closure mutations.
+    if(intervalCleared) {
+
+      return { outcome: "stopped" };
+    }
+
+    return chargeUndeliveredReplacement();
+  }
+
+  /**
+   * Charges the last tab replacement's open record as a failed round, the way an exhausted round counts: through the circuit breaker, and toward the stuck-round
+   * tally when its round was stuck. A stream whose every replacement swaps in a capture that never keeps delivering then ends through whichever count
+   * reaches its bound first, where each swap would otherwise read as a success and re-tune the stream without bound. It takes no reading, so a death answered
+   * with the record open charges it whatever the dying capture's last flush cut. Its callers run after a stop check of their own: the replacement's settle
+   * above, and the dead recording's answer, which the tick dispatches synchronously after its own.
+   * @returns The terminated outcome when the count ended the stream, the stopped outcome when the monitor has stopped, or null when no record stood or the
+   *          stream continues.
+   */
+  function chargeUndeliveredReplacement(): Nullable<TabReplacementOutcome> {
+
+    if(undeliveredReplacement === null) {
+
+      return null;
+    }
+
+    const { round } = undeliveredReplacement;
+
+    undeliveredReplacement = null;
+
+    LOG.warn("The last tab replacement's capture did not keep delivering, so that replacement counts as failed.");
+
+    const failureOutcome = handleTabReplacementFailure("tab replacement did not keep delivering");
+
+    if(failureOutcome.outcome !== "failed") {
+
+      return failureOutcome;
+    }
+
+    return ((round.kind === "stuck") && countStuckRound()) ? { outcome: "terminated" } : null;
+  }
+
+  /**
+   * Counts a failed round a stuck tab triggered toward giving up on the source: raises the stuck-round tally, starts the tally's delivery window at the
+   * segmenter's index as the round ends, and gives up on the source at STUCK_ROUNDS_TO_END, because the replacements the tally counts left the tab as stuck as
+   * they found it. A round short of that end tells the stream's owner the source struggles, so the owner can tune the channel's next source while the next round
+   * runs.
+   * @returns True when the round gave up on the source.
+   */
+  function countStuckRound(): boolean {
+
+    stuckRounds.count++;
+    stuckRounds.window = { phase: "waiting", startIndex: readSegmentIndex() };
+
+    if(stuckRounds.count < STUCK_ROUNDS_TO_END) {
+
+      onSourceStruggling?.();
+
+      return false;
+    }
+
+    LOG.error("The tab is still stuck after two failed tab replacements - giving up on this source.");
+
+    stopMonitoring();
+    onSourceFailed("tabStayedStuck");
+
+    return true;
   }
 
   /**
@@ -1572,7 +1971,7 @@ export function monitorPlaybackHealth(
    * deferred-success check), arms the grace window that throttles the next attempt while one can still start, runs the circuit breaker, and catches the one state
    * that still strands a stream, then counts a round a stuck tab triggered toward the stream's end.
    * @param context - Description of the failure for circuit breaker logging.
-   * @param round - Whether the round counts as a stuck round.
+   * @param round - The round, whose kind says whether it counts as a stuck round.
    * @returns The tab replacement outcome (failed or terminated).
    */
   function handleExhaustedTabReplacement(context: string, round: TabReplacementRound): TabReplacementOutcome {
@@ -1613,40 +2012,29 @@ export function monitorPlaybackHealth(
      * existing capture with the breaker counting, which is the designed outcome. When nothing is left to serve, waiting on a later tick helps nothing: a capture
      * stream's would spend another attempt on a tab with no capture once the window lapses, and a native stream's, after a failed capture fallback, would
      * silently clear the interval via currentPage.isClosed() with no termination log, no status emission, and no cleanup, leaving a zombie entry in the
-     * registry. Terminate explicitly instead.
+     * registry. Give up on the source explicitly instead, so the stream's owner moves it to another source or ends it.
      */
     if((failureOutcome.outcome === "failed") && (replacementClosesFirst || currentPage.isClosed())) {
 
-      LOG.error("Tab replacement failed and the original page is no longer available - terminating stream.");
+      LOG.error("Tab replacement failed and the original page is no longer available - giving up on this source.");
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.replacementFailed);
+      onSourceFailed("replacementFailed");
 
       return { outcome: "terminated" };
     }
 
     /* A counted round, one a stuck tab triggered, that failed on a page still open raises the stuck-round tally, read after the breaker and the net so that each of
-     * their endings stands ahead of it, and records the segmenter's index as the round ends, which a later check reads a resumed capture against. The index is
-     * read here rather than taken from the last segment check, because the tick skips its checks while a replacement runs and a dead recording's segmenter cuts
-     * its final segment as the recording ends, so a segment cut during the round, or that final flush, lands past the last check's reading, and a tally recorded
-     * there would read it as the capture delivering again. Only a success or a segment cut after the round clears the tally. The round that brings the tally to
-     * STUCK_ROUNDS_TO_END ends the stream, because the replacements it has spent left the tab as stuck as they found it, and an earlier round leaves the stream
-     * continuing below, its health reporting the error until the tally clears.
+     * their endings stands ahead of it, and starts the tally's delivery window at the segmenter's index as the round ends, which a later check reads a resumed
+     * capture against. The index is read here rather than taken from the last segment check, because the tick skips its checks while a replacement runs and a
+     * dead recording's segmenter cuts its final segment as the recording ends, so a segment cut during the round, or that final flush, lands past the last check's
+     * reading, and a window started there would read it as the capture delivering again. Only a window opened after the round and held clears the tally. The
+     * round that brings the tally to STUCK_ROUNDS_TO_END ends the stream, because the replacements it has spent left the tab as stuck as they found it, and an
+     * earlier round leaves the stream continuing below, its health reporting the error until the tally clears.
      */
-    if((failureOutcome.outcome === "failed") && round.countsAsStuck) {
+    if((failureOutcome.outcome === "failed") && (round.kind === "stuck") && countStuckRound()) {
 
-      stuckRounds.count++;
-      stuckRounds.endedAtIndex = readSegmentIndex();
-
-      if(stuckRounds.count >= STUCK_ROUNDS_TO_END) {
-
-        LOG.error("The tab is still stuck after two failed tab replacements - terminating stream.");
-
-        stopMonitoring();
-        onCircuitBreak(STREAM_END_REASONS.tabStayedStuck);
-
-        return { outcome: "terminated" };
-      }
+      return { outcome: "terminated" };
     }
 
     /* A replacement that failed can still have run a fullscreen sequence in the shared window, which restores a minimized window, and its stream continues, so no
@@ -1665,6 +2053,36 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Ends a round whose replacement met a stream limit screen the handler learned, which takes no retry, since the service shows the same screen until one of
+   * the account's streams ends. A resolution round's stream has played throughout, so its round fails as an exhausted round fails and the stream continues on its
+   * capture. Every other round answers a source that stopped serving, a stuck tab or a relay that errored or stalled, so the limit leaves the stream nothing to
+   * recover on, and the monitor gives up on the source with the limit's ending, which a source on another service answers.
+   * @param round - The round that met the limit.
+   * @returns The tab replacement outcome (failed, terminated or stopped).
+   */
+  function endRoundAtStreamLimit(round: TabReplacementRound): TabReplacementOutcome {
+
+    if(round.kind === "resolution") {
+
+      return handleExhaustedTabReplacement("tab replacement unsuccessful", round);
+    }
+
+    // Entry stop check, mirroring the tick's intervalCleared-first ordering (see the main interval's check-order note): a round that resumed after the monitor
+    // stopped hands no ending, because the stream it would end has already ended.
+    if(intervalCleared) {
+
+      return { outcome: "stopped" };
+    }
+
+    LOG.error("The tab replacement met the service's stream limit - giving up on this source.");
+
+    stopMonitoring();
+    onSourceFailed("streamLimit");
+
+    return { outcome: "terminated" };
+  }
+
+  /**
    * Executes tab replacement recovery with full error handling. This unified helper handles all tab replacement triggers (segment staleness, stalled capture, a
    * dead recording, unresponsive tab, resolution degradation, native fallback) consistently, including metrics recording, success/failure logging, circuit breaker
    * checks, and state resets.
@@ -1676,13 +2094,15 @@ export function monitorPlaybackHealth(
    * through handleExhaustedTabReplacement's net. The retry runs only while the monitor still runs and the browser can still start a capture, because a stopped monitor
    * has no stream left to retry for and a marked browser refuses a second capture start as surely as it refused the first. The retry re-reads continuity from the
    * outgoing segmenter, which only the swap disposes, and its own fresh resources are discarded on failure the same way the first attempt's were. The attempt helper
-   * answers a handler's throw as a failed attempt, while a throw from the bookkeeping around the attempts rejects the call, which the tick's backstop catches.
+   * answers a handler's throw as a failed attempt, except a stream limit screen the handler learned and threw, which ends the round with no retry through
+   * endRoundAtStreamLimit, while a throw from the bookkeeping around the attempts rejects the call, which the tick's backstop catches.
    *
    * Every entry runs through the grace check below, which is what keeps a persistently degraded stream from spending its life re-attempting, and then through the
    * setup check, which holds every replacement until the stream's setup has attached its first segmenter, so no replacement swaps a pipeline the setup is still
-   * building.
+   * building. Past those gates, the last replacement's round is settled, so a capture whose window has not held before this stall counts as failed whichever
+   * trigger read the stall, and that count can end the stream before this replacement begins.
    * @param issueType - Description of what triggered the replacement (for logging and UI display).
-   * @param round - Whether the round counts as a stuck round, which its trigger decides.
+   * @param round - The round's kind, which its trigger decides.
    * @returns The tab replacement outcome.
    */
   async function executeTabReplacement(issueType: string, round: TabReplacementRound): Promise<TabReplacementOutcome> {
@@ -1716,6 +2136,13 @@ export function monitorPlaybackHealth(
       return { outcome: "deferred" };
     }
 
+    const undeliveredOutcome = failUndeliveredReplacement();
+
+    if(undeliveredOutcome !== null) {
+
+      return undeliveredOutcome;
+    }
+
     beginDisruption();
     recoveryState.totalAttempts++;
     recoveryState.lastRecoveryTime = deps.clock.now();
@@ -1726,8 +2153,9 @@ export function monitorPlaybackHealth(
 
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, deps.clock.now());
 
-    // One attempt of the handler, a throw answered as a failed attempt, so every attempt reaches the one success path and the one exhaustion below.
-    const attempt = async (label: string): Promise<Nullable<TabReplacementResult>> => {
+    // One attempt of the handler, a throw answered as a failed attempt, so every attempt reaches the one success path and the one exhaustion below, and a limit
+    // the handler learned answered as itself, which takes no retry and ends the round as the limit's end below.
+    const attempt = async (label: string): Promise<Nullable<StreamLimitError | TabReplacementResult>> => {
 
       try {
 
@@ -1736,7 +2164,7 @@ export function monitorPlaybackHealth(
 
         LOG.debug("recovery:tab", "Tab replacement attempt %s failed: %s.", label, formatError(error));
 
-        return null;
+        return (error instanceof StreamLimitError) ? error : null;
       }
     };
 
@@ -1764,6 +2192,11 @@ export function monitorPlaybackHealth(
         }
       }
 
+      if(result instanceof StreamLimitError) {
+
+        return endRoundAtStreamLimit(round);
+      }
+
       if(result) {
 
         // The stream can terminate during the awaited attempts above; a settlement that resumed after the monitor stopped must not adopt the fresh capture
@@ -1774,7 +2207,7 @@ export function monitorPlaybackHealth(
           return { outcome: "stopped" };
         }
 
-        applyTabReplacementSuccess(result);
+        applyTabReplacementSuccess(result, round);
 
         return { outcome: "success" };
       }
@@ -1789,8 +2222,9 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Logs the circuit breaker's trip, the line every arm that terminates on a tripped breaker writes, so the count and the elapsed window read the same wherever
-   * the trip was reached.
+   * Logs the circuit breaker's trip where a failure counted ahead of the recovery it starts trips it, in the dead recording's answer and the recovery ladder, so
+   * the count and the elapsed window read the same wherever such a trip is reached. A failed tab replacement round, an undelivered one included, trips the breaker
+   * inside handleTabReplacementFailure, which writes the exhausted arm's own "Recovery exhausted (%s) - giving up on this source." form, naming what failed.
    * @param totalCount - The failure count the trip was reached at.
    * @param now - The instant of the failure that tripped it.
    */
@@ -1798,7 +2232,7 @@ export function monitorPlaybackHealth(
 
     const elapsedSeconds = circuitBreaker.firstFailureTime ? Math.round((now - circuitBreaker.firstFailureTime) / 1000) : 0;
 
-    LOG.error("Recovery failed after %s attempts in %ss - terminating stream.", totalCount, elapsedSeconds);
+    LOG.error("Recovery failed after %s attempts in %ss - giving up on this source.", totalCount, elapsedSeconds);
   }
 
   /**
@@ -1816,9 +2250,12 @@ export function monitorPlaybackHealth(
 
   /**
    * Answers a dead recording on a capture stream whose segmenter is attached, the tick's dead-recording check having read its session ended or its tab closed. The
-   * death is counted through the circuit breaker before the ladder acts, so a fault that recurs on every fresh capture faster than the breaker's rate ends through
-   * the breaker. Otherwise the stall path runs: the in-page ladder cannot revive a capture whose recording is gone, so a replacement is the one cure, and a stream
-   * no replacement can start for terminates at once.
+   * death is counted once before the ladder acts. A death while the last replacement's delivery window has not held is that swap's failed round, settled here
+   * through the charge the next replacement would make: one count on the circuit breaker, and a stuck round when the swap's round was stuck. Any other
+   * death is counted through the circuit breaker. So a fault that recurs on every fresh capture faster than the breaker's rate ends through the breaker, and one
+   * that recurs on every fresh capture before its window holds ends through whichever bound it reaches first, the stuck-round tally or the breaker. Otherwise the
+   * stall path runs: the in-page ladder cannot revive a capture whose recording is gone, so a replacement is the one cure, and a stream no replacement can start
+   * for gives up on its source at once, handing the stream's owner the death as its ending.
    * @param cause - What the check read: the renderer crashed, the recording ended, or the tab closed ahead of its recording's socket.
    */
   async function answerDeadRecording(cause: DeadRecordingCause): Promise<void> {
@@ -1830,40 +2267,52 @@ export function monitorPlaybackHealth(
       LOG.warn(lines.warning);
     }
 
-    const now = deps.clock.now();
-    const cbResult = checkCircuitBreaker(circuitBreaker, now);
+    /* The swap's round is settled at the death, ahead of the replacement and its gates, so the dying capture counts once whether or not a replacement follows: a
+     * death counted on the breaker here and its swap's round settled again inside the replacement would count one capture twice. A death confirms nothing,
+     * because a dying recording flushes its buffered frames as a last segment, which would read as delivery, so a record still open is charged as it stands. A
+     * capture whose window held closed its record then, and its death counts as any other death does.
+     */
+    if(undeliveredReplacement !== null) {
 
-    if(cbResult.shouldTrip) {
+      if(chargeUndeliveredReplacement() !== null) {
 
-      logCircuitBreakerTrip(cbResult.totalCount, now);
+        return;
+      }
+    } else {
 
-      stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
+      const now = deps.clock.now();
+      const cbResult = checkCircuitBreaker(circuitBreaker, now);
 
-      return;
+      if(cbResult.shouldTrip) {
+
+        logCircuitBreakerTrip(cbResult.totalCount, now);
+
+        stopMonitoring();
+        onSourceFailed("breakerTripped");
+
+        return;
+      }
     }
-
-    // The death the check read, which names the replacement's context and, when no replacement can start, the stream's end.
-    const ending = STREAM_END_REASONS[cause];
 
     if(canReplaceTab()) {
 
-      // The recording last delivered when the segment index last moved. A static capture's ticks never read the index, so its instant says nothing there, and a crash
+      // The recording last delivered when the segment index last moved. A static capture's ticks never track the index, so its instant says nothing there, and a crash
       // already holds an instant of its own.
       if((cause !== "rendererCrashed") && !profile.staticCapture) {
 
         recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
       }
 
-      await executeTabReplacement(ending, { countsAsStuck: true });
+      // The death the check read names the replacement's context.
+      await executeTabReplacement(STREAM_END_REASONS[cause], { kind: "stuck" });
 
       return;
     }
 
-    LOG.error(lines.terminating, tabReplacementUnavailableReason());
+    LOG.error(lines.givingUp, tabReplacementUnavailableReason());
 
     stopMonitoring();
-    onCircuitBreak(ending);
+    onSourceFailed(cause);
   }
 
   /**
@@ -1877,6 +2326,10 @@ export function monitorPlaybackHealth(
    *
    * Every exit settles the shared window afterwards, because the tune after the navigation can run a fullscreen sequence, which restores a minimized window, and a
    * recovery that failed may have run one too.
+   *
+   * A stream limit screen the tune meets fails the navigation, and the stream's owner answers whether it also ends the source. When it does, the monitor stops and
+   * gives up on the source with the limit's ending, writing no line of its own beyond the failed tune's warning, and every caller's stop check after its await
+   * applies nothing.
    * @returns Recovery result with the new context if successful.
    */
   async function performPageNavigationRecovery(): Promise<PageNavigationRecoveryResult> {
@@ -1935,6 +2388,14 @@ export function monitorPlaybackHealth(
     } catch(error) {
 
       LOG.warn("Failed to reinitialize video after page navigation: %s.", formatError(error));
+
+      // The warning names the limit through the error's message. A navigation that resumed after the monitor stopped asks nothing of the owner, whose answer
+      // would learn a limit for a stream already gone.
+      if(!intervalCleared && (error instanceof StreamLimitError) && (onStreamLimit?.() === true)) {
+
+        stopMonitoring();
+        onSourceFailed("streamLimit");
+      }
 
       LOG.debug("timing:recovery", "Page navigation recovery failed (error). Total: %sms.", navRecoveryElapsed());
 
@@ -2093,8 +2554,9 @@ export function monitorPlaybackHealth(
    * Recovers a stream whose video the monitor cannot play by page navigation, the last rung of handleVideoNotFound for a page that shows no video and for one whose
    * video never becomes ready to play. The navigation runs as the main ladder's level-3 rung does - the breaker read before it, the page-reload limit, the
    * discontinuity and the grace window after it, and on success the fresh context with every tally reset - and the ending the caller hands it decides what it
-   * names: the issue the status reports, the clause the page-reload limit's line ends on, and the reason the stream ends on at that limit. The buffering timer is
-   * cleared once the stop check has passed, so an episode the navigation does not cure is timed again from the next tick that finds no video ready.
+   * names: the issue the status reports, the clause the page-reload limit's line ends on, and the ending handed to the stream's owner at that limit. The
+   * buffering timer is cleared once the stop check has passed, so an episode the navigation does not cure is timed again from the next tick that finds no video
+   * ready.
    * @param options - The navigation's ending, the tick's instant, and the caller's warning.
    * @param options.announce - Logs the caller's warning once the stop check has passed. Defaults to none, for a caller that warns before the check.
    * @param options.ending - What the navigation names.
@@ -2120,10 +2582,10 @@ export function monitorPlaybackHealth(
 
     if(cbResult.shouldTrip) {
 
-      LOG.error("Recovery failed after %s attempts - terminating stream.", cbResult.totalCount);
+      LOG.error("Recovery failed after %s attempts - giving up on this source.", cbResult.totalCount);
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
+      onSourceFailed("breakerTripped");
 
       return;
     }
@@ -2146,15 +2608,16 @@ export function monitorPlaybackHealth(
         ending.limitClause);
 
       stopMonitoring();
-      onCircuitBreak(ending.reason);
+      onSourceFailed(ending.ending);
 
       return;
     }
 
     const recoveryResult = await performPageNavigationRecovery();
 
-    // The stream can terminate while the navigation above runs. A resumption that lands after the monitor stopped applies nothing - the discontinuity mark, the
-    // grace window, the context adoption, and the failure tally below would all describe a stream that was torn down at the source.
+    // The stream can terminate while the navigation above runs, and a limit screen its tune met can give up on the source. A resumption that lands after the
+    // monitor stopped applies nothing - the discontinuity mark, the grace window, the context adoption, and the failure tally below would all describe a stream
+    // that was torn down at the source or has left it.
     if(abandonRecoveryIfStopped()) {
 
       return;
@@ -2238,21 +2701,47 @@ export function monitorPlaybackHealth(
 
     // Continuous segment staleness monitoring. Runs on every healthy interval to detect spontaneous capture pipeline death.
     const streamEntry = getStream(streamInfo.numericStreamId);
-    const currentSegmentIndex = getStreamSegmenter(streamEntry)?.getSegmentIndex() ?? 0;
+    const segmenter = getStreamSegmenter(streamEntry);
+    const currentSegmentIndex = segmenter?.getSegmentIndex() ?? 0;
 
-    // A segment index past the one the latest stuck round ended at is a capture delivering again, so the tab came free on its own and the stuck-round tally clears.
-    if((stuckRounds.count > 0) && (currentSegmentIndex > stuckRounds.endedAtIndex)) {
+    // A capture that keeps delivering past the index the latest stuck round ended at, its window read as a replacement's is, says the tab came free, so the
+    // stuck-round tally clears once that window holds, and until then the held tab's freeze check reads the window.
+    if(stuckRounds.count > 0) {
 
-      stuckRounds.count = 0;
+      stuckRounds.window = readDeliveryWindow({ index: currentSegmentIndex, now, window: stuckRounds.window });
+
+      if(stuckRounds.window.phase === "held") {
+
+        clearStuckRounds();
+      } else {
+
+        readHeldTabFreeze(stuckRounds.window, now);
+      }
     }
+
+    // A held tab's freeze the reading answered may have moved the stream to that tab, which stopped this monitor, so the tick ends here.
+    if(intervalCleared) {
+
+      return true;
+    }
+
+    // A segmenter the check has not seen, one the setup attached after the monitor started or a swap the reset did not read, starts the staleness clock at this
+    // tick and from its own index, so the check never times a capture from before it existed and reads a capture that numbers its segments from zero alike.
+    if((segmenter !== null) && (segmenter !== segmentState.seenSegmenter)) {
+
+      segmentState.seenSegmenter = segmenter;
+      segmentState.lastCheckedIndex = currentSegmentIndex;
+      segmentState.lastSegmentAdvanceTime = now;
+    }
+
+    const stale = (segmenter !== null) && ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT);
 
     if((currentSegmentIndex > segmentState.lastCheckedIndex) && streamEntry) {
 
       // A new segment was produced, so the staleness tracker restarts from it.
       segmentState.lastSegmentAdvanceTime = now;
       segmentState.lastCheckedIndex = currentSegmentIndex;
-    } else if(streamEntry && !withinRecoveryGrace && (segmentState.lastCheckedIndex > 0) &&
-      ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)) {
+    } else if(streamEntry && !withinRecoveryGrace && stale && !isHeldTabArmed()) {
 
       /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where the
        * capture's encoders silently stop emitting data - the input Readable stream stays "open" (no end/error events) but no data events fire. The segmenter
@@ -2264,9 +2753,14 @@ export function monitorPlaybackHealth(
        * capture whose video stops emits no further fragment, the segmenter cuts no further segment, and the index freezes. A quiet picture keeps its keys and its
        * segments coming however few bytes they hold, which is why a segment's size is no stall signal and the index alone is read.
        *
-       * The streamEntry guard prevents firing on a stream that was terminated mid-tick. The segmentState.lastCheckedIndex > 0 guard ensures we don't trigger
-       * during stream startup before the first segment has been produced. The recovery grace guard prevents false triggering during legitimate pauses (e.g.,
-       * after tab replacement while the new capture pipeline is initializing).
+       * The streamEntry guard prevents firing on a stream that was terminated mid-tick. The check arms on an attached segmenter, its clock started at the first
+       * tick that read it, so a stream whose setup has attached no segmenter is never judged stale, and a capture that cuts nothing from its first index, the
+       * index zero a stream with no placeholder starts at included, is judged stale a full timeout after the check first read it. The recovery grace guard
+       * prevents false triggering during legitimate pauses (e.g., after tab replacement while the new capture pipeline is initializing).
+       *
+       * While the held tab's freeze check is armed, a ready tab of the channel's next source held beside the stream and a delivery window open, the branch is
+       * held off and starts no replacement, because the check answers the freeze by moving the stream to that tab, at HELD_TAB_FREEZE_SEGMENTS of the stream's
+       * own segment duration and never later than this bound. Outside a hold the branch reads the staleness timeout as it always does.
        */
       LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
       logCaptureTrackAges(now);
@@ -2277,7 +2771,7 @@ export function monitorPlaybackHealth(
 
         recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
 
-        await executeTabReplacement("segment staleness", { countsAsStuck: true });
+        await executeTabReplacement("segment staleness", { kind: "stuck" });
 
         return true;
       } else if(!canReplaceTab()) {
@@ -2519,13 +3013,21 @@ export function monitorPlaybackHealth(
         LOG.warn("Video resolution is still degraded at %s after %s, so recovery will be attempted again by %s.",
           formatResolution(state.videoWidth, state.videoHeight), degradedFor(), RECOVERY_METHODS.tabReplacement);
 
-        // Count the tab replacement the ladder's second step issues, before the await as the page reload is counted.
-        metrics.resolution.tabReplacements++;
-
-        // The picture played throughout, so a no-progress reading ahead of this tick is no part of what this replacement answers, and it times from its own attempt.
+        // The picture played throughout, so a no-progress reading ahead of this tick is no part of what this replacement answers, and it times from its own attempt
+        // unless a recovery is already pending, whose start stands.
         metrics.currentFailureStartTime = null;
 
-        await executeTabReplacement("resolution degraded", { countsAsStuck: false });
+        const attemptsBefore = metrics.tabReplacementAttempts;
+
+        await executeTabReplacement("resolution degraded", { kind: "resolution" });
+
+        // Count the tab replacement the ladder's second step issued, read from the attempt the replacement records as it begins, so one its gates deferred, or whose
+        // settle of the last replacement ended the stream, is never counted. The beginning is decided inside the replacement, so the count follows its await, and a
+        // stream that ends while its replacement runs writes its end summary without this step.
+        if(metrics.tabReplacementAttempts > attemptsBefore) {
+
+          metrics.resolution.tabReplacements++;
+        }
 
         resolutionState.consecutiveDegradedReadings = 0;
         resolutionState.recoveryAttempt = 2;
@@ -2701,8 +3203,8 @@ export function monitorPlaybackHealth(
 
     /* Segment production stall handling. The capture pipeline is dead and the in-page ladder cannot revive a capture, so a replacement is the one cure. When none
      * can start, the stream is unrecoverable: every rung the ladder would run spends an attempt and part of the breaker's window on a stream it cannot save, while
-     * holding open the relaunch that would cure a marked browser. So the stream terminates through the breaker at once, which is the judgment the unresponsive-tab
-     * branch already makes.
+     * holding open the relaunch that would cure a marked browser. So the monitor gives up on the source at once, an ending that ends the stream, which is the
+     * judgment the unresponsive-tab branch already makes.
      */
     if(segmentState.productionStalled) {
 
@@ -2712,15 +3214,15 @@ export function monitorPlaybackHealth(
 
         recordFailureStart(metrics, segmentState.lastSegmentAdvanceTime);
 
-        await executeTabReplacement("capture pipeline stalled", { countsAsStuck: true });
+        await executeTabReplacement("capture pipeline stalled", { kind: "stuck" });
 
         return true;
       }
 
-      LOG.error("Capture pipeline stalled and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+      LOG.error("Capture pipeline stalled and tab replacement is unavailable (%s) - giving up on this source.", tabReplacementUnavailableReason());
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.captureStalled);
+      onSourceFailed("captureStalled");
 
       return true;
     }
@@ -2733,7 +3235,7 @@ export function monitorPlaybackHealth(
       logCircuitBreakerTrip(cbResult.totalCount, now);
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
+      onSourceFailed("breakerTripped");
 
       return true;
     }
@@ -3130,6 +3632,10 @@ export function monitorPlaybackHealth(
    * The crash's instant is the failure's start, unless an earlier one stands. On a static capture a refused close clears it along with the crash, because no later tick
    * would, and the attempt a much later dead recording draws would otherwise time from a crash the page outlived. On any other stream it stands, because later ticks
    * answer it and an earlier instant must not be lost.
+   *
+   * A tab held beside the stream closes on its crash as the stream's page does, which ends its capture, so a switch to it finds the capture ended rather than
+   * waiting out reads on a dead renderer. It writes nothing to the stream's figures, the crash's instant and a refused close's clear alike: the figures its monitor
+   * was handed are the stream's, timing the failures of the source the stream plays for its recovery lines and its end summary.
    */
   function watchPageCrash(): void {
 
@@ -3142,9 +3648,14 @@ export function monitorPlaybackHealth(
         return;
       }
 
+      const heldBeside = isHeldBesideStream();
+
       rendererCrashed = true;
 
-      recordFailureStart(metrics, deps.clock.now());
+      if(!heldBeside) {
+
+        recordFailureStart(metrics, deps.clock.now());
+      }
 
       void runWithStreamContext(streamContext, async (): Promise<void> => {
 
@@ -3155,7 +3666,7 @@ export function monitorPlaybackHealth(
 
           rendererCrashed = false;
 
-          if(profile.staticCapture) {
+          if(!heldBeside && profile.staticCapture) {
 
             metrics.currentFailureStartTime = null;
           }
@@ -3277,13 +3788,15 @@ export function monitorPlaybackHealth(
    * Check ordering, in the sequence the callback applies them:
    *
    * 1. intervalCleared, for explicit cleanup.
-   * 2. tickInProgress, so a firing that lands while the previous body is still running skips instead of stacking a second body on the same counters.
-   * 3. recoveryState.inProgress. On the capture path this covers the window a recovery await holds open inside a tick body; on the native path it is the only
+   * 2. isHeldBesideStream(), for a tab the stream's owner holds beside the stream, whose monitor reports no status and starts no recovery until the stream moves
+   *    to its tab.
+   * 3. tickInProgress, so a firing that lands while the previous body is still running skips instead of stacking a second body on the same counters.
+   * 4. recoveryState.inProgress. On the capture path this covers the window a recovery await holds open inside a tick body; on the native path it is the only
    *    guard there is, since a native recovery is launched fire-and-forget and outlives the tick that started it.
-   * 4. The dead-recording check, for a capture stream whose segmenter is attached and whose recording ended or whose tab closed, outside the recovery grace. It
+   * 5. The dead-recording check, for a capture stream whose segmenter is attached and whose recording ended or whose tab closed, outside the recovery grace. It
    *    comes before the closed-page and static-capture returns, which a closed tab and a static capture would otherwise leave on unanswered, and after the
    *    recovery check for the reason the closed-page check is: a replacement in flight retires the page this monitor holds.
-   * 5. currentPage.isClosed(), for page termination outside of recovery, which stops the monitor only for a stream the registry no longer holds as a capture
+   * 6. currentPage.isClosed(), for page termination outside of recovery, which stops the monitor only for a stream the registry no longer holds as a capture
    *    stream; a registered capture stream's closed page is the dead-recording check's to answer. It must come after the recovery check: the page reference this
    *    monitor holds is the one a replacement is about to retire, and the swap closes it, so a tick landing between the close and applyTabReplacementSuccess's
    *    re-point would read the closed page and clear the interval mid-recovery, stopping status updates permanently.
@@ -3296,6 +3809,25 @@ export function monitorPlaybackHealth(
       stopMonitoring();
 
       return;
+    }
+
+    /* The tick acts only for the page the stream plays. A tab the owner holds beside the stream has a monitor of its own that watches a page the entry does not hold
+     * yet, and that monitor reports no status and starts no recovery, since each would describe the stream's own page, until the stream moves to its tab. A
+     * stream whose setup has not filled its entry holds no page, and its monitor acts.
+     */
+    if(isHeldBesideStream()) {
+
+      heldOff = true;
+
+      return;
+    }
+
+    // A held tab's monitor starts its picture's grace on its first tick on the stream's page. It read no picture while held, so the grace its creation set can
+    // have run out unread, and the grace is what gives the player time to ramp up before a low rendition counts as degraded.
+    if(heldOff) {
+
+      heldOff = false;
+      resolutionState.graceEnd = deps.clock.now() + RESOLUTION_GRACE_PERIOD;
     }
 
     // Skip this firing if the previous tick body has not settled. Emit status so SSE clients keep seeing current duration, memory, and health while a long read
@@ -3323,8 +3855,10 @@ export function monitorPlaybackHealth(
      * stream whose segmenter has not attached yet is the setup's, which terminates a stream whose recording ended before the attach.
      *
      * Inside the recovery grace the check falls through to the rest of the tick, so a replacement that just armed the window is given its settling time, and the
-     * first tick after the window answers a death that is still there. The death is counted through the circuit breaker before the ladder acts, so a death whose
-     * replacement then fails counts twice, the death here and the failed repair in the exhaustion path, which are two distinct failures.
+     * first tick after the window answers a death that is still there. The death is counted before the ladder acts, so a death whose replacement then fails counts
+     * twice, the death here and the failed repair in the exhaustion path, which are distinct failures. A death on a capture that never delivered after its swap
+     * counts once, as that swap's failed round, so a fault that recurs on every fresh capture before it delivers ends through whichever bound it reaches first,
+     * the stuck-round tally or the breaker.
      *
      * The check leaves these windows unguarded. A tick landing between a recording's socket closing and the browser's disconnect event can start a replacement on a dead
      * browser, which the failed-replacement net in handleExhaustedTabReplacement ends in a termination and the disconnect handler ends for every stream. A tick
@@ -3448,6 +3982,29 @@ export function monitorPlaybackHealth(
           }
         }
       });
+    }
+
+    // A replacement awaiting its capture's delivery window takes one reading of it on every tick, and is confirmed on the first that finds it held. This is the one
+    // path every live capture tick passes, a static capture's included, and a tick reads the index here only while a replacement awaits it. The reading runs
+    // synchronously, and a held tab's freeze it answered may have moved the stream to that tab, which stopped this monitor, so the tick ends there.
+    if(undeliveredReplacement !== null) {
+
+      void runWithStreamContext(streamContext, async (): Promise<void> => {
+
+        try {
+
+          confirmReplacementDelivery();
+        } catch(error) {
+
+          LOG.debug("recovery:tab", "Could not confirm the last tab replacement's delivery: %s.", formatError(error));
+        }
+      });
+
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the reading's hand-off can stop the monitor; TS can't track closure mutations.
+      if(intervalCleared) {
+
+        return;
+      }
     }
 
     // For static capture profiles (e.g., staticPage), there is no video element to monitor. Skip all video health checks and just emit a status update.
@@ -3746,10 +4303,11 @@ export function monitorPlaybackHealth(
           /* A recovery pending confirmation - a play/unmute or a source reload, or a page navigation that failed and whose playback later came back - is confirmed
            * only once its grace has passed with playback still progressing, because a player that moves for a tick and stalls again inside the grace has not
            * recovered, and the next recovery then reads it as one that did not resolve. The line and the success are timed to the first progressing tick of the
-           * run that held, so the duration says how long playback was out rather than how long the grace lasted.
+           * run that held, so the duration says how long playback was out rather than how long the grace lasted. A tab replacement is confirmed by its capture's
+           * delivery window instead, because a fresh page plays whether or not its capture delivers.
            */
           if(!withinRecoveryGrace && (metrics.currentRecoveryStartTime !== null) && (metrics.currentRecoveryMethod !== null) &&
-            (metrics.currentRecoveryProgressTime !== null)) {
+            (metrics.currentRecoveryMethod !== RECOVERY_METHODS.tabReplacement) && (metrics.currentRecoveryProgressTime !== null)) {
 
             const recoveredAt = metrics.currentRecoveryProgressTime;
             const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime, recoveredAt);
@@ -3840,7 +4398,7 @@ export function monitorPlaybackHealth(
 
           /* After 3 consecutive timeouts the tab has stopped answering and only a replacement can save the stream. When one cannot be started, the stream is
            * unrecoverable: the ladder has nothing left to try, and leaving it in the registry would hold open the very relaunch that would cure a marked browser.
-           * So the stream terminates through the breaker, exactly as the zombie case in handleExhaustedTabReplacement does.
+           * So the monitor gives up on the source, an ending that ends the stream, as the zombie case in handleExhaustedTabReplacement gives up on it.
            *
            * None of that runs inside the post-recovery grace window. A tab that has just been replaced is entitled to its settling time, and evaluate calls
            * against a page mid-establishment time out for reasons that are not a wedged tab - so escalating here would spend an attempt, or terminate a stream,
@@ -3855,10 +4413,10 @@ export function monitorPlaybackHealth(
 
             if(!canReplaceTab()) {
 
-              LOG.error("Tab unresponsive and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+              LOG.error("Tab unresponsive and tab replacement is unavailable (%s) - giving up on this source.", tabReplacementUnavailableReason());
 
               stopMonitoring();
-              onCircuitBreak(STREAM_END_REASONS.tabUnresponsive);
+              onSourceFailed("tabUnresponsive");
 
               return;
             }
@@ -3867,7 +4425,7 @@ export function monitorPlaybackHealth(
 
               LOG.warn("Tab unresponsive - recovering via %s.", RECOVERY_METHODS.tabReplacement);
 
-              await executeTabReplacement("tab unresponsive", { countsAsStuck: true });
+              await executeTabReplacement("tab unresponsive", { kind: "stuck" });
 
               return;
             }
@@ -3927,13 +4485,37 @@ export function monitorPlaybackHealth(
     stopMonitoring();
   };
 
-  /* Return the monitor handle. getMetrics() exposes the live recovery metrics (read in the termination prologue for the summary log); dispose() / [Symbol.dispose]
-   * stops the monitor. The metrics object remains valid after disposal because it is a retained counter snapshot, not derived at stop time.
+  /* The hold the owner arms for a ready tab of the channel's next source: each hold is its own record, so disposing a hold that a later hold followed disarms
+   * nothing of the later one.
+   */
+  const holdReadyTab = (onFreeze: () => void): Disposable => {
+
+    const hold = { answer: onFreeze };
+
+    heldTabFreeze = hold;
+
+    return {
+
+      [Symbol.dispose]: (): void => {
+
+        if(heldTabFreeze === hold) {
+
+          heldTabFreeze = null;
+        }
+      }
+    };
+  };
+
+  /* Return the monitor handle. getMetrics() exposes the live recovery metrics (read in the termination prologue for the summary log); deliveryWindowOpen() and
+   * holdReadyTab() serve the owner racing the channel's next source against this source's recovery; dispose() / [Symbol.dispose] stops the monitor. The metrics
+   * object remains valid after disposal because it is a retained counter snapshot, not derived at stop time.
    */
   return {
 
+    deliveryWindowOpen: isDeliveryWindowOpen,
     dispose,
     getMetrics: (): RecoveryMetrics => metrics,
+    holdReadyTab,
     [Symbol.dispose]: dispose
   };
 }

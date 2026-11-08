@@ -3,27 +3,29 @@
  * hls.ts: HLS streaming request handlers for PrismCast.
  */
 import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../config/captureSurface.ts";
-import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
-import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
+import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory, TuneFailureReading } from "./setup.ts";
+import type { DeliveredSizeEvent, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
+import type { FixableEnding, MonitorCallbacks, StreamEndKind } from "./monitor.ts";
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
   readTextField, registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
-import { StreamSetupError, classifyTuneFailure, createPageWithCapture, generateStreamId, isBrowserRefusal, labelTuneSource, reestablishChannelManifest, setupStream,
-  validateStreamUrl } from "./setup.ts";
-import { applyNativeQualityRefresh, cancelPrerollTimer, claimPretunedStream, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount,
-  isCaptureIdentity, isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
+import { SOURCE_FAILURE_PHRASES, STREAM_END_REASONS, isFixableEnding, releaseRelayState } from "./monitor.ts";
+import { StreamSetupError, TUNE_FAILURE_PHRASES, classifyTuneFailure, countCaptureWaiters, createPageWithCapture, generateStreamId, isBrowserRefusal,
+  labelTuneSource, reestablishChannelManifest, setupStream, validateStreamUrl } from "./setup.ts";
+import { applyNativeQualityRefresh, cancelPrerollTimer, claimPretunedStream, createHLSState, findPlayedAttempt, getAllStreams, getNextStreamId, getStream,
+  getStreamCount, isCaptureIdentity, isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
 import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
   prerollKeyFor, prerollRevealLimit } from "./preroll.ts";
-import { clearSourceFailure, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
-import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
+import { clearSourceFailure, noteStreamEnded, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
+import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
-import { emitCurrentSystemStatus, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
+import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
@@ -40,10 +42,10 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Page } from "puppeteer-core";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { ServiceStreamReader } from "../config/demotion.ts";
-import type { SourceAttemptStatus } from "./statusEmitter.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
+import { clearPendingRecovery } from "./recovery.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
 import { registerClient } from "./clients.ts";
@@ -401,8 +403,10 @@ function reserveStreamSlot(): boolean {
  * turned fallback off never plays a source a walk fell back to and an ordinary client never waits on a tune that cannot fall back. A pretuned stream no client has
  * claimed was started by PrismCast ahead of a recording, so one whose tune walks gives way to a request that turned fallback off: the request takes it as its own
  * once its walk played the head of the channel's rank (its page set), which is the stream the request would start, and otherwise ends it to start its own, unless
- * validation refuses the request. Any other stream keeps its clients, a taken stream among them while its first playlist is not yet served, and the request is
- * answered as a busy tuner is, with the back-off headers that tell its client to retry.
+ * validation refuses the request. A pretune that gave up on the source it plays and waits on a failover walk is ended the same way, its termination ending the
+ * walk, so the request's client never waits on a stopped stream for a source it would not play, while one whose source still plays as a walk tunes ahead of it,
+ * or with a ready tab held beside it, is taken all the same, the walk ended or the tab released. Any other stream keeps its clients, a taken stream among them
+ * while its first playlist is not yet served, and the request is answered as a busy tuner is, with the back-off headers that tell its client to retry.
  * @param channelName - The channel key from the request URL.
  * @param tune - What the request asks of its tune.
  * @param res - Express response object, answered when the request is refused.
@@ -420,8 +424,18 @@ export function joinChannelStream(channelName: string, { fallbackOff = false }: 
 
   if(fallbackOff && existing.preTuned) {
 
-    // A tune's setup returns its page once the walk has played a source, the source of its last attempt.
-    if(existing.page && (existing.sourceAttempts.at(-1)?.key === readTuneWalk(channelName).first)) {
+    // A tune's setup returns its page once the walk has played a source, the source its last played record names, and a stream whose failover walk holds an
+    // ending has given that source up. A walk tuning ahead of a source still playing, or a tab held beside it, is a fallback the request turned off, so the
+    // takeover ends it.
+    const { failover } = existing;
+    const givenUp = (failover?.phase.kind === "tuning") && (failover.phase.ending !== null);
+
+    if(existing.page && !givenUp && (findPlayedAttempt(existing)?.key === readTuneWalk(channelName).first)) {
+
+      if(failover) {
+
+        endFailoverPhase(failover);
+      }
 
       existing.fallbackOff = true;
 
@@ -998,13 +1012,25 @@ export interface TabReplacementDeps {
 const defaultTabReplacementDeps: TabReplacementDeps = { clock: systemClock, createPageWithCapture, unregisterManagedPage };
 
 /**
+ * The note a tab replacement handler writes at every answer it gives, for the owner holding the attempt the handler serves. Each answer overwrites it, so it
+ * describes the handler's last answer alone, and it lives as long as its attempt.
+ */
+interface ReplacementNote {
+
+  // Whether the handler's last answer was the own-slot limit: a close-first round's limit screen with no other stream held on the service, which the closed
+  // tab's own slot may still explain.
+  ownSlotLimit: boolean;
+}
+
+/**
  * Options for spliceReplacementCapture. Every member the swap touches is passed in, pre-narrowed by the caller, so the function needs no registry lookup, no
  * mode test, and no cast of its own.
  */
 interface SpliceReplacementCaptureOptions {
 
-  // The freshly established page and capture pipeline that is about to become the stream.
-  readonly captureResult: CreatePageWithCaptureResult;
+  // The freshly established page and capture pipeline that is about to become the stream: a replacement's establishment, or the setup of a source the stream
+  // moves to.
+  readonly captureResult: Pick<CreatePageWithCaptureResult, "captureSession" | "page">;
 
   // The injected establishment collaborators, so the page release here goes through the same substitutable boundary the establishment above did.
   readonly deps: TabReplacementDeps;
@@ -1180,6 +1206,13 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
  * Note: This handler is only invoked for capture-mode streams, plus the native fallback that has already declared a pending capture identity. Native-mode
  * streams bypass video element monitoring entirely, so evaluate timeouts that trigger tab replacement cannot occur on one.
  *
+ * The handler serves one attempt of the stream's tune, the attempt that played its source, and stops with that attempt: a stream that moves to another source
+ * aborts the attempt's signal, so a replacement in flight then discards what it built rather than splicing a source the stream left. Every answer it gives
+ * overwrites the attempt's note, which says whether that answer was the own-slot limit, so the stream's owner can tell that answer from every other failure.
+ *
+ * A stream limit screen the fresh tab meets is learned and thrown, so the monitor ends its round on the limit with no retry, except a close-first round's limit
+ * with no other stream held on the service, which answers null for the round's retry, the closed tab's own slot perhaps still held.
+ *
  * @param numericStreamId - The stream's numeric ID for registry lookups.
  * @param streamId - The stream's string ID for logging.
  * @param url - The URL to navigate to.
@@ -1188,38 +1221,53 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
  * @param options.closeFirst - Whether the handler closes the stream's tab before the fresh one tunes, for a service that holds one stream.
  * @param options.deps - The injected establishment collaborators, which the stream's setup carries from its own. Threaded so a test drives the real handler - its
  *                       discard of a replacement whose recording ended, and the swap itself - against a substituted establishment rather than a live Chrome.
- * @returns A handler that performs the replacement and resolves to the new page and context, or to null when the stream is gone or the attempt was abandoned
- *          before the swap.
+ * @param options.note - The note of the attempt the handler serves, which each answer overwrites.
+ * @param options.signal - The signal of the attempt the handler serves, aborted once the stream leaves the attempt's source.
+ * @returns A handler that performs the replacement and resolves to the new page and context, or to null when the stream is gone, its attempt was aborted, or the
+ *          attempt was abandoned before the swap, and rejects with a stream limit it learned.
  */
 export function createTabReplacementHandler(
   numericStreamId: number,
   streamId: string,
   url: string,
   profile: ResolvedSiteProfile,
-  { closeFirst, deps }: { readonly closeFirst: boolean; readonly deps: TabReplacementDeps }
+  { closeFirst, deps, note, signal: attemptSignal }: { readonly closeFirst: boolean; readonly deps: TabReplacementDeps; readonly note: ReplacementNote;
+    readonly signal: AbortSignal; }
 ): () => Promise<Nullable<TabReplacementResult>> {
 
   // The pages whose close a close-first release awaited, kept for the handler's life, so the monitor's second attempt on a page whose first close lapsed its bound
   // or rejected waits on no second close. A page leaves the set when nothing else holds it.
   const closesAwaited = new WeakSet<Page>();
 
+  // Each answer the handler gives, with the note written beside it: the own-slot limit's null writes it true and every other answer false, the learned limit the
+  // handler throws among them.
+  const answer = <T extends Nullable<StreamLimitError | TabReplacementResult>>(result: T, ownSlotLimit = false): T => {
+
+    note.ownSlotLimit = ownSlotLimit;
+
+    return result;
+  };
+
   return async (): Promise<Nullable<TabReplacementResult>> => {
 
     const tabElapsed = startTimer();
 
-    /* Get the current stream entry and its termination signal, which the establishment carries so a stream terminated mid-replacement stops at its tune, its
-     * verdict wait and its re-entries rather than tuning a page nobody will hold. The signal's controller is registered for the life of the stream and released by its
-     * termination, so a stream without one has ended just as surely as a stream whose entry is gone.
+    /* Get the current stream entry and its termination signal, composed with the attempt's, which the establishment carries so a stream terminated
+     * mid-replacement, or one that moved off this attempt's source, stops at its tune, its verdict wait and its re-entries rather than tuning a page nobody will
+     * hold. The stream signal's controller is registered for the life of the stream and released by its termination, so a stream without one has ended just as
+     * surely as a stream whose entry is gone. The composed signal always exists, so the guard reads its aborted state, at entry and after every await below.
      */
     const stream = getStream(numericStreamId);
-    const signal = stream ? getAbortSignal(stream.streamIdStr) : undefined;
+    const streamSignal = stream ? getAbortSignal(stream.streamIdStr) : undefined;
 
-    if(!stream || !signal) {
+    if(!stream || !streamSignal || attemptSignal.aborted) {
 
       LOG.debug("recovery:tab", "Tab replacement requested but stream %s no longer exists.", streamId);
 
-      return null;
+      return answer(null);
     }
+
+    const signal = AbortSignal.any([ streamSignal, attemptSignal ]);
 
     /* The codec label the replacement carries forward, read now off the identity that is still serving the stream. The label names the entry's codec decision,
      * and the replacement captures in that same codec at the same surface, so the label stays true across the swap: the fresh capture result carries no codec of
@@ -1228,14 +1276,14 @@ export function createTabReplacementHandler(
     const oldCaptureCodec = isCaptureIdentity(stream) ? stream.identity.captureCodec : null;
 
     // A close-first replacement releases the stream's pipeline and page before its tune. A stream terminated while the close was awaited has left the registry, and
-    // has nothing to replace.
+    // one that moved off this attempt's source meanwhile aborted it, so neither has anything to replace.
     const released = closeFirst ? await releaseOutgoingCapture({ closesAwaited, deps, entry: stream }) : null;
 
-    if(released && !getStream(numericStreamId)) {
+    if(released && (!getStream(numericStreamId) || signal.aborted)) {
 
       LOG.debug("recovery:tab", "The stream ended while its tab closed ahead of its replacement.");
 
-      return null;
+      return answer(null);
     }
 
     // Create the replacement page and acquire its capture, with the existing pipeline still producing throughout unless it was released above.
@@ -1256,20 +1304,22 @@ export function createTabReplacementHandler(
       });
     } catch(error) {
 
-      // A stream terminated during its replacement ends the establishment through its signal, and the termination logs the stream's end itself, so the failure
-      // is noted at debug rather than warned about as a failed replacement.
+      // A stream terminated during its replacement, or one that moved off this attempt's source, ends the establishment through its signal, and the termination
+      // or the switch logs what happened itself, so the failure is noted at debug rather than warned about as a failed replacement.
       if(signal.aborted) {
 
         LOG.debug("recovery:tab", "The stream ended during its tab replacement: %s.", formatError(error));
 
-        return null;
+        return answer(null);
       }
 
       LOG.warn("Could not establish a replacement capture for this stream: %s.", formatError(error));
 
       /* A limit screen the fresh tab meets is learned as the walk learns one. PrismCast holds the service's other established streams there, and the stream's own
-       * stuck tab while it is still open, a slot the fresh tab could not take. A close-first round has closed that tab, and one that finds no other stream there
-       * records no held-none mark, as the walk's own reclaim records none, because the slot the closed tab held may not have freed yet.
+       * stuck tab while it is still open, a slot the fresh tab could not take. The learned limit is thrown, so the monitor's round makes no retry against a screen
+       * that stands until one of the account's streams ends. A close-first round has closed that tab, and one that finds no other stream there records no
+       * held-none mark, as the walk's own reclaim records none, because the slot the closed tab held may not have freed yet, and answers null, so the round's
+       * retry tries the slot again. That answer is the own-slot limit the attempt's note records.
        */
       if(error instanceof StreamLimitError) {
 
@@ -1279,10 +1329,14 @@ export function createTabReplacementHandler(
         if((held > 0) || !closeFirst) {
 
           recordStreamLimit({ domain, held });
+
+          throw answer(error);
         }
+
+        return answer(null, true);
       }
 
-      return null;
+      return answer(null);
     }
 
     LOG.debug("timing:tab", "New page with capture created. (+%sms)", tabElapsed());
@@ -1290,18 +1344,19 @@ export function createTabReplacementHandler(
     /* Re-check before committing. The awaited establishment above yields the event loop for the length of a tune, so two things can have happened meanwhile: the
      * stream can have terminated - in which case termination found exactly one pipeline in the registry, the old one, and disposed it - or the fresh recording
      * can have died, which its session reads as ended from the recording's own completion or the stream's error, neither of which waits on anything reading the
-     * stream. Until the swap the fresh capture is not the stream yet, so its death must not reach the circuit breaker - the stream it would terminate is the one
-     * still on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the session first
-     * so chrome.tabCapture releases cleanly, then unregister the managed page, then close it). A build-before-swap stream is left exactly as it was, while a
-     * close-first one's capture was released before its tune, so a round with no attempt that swaps ends it through the monitor's failed-replacement net. Once
-     * the swap has committed, the fresh capture IS the stream, and a death after the swap reaches the stream through the monitor's next tick, which reads the
-     * session the entry now holds.
+     * stream. Until the swap the fresh capture is not the stream yet, so its death must not reach the circuit breaker - the source the breaker would give up on
+     * is the one still playing on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the
+     * session first so chrome.tabCapture releases cleanly, then unregister the managed page, then close it). A build-before-swap stream is left exactly as it
+     * was, while a close-first one's capture was released before its tune, so a round with no attempt that swaps ends it through the monitor's
+     * failed-replacement net. Once the swap has committed, the fresh capture IS the stream, and a death after the swap reaches the stream through the monitor's
+     * next tick, which reads the session the entry now holds. A stream that moved off this attempt's source meanwhile aborted it, and its fresh capture is
+     * discarded the same way, because the stream plays another source.
      */
     const entry = getStream(numericStreamId);
 
-    if(!entry || captureResult.captureSession.ended) {
+    if(!entry || signal.aborted || captureResult.captureSession.ended) {
 
-      if(entry) {
+      if(entry && !signal.aborted) {
 
         LOG.warn("The replacement capture ended before it took over.");
       }
@@ -1319,7 +1374,7 @@ export function createTabReplacementHandler(
 
       LOG.debug("recovery:tab", "Abandoned the tab replacement for stream %s - discarded the fresh page and capture session.", streamId);
 
-      return null;
+      return answer(null);
     }
 
     spliceReplacementCapture({ captureResult, deps, entry, oldCaptureCodec, oldPage: entry.page, released });
@@ -1328,11 +1383,11 @@ export function createTabReplacementHandler(
 
     LOG.debug("timing:tab", "Tab replacement complete. Total: %sms.", tabElapsed());
 
-    return {
+    return answer({
 
       context: captureResult.context,
       page: captureResult.page
-    };
+    });
   };
 }
 
@@ -1448,7 +1503,7 @@ type InitializeStreamOptions = StreamTarget & TuneRequest & {
   channelSelector?: string;
 
   // Key for channelToStreamId registration and cleanup. For predefined channels, this is the channel key (e.g., "nbc"). For ad-hoc streams, this is the synthetic
-  // hash key (e.g., "play-a1b2c3d4"). This value is used consistently for circuit breaker callbacks, tab replacement, and terminateStream.
+  // hash key (e.g., "play-a1b2c3d4"). This value is used consistently for the owner's answer to a monitor's ending, tab replacement, and terminateStream.
   channelName: string;
 
   // Client IP address for Channels DVR API integration.
@@ -1477,16 +1532,23 @@ type InitializeStreamOptions = StreamTarget & TuneRequest & {
 
 /* The collaborators a stream's setup reaches the browser boundary, the native relay and time through, injected as a default parameter, with the collaborators each
  * attempt's tab replacement handler is built with. Substituting them is what lets a test drive the real registration, the walk over a channel's sources, its time
- * limit, the native attempt, the segmenter's attachment and the success mark without a Chrome to set up against or minutes to wait, and read the URL each attempt
- * hands its replacement and its native relay.
+ * limit and head start, the native attempt, the segmenter's attachment, the success mark and a switch to another source mid-stream without a Chrome to set up
+ * against or minutes to wait, and read the URL each attempt hands its replacement and its native relay.
  */
 export interface InitializeStreamDeps {
 
   // The native coordinator the attempt that played tries its intercepted manifest with.
   readonly attemptNativeStreaming: typeof attemptNativeStreaming;
 
-  // The clock the walk reads its instants from and arms its time limit on.
+  // The clock the walk reads its instants from and arms its time limit and head start on, and a failover walk its ceiling.
   readonly clock: Clock;
+
+  // The capture starts waiting for the capture lock, which the walk reads as a slow attempt's head start falls due, so it starts no second capture while others
+  // queue for the lock.
+  readonly countCaptureWaiters: typeof countCaptureWaiters;
+
+  // The browser's capture impairment, which a stream's failover reads before it tunes another source, since a browser that can start no capture would refuse it.
+  readonly getCaptureImpairment: typeof getCaptureImpairment;
 
   readonly setupStream: typeof setupStream;
 
@@ -1494,7 +1556,8 @@ export interface InitializeStreamDeps {
   readonly tabReplacement: TabReplacementDeps;
 }
 
-const defaultInitializeStreamDeps: InitializeStreamDeps = { attemptNativeStreaming, clock: systemClock, setupStream, tabReplacement: defaultTabReplacementDeps };
+const defaultInitializeStreamDeps: InitializeStreamDeps = { attemptNativeStreaming, clock: systemClock, countCaptureWaiters, getCaptureImpairment, setupStream,
+  tabReplacement: defaultTabReplacementDeps };
 
 /**
  * Initializes a new HLS stream. This is the blocking wrapper used by callers that must wait for setup to finish.
@@ -1766,6 +1829,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
     clientAddress: options.clientAddress ?? null,
     codec,
     codecString,
+    failover: null,
     fallbackOff: options.fallbackOff ?? false,
     firstSource: options.firstSource ?? null,
     hls,
@@ -1846,7 +1910,7 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
   const refused = isBrowserRefusal(error);
   const [first] = entry.sourceAttempts;
   const played = entry.sourceAttempts.find(({ outcome }) => outcome?.kind === "played");
-  const walkMarks = entry.sourceAttempts.some(({ outcome }) => (outcome !== null) && (outcome.kind !== "played") && outcome.marks);
+  const walkMarks = entry.sourceAttempts.some(({ outcome }) => ((outcome?.kind === "next") || (outcome?.kind === "stop")) && outcome.marks);
   const marked = played ? (classifyTuneFailure(error).marks ? played.key : null) : (walkMarks ? first?.key : null);
 
   // Mark channel health as failed, under the channel's first source when the tune began, the head of its rank, which its entry carries, naming the source the
@@ -2296,18 +2360,31 @@ interface TuneAttempt {
   // The channel as the attempt's source resolves it, or undefined for an ad-hoc stream.
   readonly channel: ResolvedChannel | undefined;
 
+  // The attempt's own controller, which the stream's owner aborts once the stream leaves the attempt's source or stops awaiting the attempt, and a tune's walk
+  // once it lets the attempt go, so its setup and every replacement its handler builds stop and discard.
+  readonly controller: AbortController;
+
   // Whether the service the attempt tunes declares that an account holds one stream, which closes the attempt's tab replacement first and lets the walk end
   // PrismCast's own idle stream there at its limit.
   readonly holdsOneStream: boolean;
 
+  // The note the attempt's replacement handler writes at every answer, which the owner holding the playing attempt reads at a switch.
+  readonly note: ReplacementNote;
+
   // The recorder the attempt's health monitor reports delivered sizes to, or undefined for an ad-hoc stream, which has no records to keep.
   readonly onDeliveredSize: ((event: DeliveredSizeEvent) => void) | undefined;
+
+  // The owner's answer to a limit screen the attempt's page navigation meets, read over the service the attempt tunes.
+  readonly onStreamLimit: NonNullable<MonitorCallbacks["onStreamLimit"]>;
 
   // The probe-cache identity the attempt resolves under.
   readonly probeIdentity: ProbeCacheIdentity;
 
   // The stream's record of the attempt, or null for an ad-hoc stream, which records none.
   readonly record: Nullable<SourceAttempt>;
+
+  // The attempt's signal, its walk's and its own controller's composed, which its setup reads, so the walk's end and the attempt's own abort each end its tune.
+  readonly signal: AbortSignal;
 
   // The key of the source the attempt tries, or undefined for an ad-hoc stream.
   readonly sourceKey: string | undefined;
@@ -2326,19 +2403,41 @@ interface TuneAttempt {
 }
 
 /**
+ * How a walk begins an attempt: what begins it, and the walk's signal, which the attempt composes its own controller with.
+ */
+interface AttemptLaunch {
+
+  /* What begins the attempt: a tune's walk trying its next source, which writes the attempt's URL to the entry as it begins; the head start a tune's walk begins
+   * beside a slow attempt, which writes none, so only the attempt that plays reaches the entry; or a failover walk tuning a source in the background for a stream
+   * that already plays another, which writes none before its switch and marks the attempt's record.
+   */
+  readonly kind: "failover" | "headStart" | "tune";
+
+  // The walk's signal: the stream's for its tune's walk, and the stream's composed with the failover walk's controller for a failover candidate.
+  readonly signal: AbortSignal;
+}
+
+/**
  * Begins one attempt of a tune's walk: reads everything the attempt needs off the source it tries, and records the attempt on the stream. Each fact is read
  * here, once per attempt, so a reorder or a removed source while the attempt runs moves none of them, and a later attempt reads its own source afresh.
  * @param options - The stream's setup options, its pending entry among them.
  * @param source - The source the attempt tries, or null for an ad-hoc stream's one attempt.
  * @param startedAt - The instant the attempt begins.
  * @param deps - The setup collaborators, whose tab replacement collaborators the attempt's factory builds its handler with.
+ * @param launch - How the walk begins the attempt.
  * @returns The attempt.
  */
-function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<TuneSource>, startedAt: number, deps: InitializeStreamDeps): TuneAttempt {
+function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<TuneSource>, startedAt: number, deps: InitializeStreamDeps,
+  launch: AttemptLaunch): TuneAttempt {
 
   const { channelName, channelSelector, entry, profileOverride } = options;
   const channel = source?.channel;
   const url = source ? source.channel.url : firstTuneUrl(options);
+
+  // The attempt's own controller, composed with its walk's signal for its setup, and handed alone to its replacement handler, which composes it with the stream
+  // signal it reads at each replacement. The note starts empty, as no handler has answered yet.
+  const controller = new AbortController();
+  const note: ReplacementNote = { ownSlotLimit: false };
 
   /* The probe-cache identity, built here and handed onward as a value. This is the only frame that holds both halves of it on every entry path: the true
    * per-stream key (channelName is the route key for a predefined tune, the binding hash for an ad-hoc /play, the channel id for a pretune) and the binding
@@ -2366,8 +2465,12 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
   // Factory to create the tab replacement handler. Called by setupStream after resolving the profile, allowing the handler to be created with access to all context.
   const tabReplacementFactory: TabReplacementHandlerFactory = (_, streamId, profile) => {
 
-    return createTabReplacementHandler(entry.id, streamId, url, profile, { closeFirst: holdsOneStream, deps: deps.tabReplacement });
+    return createTabReplacementHandler(entry.id, streamId, url, profile, { closeFirst: holdsOneStream, deps: deps.tabReplacement, note,
+      signal: controller.signal });
   };
+
+  // The attempt's monitor hands a limit screen its page navigation meets to the owner, which reads it over the service of the URL the navigation tunes.
+  const onStreamLimit = (): boolean => answerNavigationLimit({ domain: extractDomain(url), streamId: entry.id });
 
   /* A channel stream's auth domain, service tag and source, read together here off the source the attempt tries, for the stream's whole life should the attempt
    * play. The success mark is filed under the domain, every delivered size the stream's monitor records is filed under the source and its domain, and the mark's
@@ -2383,18 +2486,28 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
     sourceKey: tuned.sourceKey
   }) : undefined;
 
-  // The stream records the attempt as it begins, and the entry's URL is the attempt's from then on, so whatever reads the entry while setup runs, the session
-  // renewal's provider gate among them, sees the source the tune is on. An ad-hoc stream has no source to record.
-  const record: Nullable<SourceAttempt> = source ? { key: source.key, outcome: null, settledAt: null, startedAt } : null;
+  /* The stream records the attempt as it begins, with the source's label, the URL it tunes and whether a failover walk began it, and the entry's URL is a tune's
+   * attempt's from then on. A head start writes no URL, because the attempt it races still tunes, and the setup that plays fills the entry with its own. Nor does
+   * a failover candidate, because the stream still plays its source until the switch, which writes the candidate's. The registry's page reader,
+   * which the session renewal's provider gate and the cookie carry's hold read, names a running attempt's page through its record, so each sees the source the
+   * attempt is on, and the stream's status lists the attempt by the label once it settles. An ad-hoc stream has no source to record, and the reader names its page
+   * through the entry's URL.
+   */
+  const record: Nullable<SourceAttempt> = source ? { failover: launch.kind === "failover", key: source.key, label: labelTuneSource(source.channel, source.key),
+    outcome: null, settledAt: null, startedAt, url } : null;
 
   if(record) {
 
     entry.sourceAttempts.push(record);
   }
 
-  entry.url = url;
+  if(launch.kind === "tune") {
 
-  return { channel, holdsOneStream, onDeliveredSize, probeIdentity, record, sourceKey: source?.key, startedAt, tabReplacementFactory, tuned, url };
+    entry.url = url;
+  }
+
+  return { channel, controller, holdsOneStream, note, onDeliveredSize, onStreamLimit, probeIdentity, record,
+    signal: AbortSignal.any([ launch.signal, controller.signal ]), sourceKey: source?.key, startedAt, tabReplacementFactory, tuned, url };
 }
 
 /**
@@ -2455,8 +2568,8 @@ function readWalkBoundary({ clientWaiting, entry, now, signal }: { readonly clie
 }
 
 /**
- * Releases what a setup produced for a stream that is gone before it could take it: a stream terminated while its setup ran, or an attempt the walk's time limit
- * cut that returned after the limit.
+ * Releases what a setup produced that no stream will take: the setup of a stream terminated while it ran, and of an attempt a walk stopped waiting on before it
+ * returned, an attempt the walk's time limit cut and one the walk let go of among them.
  * @param setup - The orphaned setup.
  */
 function releaseOrphanedSetup(setup: StreamSetupResult): void {
@@ -2468,33 +2581,52 @@ function releaseOrphanedSetup(setup: StreamSetupResult): void {
 }
 
 /**
- * Ends a walk its time limit cut: the cut attempt settles as a tune that did not start playing, and the attempt keeps a settle handler, because the walk stops
- * waiting on it while it unwinds on its own. A late failure is the limit's consequence and is noted at debug, and a late return's setup is released as a terminated
- * stream's is, since no step after setup ever runs for it. The limit's one line names a stream the limit ended. A stream another caller ended first has the end
- * line its ending wrote, so it takes no limit line, and its starter hears the limit's failure all the same.
- * @param options - The cut attempt, its pending setup, the stream's name for the line, the instant the limit was read at, and whether the limit ended the stream.
- * @param options.attempt - The attempt the limit cut.
+ * Keeps a settle handler on the setup of an attempt a walk let go of before reading how it ended, since nobody waits on it: a late return is released as a
+ * terminated stream's setup is, and a late failure is noted at debug.
+ * @param options - The attempt's setup and the stream's name for the line.
  * @param options.displayName - The stream's name for the line.
- * @param options.now - The instant the cut attempt settles at.
- * @param options.reached - Whether the limit found the stream registered and ended it.
- * @param options.running - The cut attempt's setup, settled or not.
- * @returns The walk's own failure, which ends the stream as a failed walk ends, or answers the starter of a stream already gone.
+ * @param options.running - The attempt's setup, settled or not.
  */
-function abandonAtTimeLimit({ attempt, displayName, now, reached, running }: { readonly attempt: TuneAttempt; readonly displayName: string; readonly now: number;
-  readonly reached: boolean; readonly running: Promise<StreamSetupResult>; }): StreamSetupError {
-
-  const failure = new StreamSetupError("Stream setup time limit reached.", 500, "Failed to start stream.");
-
-  if(attempt.record) {
-
-    attempt.record.outcome = classifyTuneFailure(failure);
-    attempt.record.settledAt = now;
-  }
+function releaseLetGoSetup({ displayName, running }: { readonly displayName: string; readonly running: Promise<StreamSetupResult> }): void {
 
   void running.then(releaseOrphanedSetup, (error: unknown) => {
 
-    LOG.debug("streaming:setup", "The tune the time limit cut for %s failed after the limit: %s.", displayName, formatError(error));
+    LOG.debug("streaming:setup", "The tune the walk let go of for %s failed later: %s.", displayName, formatError(error));
   });
+}
+
+/**
+ * Ends a walk its time limit cut: each cut attempt, a slow attempt and its head start alike, settles as a tune that did not start playing, and each keeps a settle
+ * handler, because the walk stops waiting on it while it unwinds on its own. A late failure is the limit's consequence and is noted at debug, and a late return's
+ * setup is released as a terminated stream's is, since no step after setup ever runs for it. The limit's one line names a stream the limit ended, however many
+ * attempts it cut. A stream another caller ended first has the end line its ending wrote, so it takes no limit line, and its starter hears the limit's failure all
+ * the same.
+ * @param options - The cut attempts with their pending setups, the stream's name for the line, the instant the limit was read at, and whether the limit ended the
+ *   stream.
+ * @param options.cut - Each attempt the limit cut, with its setup, settled or not.
+ * @param options.displayName - The stream's name for the line.
+ * @param options.now - The instant the cut attempts settle at.
+ * @param options.reached - Whether the limit found the stream registered and ended it.
+ * @returns The walk's own failure, which ends the stream as a failed walk ends, or answers the starter of a stream already gone.
+ */
+function abandonAtTimeLimit({ cut, displayName, now, reached }: { readonly cut: readonly Pick<LaunchedAttempt, "attempt" | "running">[];
+  readonly displayName: string; readonly now: number; readonly reached: boolean; }): StreamSetupError {
+
+  const failure = new StreamSetupError("Stream setup time limit reached.", 500, "Failed to start stream.");
+
+  for(const { attempt, running } of cut) {
+
+    if(attempt.record) {
+
+      attempt.record.outcome = classifyTuneFailure(failure);
+      attempt.record.settledAt = now;
+    }
+
+    void running.then(releaseOrphanedSetup, (error: unknown) => {
+
+      LOG.debug("streaming:setup", "The tune the time limit cut for %s failed after the limit: %s.", displayName, formatError(error));
+    });
+  }
 
   if(reached) {
 
@@ -2505,53 +2637,459 @@ function abandonAtTimeLimit({ attempt, displayName, now, reached, running }: { r
 }
 
 /**
- * The attempt of a walk that played, with what its setup produced.
+ * The attempt of a walk that played, with what its setup produced, beside the walk's order as it played and every source an attempt of it settled, so the stream's
+ * failover takes the sources the walk never tried, in the walk's order.
  */
 interface PlayedAttempt {
 
   // The attempt, whose source every step after setup reads.
   readonly attempt: TuneAttempt;
 
+  // The walk's order as it played, a limit or a sign-in wall having moved a service's later sources behind the rest.
+  readonly order: readonly Nullable<TuneSource>[];
+
   // What the attempt's setup produced.
   readonly setup: StreamSetupResult;
+
+  // The source the attempt tried, or null for an ad-hoc stream's one attempt.
+  readonly source: Nullable<TuneSource>;
+
+  // Every source an attempt of the walk settled, failed or played.
+  readonly tried: ReadonlySet<TuneSource>;
 }
 
 /**
- * Walks a stream's sources until one plays: each attempt is a fresh first tune through setupStream with its own page, interceptor and verification, and only that
- * call sits in the attempt's try, so every step after setup returns is the winner's. An ad-hoc stream has one attempt.
+ * A stream's failover while its walk runs: the walk's controller, which the stream's owner, its termination and the walk's ceiling abort, and the ending the stream
+ * holds, its source given up, which an ending a monitor hands while the walk runs replaces, or null while the source the stream plays still runs and the walk tunes
+ * the channel's next source ahead of it. Disposing the phase ends the walk unswitched, its candidate's tune aborted.
+ */
+interface TuningPhase extends Disposable {
+
+  readonly controller: AbortController;
+  ending: Nullable<FixableEnding>;
+  readonly kind: "tuning";
+}
+
+/**
+ * A stream's failover while it holds a ready tab of the channel's next source beside the source it plays, whose delivery window was open when the tab became ready:
+ * the held candidate's attempt, source and setup, and the freeze check the playing monitor arms for it. Disposing the phase releases the held tab unswitched: the
+ * freeze check disarms, the candidate's record drops, so its source stays in the order untried, and its setup's page, capture and monitor are released.
+ */
+interface HoldingPhase extends Disposable {
+
+  // The held candidate's attempt, which a switch to the held tab makes the attempt the stream plays.
+  readonly attempt: TuneAttempt;
+
+  // The playing monitor's freeze check, armed for the held tab.
+  readonly hold: Disposable;
+
+  readonly kind: "holding";
+
+  // What the held candidate's setup produced, the held tab with its capture and monitor.
+  readonly setup: StreamSetupResult;
+
+  // The held candidate's source.
+  readonly source: TuneSource;
+}
+
+// Where a stream's failover stands: idle while the stream plays its source, tuning while a failover walk runs, or holding a ready tab of the channel's next source.
+type FailoverPhase = { readonly kind: "idle" } | HoldingPhase | TuningPhase;
+
+/**
+ * The source a stream plays, with the attempt that tuned it, whose controller a switch aborts and whose note it reads, and whether the source's profile captures
+ * a static page.
+ */
+interface PlayingSource {
+
+  // The attempt that tuned the source.
+  readonly attempt: TuneAttempt;
+
+  // The source the stream plays.
+  readonly source: TuneSource;
+
+  // Whether the source's profile captures a static page, whose monitor never judges its segments stale.
+  readonly staticCapture: boolean;
+}
+
+/**
+ * A stream's failover state: the sources it may move to, the source it plays, and where its failover stands. The order is frozen as the stream's setup completes,
+ * the untried remainder of its tune's walk in that walk's order, so a list edited mid-stream never decides where a running stream moves, and a source leaves it once
+ * an attempt of it settles, so no source is tried twice.
+ */
+export interface StreamFailover {
+
+  // The sources the stream may still move to.
+  order: readonly TuneSource[];
+
+  // Where the stream's failover stands.
+  phase: FailoverPhase;
+
+  // The source the stream plays.
+  playing: PlayingSource;
+}
+
+/**
+ * The owner of a stream's sources, built once by the stream's tune walk and shared by every attempt any walk of the stream begins: the stream's setup options with
+ * its pending entry, its name for the owner's lines, its stop signal, the setup collaborators, and the hand-offs every monitor of the stream reports its source
+ * through.
+ */
+interface SourceOwner {
+
+  // The setup collaborators and the clock.
+  readonly deps: InitializeStreamDeps;
+
+  // The stream's name for the owner's lines: the channel's name, or the URL of an ad-hoc stream.
+  readonly displayName: string;
+
+  // The hand-off every monitor of the stream gives up on its source through.
+  readonly onSourceFailed: MonitorCallbacks["onSourceFailed"];
+
+  // The hand-offs every monitor of the stream tells that the source it plays recovered, or that it struggles.
+  readonly onSourceRecovered: NonNullable<MonitorCallbacks["onSourceRecovered"]>;
+  readonly onSourceStruggling: NonNullable<MonitorCallbacks["onSourceStruggling"]>;
+
+  // The stream's setup options, its pending entry among them.
+  readonly options: CompleteStreamSetupOptions;
+
+  // The stream's stop signal.
+  readonly signal: AbortSignal;
+}
+
+/**
+ * The limit a walk's attempts are raced against: whether it has fired, read live after each race, and the promise it settles.
+ */
+interface WalkLimit {
+
+  readonly fired: boolean;
+  readonly promise: Promise<null>;
+}
+
+/**
+ * How one attempt of a walk ended: the walk's limit fired with its setup still running, the attempt's own signal was aborted and it settled nothing, its setup
+ * failed and was settled with the walk's reading, or its setup returned.
+ */
+type AttemptEnd =
+  { readonly failure: unknown; readonly kind: "aborted" } |
+  { readonly failure: unknown; readonly kind: "failed"; readonly reading: TuneFailureReading; readonly settledAt: number } |
+  { readonly kind: "limit"; readonly running: Promise<StreamSetupResult> } |
+  { readonly kind: "played"; readonly setup: StreamSetupResult };
+
+/**
+ * How an attempt's setup answered its race against the walk's limit, before the walk reads it: what the setup produced, or the failure it rejected with, the
+ * limit's own answer producing neither.
+ */
+interface AttemptAnswer {
+
+  readonly failure: unknown;
+  readonly setup: Nullable<StreamSetupResult>;
+}
+
+/**
+ * An attempt a walk launched: the attempt and the source it tries, its setup, and that setup's answer to the walk's limit race, which only the walk reads, through
+ * readAttemptEnd, so an attempt the walk stops attending before it reads the answer settles nothing however its setup answered.
+ */
+interface LaunchedAttempt {
+
+  // The setup's answer to the race against the walk's limit. It never rejects.
+  readonly answered: Promise<AttemptAnswer>;
+
+  // The attempt.
+  readonly attempt: TuneAttempt;
+
+  // The attempt's setup, settled or not, through which a cut or abandoned attempt's late return is released.
+  readonly running: Promise<StreamSetupResult>;
+
+  // The source the attempt tries, or null for an ad-hoc stream's one attempt.
+  readonly source: Nullable<TuneSource>;
+}
+
+/**
+ * What wakes a tune's walk: an attempt it attends answered, or the head start of its own attempt lapsed.
+ */
+type WalkWake = { readonly answer: AttemptAnswer; readonly kind: "answered"; readonly launched: LaunchedAttempt } |
+  { readonly kind: "lapsed"; readonly launched: LaunchedAttempt };
+
+/**
+ * Settles an attempt that did not play, the one failure path every walk's attempt takes: its failure is read through classifyTuneFailure, the attempt settled on
+ * the stream's record, and a failure that is the source's own recorded as its recent failure.
+ * @param options - The settle's options.
+ * @param options.attempt - The attempt that did not play.
+ * @param options.failure - Its failure.
+ * @param options.now - The instant it settles at.
+ * @param options.owner - The stream's owner.
+ * @param options.source - The source the attempt tried, or null for an ad-hoc stream's one attempt.
+ * @returns The walk's reading of the failure.
+ */
+function settleFailedAttempt({ attempt, failure, now, owner, source }: { readonly attempt: TuneAttempt; readonly failure: unknown; readonly now: number;
+  readonly owner: SourceOwner; readonly source: Nullable<TuneSource>; }): TuneFailureReading {
+
+  const reading = classifyTuneFailure(failure);
+
+  if(attempt.record) {
+
+    attempt.record.outcome = reading;
+    attempt.record.settledAt = now;
+  }
+
+  /* A source that failed for its own reason is tried last by the channel's tunes for a while, so the next tune starts on a source that can play. The failure is
+   * the source's own only when it marks the channel and moves the walk on, so a browser refusal and a capture failure, which stop the walk, and a limit, which
+   * marks nothing, record none. A stream that ended or a walk under login mode met the failure as its ending. A sign-in wall on a tracked source whose domain the
+   * classification marked needs-login is already tried last for that reason, which clears at the login rather than in minutes, while a wall that marked nothing
+   * is recorded like any failure. The failure stands under the binding the attempt tuned, the request's profile override in place.
+   */
+  if(source && (reading.kind === "next") && reading.marks && getStream(owner.options.entry.id) && !isLoginModeActive() &&
+    !((reading.reason === "signIn") && sourceNeedsLogin(source.key))) {
+
+    recordSourceFailure({ channel: tunedBinding(source.channel, owner.options.profileOverride), phrase: reading.phrase, sourceKey: source.key });
+  }
+
+  return reading;
+}
+
+/**
+ * Drops an attempt's record from the stream, for an attempt that lists no row: one the walk tries again at once, or one the owner or a tune's walk aborted or
+ * released before it settled, whose source stays untried. A record already dropped, and the attempt of an ad-hoc stream, which records none, drop nothing.
+ * @param entry - The stream's registry entry.
+ * @param attempt - The attempt whose record drops.
+ */
+function dropAttemptRecord(entry: StreamRegistryEntry, attempt: TuneAttempt): void {
+
+  const index = attempt.record ? entry.sourceAttempts.indexOf(attempt.record) : -1;
+
+  if(index !== -1) {
+
+    entry.sourceAttempts.splice(index, 1);
+  }
+}
+
+/**
+ * Launches one attempt of a walk, the attempt a tune's walk and a failover walk share rather than each keeping a copy: begins it, starts its setup with the
+ * stream's owner hand-off, and races the setup against the walk's limit, returning at once so the walk holds the attempt while its setup runs. The walk reads how
+ * the attempt ended through readAttemptEnd, which settles the attempt, so the attempt settles in the walk's frame and in the order the walk reads its attempts.
+ * @param options - The attempt's options.
+ * @param options.launch - How the walk begins the attempt.
+ * @param options.limit - The walk's limit the setup is raced against.
+ * @param options.metrics - The stream's recovery metrics, for a failover candidate's monitor to count into.
+ * @param options.onCaptureAcquired - The hand-off the attempt's setup tells at each capture acquisition, which a tune's walk times the attempt's head start from.
+ * @param options.owner - The stream's owner.
+ * @param options.source - The source the attempt tries, or null for an ad-hoc stream's one attempt.
+ * @returns The launched attempt.
+ */
+function launchTuneAttempt({ launch, limit, metrics, onCaptureAcquired, owner, source }: { readonly launch: AttemptLaunch; readonly limit: WalkLimit;
+  readonly metrics?: RecoveryMetrics; readonly onCaptureAcquired?: () => void; readonly owner: SourceOwner;
+  readonly source: Nullable<TuneSource>; }): LaunchedAttempt {
+
+  const { deps, onSourceFailed, onSourceRecovered, onSourceStruggling, options } = owner;
+  const { channelName, channelSelector, clickSelector, clickToPlay, entry, profileOverride } = options;
+  const { bitrateMode, codecString, id: numericStreamId, settings, startTime, streamIdStr, surface } = entry;
+  const attempt = beginTuneAttempt(options, source, deps.clock.now(), deps, launch);
+  const { channel } = attempt;
+
+  // Setup takes the entry's ids, so the health monitor and tab replacement handler reference the stream the registry holds, the attempt's signal, and the entry's
+  // settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with whichever attempt plays. Pass
+  // channelName and the source's key only for a channel: setup writes a resolved selector back to that source's stored record, and an ad-hoc stream has none.
+  const running = deps.setupStream(
+    {
+
+      bitrateMode,
+      channel,
+      channelName: channel ? channelName : undefined,
+      channelSelector: channel ? undefined : channelSelector,
+      clickSelector: channel ? undefined : clickSelector,
+      clickToPlay: channel ? undefined : clickToPlay,
+      codecString,
+      metrics,
+      numericStreamId,
+      onCaptureAcquired,
+      onDeliveredSize: attempt.onDeliveredSize,
+      onSourceRecovered,
+      onSourceStruggling,
+      onStreamLimit: attempt.onStreamLimit,
+      onTabReplacementFactory: attempt.tabReplacementFactory,
+      probeIdentity: attempt.probeIdentity,
+      profileOverride,
+      replacementClosesFirst: attempt.holdsOneStream,
+      settings,
+      signal: attempt.signal,
+      sourceKey: attempt.sourceKey,
+      startTime,
+      streamId: streamIdStr,
+      surface,
+      url: attempt.url
+    },
+    onSourceFailed
+  );
+
+  const answered = Promise.race([ running, limit.promise ]).then((setup): AttemptAnswer => ({ failure: undefined, setup }),
+    (failure: unknown): AttemptAnswer => ({ failure, setup: null }));
+
+  return { answered, attempt, running, source };
+}
+
+/**
+ * Reads how a launched attempt ended, from its setup's answer, and settles an attempt that failed. The limit is read first, because once it has fired the walk
+ * ends on it however the attempt settled. The attempt's own signal is read next, before any reading of a failure, because an aborted tune rejects as a failure
+ * classifyTuneFailure reads as a marking next: an attempt its walk or the stream's end aborted settles nothing, recording no recent failure, limit or mark, and
+ * leaves its source untried. Only then is a failure settled.
+ * @param options - The reading's options.
+ * @param options.answer - The setup's answer to the limit race.
+ * @param options.launched - The launched attempt.
+ * @param options.limit - The walk's limit.
+ * @param options.owner - The stream's owner.
+ * @returns How the attempt ended.
+ */
+function readAttemptEnd({ answer: { failure, setup }, launched: { attempt, running, source }, limit, owner }: { readonly answer: AttemptAnswer;
+  readonly launched: LaunchedAttempt; readonly limit: WalkLimit; readonly owner: SourceOwner; }): AttemptEnd {
+
+  if(limit.fired) {
+
+    return { kind: "limit", running };
+  }
+
+  if(setup) {
+
+    return { kind: "played", setup };
+  }
+
+  if(attempt.signal.aborted) {
+
+    return { failure, kind: "aborted" };
+  }
+
+  const settledAt = owner.deps.clock.now();
+
+  return { failure, kind: "failed", reading: settleFailedAttempt({ attempt, failure, now: settledAt, owner, source }), settledAt };
+}
+
+/**
+ * Lets go of an attempt a tune's walk stops attending before it reads how the attempt ended: the attempt of a head start's race the other outran, or one still
+ * tuning beside an attempt whose failure or the stream's end stopped the walk. Its own controller aborts its tune, and its answer is never read, so it settles
+ * nothing, recording no recent failure, limit or mark. Its record drops, so its source stays untried and lists no row. It keeps a settle handler, because the walk
+ * does not wait on it: a late return is released as a terminated stream's setup is, and a late failure is noted at debug.
+ * @param options - The attempt, the stream and its name.
+ * @param options.displayName - The stream's name for a late failure's debug line.
+ * @param options.entry - The stream's registry entry.
+ * @param options.launched - The attempt the walk lets go of.
+ */
+function abandonTuneAttempt({ displayName, entry, launched: { attempt, running } }: { readonly displayName: string; readonly entry: StreamRegistryEntry;
+  readonly launched: LaunchedAttempt; }): void {
+
+  attempt.controller.abort();
+  dropAttemptRecord(entry, attempt);
+  releaseLetGoSetup({ displayName, running });
+}
+
+/**
+ * Learns a limit a walk's attempt met, so the next tunes try that service last while PrismCast holds as many streams there: the memory stores how many streams
+ * PrismCast held on it at the settle, the walk's own stream left out, or a held-none mark when it held none. After the walk tried a source there again once
+ * PrismCast's idle stream there was ended, a limit with none held records no mark, because the slot the ended stream held may not have freed by then.
+ * @param options - The limit's service, the domain the walk tried a source again on, if any, and the walk's own stream.
+ * @param options.domain - The domain of the URL the attempt at the limit tried.
+ * @param options.reclaimedDomain - The domain of the one-stream service the walk tried a source again on once PrismCast's idle stream there was ended, or null
+ *   when it tried none again.
+ * @param options.streamId - The walk's own stream, which the held count leaves out.
+ */
+function learnStreamLimit({ domain, reclaimedDomain, streamId }: { readonly domain: string; readonly reclaimedDomain: Nullable<string>;
+  readonly streamId: number; }): void {
+
+  const held = countHeldStreams(domain, streamId);
+
+  if((held > 0) || (reclaimedDomain !== domain)) {
+
+    recordStreamLimit({ domain, held });
+  }
+}
+
+/**
+ * Answers a stream limit screen the tune of a stream's page navigation met, as the stream's owner. With the stream's peers held on the service, the stream's own
+ * left out, the limit is another stream's slot, so it ends the source and is learned with that count, as a close-first round's limit is. With none held, the
+ * stream's own unfreed session and another device's screen read alike, so the owner learns nothing and marks nothing, and the navigation fails as any other.
+ * @param options - The limit's service and the stream.
+ * @param options.domain - The domain of the URL the navigation tuned.
+ * @param options.streamId - The stream, which the held count leaves out.
+ * @returns True when the limit ends the source.
+ */
+function answerNavigationLimit({ domain, streamId }: { readonly domain: string; readonly streamId: number }): boolean {
+
+  const held = countHeldStreams(domain, streamId);
+
+  if(held === 0) {
+
+    return false;
+  }
+
+  recordStreamLimit({ domain, held });
+
+  return true;
+}
+
+/**
+ * Moves the sources on a service behind the rest, each group in its own order. A limit and a sign-in wall are the service's, which every later source on that
+ * service would meet as well, so a walk moves those sources behind the rest, where they are still tried when nothing else plays.
+ * @param sources - The sources to order.
+ * @param domain - The service's domain.
+ * @returns The sources, those on the service last.
+ */
+function moveServiceBehind<T extends Nullable<TuneSource>>(sources: readonly T[], domain: string): T[] {
+
+  const onDomain = (source: T): boolean => (source !== null) && (extractDomain(source.channel.url) === domain);
+
+  return [ ...sources.filter((source) => !onDomain(source)), ...sources.filter(onDomain) ];
+}
+
+/**
+ * Walks a stream's sources until one plays: each attempt is a fresh first tune through setupStream with its own page, interceptor and verification, run through the
+ * attempt every walk shares, so every step after setup returns is the winner's. An ad-hoc stream has one attempt.
  *
  * A failure is read through classifyTuneFailure, its attempt settled on the stream's record, and the boundaries read before the fallback warning and the next
  * attempt, so a walk a boundary stops writes no fallback line. The walk ends on a failure the reading stops on, the browser's or the capture system's, which the
- * next source would meet as well, on its last source, and at a boundary. It throws its last failure, so a waiting client hears that failure's status, and one
- * login mode stopped throws the answer a request hears while login mode is active. A limit or a sign-in wall moves the walk's later sources on that service
- * behind the rest, since each would meet it too.
+ * next source would meet as well, on its last source, and at a boundary, an attempt the stream's end aborted among them. It throws its last failure, so a
+ * waiting client hears that failure's status, and one login mode stopped throws the answer a request hears while login mode is active. A limit or a sign-in wall
+ * moves the walk's later sources on that service behind the rest, since each would meet it too.
  *
  * A one-stream service's limit screen is often PrismCast's own stream there, one a viewer who changed channels left and the idle sweep has not yet reached. So once
  * in a walk, an attempt that meets such a limit ends another stream on that service whose client has left, by the client terms over a window of the stream's own
  * target durations (NO_CLIENT_TARGET_DURATIONS), and the walk tries the same source again before falling back. The retry is no fallback, so it writes no
  * fallback line and lists no failed row, and the stream it ends is chosen before the boundaries are read and ended after them, so a walk a boundary stops ends
- * no other stream. Every other limit the walk meets is recorded with the streams PrismCast held on that service, so the next tunes try the service last while
- * PrismCast holds as many there.
+ * no other stream. A walk tries a source again only between attempts, so a limit an idle stream explains while another attempt still tunes beside the one that
+ * met it holds the reclaim, learning nothing, until neither runs: the walk then reads the stream it held again, ending the service's idle stream and trying the
+ * source again when one is still there, trying the source again with no stream to end when the held stream has ended, and learning the limit when the held
+ * stream has its client back, while an attempt beside it that plays drops the reclaim with the walk and ends no stream. Every other limit the walk meets is
+ * recorded with the streams PrismCast held on that service, so the next tunes try the service last while PrismCast holds as many there.
+ *
+ * An attempt that shows no video HEAD_START_DELAY_MS past its first capture acquisition gets a head start, timed by a one-shot its acquisition arms on the clock,
+ * so a tune that waited for the capture lock is judged by how long it has held a capture. With no other capture waiting for the lock and the boundaries passing,
+ * the walk tunes beside it the first source of its order no attempt has tried, on another service that declares more than one stream, since a second source on
+ * the same service, or on a service holding one stream, would meet the slot the first holds. Whichever plays first wins, and the walk lets go of the other
+ * unsettled: aborted through its own controller, its record dropped and a late return released, so its source stays untried and the stream's failover holds it.
+ * A failure of one settles as any failure does, its fallback line naming the attempt still tuning, which the walk goes on with and which takes no head start of
+ * its own. Once neither runs, the walk takes the reclaim held for a limit met beside the other, or resumes at the first source of its order no attempt has
+ * tried, so the sources a head start passed over are still tried in order. A head start writes no URL to the entry, so only the attempt that plays reaches it.
  *
  * The walk is held to SETUP_CEILING_MS from the stream's start by a one-shot on the clock, armed as the walk begins, in the synchronous frame of the entry's
  * registration on every path. Each attempt's setup is raced against it, and its callback settles that race whether or not the stream is still registered, so a
  * step that takes no signal, a browser launch among them, cannot hold a client past it. For a stream still registered the callback first fires the stream's one
  * stop signal with no reason of its own, as a termination does, so the attempt in progress stops as at a stream's end rather than reading as a lapsed bound.
- * Once it has fired, the walk stops waiting on the attempt and throws the limit's failure whatever the attempt answered: a stream the limit ended ends as failed
- * under the limit's line, and a stream another caller ended first takes no line and no mark, its starter hearing the limit's failure at the limit. The one-shot
- * is disposed when setup returns, before any step after it, and on every other exit, so no timer outlives its walk.
+ * Once it has fired, the walk stops waiting on its attempts and throws the limit's failure whatever they answered, a head start and the attempt it races each
+ * settling as that failure: a stream the limit ended ends as failed under the limit's one line, and a stream another caller ended first takes no line and no
+ * mark, its starter hearing the limit's failure at the limit. The one-shot is disposed when setup returns, before any step after it, and on every other exit, and
+ * a head start's one-shot at its attempt's settle and on every exit alike, so no timer outlives its walk.
+ *
+ * Every attempt is handed the stream's owner, built once here, whose hand-off each monitor of the stream gives up on its source through. The walk returns its
+ * order and the sources it tried beside the attempt that played, so the stream's failover takes the rest.
  * @param options - The stream's setup options, its pending entry among them.
  * @param signal - The stream's stop signal.
  * @param deps - The setup collaborators and the clock.
- * @returns The attempt that played, with what its setup produced.
+ * @returns The attempt that played, with what its setup produced, the walk's order and the sources it tried.
  * @throws The walk's last failure, a StreamSetupError for every failure setupStream shapes.
  */
 async function walkTuneSources(options: CompleteStreamSetupOptions, signal: AbortSignal, deps: InitializeStreamDeps): Promise<PlayedAttempt> {
 
-  const { channelName, channelSelector, clickSelector, clickToPlay, clientWaiting, entry, profileOverride } = options;
-  const { bitrateMode, codecString, id: numericStreamId, settings, startTime, streamIdStr, surface } = entry;
+  const { clientWaiting, entry } = options;
+  const { id: numericStreamId, streamIdStr } = entry;
   let tries: readonly Nullable<TuneSource>[] = options.sources ?? [null];
   const displayName = options.sources?.[0].channel.name ?? firstTuneUrl(options);
+  const tried = new Set<TuneSource>();
 
   // Whether the time limit has fired, which the walk reads before anything an attempt answered, whether it found the stream registered and ended it, which the
   // limit's line reads, and the promise each attempt's setup is raced against.
@@ -2573,160 +3111,240 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
     limit.resolve(null);
   }, SETUP_CEILING_MS, { unref: true });
 
-  /* The monitor's termination callback - terminates this stream when its monitor gives it up, by the id the closure was built for, with the reason the monitor
-   * names for the ending, which the stream's end line carries. Resolving the id through the channel index at fire time could reach a different stream: a channel
-   * re-tuned while this callback was in flight is registered under the same name with a newer id, and the monitor's verdict belongs to the stream whose monitor
-   * reached it. One closure serves the stream whichever attempt plays.
-   *
-   * The registry-presence guard is what makes a repeated or late invocation silent. terminateStream's own guard covers only a termination already underway - its
-   * tracking entry is removed when that termination completes - so a late call (a monitor recovery step settling after the stream was already terminated
-   * elsewhere) would otherwise log a second termination summary and re-emit the stream-removed event for a stream long gone.
+  /* The stream's owner, whose hand-offs every monitor of this stream reports its source through, the stream named by the id the owner was built for. Resolving
+   * the id through the channel index at fire time could reach a different stream: a channel re-tuned while a hand-off was in flight is registered under the same
+   * name with a newer id, and the monitor's verdict belongs to the stream whose monitor reached it. One owner serves the stream whichever attempt plays and
+   * whichever source it later moves to.
    */
-  const onCircuitBreak = (reason: string): void => {
-
-    if(getStream(numericStreamId)) {
-
-      terminateStream(numericStreamId, channelName, reason);
-      void emitCurrentSystemStatus();
-    }
-  };
+  const owner: SourceOwner = { deps, displayName, onSourceFailed: (ending): void => { answerSourceFailure(owner, ending); },
+    onSourceRecovered: (): void => { answerSourceRecovered(owner); }, onSourceStruggling: (): void => { answerSourceStruggling(owner); }, options, signal };
 
   // Capacity was reserved once at the registration site (reserveStreamSlot in ensureChannelStream for the preroll path, and in initializeStream for the blocking
   // path) before this stream's pending entry was registered, so every attempt runs on that one reservation. We deliberately do NOT re-check capacity or reclaim a
   // slot for it here: the pending entry is counted by then, so a count-based check would double-count this stream against its own slot and could evict a healthy
   // peer at the legitimate boundary. The same-service reclaim below answers a service's own limit, never PrismCast's capacity.
 
-  // The rows of the attempts that failed, as the stream's status lists them ahead of the one that plays, the failure the walk ends on, and the domain of the
-  // one-stream service the walk ended a stream on to try a source there again, which it does once, or null before it has.
-  let settled: readonly SourceAttemptStatus[] = [];
+  // The failure the walk ends on, and the domain of the one-stream service whose source the walk tried again once PrismCast's idle stream there was ended, by the
+  // walk's reclaim or on its own, which it does once, or null before it has.
   let failure: unknown;
   let reclaimedDomain: Nullable<string> = null;
 
-  // The source each attempt tries, which advances only on a fallback, so a source a reclaim freed is tried again first.
-  let index = 0;
+  /* The reclaim a limit calls for while another attempt still tunes beside the one that met it, held until neither runs: the attempt that met the limit, its
+   * source, the service's domain and the id of the idle stream found there, or null while none is held. The walk takes it where it picks its next attempt, and
+   * every other exit drops it with the walk.
+   */
+  let heldReclaim: Nullable<{ readonly attempt: TuneAttempt; readonly domain: string; readonly source: TuneSource; readonly streamId: number }> = null;
 
-  while(index < tries.length) {
+  // The attempts the walk attends, each until it reads how the attempt ended or lets the attempt go: its own attempt, and beside it the head start it may begin.
+  const attending: LaunchedAttempt[] = [];
 
-    const source = tries[index] ?? null;
-    const attempt = beginTuneAttempt(options, source, deps.clock.now(), deps);
-    const { channel } = attempt;
+  /* The head start of the walk's own attempt: the attempt, the lapse the walk's wait reads, made as the attempt launches so the wait holds it before anything is
+   * armed, and the one-shot the attempt's first capture acquisition arms, unreferenced as the limit is. It ends at the lapse, at the attempt's settle, or at the
+   * walk's exit, whichever comes first, its one-shot disposed each time, so a tune that plays before the delay and an acquisition told after its attempt settled
+   * leave none armed. A head start the lapse begins takes none of its own, and neither does the attempt left running when the other fails. The declaration is
+   * widened past its null because the compiler cannot see the assignment made inside the launch's closure, and would otherwise read the wait's lapse as unreachable.
+   */
+  let headStart = null as Nullable<{ readonly lapse: PromiseWithResolvers<WalkWake>; readonly launched: LaunchedAttempt; timer: Nullable<Disposable> }>;
 
-    // Setup takes the entry's ids, so the health monitor and tab replacement handler reference the stream the registry holds, the entry's termination signal,
-    // and the entry's settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with whichever
-    // attempt plays. Pass channelName and the source's key only for a channel: setup writes a resolved selector back to that source's stored record, and an ad-hoc
-    // stream has none.
-    const running = deps.setupStream(
-      {
+  const endHeadStart = (): void => {
 
-        attemptStartedAt: attempt.startedAt,
-        bitrateMode,
-        channel,
-        channelName: channel ? channelName : undefined,
-        channelSelector: channel ? undefined : channelSelector,
-        clickSelector: channel ? undefined : clickSelector,
-        clickToPlay: channel ? undefined : clickToPlay,
-        codecString,
-        numericStreamId,
-        onDeliveredSize: attempt.onDeliveredSize,
-        onTabReplacementFactory: attempt.tabReplacementFactory,
-        probeIdentity: attempt.probeIdentity,
-        profileOverride,
-        replacementClosesFirst: attempt.holdsOneStream,
-        settings,
-        settledAttempts: settled,
-        signal,
-        sourceKey: attempt.sourceKey,
-        startTime,
-        streamId: streamIdStr,
-        surface,
-        url: attempt.url
-      },
-      onCircuitBreak
-    );
+    headStart?.timer?.[Symbol.dispose]();
+    headStart = null;
+  };
 
-    let setup: Nullable<StreamSetupResult> = null;
+  // On every exit the head start ends and each attempt the walk still attends is let go: the attempt that played has left the attended list by then, so what is
+  // left is the attempt it outran, or one tuning beside the attempt whose failure or the stream's end stopped the walk.
+  using exit = new DisposableStack();
 
-    try {
+  exit.defer(() => {
 
-      // eslint-disable-next-line no-await-in-loop -- each attempt starts only once the one before it failed, so the walk runs its attempts in order.
-      setup = await Promise.race([ running, limit.promise ]);
-    } catch(error) {
+    endHeadStart();
 
-      failure = error;
+    for(const launched of attending.splice(0)) {
+
+      abandonTuneAttempt({ displayName, entry, launched });
     }
+  });
 
-    // The limit is read before anything the attempt answered, because once it has fired the walk ends on the limit's failure however the attempt settled, so a
-    // stream already gone never falls through to a reading of a failure from an attempt the walk stopped waiting on.
-    if(limit.fired) {
+  // Launches the walk's own attempt of a source, attended with a head start of its own until its first capture acquisition arms the one-shot.
+  const launchWalkAttempt = (source: Nullable<TuneSource>): void => {
 
-      throw abandonAtTimeLimit({ attempt, displayName, now: deps.clock.now(), reached: limit.reached, running });
-    }
+    const launched = launchTuneAttempt({ launch: { kind: "tune", signal }, limit, onCaptureAcquired: (): void => {
 
-    if(setup) {
+      // Only the attempt's first acquisition arms the one-shot, and only while the head start is still this attempt's.
+      if((headStart?.launched !== launched) || (headStart.timer !== null)) {
 
-      return { attempt, setup };
-    }
-
-    const reading = classifyTuneFailure(failure);
-    const settledAt = deps.clock.now();
-
-    if(attempt.record) {
-
-      attempt.record.outcome = reading;
-      attempt.record.settledAt = settledAt;
-    }
-
-    /* A source that failed for its own reason is tried last by the channel's tunes for a while, so the next tune starts on a source that can play. The failure is
-     * the source's own only when it marks the channel and moves the walk on, so a browser refusal and a capture failure, which stop the walk, and a limit, which
-     * marks nothing, record none. A stream that ended or a walk under login mode met the failure as its ending. A sign-in wall on a tracked source whose domain the
-     * classification marked needs-login is already tried last for that reason, which clears at the login rather than in minutes, while a wall that marked nothing
-     * is recorded like any failure. The failure stands under the binding the attempt tuned, the request's profile override in place.
-     */
-    if(source && (reading.kind === "next") && reading.marks && !signal.aborted && getStream(numericStreamId) && !isLoginModeActive() &&
-      !((reading.reason === "signIn") && sourceNeedsLogin(source.key))) {
-
-      recordSourceFailure({ channel: tunedBinding(source.channel, profileOverride), phrase: reading.phrase, sourceKey: source.key });
-    }
-
-    // The stream a limit on a one-stream service may end, read before the boundaries so the source it frees is the attempt that follows.
-    const limitDomain = (reading.reason === "limit") ? extractDomain(attempt.url) : null;
-    const idle = (source && (limitDomain !== null) && (reclaimedDomain === null) && attempt.holdsOneStream) ?
-      findIdleServiceStream({ domain: limitDomain, now: settledAt }) : undefined;
-
-    /* A limit the walk meets is learned, so the next tunes try that service last while PrismCast holds as many streams there: the memory stores how many streams
-     * PrismCast held on it at the settle, the walk's own entry left out, or a held-none mark when it held none. A limit the walk answers by ending an idle stream
-     * there teaches nothing, the retry being the reading, and after that reclaim a limit with none held on the same service records no mark, because the slot
-     * the ended stream held may not have freed by then.
-     */
-    if((limitDomain !== null) && !idle) {
-
-      const held = countHeldStreams(limitDomain, numericStreamId);
-
-      if((held > 0) || (reclaimedDomain !== limitDomain)) {
-
-        recordStreamLimit({ domain: limitDomain, held });
+        return;
       }
+
+      const { lapse } = headStart;
+
+      headStart.timer = deps.clock.schedule(() => { lapse.resolve({ kind: "lapsed", launched }); }, HEAD_START_DELAY_MS, { unref: true });
+    }, owner, source });
+
+    attending.push(launched);
+    headStart = { lapse: Promise.withResolvers<WalkWake>(), launched, timer: null };
+  };
+
+  launchWalkAttempt(tries[0] ?? null);
+
+  for(;;) {
+
+    // eslint-disable-next-line no-await-in-loop -- the walk wakes at each answer or lapse in turn, so it reads its attempts in the order they answer.
+    const woke = await Promise.race([ ...attending.map(async (launched): Promise<WalkWake> => ({ answer: await launched.answered, kind: "answered", launched })),
+      ...(headStart ? [headStart.lapse.promise] : []) ]);
+
+    /* The head start's lapse, read once. The attempt, still running alone, takes the head start while no other capture waits for the lock and the walk's boundaries
+     * pass, which they do not once the limit has stopped the stream: the first source of the order no attempt has tried, on a service other than the attempt's
+     * that declares more than one stream, tunes beside it. With no such source, or with captures waiting, it takes none.
+     */
+    if(woke.kind === "lapsed") {
+
+      endHeadStart();
+
+      const runningDomain = extractDomain(woke.launched.attempt.url);
+      const beside = tries.find((entry): entry is TuneSource => (entry !== null) && !tried.has(entry) && (extractDomain(entry.channel.url) !== runningDomain) &&
+        (readDeclaredStreamLimit(extractDomain(entry.channel.url)) !== 1));
+
+      if(beside && (deps.countCaptureWaiters() === 0) && !readWalkBoundary({ clientWaiting, entry, now: deps.clock.now(), signal })) {
+
+        attending.push(launchTuneAttempt({ launch: { kind: "headStart", signal }, limit, owner, source: beside }));
+      }
+
+      continue;
     }
 
-    if(!source || (reading.kind === "stop")) {
+    const { launched } = woke;
+    const { attempt, source } = launched;
+    const end = readAttemptEnd({ answer: woke.answer, launched, limit, owner });
+
+    // The walk reads each attempt once, so the attempt leaves the attended list, and its head start ends with its settle.
+    attending.splice(attending.indexOf(launched), 1);
+
+    if(headStart?.launched === launched) {
+
+      endHeadStart();
+    }
+
+    // Once the limit has fired the walk ends on the limit's failure, every attempt it cut settling as that failure however each answered, so a stream already gone
+    // never falls through to a reading of a failure from an attempt the walk stopped waiting on.
+    if(end.kind === "limit") {
+
+      throw abandonAtTimeLimit({ cut: [ launched, ...attending.splice(0) ], displayName, now: deps.clock.now(), reached: limit.reached });
+    }
+
+    // The first attempt to play wins, and the exit lets go of an attempt still tuning beside it.
+    if(end.kind === "played") {
+
+      if(source) {
+
+        tried.add(source);
+      }
+
+      return { attempt, order: tries, setup: end.setup, source, tried };
+    }
+
+    failure = end.failure;
+
+    // An attempt the stream's end aborted settled nothing, and the walk ends there as its boundary ends a walk whose stream ended, throwing the attempt's failure.
+    if(end.kind === "aborted") {
+
+      LOG.debug("streaming:setup", "The tune for %s stops before its next attempt: %s.", displayName, "ended");
 
       break;
     }
 
-    /* A limit and a sign-in wall are the service's, which every later source on the same domain would meet as well, so the walk moves those sources behind the
-     * rest of its tries, in their own order, where they are still tried when nothing else plays. The move takes only the tries after this one, so a reclaim's
-     * retry of this source still comes next, and it runs before the next source is read, so the fallback line names the source the walk tries.
-     */
-    if((limitDomain !== null) || (reading.reason === "signIn")) {
+    const { reading, settledAt } = end;
 
-      const domain = extractDomain(attempt.url);
-      const onDomain = (later: Nullable<TuneSource>): boolean => (later !== null) && (extractDomain(later.channel.url) === domain);
-      const later = tries.slice(index + 1);
+    if(source) {
 
-      tries = [ ...tries.slice(0, index + 1), ...later.filter((entry) => !onDomain(entry)), ...later.filter(onDomain) ];
+      tried.add(source);
     }
 
-    const next = idle ? source : tries[index + 1];
+    // The attempt still tuning beside the one that failed, which the walk goes on with.
+    const [survivor] = attending;
+
+    /* The stream a limit on a one-stream service may end, read at the settle and before the boundaries so the source it frees is the attempt that follows. A walk
+     * tries a source again only between attempts, so a limit met while another attempt still tunes beside it holds the reclaim until neither runs, learning
+     * nothing yet.
+     */
+    const limitDomain = (reading.reason === "limit") ? extractDomain(attempt.url) : null;
+    const idle = (source && (limitDomain !== null) && (reclaimedDomain === null) && attempt.holdsOneStream) ?
+      findIdleServiceStream({ domain: limitDomain, now: settledAt }) : undefined;
+
+    // A limit an idle stream there explains teaches nothing yet, the retry being its reading, and every other limit is learned at once.
+    if((limitDomain !== null) && !idle) {
+
+      learnStreamLimit({ domain: limitDomain, reclaimedDomain, streamId: numericStreamId });
+    }
+
+    if(!source) {
+
+      break;
+    }
+
+    // The move takes only the tries after this one, so a reclaim's retry of this source still comes next, and it runs before the next source is read, so the
+    // fallback line names the source the walk tries.
+    if((limitDomain !== null) || (reading.reason === "signIn")) {
+
+      const at = tries.indexOf(source);
+
+      tries = [ ...tries.slice(0, at + 1), ...moveServiceBehind(tries.slice(at + 1), extractDomain(attempt.url)) ];
+    }
+
+    const label = labelTuneSource(source.channel, source.key);
+
+    /* An attempt still tuning beside the one that failed is already the walk's next, so the walk goes on with it, naming it in the fallback line, and reads no
+     * boundary, which stops only an attempt yet to begin. A failure the reading stops on ends a walk before its next attempt, which would meet it as well, and an
+     * attempt already tuning is no attempt yet to begin, so the walk goes on with it there too: a head start the browser refuses leaves the slow attempt it races
+     * to play on.
+     */
+    if(survivor?.source) {
+
+      // A limit an idle stream explains holds its reclaim while the attempt beside it tunes, so the retry never races that attempt as a second capture and an
+      // attempt beside it that plays ends no stream.
+      if(idle) {
+
+        heldReclaim = { attempt, domain: extractDomain(idle.url), source, streamId: idle.id };
+      }
+
+      LOG.warn("Falling back to %s for %s: %s %s.", labelTuneSource(survivor.source.channel, survivor.source.key), displayName, label, reading.phrase);
+
+      continue;
+    }
+
+    if(reading.kind === "stop") {
+
+      break;
+    }
+
+    /* With no attempt left running, the walk takes the reclaim this attempt's limit calls for, or the one held for a limit met beside it. A held one reads the
+     * stream it held again by its id first, since that stream's client may have returned or the stream ended while the attempt beside it tuned. Registered or not,
+     * with an idle stream on the service, itself or another, the walk ends that idle stream and tries the source again. Still registered with its client back,
+     * the limit is learned as any other, that stream counted among those PrismCast holds there. Ended and gone from the registry, it has freed the slot the limit
+     * met, so the walk tries the source again with no stream to end and learns nothing. With no reclaim to take, the walk resumes at the first source of its order
+     * no attempt has tried, so the sources a head start passed over come in order.
+     */
+    let reclaim: Nullable<{ readonly attempt: TuneAttempt; readonly source: TuneSource; readonly stream: Nullable<StreamRegistryEntry> }> =
+      idle ? { attempt, source, stream: idle } : null;
+
+    if(heldReclaim) {
+
+      const ended = !getStream(heldReclaim.streamId);
+      const stream = findIdleServiceStream({ domain: heldReclaim.domain, now: settledAt });
+
+      if(ended || stream) {
+
+        reclaim = { attempt: heldReclaim.attempt, source: heldReclaim.source, stream: stream ?? null };
+      } else {
+
+        learnStreamLimit({ domain: heldReclaim.domain, reclaimedDomain, streamId: numericStreamId });
+      }
+
+      heldReclaim = null;
+    }
+
+    const next = reclaim?.source ?? tries.find((entry): entry is TuneSource => (entry !== null) && !tried.has(entry));
 
     if(!next) {
 
@@ -2748,26 +3366,649 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
       break;
     }
 
-    const label = labelTuneSource(source.channel, source.key);
+    if(reclaim) {
 
-    if(idle) {
+      const { stream } = reclaim;
+      const retried = labelTuneSource(reclaim.source.channel, reclaim.source.key);
 
-      LOG.debug("streaming:setup", "The tune for %s ends idle stream %s to try %s again.", displayName, idle.id, label);
+      // The retry tries the reclaim's source again, so the stream's record drops the attempt it retries, and no failed row names a source the stream then plays.
+      dropAttemptRecord(entry, reclaim.attempt);
 
-      reclaimedDomain = extractDomain(idle.url);
-      reclaimStream(idle);
+      reclaimedDomain = extractDomain(reclaim.attempt.url);
+
+      // A held stream that ended while the attempt beside it tuned has already freed its slot, so the retry ends a stream only when the reclaim holds one.
+      if(stream) {
+
+        LOG.debug("streaming:setup", "The tune for %s ends idle stream %s to try %s again.", displayName, stream.id, retried);
+        reclaimStream(stream);
+      } else {
+
+        LOG.debug("streaming:setup", "The tune for %s tries %s again, PrismCast's idle stream there having ended.", displayName, retried);
+      }
+
+      launchWalkAttempt(reclaim.source);
 
       continue;
     }
 
-    settled = [ ...settled, { label, phrase: reading.phrase, settledAt, startedAt: attempt.startedAt } ];
-
     LOG.warn("Falling back to %s for %s: %s %s.", labelTuneSource(next.channel, next.key), displayName, label, reading.phrase);
 
-    index++;
+    launchWalkAttempt(next);
   }
 
   throw failure;
+}
+
+/**
+ * What stops a stream's failover: its fallback turned off, by its own request or a fallback-off request that took its pretune, a browser that can start no
+ * capture, and every boundary a walk meets.
+ */
+type FailoverStop = WalkStop | "fallbackOff" | "impaired";
+
+/**
+ * Reads whether a stream may move to another source, the terms read at each failover decision and again in the switch's frame: fallback is on, the browser can
+ * start a capture, and the boundaries a walk meets pass, the stream's clients read through its stamps alone, since no request blocks on a running stream.
+ * @param owner - The stream's owner.
+ * @param now - The instant the client terms are read at.
+ * @returns What stops the failover, or null when the stream may move.
+ */
+function readFailoverStop({ deps, options: { entry }, signal }: SourceOwner, now: number): Nullable<FailoverStop> {
+
+  if(entry.fallbackOff) {
+
+    return "fallbackOff";
+  }
+
+  if(deps.getCaptureImpairment()) {
+
+    return "impaired";
+  }
+
+  return readWalkBoundary({ clientWaiting: undefined, entry, now, signal });
+}
+
+/**
+ * Finds the source a stream's failover tries next: the first of its order on a service other than the one the stream plays, which the failing service's limit, login
+ * or outage would fail as well. A source passed over on that service stays in the order, so a later failover from another service may still try it.
+ * @param failover - The stream's failover state.
+ * @returns The next candidate, or undefined when none is left.
+ */
+function nextFailoverCandidate(failover: StreamFailover): TuneSource | undefined {
+
+  const playingDomain = extractDomain(failover.playing.source.channel.url);
+
+  return failover.order.find((source) => extractDomain(source.channel.url) !== playingDomain);
+}
+
+/**
+ * Ends a stream no other source can take over, under the owner's line and the reason of the ending the stream holds, with the system status that follows. A stream
+ * already gone has had its ending, so a late call writes nothing: terminateStream's own guard covers only a termination underway, and a second summary or a
+ * second stream-removed event would describe a stream long gone.
+ * @param owner - The stream's owner.
+ * @param ending - The ending the stream ends on.
+ */
+function endGivenUpStream({ displayName, options: { channelName, entry } }: SourceOwner, ending: StreamEndKind): void {
+
+  if(!getStream(entry.id)) {
+
+    return;
+  }
+
+  LOG.error("No other source can take over %s - terminating stream.", displayName);
+
+  terminateStream(entry.id, channelName, STREAM_END_REASONS[ending]);
+  void emitCurrentSystemStatus();
+}
+
+/**
+ * Starts a stream's failover walk, the phase tuning, holding the ending the stream gave its source up on, or none while the source it plays still runs. The walk
+ * runs detached, its promise voided with no catch: every await inside it is an attempt whose failure the shared attempt reads, so only a throw from its own
+ * bookkeeping would reject, which the process's unhandled-rejection handler logs.
+ * @param owner - The stream's owner.
+ * @param failover - The stream's failover state.
+ * @param ending - The ending the stream holds, or null when it holds none.
+ */
+function startFailoverWalk(owner: SourceOwner, failover: StreamFailover, ending: Nullable<FixableEnding>): void {
+
+  const controller = new AbortController();
+  const phase: TuningPhase = { controller, ending, kind: "tuning", [Symbol.dispose]: (): void => { controller.abort(); } };
+
+  failover.phase = phase;
+  void runFailoverWalk(owner, failover, phase);
+}
+
+/**
+ * Ends what a stream's failover is doing short of a switch, returning it to idle: a running walk's tune is aborted and a held tab released, each candidate
+ * settling nothing. The phase reads idle before its disposal runs, so nothing the disposal reaches finds the phase it ends.
+ * @param failover - The stream's failover state.
+ */
+function endFailoverPhase(failover: StreamFailover): void {
+
+  const { phase } = failover;
+
+  if(phase.kind === "idle") {
+
+    return;
+  }
+
+  failover.phase = { kind: "idle" };
+  phase[Symbol.dispose]();
+}
+
+/**
+ * Answers a monitor's word that the source the stream plays struggles, a stuck round having failed short of the round that gives the source up. A stream that may
+ * move, with a candidate and no failover running, starts its failover walk holding no ending, so the channel's next source tunes in the background while the
+ * source's next tab replacement runs, and whichever brings video first keeps the stream. A stream already gone, or one whose failover already runs, is left as it
+ * is.
+ * @param owner - The stream's owner.
+ */
+function answerSourceStruggling(owner: SourceOwner): void {
+
+  const { entry } = owner.options;
+  const { failover } = entry;
+
+  if(!getStream(entry.id) || (failover?.phase.kind !== "idle") || readFailoverStop(owner, owner.deps.clock.now()) || !nextFailoverCandidate(failover)) {
+
+    return;
+  }
+
+  startFailoverWalk(owner, failover, null);
+}
+
+/**
+ * Answers a monitor's word that the source the stream plays recovered, a delivery window having cleared its stuck-round tally: the source brought video back
+ * first, so a walk tuning ahead of it is aborted and a tab held beside it released, each candidate settling nothing and staying in the order untried for a later
+ * struggle. A walk holding an ending has given the source up, so no recovery of that source moves it.
+ * @param owner - The stream's owner.
+ */
+function answerSourceRecovered({ options: { entry } }: SourceOwner): void {
+
+  const { failover } = entry;
+
+  if(!getStream(entry.id) || !failover || ((failover.phase.kind === "tuning") && (failover.phase.ending !== null))) {
+
+    return;
+  }
+
+  endFailoverPhase(failover);
+}
+
+/**
+ * Answers the ending a monitor of the stream handed, as the stream's owner. A fixable ending moves a stream holding a ready tab of the next source to that tab at
+ * once, and joins a walk already running, whose ending it becomes, while on an idle stream that may move it holds the stream on that ending and starts the
+ * failover walk. Every other ending, a fixable one on a stream with no source left or one that may not move among them, ends the stream under the owner's line,
+ * its termination ending a running walk and releasing a held tab. A stream already gone has had its ending, so a late or repeated call does nothing.
+ * @param owner - The stream's owner.
+ * @param ending - The ending the monitor handed.
+ */
+function answerSourceFailure(owner: SourceOwner, ending: StreamEndKind): void {
+
+  const { entry } = owner.options;
+  const stream = getStream(entry.id);
+
+  if(!stream) {
+
+    return;
+  }
+
+  const { failover } = entry;
+
+  if(failover && isFixableEnding(ending)) {
+
+    switch(failover.phase.kind) {
+
+      case "holding": {
+
+        takeHeldTab({ ending, failover, held: failover.phase, owner, stream });
+
+        return;
+      }
+
+      case "tuning": {
+
+        failover.phase.ending = ending;
+
+        return;
+      }
+
+      case "idle": {
+
+        if(!readFailoverStop(owner, owner.deps.clock.now()) && nextFailoverCandidate(failover)) {
+
+          startFailoverWalk(owner, failover, ending);
+
+          return;
+        }
+
+        break;
+      }
+    }
+  }
+
+  endGivenUpStream(owner, ending);
+}
+
+/**
+ * Settles a candidate whose capture ended before the stream could take it: its setup is released, its record settles as a tune that did not start playing
+ * through the one failure path every walk's attempt takes, and its source leaves the order as tried.
+ * @param options - The settle's options.
+ * @param options.attempt - The candidate's attempt.
+ * @param options.failover - The stream's failover state.
+ * @param options.now - The instant the candidate settles at.
+ * @param options.owner - The stream's owner.
+ * @param options.setup - What the candidate's setup produced.
+ * @param options.source - The candidate's source.
+ * @returns The walk's reading of the failure.
+ */
+function settleEndedCandidate({ attempt, failover, now, owner, setup, source }: { readonly attempt: TuneAttempt; readonly failover: StreamFailover;
+  readonly now: number; readonly owner: SourceOwner; readonly setup: StreamSetupResult; readonly source: TuneSource; }): TuneFailureReading {
+
+  releaseOrphanedSetup(setup);
+
+  failover.order = failover.order.filter((entry) => entry !== source);
+
+  return settleFailedAttempt({ attempt, failure: new StreamSetupError("Stream error.", 500, "Failed to start stream."), now, owner, source });
+}
+
+/**
+ * Closes the attempt of a failover walk that ended before its candidate could be switched to: the stream's end or its owner aborted the walk while the candidate
+ * tuned. Every end it is handed is an attempt the stream's end or its owner reached, which settles nothing: its record drops and its source stays in the order
+ * untried. A setup that returned anyway is released unswitched, and one the ceiling lapsed on after the owner ended the walk keeps a settle handler, since the
+ * owner's end came first and nobody waits on its answer. The only path that settles a candidate at the ceiling is the walk's own limit arm. A failed end, which
+ * would leave the order as tried, cannot reach here, because the stream's end and its owner's each abort the attempt's signal before the walk reads it.
+ * @param options - The close's options.
+ * @param options.attempt - The candidate's attempt.
+ * @param options.displayName - The stream's name for a late failure's debug line.
+ * @param options.end - How the attempt ended.
+ * @param options.entry - The stream's registry entry.
+ * @param options.failover - The stream's failover state.
+ * @param options.source - The candidate's source.
+ */
+function closeEndedWalkAttempt({ attempt, displayName, end, entry, failover, source }: { readonly attempt: TuneAttempt; readonly displayName: string;
+  readonly end: AttemptEnd; readonly entry: StreamRegistryEntry; readonly failover: StreamFailover; readonly source: TuneSource; }): void {
+
+  switch(end.kind) {
+
+    case "aborted":
+    case "limit":
+    case "played": {
+
+      dropAttemptRecord(entry, attempt);
+
+      if(end.kind === "played") {
+
+        releaseOrphanedSetup(end.setup);
+      } else if(end.kind === "limit") {
+
+        releaseLetGoSetup({ displayName, running: end.running });
+      }
+
+      break;
+    }
+
+    case "failed": {
+
+      failover.order = failover.order.filter((candidate) => candidate !== source);
+
+      break;
+    }
+  }
+}
+
+/**
+ * Decides the race a candidate whose setup returned runs against the source the stream plays, whichever brings video first keeping the stream. A stream holding an
+ * ending switches at once under that ending's phrase. With none held, the source's playing monitor having no delivery window open says the source's own capture
+ * and its replacement have brought no video back, so the candidate came first and the stream switches under the race's phrase, its switch aborting a replacement
+ * still in flight. A source capturing a static page switches alike whatever its window reads, because its ticks never read a window to its close. Otherwise the
+ * source's video came first and the candidate is held beside the stream, its setup owned by the failover state and the playing monitor's freeze check armed for
+ * it, until the window holds and the source recovers, the source gives up, its window freezes, or the stream ends.
+ * @param options - The race's options.
+ * @param options.attempt - The candidate's attempt.
+ * @param options.candidate - The candidate's source.
+ * @param options.failover - The stream's failover state.
+ * @param options.owner - The stream's owner.
+ * @param options.phase - The walk's phase.
+ * @param options.setup - What the candidate's setup produced.
+ * @param options.stream - The stream's registry entry.
+ */
+function raceCandidate({ attempt, candidate, failover, owner, phase, setup, stream }: { readonly attempt: TuneAttempt; readonly candidate: TuneSource;
+  readonly failover: StreamFailover; readonly owner: SourceOwner; readonly phase: TuningPhase; readonly setup: StreamSetupResult;
+  readonly stream: StreamRegistryEntry; }): void {
+
+  const { monitor } = stream;
+
+  if((phase.ending !== null) || failover.playing.staticCapture || (monitor?.deliveryWindowOpen() !== true)) {
+
+    switchStreamSource({ attempt, candidate, ending: phase.ending, failover, owner, setup, stream });
+
+    return;
+  }
+
+  // The freeze answer reads the phase as it stands when it fires, the hold it was armed for, since every path that ends the hold disarms it first.
+  const hold = monitor.holdReadyTab((): void => {
+
+    if(failover.phase.kind === "holding") {
+
+      takeHeldTab({ ending: null, failover, held: failover.phase, owner, stream });
+    }
+  });
+
+  failover.phase = { attempt, hold, kind: "holding", setup, source: candidate, [Symbol.dispose]: (): void => {
+
+    hold[Symbol.dispose]();
+    dropAttemptRecord(stream, attempt);
+    releaseOrphanedSetup(setup);
+  } };
+}
+
+/**
+ * Takes a stream to the ready tab its failover holds, at the playing source's fixable ending or at the hold's freeze, the race the held tab won, re-reading the
+ * stream's terms in the switch frame as a candidate's return reads them. A term failing there releases the tab, and a stream holding an ending then ends under it
+ * while one holding none plays on. A held tab whose capture ended is released and settles as a tune that did not start playing, and the walk resumes at the next
+ * candidate of the order, holding the ending when one came. Otherwise the stream switches to the held tab under the ending's phrase, or the race's at a freeze.
+ * @param options - The take's options.
+ * @param options.ending - The ending the playing source gave up on, or null at the hold's freeze.
+ * @param options.failover - The stream's failover state.
+ * @param options.held - The failover's holding phase.
+ * @param options.owner - The stream's owner.
+ * @param options.stream - The stream's registry entry.
+ */
+function takeHeldTab({ ending, failover, held, owner, stream }: { readonly ending: Nullable<FixableEnding>; readonly failover: StreamFailover;
+  readonly held: HoldingPhase; readonly owner: SourceOwner; readonly stream: StreamRegistryEntry; }): void {
+
+  const now = owner.deps.clock.now();
+
+  // The playing monitor's freeze check is done with the held tab whichever way the take goes.
+  held.hold[Symbol.dispose]();
+
+  if(readFailoverStop(owner, now)) {
+
+    endFailoverPhase(failover);
+
+    if(ending !== null) {
+
+      endGivenUpStream(owner, ending);
+    }
+
+    return;
+  }
+
+  failover.phase = { kind: "idle" };
+
+  if(held.setup.captureSession.ended) {
+
+    settleEndedCandidate({ attempt: held.attempt, failover, now, owner, setup: held.setup, source: held.source });
+    startFailoverWalk(owner, failover, ending);
+
+    return;
+  }
+
+  switchStreamSource({ attempt: held.attempt, candidate: held.source, ending, failover, owner, setup: held.setup, stream });
+}
+
+/**
+ * Runs a stream's failover walk: tries the candidates of its failover order through the attempt every walk shares, each in the background beside the source the
+ * stream plays, and races the first whose setup returns while the stream may still move against that source, which switches the stream or holds the candidate
+ * beside it. A walk holding an ending switches at once, and one holding none tunes ahead of a source still running. A candidate tries its source as a tune's
+ * attempt does, with the stream's recovery metrics for its monitor to count into, writing no URL to the entry, starting no relay and taking no head start, since
+ * it already tunes beside the source the stream plays, and leaves the order once its attempt settles. A limit is learned and a limit or a sign-in wall moves the
+ * order's later sources on that service behind the rest, as in a tune's walk, a failure the reading stops on ends the walk, and the stream's terms are read again
+ * before each next candidate.
+ *
+ * The walk is held to SETUP_CEILING_MS from its start by a one-shot on the clock, unreferenced as the tune walk's limit is and disposed on every exit, on the walk's
+ * own controller: its lapse aborts the running candidate, settles that candidate's record as the limit settles a cut attempt, under no line of its own and
+ * recording no recent failure, releases its late return, and reads as no source found. A walk that finds no source ends the stream under the ending it holds, and
+ * returns a stream holding none to idle, playing on. The stream's termination, a recovery of its source and a fallback-off takeover each end the walk, whose
+ * aborted candidate settles nothing and lists no row, a candidate returning after it released, and a walk its owner ended leaves the phase to the owner. The
+ * owner's end is read before the ceiling's, so a ceiling that lapses after the owner ended the walk, its candidate still unwinding, settles nothing for it.
+ * @param owner - The stream's owner.
+ * @param failover - The stream's failover state.
+ * @param phase - The walk's phase, which the failover state holds while the walk runs.
+ */
+async function runFailoverWalk(owner: SourceOwner, failover: StreamFailover, phase: TuningPhase): Promise<void> {
+
+  const { deps, displayName, options } = owner;
+  const { entry } = options;
+  const signal = AbortSignal.any([ owner.signal, phase.controller.signal ]);
+  const ceiling = { fired: false, ...Promise.withResolvers<null>() };
+
+  using ceilingTimer = deps.clock.schedule(() => {
+
+    ceiling.fired = true;
+    phase.controller.abort();
+    ceiling.resolve(null);
+  }, SETUP_CEILING_MS, { unref: true });
+
+  for(;;) {
+
+    const candidate = nextFailoverCandidate(failover);
+
+    if(!candidate) {
+
+      break;
+    }
+
+    const launched = launchTuneAttempt({ launch: { kind: "failover", signal }, limit: ceiling, metrics: entry.monitor?.getMetrics(), owner, source: candidate });
+    const { attempt } = launched;
+
+    // eslint-disable-next-line no-await-in-loop -- each candidate starts only once the one before it failed, so the walk runs its candidates in order.
+    const end = readAttemptEnd({ answer: await launched.answered, launched, limit: ceiling, owner });
+
+    // Short of the ceiling, the stream's end aborts a running walk, and so does its owner, at a recovery of its source or a fallback-off takeover, which leaves the
+    // phase to that owner. The owner's end is read here, ahead of the ceiling's arm below, so a ceiling that lapsed after the owner ended the walk closes the
+    // candidate as the owner's abort. In each case the walk goes no further, and the termination has had its ending.
+    if((end.kind === "aborted") || (failover.phase !== phase)) {
+
+      closeEndedWalkAttempt({ attempt, displayName, end, entry, failover, source: candidate });
+
+      return;
+    }
+
+    if(end.kind === "limit") {
+
+      failover.order = failover.order.filter((source) => source !== candidate);
+      abandonAtTimeLimit({ cut: [launched], displayName, now: deps.clock.now(), reached: false });
+
+      break;
+    }
+
+    let reading: TuneFailureReading;
+    let settledAt: number;
+
+    if(end.kind === "played") {
+
+      const { setup } = end;
+      const stream = getStream(entry.id);
+
+      // A candidate that returns for a stream already gone is released.
+      if(!stream) {
+
+        releaseOrphanedSetup(setup);
+
+        return;
+      }
+
+      // A candidate the stream may not move to is released unswitched, its source untried, and ends the walk: a stream holding an ending ends under it, and one
+      // holding none plays on.
+      if(readFailoverStop(owner, deps.clock.now())) {
+
+        dropAttemptRecord(entry, attempt);
+        releaseOrphanedSetup(setup);
+
+        break;
+      }
+
+      if(!setup.captureSession.ended) {
+
+        raceCandidate({ attempt, candidate, failover, owner, phase, setup, stream });
+
+        return;
+      }
+
+      // A candidate whose capture ended before the race is released and settles as a tune that did not start playing, and the walk goes on to the next.
+      settledAt = deps.clock.now();
+      reading = settleEndedCandidate({ attempt, failover, now: settledAt, owner, setup, source: candidate });
+    } else {
+
+      failover.order = failover.order.filter((source) => source !== candidate);
+      ({ reading, settledAt } = end);
+    }
+
+    const domain = extractDomain(attempt.url);
+
+    if(reading.reason === "limit") {
+
+      learnStreamLimit({ domain, reclaimedDomain: null, streamId: entry.id });
+    }
+
+    if((reading.reason === "limit") || (reading.reason === "signIn")) {
+
+      failover.order = moveServiceBehind(failover.order, domain);
+    }
+
+    if(reading.kind === "stop") {
+
+      break;
+    }
+
+    const stop = readFailoverStop(owner, settledAt);
+
+    if(stop === "ended") {
+
+      return;
+    }
+
+    if(stop) {
+
+      break;
+    }
+  }
+
+  // The walk found no source, so the stream ends under the ending it holds, the latest a monitor handed while the walk ran, and one holding none plays on.
+  failover.phase = { kind: "idle" };
+
+  if(phase.ending !== null) {
+
+    endGivenUpStream(owner, phase.ending);
+  }
+}
+
+/**
+ * Emits a switched stream's status at once: the status its last monitor reported, with every fact the switch moved read afresh off the entry and the candidate's
+ * setup, so the stream's row shows the source it plays before the candidate's monitor first reports.
+ * @param stream - The switched stream's registry entry.
+ * @param setup - What the candidate's setup produced.
+ */
+function emitSwitchedStatus(stream: StreamRegistryEntry, setup: StreamSetupResult): void {
+
+  const status = getStreamStatus(stream.id);
+
+  if(!status) {
+
+    return;
+  }
+
+  const encoder = isCaptureIdentity(stream) ? (stream.identity.captureSession?.encoder ?? null) : null;
+
+  emitStreamHealthChanged({ ...status, captureBitrate: stream.settings.videoBitsPerSecond, captureBitrateMode: encoder?.bitrateMode ?? null,
+    captureCodec: stream.identity.captureCodec, hardwareAccelerated: encoder?.hardware ?? false, nativeBandwidth: 0, nativeResolution: null,
+    serviceName: setup.serviceName, sourceAttempts: projectSourceAttempts(stream.sourceAttempts), streamingMode: "capture", url: setup.url });
+}
+
+// The phrase that follows the label of a source the stream moves off when a tab of the channel's next source brought video first while the source's tab
+// replacement ran, a held tab whose source froze among them: the source gave nothing up of its own, so no ending names how it stopped playing.
+const RACE_WON_PHRASE = "stayed stuck after a tab replacement";
+
+/**
+ * Switches a stream to a candidate whose setup returned, in one synchronous frame, so no tick, request, replacement or termination interleaves: the outgoing
+ * attempt's controller is aborted, so a replacement it has in flight stops and discards, the outgoing monitor is disposed, and the candidate's capture is spliced
+ * in where the outgoing one stood, as a tab replacement splices, its numbering continuing from the outgoing segmenter, a close-first round's disposed session's
+ * included, and its discontinuity tag written only on a changed init. An outgoing relay, whose capture fallback round gave the source up with no capture
+ * session, takes the native fallback's whole release, which labels the candidate's capture with the entry's codec. The candidate's manifest interception is
+ * disposed, since the switch starts no relay and is the setup result's last owner, and the candidate's monitor, page, URL and probe identity become the
+ * stream's, its monitor starting its breaker, stuck tally, undelivered record, page-reload budget and sustained clock afresh while the recovery metrics carry
+ * with any pending recovery cleared.
+ *
+ * The outgoing source's record settles as failed mid-stream with the ending's phrase, or the race's when the candidate brought video first with no ending held,
+ * and the candidate's as played, its source leaving the order. The service the stream leaves reads one stream fewer and the candidate's one more, the source it
+ * leaves is tried last by the channel's tunes for a while unless it left at a limit screen, which the limit's own record answers, or its round's last replacement
+ * answer was the own-slot limit, the closed tab's own slot perhaps all it met, and the candidate's recent failure clears. The switch marks no health, since
+ * setup marks health and never the monitor, and it writes the one warning and emits the stream's and the system status once each.
+ * @param options - The switch's options.
+ * @param options.attempt - The candidate's attempt.
+ * @param options.candidate - The candidate's source.
+ * @param options.ending - The ending the stream gave its source up on, or null when the candidate won the race against a source that gave nothing up.
+ * @param options.failover - The stream's failover state.
+ * @param options.owner - The stream's owner.
+ * @param options.setup - What the candidate's setup produced.
+ * @param options.stream - The stream's registry entry.
+ */
+function switchStreamSource({ attempt, candidate, ending, failover, owner, setup, stream }: { readonly attempt: TuneAttempt; readonly candidate: TuneSource;
+  readonly ending: Nullable<FixableEnding>; readonly failover: StreamFailover; readonly owner: SourceOwner; readonly setup: StreamSetupResult;
+  readonly stream: StreamRegistryEntry; }): void {
+
+  const { deps, displayName, options: { profileOverride } } = owner;
+  const { playing } = failover;
+  const now = deps.clock.now();
+  const oldDomain = extractDomain(stream.url);
+
+  // A limit screen takes the phrase a tune names a limit by, from the tune's phrase table, and every other ending the phrase the monitor names it by.
+  const phrase = (ending === null) ? RACE_WON_PHRASE : ((ending === "streamLimit") ? TUNE_FAILURE_PHRASES.limit : SOURCE_FAILURE_PHRASES[ending]);
+
+  // An outgoing identity holding no capture session is a relay whose capture fallback round gave the source up.
+  const relayOrigin = !isCaptureIdentity(stream) || (stream.identity.captureSession === null);
+
+  playing.attempt.controller.abort();
+  stream.monitor?.dispose();
+
+  spliceReplacementCapture({ captureResult: setup, deps: deps.tabReplacement, entry: stream, oldCaptureCodec: isCaptureIdentity(stream) ?
+    stream.identity.captureCodec : null, oldPage: stream.page, released: null });
+
+  if(relayOrigin) {
+
+    releaseRelayState(stream);
+  }
+
+  setup.manifestInterception?.dispose();
+
+  stream.monitor = setup.monitor;
+  stream.probeIdentity = setup.probeIdentity;
+  stream.url = setup.url;
+  failover.order = failover.order.filter((source) => source !== candidate);
+  failover.phase = { kind: "idle" };
+  failover.playing = { attempt, source: candidate, staticCapture: setup.profile.staticCapture };
+
+  clearPendingRecovery(setup.monitor.getMetrics());
+
+  if(playing.attempt.record) {
+
+    playing.attempt.record.outcome = { kind: "failedMidStream", phrase };
+    playing.attempt.record.settledAt = now;
+  }
+
+  if(attempt.record) {
+
+    attempt.record.outcome = { kind: "played" };
+    attempt.record.settledAt = now;
+  }
+
+  noteStreamEnded(oldDomain);
+  noteStreamEstablished(extractDomain(stream.url));
+
+  // A limit is the service's, which the limit's own record answers, so a source left at one, like one whose round met only its own slot, records no recent
+  // failure.
+  if(!playing.attempt.note.ownSlotLimit && (ending !== "streamLimit")) {
+
+    recordSourceFailure({ channel: tunedBinding(playing.source.channel, profileOverride), phrase, sourceKey: playing.source.key });
+  }
+
+  clearSourceFailure({ channel: tunedBinding(candidate.channel, profileOverride), sourceKey: candidate.key });
+
+  LOG.warn("Switching to %s for %s mid-stream: %s %s.", labelTuneSource(candidate.channel, candidate.key), displayName,
+    labelTuneSource(playing.source.channel, playing.source.key), phrase);
+
+  emitSwitchedStatus(stream, setup);
+  void emitCurrentSystemStatus();
 }
 
 /**
@@ -2801,7 +4042,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
     return null;
   }
 
-  const { attempt, setup } = await walkTuneSources(options, signal, deps);
+  const { attempt, order, setup, source, tried } = await walkTuneSources(options, signal, deps);
   const { channel, tuned, url } = attempt;
 
   // The tune-complete instant, read once here so the resume data's TTL check and the tune-time line below measure against the same moment, and the instant the
@@ -2917,6 +4158,15 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
         currentEntry.identity = { ...currentEntry.identity, captureCodec: streamCodec, hardwareAccelerated: captureHwAccel };
       }
 
+      /* The stream's failover is frozen here, once nothing of its setup is left to run, so a source that stops playing before then ends the stream as a setup's
+       * failure would, and none moves the stream while its setup still writes the entry: the sources the walk never tried, in its order, beside the source that
+       * played. A stream with none of them, an ad-hoc stream, a single source and a tune with fallback off or a profile override among them, holds no failover.
+       */
+      const later = order.filter((entry): entry is TuneSource => (entry !== null) && !tried.has(entry));
+
+      options.entry.failover = (source && (later.length > 0)) ? { order: later, phase: { kind: "idle" }, playing: { attempt, source,
+        staticCapture: setup.profile.staticCapture } } : null;
+
       emitStreamAdded(createInitialStreamStatus({
 
         captureBitrate: (streamingMode === "capture") ? settings.videoBitsPerSecond : null,
@@ -2927,7 +4177,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
         logoUrl: getChannelLogo(channelName) ?? "",
         numericStreamId,
         serviceName: setup.serviceName,
-        sourceAttempts: setup.sourceAttempts,
+        sourceAttempts: projectSourceAttempts(options.entry.sourceAttempts),
         startTime: options.entry.startTime,
         streamingMode,
         url: setup.url
@@ -2999,6 +4249,11 @@ async function startHLSStream(channelName: string, { fallbackOff, firstSource, p
  * with what an earlier one left, and settings that lengthen those bounds leave less of it to the sources after the first.
  */
 const SETUP_CEILING_MS = 300000;
+
+// How long a tune attempt may show no video past its capture's acquisition before the walk tunes the channel's next source beside it. A tune that will fail is
+// judged at its video wait, so the head start begins past that verdict and races only an attempt still undecided, and almost every tune that plays has played by
+// then, so it seldom spends a second capture on a tune about to play.
+const HEAD_START_DELAY_MS = 17000;
 
 /* How many of a stream's target durations may pass with no playlist or segment request before a tune at a one-stream service's limit reads that stream's client
  * as gone. A playing client fetches each segment the stream cuts, one per target duration, and every playlist and segment request stamps the stream's access, so

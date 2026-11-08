@@ -30,7 +30,7 @@ import { TimerRegistry, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
-import { isEstablishedStream } from "../streaming/registry.ts";
+import { listStreamPages } from "../streaming/registry.ts";
 
 /* The least lifetime a carried cookie is given: seven days, Chrome's own limit on the session cookies it restores, which it deletes once they have gone that long
  * unused. A carried cookie is persistent from then on, and its expiry falls on the first second on the mark at least this far out, so it lasts seven to eight days
@@ -185,7 +185,7 @@ export interface CookieCarryDeps {
   // The time port the interval, each carry's deadline and each carry's target run on.
   readonly clock: Clock;
 
-  // Every registered stream, read for one still in its setup.
+  // Every registered stream, read for a page one still holds tuning.
   readonly getAllStreams: () => StreamRegistryEntry[];
 
   // The browser, or null when none is ready, which is how a close or a relaunch reads from the moment it relinquishes readiness.
@@ -250,9 +250,11 @@ async function carryOnOwnSession(browser: Pick<Browser, "target">, clock: Clock)
 
 /**
  * Asks for a carry at once, for the schedule's tick and for a moment a sign-in was just read or made. It returns without one when no schedule stands, when a carry it
- * started is still running, which the request joins, during a graceful shutdown or a login on screen, on a stream still in its setup, and with no connected browser.
- * A skipped request waits for the next tick. A login or a tune is when a page is most likely to rotate a sign-in cookie, and an exit runs its own carry at the close.
- * An established stream does not hold a carry back, because a stream can run for hours, and holding back would leave every sign-in exposed to a quit all that time.
+ * started is still running, which the request joins, during a graceful shutdown or a login on screen, while a stream holds a page still tuning, as the registry's
+ * page reader names its pages, and with no connected browser. A skipped request waits for the next tick. A login or a tune is when a page is most likely to
+ * rotate a sign-in cookie, and an exit runs its own carry at the close. A page a stream plays does not hold a carry back, because a stream can run for hours and
+ * holding back would leave every sign-in exposed to a quit all that time, while a tuning page holds it back only as long as its tune, which the setup ceiling
+ * bounds, so no carry waits on a stream's life.
  *
  * A carry a close runs does not pass this join, so one in flight here runs beside it on its own session. That needs no handling: every set from either lands on the
  * mark with the value its own re-read read, and the next carry moves what a lost set leaves behind. No carry starts during a close, because a close and a relaunch
@@ -269,7 +271,7 @@ export function requestCookieCarry(): void {
 
   const { deps } = running;
 
-  if(deps.isGracefulShutdown() || deps.isLoginOnScreen() || deps.getAllStreams().some((entry) => !isEstablishedStream(entry))) {
+  if(deps.isGracefulShutdown() || deps.isLoginOnScreen() || deps.getAllStreams().some((entry) => listStreamPages(entry).some(({ tuning }) => tuning))) {
 
     return;
   }

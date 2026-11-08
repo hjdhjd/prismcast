@@ -26,6 +26,7 @@ import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCur
 import { getDomainAuthState, getDomainsNeedingLogin, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
 import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
+import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { SessionRenewalDeps } from "./sessionRenewal.ts";
@@ -37,7 +38,6 @@ import { format } from "node:util";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { isProviderPageHeld } from "./precaching.ts";
-import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -417,6 +417,27 @@ describe("session renewal - the lifecycle table", () => {
 
     assert.equal(acquisitions, 0, "no page opens over the window the user is signing in through");
     assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "the cycle is re-armed the re-arm delay out");
+  });
+
+  test("an attempt still tuning on the provider skips the cycle beside an established stream on another site, and the cycle runs once it settles", async () => {
+
+    // The stream plays on another site while its record holds an attempt tuning the provider, a page on the provider's site the page reader names.
+    const tuning = makeSourceAttempt({ key: "provider-source", url: "https://www." + DOMAIN + "/watch/guide/" });
+
+    streams = [makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [tuning], url: "https://www.other-site.test/live" })];
+
+    await launchAndFire([]);
+
+    assert.equal(acquisitions, 0, "the attempt tuning the provider skips the cycle");
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "and re-arms it the re-arm delay out");
+
+    tuning.outcome = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" };
+    tuning.settledAt = clock.now();
+    expiryAnswers = [nextFire() + LEAD_MS + 600000];
+
+    await fireArmed();
+
+    assert.equal(acquisitions, 1, "once the attempt settles, the next fire runs the cycle");
   });
 
   test("a stream on the provider, pending or established, skips the cycle and re-arms it a minute out until it ends, and a stream on another site does not", async () => {

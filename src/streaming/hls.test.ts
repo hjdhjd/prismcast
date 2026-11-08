@@ -25,6 +25,7 @@ import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } fr
 import { getCaptureCodecString, resolveVideoBitrateMode } from "./codec.ts";
 import { getChannelHealth, loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
+import { makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { recordSourceFailure, resetSourceDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
@@ -42,7 +43,6 @@ import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
@@ -1019,7 +1019,7 @@ describe("handleSetupFailure: a tune the browser refused", () => {
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
     const entry = makeRegistryEntry({ channelName: "refused-tune-channel",
-      sourceAttempts: [{ key: "refused-tune-channel-hulu", outcome: classifyTuneFailure(failure), settledAt: 0, startedAt: 0 }] });
+      sourceAttempts: [makeSourceAttempt({ key: "refused-tune-channel-hulu", outcome: classifyTuneFailure(failure), settledAt: 0 })] });
 
     t.mock.method(LOG, "withStreamId", capturingLog().logger.withStreamId);
     registerStream(entry);

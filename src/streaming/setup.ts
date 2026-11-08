@@ -10,7 +10,7 @@ import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailable
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureDeadlineError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
-import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
+import type { DeliveredSizeEvent, MonitorHandle, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
 import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, retryOperation,
@@ -31,7 +31,6 @@ import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
-import type { SourceAttemptStatus } from "./statusEmitter.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { TuneFailureError } from "../browser/tuneFailure.ts";
@@ -88,6 +87,16 @@ const CAPTURE_WEDGE_MARGIN_MS = 5000;
 // The one production capture lock. It takes no config-derived values: setup.ts's module body runs before initializeConfiguration(), and streaming.* saves mutate the
 // live CONFIG binding mid-process, so every timing bound is read per call at the call sites instead.
 const captureLock = createCaptureLock({ clock: systemClock, wedgeFloorMs: CAPTURE_WEDGE_FLOOR_MS, wedgeMarginMs: CAPTURE_WEDGE_MARGIN_MS });
+
+/**
+ * Counts the capture starts waiting for the production capture lock: the calls linked into its chain and neither granted their turn nor given up. A tune's walk
+ * reads it before it tunes a second source beside a slow attempt, so a head start spends no second capture while other captures queue for the lock.
+ * @returns How many capture starts wait for their turn.
+ */
+export function countCaptureWaiters(): number {
+
+  return captureLock.waiting();
+}
 
 // The bound on how long the capture extension may take to confirm a recording stopped, after a raw capture stream is destroyed and before the owning page is
 // closed. Destroying the stream sends the stop request; the extension answers by closing its socket once its encoders have closed without a flush, its tracks
@@ -225,9 +234,6 @@ export type TabReplacementHandlerFactory = (
  */
 export interface StreamSetupOptions {
 
-  // The instant the attempt this setup runs began, which the attempt's row in the stream's status reports.
-  attemptStartedAt: number;
-
   // The bitrate mode the stream asks its captures for, as its pending registry entry carries it.
   bitrateMode: VideoBitrateMode;
 
@@ -250,13 +256,30 @@ export interface StreamSetupOptions {
   // The stream's capture codec string, as its pending registry entry carries it.
   codecString: string;
 
+  // The stream's recovery metrics, which the health monitor counts into, for a tune of a source the stream may move to mid-stream. A stream's first tune is given
+  // none, and its monitor starts them.
+  metrics?: RecoveryMetrics;
+
   // The pending registry entry's numeric id, so the health monitor and other internal state reference the stream the registry holds.
   numericStreamId: number;
+
+  // The hand-off each establishment tells once the capture lock grants it its capture, which a walk times a slow attempt's head start from, so an attempt that
+  // waited for the lock behind other captures is judged by how long it has held one. A tune nothing times is given none.
+  onCaptureAcquired?: () => void;
 
   /* The recorder the stream's health monitor reports its first-minute observation to: the size its channel delivered once the first healthy minute closes, and
    * any larger size after. Only a stream with a channel identity has records to keep, so a stream given none has a monitor that observes nothing.
    */
   onDeliveredSize?: (event: DeliveredSizeEvent) => void;
+
+  // The stream owner's hand-offs the health monitor tells that the source the stream plays struggles or recovered, so the owner can tune the channel's next
+  // source in the background while the source's next tab replacement runs. A tune with no owner racing its source is given neither.
+  onSourceRecovered?: MonitorCallbacks["onSourceRecovered"];
+  onSourceStruggling?: MonitorCallbacks["onSourceStruggling"];
+
+  // The stream owner's answer the health monitor asks whether a limit screen its page navigation met ends the source. A tune with no owner of its sources is
+  // given none, and its monitor fails such a navigation as any other.
+  onStreamLimit?: MonitorCallbacks["onStreamLimit"];
 
   // Factory function to create a tab replacement handler. Called with the stream's ids once the profile is resolved, so the handler holds the ids and the
   // profile. If not provided, tab replacement recovery is disabled.
@@ -274,9 +297,6 @@ export interface StreamSetupOptions {
 
   // The stream's settings, which its captures and its health monitor read for the stream's whole life.
   settings: StreamSettings;
-
-  // The rows of the attempts the stream's tune settled before this one, which the stream's status lists ahead of this attempt's.
-  settledAttempts: readonly SourceAttemptStatus[];
 
   /* The stream's termination signal, from the controller registered under the stream's string id when its pending entry was registered, which terminateStream
    * aborts. Each establishment carries it, and the evaluate calls inside read the same controller through the stream context, so each stops the moment the stream
@@ -346,9 +366,6 @@ export interface StreamSetupResult {
   // Friendly service display name, read from the channel when one is tuned, so a profile mapped to its own service names it, and from the URL domain via DOMAIN_CONFIG
   // otherwise (e.g., "Hulu" for hulu.com). Used for SSE status display.
   serviceName: string;
-
-  // Every source the stream's tune tried, as its status lists them, the attempt this setup ran last, so the stream's first status carries the list its monitor reports.
-  sourceAttempts: readonly SourceAttemptStatus[];
 
   // The playback health monitor handle. Exposes the live recovery metrics (read in the termination prologue) and a self-contained dispose that stops the monitor.
   monitor: MonitorHandle;
@@ -424,8 +441,9 @@ export interface TuneFailureReading {
   readonly reason: TuneFailureKey;
 }
 
-// The phrase that follows a source's label for each failure a tune can name, and "did not start playing" for a failure none of them names.
-const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>> = {
+// The phrase that follows a source's label for each failure a tune can name, and "did not start playing" for a failure none of them names. The stream's owner
+// reads the limit's phrase here for a stream that moves off a source at a limit screen mid-stream, so a limit reads alike at a tune and mid-stream.
+export const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>> = {
 
   consent: "showed a consent prompt",
   invalidUrl: "has an invalid URL",
@@ -574,6 +592,10 @@ export interface CreatePageWithCaptureOptions {
   // The stream's capture codec string, the one its registry entry carries, so every capture a stream establishes, its tab replacements included, encodes in the
   // codec, profile and level the stream started with.
   codecString: string;
+
+  // Told once the capture lock resolves with the establishment's capture stream, before the tune navigates, so a caller can time what follows from the acquisition
+  // rather than from a wait for the lock. A re-entry, the closed-page recursion's or the refusal retry's, carries it on and tells it at its own acquisition.
+  onCaptureAcquired?: () => void;
 
   // Forwarded to initializePlayback() and ultimately selectChannel(). Persists a category-selector resolution (e.g., Fox "FOXD2C" -> "WXXD") to the user's channel
   // store so subsequent tunes start with the concrete selector. Construction belongs to the streaming setup layer where the key of the tuned source is in scope;
@@ -1028,6 +1050,9 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
     // Wrap the capture stream as one self-disposing pipeline unit, and register it for structural teardown. The caller attaches the segmenter once it is created.
     captureSession = createCaptureSession({ rawCaptureStream: stream });
     resources.use(captureSession);
+
+    // The establishment holds its capture from here, which a caller timing the tune from the acquisition starts its clock at.
+    options.onCaptureAcquired?.();
   } catch(error) {
 
     // A browser crash detected at turn grant surfaces as PageClosedDuringTurnError: the page is dead, so unregister it, bump the retry counter, and start over on a
@@ -1591,19 +1616,19 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
  * - Triggering cleanup when the stream ends
  *
  * @param options - Stream configuration options.
- * @param onCircuitBreak - Callback the monitor invokes when it ends the stream as unrecoverable, with the reason the stream's end line names.
+ * @param onSourceFailed - The stream owner's hand-off the monitor invokes when it gives up on the source, with the ending that names why.
  * @param deps - The injected browser-boundary collaborators (see CreatePageWithCaptureDeps), forwarded to every establishment attempt this function makes and
  * read directly by its cleanup closure; defaults to defaultCreatePageWithCaptureDeps. Threaded for the same reason createPageWithCapture takes them: a test drives
  * the establishment sequence - including its guide fallback - without a live Chrome.
  * @returns Setup result with capture session, cleanup function, and metadata.
  * @throws StreamSetupError if setup fails with appropriate status code and message.
  */
-export async function setupStream(options: StreamSetupOptions, onCircuitBreak: MonitorCallbacks["onCircuitBreak"],
+export async function setupStream(options: StreamSetupOptions, onSourceFailed: MonitorCallbacks["onSourceFailed"],
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { attemptStartedAt, bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize,
-    onTabReplacementFactory, probeIdentity, profileOverride, replacementClosesFirst, settings, settledAttempts, signal, sourceKey, staticCapture, streamId, surface,
-    url } = options;
+  const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, metrics, numericStreamId, onCaptureAcquired, onDeliveredSize,
+    onSourceRecovered, onSourceStruggling, onStreamLimit, onTabReplacementFactory, probeIdentity, profileOverride, replacementClosesFirst, settings, signal, sourceKey,
+    staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1740,6 +1765,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
 
         bitrateMode,
         codecString,
+        onCaptureAcquired,
         persistResolution,
         profile,
         settings,
@@ -1874,26 +1900,20 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       }
     }
 
-    /* The sources the tune tried, as the stream's status lists them: the attempts settled before this one, then this one, which played the moment its tune
-     * verified, named by the service name the status shows. An ad-hoc stream tried no source, so its status lists none.
-     */
-    const sourceAttempts: readonly SourceAttemptStatus[] = channel ? [ ...settledAttempts, { label: serviceName, phrase: null, settledAt: systemClock.now(),
-      startedAt: attemptStartedAt } ] : [];
-
     // Monitor stream info for status updates.
     const monitorStreamInfo: MonitorStreamInfo = {
 
       channelName: channel?.name ?? null,
+      metrics,
       numericStreamId,
       serviceName,
       settings,
-      sourceAttempts,
       startTime
     };
 
     // Start the health monitor for this stream.
-    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, { onCircuitBreak, onDeliveredSize, onTabReplacement,
-      replacementClosesFirst });
+    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, { onDeliveredSize, onSourceFailed, onSourceRecovered,
+      onSourceStruggling, onStreamLimit, onTabReplacement, replacementClosesFirst });
 
     // Cleanup function. Releases all resources associated with the stream. Safe to call more than once. completeStreamSetup uses it as the fallback teardown
     // when the pending entry is terminated before the capture session is installed on it; once installed, terminateStream disposes the same session (safe to
@@ -1937,7 +1957,6 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       profile,
       profileName,
       serviceName,
-      sourceAttempts,
       streamId,
       url
     };

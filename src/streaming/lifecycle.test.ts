@@ -279,7 +279,8 @@ describe("terminateStream", () => {
     metrics.resolution.pageReloads = 1;
     metrics.resolution.restoredByPageReload = 1;
 
-    const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { dispose, getMetrics: () => metrics, [Symbol.dispose]: dispose };
+    const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { deliveryWindowOpen: (): boolean => false, dispose, getMetrics: () => metrics,
+      holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: dispose };
     const entry = makeRegistryEntry({ monitor, startTime: BASE - 65000 });
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
@@ -453,8 +454,10 @@ describe("terminateStream", () => {
 
     const monitor: NonNullable<StreamRegistryEntry["monitor"]> = {
 
+      deliveryWindowOpen: (): boolean => false,
       dispose,
       getMetrics: createRecoveryMetrics,
+      holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }),
       [Symbol.dispose]: dispose
     };
 

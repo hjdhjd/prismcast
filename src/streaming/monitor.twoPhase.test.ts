@@ -16,10 +16,12 @@
 import { LOG, initDebugFilter } from "../utils/index.ts";
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
+import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
+import type { SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
-import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
-import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
+import { getStream, getStreamSegmenter, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
+import { makeNativeIdentity, makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/browserSupervisor.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -27,16 +29,16 @@ import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
 import type { ResolvedEncoder } from "../capture/index.ts";
-import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { StreamStatus } from "./statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createInitialStreamStatus } from "./statusEmitter.ts";
+import { createRecoveryMetrics } from "./recovery.ts";
 import { format } from "node:util";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { monitorPlaybackHealth } from "./monitor.ts";
 
 // The tick step: the interval of the default settings the streamInfo helper hands a row's monitor unless the row states its own.
 const MONITOR_INTERVAL = makeStreamSettings().monitorInterval;
@@ -312,7 +314,6 @@ const streamInfo = (numericStreamId: number, clock: TestClock, settings: StreamS
   numericStreamId,
   serviceName: "two-phase-test",
   settings,
-  sourceAttempts: [],
   startTime: clock.now()
 });
 
@@ -349,7 +350,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-grace-1", streamInfo(9302, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -405,7 +406,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "setup-window-1", streamInfo(9308, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -474,7 +475,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-marked-1", streamInfo(9303, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -531,7 +532,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "setup-window-marked", streamInfo(9309, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -584,7 +585,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-cleared-1", streamInfo(9305, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -651,7 +652,7 @@ describe("monitorPlaybackHealth: the replacement's one retry", () => {
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "retry-throw-1", streamInfo(9304, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onSourceFailed: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -691,7 +692,7 @@ describe("monitorPlaybackHealth: the replacement's one retry", () => {
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "close-first-fail", streamInfo(9306, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -737,7 +738,7 @@ describe("monitorPlaybackHealth: the replacement's one retry", () => {
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "close-first-open", streamInfo(9307, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -787,8 +788,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   const BREAKER_LINE = "Recovery failed after";
 
   /**
-   * Builds a segmenter double that reports one segment and then never advances again, which is the exact condition the staleness trigger watches for: an index
-   * that has moved at least once, so the stream is past startup, and has not moved since.
+   * Builds a segmenter double that reports one segment and then never advances again, a capture past its first segment whose index has not moved since, which
+   * the staleness trigger reads as stalled once its timeout passes.
    * @returns The segmenter double.
    */
   function makeStalledSegmenter(): FMP4SegmenterResult {
@@ -802,12 +803,35 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   }
 
   /**
+   * Builds a segmenter double that stands at one until the row's first swap and cuts a segment every monitor interval from the first instant after it, so every
+   * capture a swap brings in has delivered a segment by the next tick and keeps delivering through its window.
+   * @param clock - The clock the row's monitor runs on.
+   * @param swaps - The instants of the row's swaps, which its handler appends to.
+   * @returns The segmenter double.
+   */
+  function makeDeliveringSegmenter(clock: TestClock, swaps: readonly number[]): FMP4SegmenterResult {
+
+    return {
+
+      getSegmentIndex: (): number => {
+
+        const firstSwap = swaps[0];
+
+        return ((firstSwap === undefined) || (clock.now() <= firstSwap)) ? 1 : (2 + Math.floor((clock.now() - firstSwap) / MONITOR_INTERVAL));
+      },
+      pipe: (): void => { /* Nothing consumes this double. */ },
+      stop: (): void => { /* Nothing to stop. */ }
+    } as unknown as FMP4SegmenterResult;
+  }
+
+  /**
    * Builds the frozen segmenter a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor read its segment index, so a row
    * can tell the tick a trigger fired on from the ticks the segment check ran on.
    * @param currentTick - Reads the tick the row is driving.
+   * @param index - The index the segmenter reads throughout. Defaults to one, a capture past its first segment.
    * @returns The segmenter double and the ticks its segment was read on, in order.
    */
-  function makeCheckedSegmenter(currentTick: () => number): { checkTicks: () => number[]; segmenter: FMP4SegmenterResult } {
+  function makeCheckedSegmenter(currentTick: () => number, index = 1): { checkTicks: () => number[]; segmenter: FMP4SegmenterResult } {
 
     const checkTicks: number[] = [];
 
@@ -821,7 +845,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
           checkTicks.push(currentTick());
         }
 
-        return 1;
+        return index;
       }
     };
 
@@ -832,10 +856,11 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
    * Registers the row's entry carrying a capture session built around the supplied segmenter, which is what the monitor reads every segment fact through.
    * @param numericStreamId - The id the monitor and registry agree on.
    * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
-   * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
+   * @param ended - Whether the session reports that its recording ended under it, or a reader the session asks on every read. Defaults to a recording still
+   *                running.
    * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
    */
-  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended = false,
+  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended: boolean | (() => boolean) = false,
     lastSampleArrivals?: CaptureSession["lastSampleArrivals"]): void {
 
     entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(),
@@ -847,16 +872,23 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
    * Builds a capture session double around the supplied segmenter, the shape the monitor reads every segment fact, the recording's end and each track's last
    * arrival through.
    * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
-   * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
+   * @param ended - Whether the session reports that its recording ended under it, or a reader the session asks on every read. Defaults to a recording still
+   *                running.
    * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
    * @returns The session double.
    */
-  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended = false,
+  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended: boolean | (() => boolean) = false,
     lastSampleArrivals: CaptureSession["lastSampleArrivals"] = (): { audio: null; video: null } => ({ audio: null, video: null })): CaptureSession {
 
     return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), ended, lastSampleArrivals, segmenter,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+
+      get ended(): boolean {
+
+        return (typeof ended === "function") ? ended() : ended;
+      },
+
+      lastSampleArrivals, segmenter, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
   }
 
   test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
@@ -880,7 +912,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-marked-1", streamInfo(9321, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -930,7 +962,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-able-1", streamInfo(9322, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -977,7 +1009,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-grace-1", streamInfo(9328, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1056,7 +1088,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-marked-1", streamInfo(9325, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1111,7 +1143,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-able-1", streamInfo(9326, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1163,7 +1195,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-grace-1", streamInfo(9327, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1239,7 +1271,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     const controlHandle = monitorPlaybackHealth(controlPage.page, controlPage.page, makeProfile(), "https://two-phase.test/watch", "resumed-control-1",
       streamInfo(9323, clock), {
 
-        onCircuitBreak: (): void => { /* The control counts ticks and nothing else. */ },
+        onSourceFailed: (): void => { /* The control counts ticks and nothing else. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeMarkedDeps(clock));
 
@@ -1269,7 +1301,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     const subjectHandle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "resumed-subject-1", streamInfo(9324, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1334,7 +1366,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-unattached-1", streamInfo(9341, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onSourceFailed: (): void => { breaks++; },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1372,7 +1404,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-closed-1", streamInfo(9342, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onSourceFailed: (): void => { breaks++; },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1406,7 +1438,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-live-1", streamInfo(9343, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onSourceFailed: (): void => { breaks++; },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1442,7 +1474,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-marked-1", streamInfo(9351, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1483,7 +1515,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-live-issue", streamInfo(9365, clock), {
 
-          onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+          onSourceFailed: (): void => { /* The breaker is not reached on this arm. */ },
           onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: fresh.page, page: fresh.page })
         }, makeUnmarkedDeps(clock));
 
@@ -1518,7 +1550,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-grace-1", streamInfo(9344, clock), {
 
-        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1587,7 +1619,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-gone-1", streamInfo(9345, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onSourceFailed: (): void => { breaks++; },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1627,7 +1659,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "detached-open-1", streamInfo(9346, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onSourceFailed: (): void => { breaks++; },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1680,7 +1712,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ staticCapture: true }), "https://two-phase.test/watch", "ended-static-1",
         streamInfo(9349, clock), {
 
-          onCircuitBreak: (): void => { breaks++; },
+          onSourceFailed: (): void => { breaks++; },
           onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
             replacements++;
@@ -1702,13 +1734,15 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       /* The bound on a fault that recurs on every fresh capture. Each death is counted through the circuit breaker before the ladder acts, and a replacement's
        * success leaves the count standing, so the deaths accumulate across the swaps and the threshold's last one trips the breaker instead of starting another
-       * replacement. The handler returns the stream's own page and leaves the ended session in place, so each window's close finds the recording dead again.
+       * replacement. The handler returns the stream's own page and leaves the session in place, and each swap's capture keeps delivering until its window holds,
+       * so each replacement recovers, and the recording dies again only then, so only the deaths count.
        */
       const clock = new TestClock();
       const threshold = CONFIG.recovery.circuitBreakerThreshold;
       const startedAt = clock.now();
+      const swaps: number[] = [];
 
-      registerCapturing(9350, makeStalledSegmenter(), true);
+      registerCapturing(9350, makeDeliveringSegmenter(clock, swaps), (): boolean => (handle?.getMetrics().tabReplacementSuccesses ?? 0) === swaps.length);
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -1718,10 +1752,11 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-recurring-1", streamInfo(9350, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
+          swaps.push(clock.now());
 
           return { context: fake.page, page: fake.page };
         }
@@ -1740,12 +1775,93 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       assert.equal(replacements, threshold - 1, "every death before the last answered by a replacement, and the last by none");
       assert.ok((clock.now() - startedAt) < CONFIG.recovery.circuitBreakerWindow, "all inside the breaker's window");
     });
+
+    /**
+     * Drives a recording that dies again after each swap on a capture whose index never moves, so no swap's capture delivers, until the stream ends. The row's
+     * entry and monitor are left in the suite's slots, for the row or the suite's teardown to release.
+     * @param numericStreamId - The id the monitor and registry agree on.
+     * @param messages - The row's captured lines, which this drive's deaths are counted from.
+     * @returns The deaths this drive announced, the reasons the stream ended with, and the swaps its handler made.
+     */
+    async function driveUndeliveredDeaths(numericStreamId: number, messages: string[]): Promise<{ deaths: number; reasons: string[]; replacements: number }> {
+
+      const clock = new TestClock();
+      const before = countMessages(messages, ENDED_LINE);
+
+      registerCapturing(numericStreamId, makeStalledSegmenter(), true);
+
+      const fake = makeAnsweringPage(clock);
+      const reasons: string[] = [];
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-recurring-" + String(numericStreamId),
+        streamInfo(numericStreamId, clock), {
+
+          onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+            replacements++;
+
+            return { context: fake.page, page: fake.page };
+          }
+        }, makeUnmarkedDeps(clock));
+
+      for(let tick = 0; (tick < 200) && (reasons.length === 0); tick++) {
+
+        // Sequential by definition: the deaths accumulate one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      return { deaths: countMessages(messages, ENDED_LINE) - before, reasons, replacements };
+    }
+
+    test("a recording that dies after each swap before its capture delivers ends at its second undelivered round as a stuck tab", async (t) => {
+
+      /* The same recurring death on a capture whose index never moves, so no swap's capture delivers. The first death counts through the breaker, and each death
+       * after a swap is that swap's failed round, counted once through the breaker and as a stuck round, so the second undelivered round ends the stream as a
+       * stuck tab on the third death, well before the deaths would reach the breaker's threshold. A threshold at a death's number trips the breaker at that death
+       * and at none before it, which reads the count each death leaves: one more than the death before it.
+       */
+      const messages = captureLogs(t);
+      const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+      try {
+
+        for(const death of [ 1, 2, 3 ]) {
+
+          CONFIG.recovery.circuitBreakerThreshold = death;
+
+          // Sequential by definition: each drive reads the threshold the row set for it.
+          // eslint-disable-next-line no-await-in-loop
+          const counted = await driveUndeliveredDeaths(9351 + death, messages);
+
+          handle?.dispose();
+          unregisterStream(entry.id);
+
+          assert.deepEqual(counted, { deaths: death, reasons: ["recovery kept failing"], replacements: death - 1 },
+            "a threshold of " + String(death) + " trips the breaker at death " + String(death) + ", so that death leaves the count at " + String(death));
+        }
+      } finally {
+
+        CONFIG.recovery.circuitBreakerThreshold = threshold;
+      }
+
+      const before = countMessages(messages, BREAKER_LINE);
+      const counted = await driveUndeliveredDeaths(9351, messages);
+
+      assert.deepEqual(counted.reasons, ["tab stayed stuck"], "the second undelivered round ended the stream as a stuck tab");
+      assert.equal(counted.deaths, 3, "on the third death");
+      assert.equal(counted.replacements, 2, "after two swaps, neither of whose captures delivered");
+      assert.equal(countMessages(messages, BREAKER_LINE) - before, 0, "ahead of the breaker's threshold");
+    });
   });
 
   describe("a renderer crash on the stream's page", () => {
 
     // The line the crash's terminate emits, in place of the ended and closed termination lines.
-    const CRASHED_TERMINATION_LINE = "The tab's renderer crashed and tab replacement is unavailable (%s) - terminating stream.";
+    const CRASHED_TERMINATION_LINE = "The tab's renderer crashed and tab replacement is unavailable (%s) - giving up on this source.";
 
     // The debug line a refused close leaves, read with its category.
     const REFUSED_CLOSE_LINE = "recovery:tab Could not close the page whose renderer crashed";
@@ -1848,7 +1964,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-close-1", streamInfo(9371, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -1859,6 +1975,34 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       await settle();
 
       assert.equal(fake.page.isClosed(), true, "and the page reads closed once it resolves");
+    });
+
+    test("a crash on a tab held beside the stream closes that tab's page and writes nothing to the stream's recovery figures", async (t) => {
+
+      const clock = new TestClock();
+      const metrics = createRecoveryMetrics();
+
+      registerCapturing(9390, makeStalledSegmenter());
+      captureLogs(t);
+
+      // The stream plays another page, and this monitor, handed the stream's figures as a held candidate's is, watches the tab held beside it.
+      entry.page = makeFakePage({ clock }).page;
+
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-held-tab", { ...streamInfo(9390, clock), metrics }, {
+
+        onSourceFailed: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      clock.advance(1000);
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 1, "the held tab's crash closes its page once");
+      assert.equal(metrics.currentFailureStartTime, null, "and writes no failure start to the figures of the source the stream plays");
     });
 
     test("a crash on a page a swap retired closes neither page", async (t) => {
@@ -1878,7 +2022,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(retired.page, retired.page, makeProfile(), "https://two-phase.test/watch", "crash-retired-1", streamInfo(9372, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
@@ -1915,7 +2059,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-stopped-1", streamInfo(9373, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -1941,7 +2085,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-unattached-1", streamInfo(9374, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -1965,7 +2109,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-native-1", streamInfo(9375, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -1994,7 +2138,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-refused-1", streamInfo(9376, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -2037,7 +2181,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-refused-frame", streamInfo(9377, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -2062,7 +2206,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-live-frame", streamInfo(9378, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -2097,7 +2241,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-cause-1", streamInfo(9379, clock), {
 
-          onCircuitBreak: (): void => undefined,
+          onSourceFailed: (): void => undefined,
           onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
             replacements++;
@@ -2147,7 +2291,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-ended-held", streamInfo(9387, clock), {
 
-          onCircuitBreak: (): void => undefined,
+          onSourceFailed: (): void => undefined,
           onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
             replacements++;
@@ -2189,7 +2333,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-held-frame", streamInfo(9388, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -2221,7 +2365,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-held-context", streamInfo(9389, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -2256,7 +2400,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-read-inside", streamInfo(9380, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -2302,7 +2446,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-inflight-ok", streamInfo(9381, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           await gate.promise;
@@ -2351,7 +2495,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-inflight-fail", streamInfo(9382, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           attempts++;
@@ -2392,7 +2536,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-swap-1", streamInfo(9383, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           const next = pages.shift();
@@ -2430,7 +2574,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-fresh-1", streamInfo(9384, clock), {
 
-        onCircuitBreak: (): void => undefined,
+        onSourceFailed: (): void => undefined,
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: fresh.page, page: fresh.page })
       }, makeUnmarkedDeps(clock));
 
@@ -2465,7 +2609,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-marked-1", streamInfo(9385, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -2486,14 +2630,16 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     test("a crash after each swap, the threshold's count of times inside the window, ends through the breaker", async (t) => {
 
       /* The bound on a page that crashes every fresh capture. Each death is counted through the circuit breaker once, by the check, and a swap leaves the count standing,
-       * so the threshold's last crash trips the breaker instead of starting another replacement. Each swap hands back a fresh double, because a page handed back twice
-       * would carry a second listener and close twice for one crash.
+       * so the threshold's last crash trips the breaker instead of starting another replacement. Each swap hands back a fresh double that answers its reads, because a
+       * page handed back twice would carry a second listener and close twice for one crash, and each swap's capture keeps delivering until its window holds, which
+       * the next crash waits for, so each replacement recovers and only the crashes count.
        */
       const clock = new TestClock();
       const threshold = CONFIG.recovery.circuitBreakerThreshold;
       const startedAt = clock.now();
+      const swaps: number[] = [];
 
-      registerCapturing(9386, makeStalledSegmenter());
+      registerCapturing(9386, makeDeliveringSegmenter(clock, swaps));
 
       const messages = captureLogs(t);
       const reasons: string[] = [];
@@ -2505,11 +2651,12 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(current.page, current.page, makeProfile(), "https://two-phase.test/watch", "crash-recurring-1", streamInfo(9386, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
-          current = makeFakePage({ clock });
+          swaps.push(clock.now());
+          current = makeAnsweringPage(clock);
           addCountedClose(current);
 
           return { context: current.page, page: current.page };
@@ -2520,13 +2667,20 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         crash(current);
 
-        // Sequential by definition: each crash is answered, and its swap's window closes, before the next crash lands.
+        // Sequential by definition: each crash is answered, and its swap's grace closes and its delivery window holds, before the next crash lands.
         // eslint-disable-next-line no-await-in-loop
         await settle();
         // eslint-disable-next-line no-await-in-loop
         await advance(clock, MONITOR_INTERVAL);
-        // eslint-disable-next-line no-await-in-loop
-        await advance(clock, RECOVERY_GRACE_MS);
+
+        const settling = (): boolean => ((handle?.getMetrics().tabReplacementSuccesses ?? 0) < replacements) ||
+          ((clock.now() - (swaps.at(-1) ?? 0)) <= RECOVERY_GRACE_MS);
+
+        for(let tick = 0; (tick < 20) && settling(); tick++) {
+
+          // eslint-disable-next-line no-await-in-loop
+          await advance(clock, MONITOR_INTERVAL);
+        }
       }
 
       assert.deepEqual(reasons, ["recovery kept failing"], "the recurring crash ended through the breaker, once, naming the failures that tripped it");
@@ -2555,7 +2709,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "advancing-1", streamInfo(9347, clock), {
 
-        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -2578,6 +2732,47 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       assert.equal(replacements, 0, "so no replacement was asked for");
     });
 
+    // The warning the staleness trigger writes as it fires, which every row below counts.
+    const STALE_LINE = "No new segments produced";
+
+    /**
+     * Starts the row's monitor on an answering page whose replacements all fail, then drives it a tick at a time, the row's step running ahead of each tick,
+     * until the staleness trigger fires or the bound passes.
+     * @param options - The drive.
+     * @param options.clock - The clock the row's monitor runs on.
+     * @param options.messages - The row's captured lines, read for the staleness warning after each tick.
+     * @param options.numericStreamId - The id the row registered its capture under.
+     * @param options.step - Runs ahead of each tick, handed the tick about to run, which the row's segmenter double and any late attach read.
+     * @param options.ticks - The most ticks the drive runs.
+     * @returns The tick the drive stopped on.
+     */
+    async function driveUntilStale({ clock, messages, numericStreamId, step, ticks }: { clock: TestClock; messages: string[]; numericStreamId: number;
+      step: (tick: number) => void; ticks: number; }): Promise<number> {
+
+      const fake = makeAnsweringPage(clock);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-" + String(numericStreamId),
+        streamInfo(numericStreamId, clock), {
+
+          onSourceFailed: (): void => { /* The breaker is not what these rows read. */ },
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+        }, makeUnmarkedDeps(clock));
+
+      let tick = 0;
+
+      while((tick < ticks) && (countMessages(messages, STALE_LINE) === 0)) {
+
+        tick++;
+        step(tick);
+
+        // Sequential by definition: the staleness clock advances one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      return tick;
+    }
+
     test("a segmenter frozen after its first segment is judged stale on the first tick past the staleness timeout from its last advance, and not before", async (t) => {
 
       /* The staleness timeout's figure, read off the tick the trigger fires on. The index advances once, on the first segment check, and never again, so that check
@@ -2593,31 +2788,91 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       registerCapturing(9348, frozen.segmenter);
 
       const messages = captureLogs(t);
-      const fake = makeAnsweringPage(clock);
 
-      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "frozen-1", streamInfo(9348, clock), {
-
-        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
-        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-      }, makeUnmarkedDeps(clock));
-
-      const staleLines = (): number => countMessages(messages, "No new segments produced");
-
-      while((tick < 80) && (staleLines() === 0)) {
-
-        tick++;
-
-        // Sequential by definition: the staleness clock advances one tick at a time.
-        // eslint-disable-next-line no-await-in-loop
-        await advance(clock, MONITOR_INTERVAL);
-      }
+      tick = await driveUntilStale({ clock, messages, numericStreamId: 9348, step: (next): void => { tick = next; }, ticks: 80 });
 
       const advancedAt = frozen.checkTicks()[0] ?? 0;
 
-      assert.equal(staleLines(), 1, "the frozen index was judged stale, once");
+      assert.equal(countMessages(messages, STALE_LINE), 1, "the frozen index was judged stale, once");
       assert.equal(advancedAt, 1, "precondition: its last advance was the first segment check");
       assert.ok(((tick - advancedAt) * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "on a tick past the staleness timeout from that advance");
       assert.ok(((tick - 1 - advancedAt) * MONITOR_INTERVAL) <= SEGMENT_STALENESS_TIMEOUT_MS, "and on the first such tick, the one before it still inside the timeout");
+    });
+
+    test("a segmenter at index zero that cuts nothing is judged stale on the first tick past the staleness timeout from its attach, and not before", async (t) => {
+
+      /* A capture that numbers its segments from zero, as a stream with no placeholder does, and never cuts one. Its index never moves, so the check arms on the
+       * attached segmenter alone, its clock starting at the first segment check that read it, and the trigger fires on the first tick past the timeout from there.
+       */
+      const clock = new TestClock();
+
+      let tick = 0;
+
+      const frozen = makeCheckedSegmenter(() => tick, 0);
+
+      registerCapturing(9396, frozen.segmenter);
+
+      const messages = captureLogs(t);
+
+      tick = await driveUntilStale({ clock, messages, numericStreamId: 9396, step: (next): void => { tick = next; }, ticks: 80 });
+
+      const attachedAt = frozen.checkTicks()[0] ?? 0;
+
+      assert.equal(countMessages(messages, STALE_LINE), 1, "the index that never left zero was judged stale, once");
+      assert.equal(attachedAt, 1, "precondition: the check first read the segmenter on the first segment check");
+      assert.ok(((tick - attachedAt) * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "on a tick past the staleness timeout from that reading");
+      assert.ok(((tick - 1 - attachedAt) * MONITOR_INTERVAL) <= SEGMENT_STALENESS_TIMEOUT_MS, "and on the first such tick, the one before it still inside the timeout");
+    });
+
+    test("a segmenter attached after the monitor started is judged stale on the first tick past the staleness timeout from its attach, and not before",
+      async (t) => {
+
+        /* The setup attaches its segmenter only once the native attempt declines, past the staleness timeout from the monitor's start here, so a check timed from
+         * the start would fire on the attach's first tick. Timed from the tick that first reads the segmenter, it fires a full timeout later.
+         */
+        const clock = new TestClock();
+        const attachTick = 15;
+
+        let tick = 0;
+
+        const frozen = makeCheckedSegmenter(() => tick, 0);
+
+        registerCapturing(9397, null);
+
+        const messages = captureLogs(t);
+
+        tick = await driveUntilStale({ clock, messages, numericStreamId: 9397, step: (next): void => {
+
+          tick = next;
+
+          if(tick === attachTick) {
+
+            entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(frozen.segmenter) };
+          }
+        }, ticks: 80 });
+
+        const attachedAt = frozen.checkTicks()[0] ?? 0;
+
+        assert.ok((attachTick * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "precondition: the attach came past the staleness timeout from the monitor's start");
+        assert.equal(attachedAt, attachTick, "precondition: the check first read the segmenter on the attach's tick");
+        assert.equal(countMessages(messages, STALE_LINE), 1, "the late segmenter was judged stale, once");
+        assert.ok(((tick - attachedAt) * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "on a tick past the staleness timeout from its attach");
+        assert.ok(((tick - 1 - attachedAt) * MONITOR_INTERVAL) <= SEGMENT_STALENESS_TIMEOUT_MS, "and on the first such tick, the one before it still inside the timeout");
+      });
+
+    test("a capture whose setup has attached no segmenter is never judged stale across a run longer than the staleness timeout", async (t) => {
+
+      // The control for the rows above: the same drive over a capture session no segmenter has attached to, which the setup's window holds, reads no stall.
+      const clock = new TestClock();
+      const ticks = (2 * SEGMENT_STALENESS_TIMEOUT_MS) / MONITOR_INTERVAL;
+
+      registerCapturing(9398, null);
+
+      const messages = captureLogs(t);
+      const tick = await driveUntilStale({ clock, messages, numericStreamId: 9398, step: (): void => undefined, ticks });
+
+      assert.equal(tick, ticks, "precondition: the run went its whole length, past the staleness timeout");
+      assert.equal(countMessages(messages, STALE_LINE), 0, "a capture with no segmenter was never judged stale");
     });
   });
 
@@ -2659,7 +2914,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tracks-1", streamInfo(9349, clock), {
 
-        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           sequence.push("replacement");
@@ -2702,7 +2957,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tracks-2", streamInfo(9350, clock), {
 
-        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onSourceFailed: (): void => { /* The breaker is not what this row reads. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -2757,7 +3012,7 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ staticCapture: true }), "https://two-phase.test/watch", "tick-interval-1",
         streamInfo(9333, clock, settings), {
 
-          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
+          onSourceFailed: (): void => { /* The breaker is not what this row reads. */ }
         }, makeUnmarkedDeps(clock));
 
       clock.advance(2000);
@@ -2773,69 +3028,89 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
 
 describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
 
-  test("every status the monitor reports carries the sources the stream's setup composed, so the status page's via line stands through each tick", async () => {
+  // The record of a tune that fell back from a limit screen to a source that played, and the rows its status lists.
+  const LIMIT_READING = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
+  const FELL_BACK = (): SourceAttempt[] => [ makeSourceAttempt({ key: "hulu", label: "Hulu", outcome: LIMIT_READING, settledAt: 2000, startedAt: 1000 }),
+    makeSourceAttempt({ key: "sling", label: "Sling TV", outcome: { kind: "played" }, settledAt: 9000, startedAt: 2000 }) ];
+  const FELL_BACK_ROWS = [ { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
+    { label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 } ];
 
-    const clock = new TestClock();
-    const sourceAttempts = [
-      { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
-      { label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }
-    ];
+  /**
+   * Starts the row's monitor over its registered entry and collects every status it reports across a few ticks, the row's step running after the first.
+   * @param clock - The clock the row's monitor runs on.
+   * @param numericStreamId - The id the monitor and registry agree on.
+   * @param step - Runs once the first tick has reported. Defaults to nothing.
+   * @returns The statuses the monitor reported.
+   */
+  async function collectSourceStatuses(clock: TestClock, numericStreamId: number, step: () => void = (): void => undefined): Promise<StreamStatus[]> {
+
     const fake = makeAnsweringPage(clock);
-
-    entry = makeEntry(9394);
-    registerStream(entry);
-
-    const collector = collectStreamStatuses(9394, createInitialStreamStatus({ channelName: null, numericStreamId: 9394, serviceName: "two-phase-test",
+    const collector = collectStreamStatuses(numericStreamId, createInitialStreamStatus({ channelName: null, numericStreamId, serviceName: "two-phase-test",
       startTime: clock.now(), url: "https://two-phase.test/watch" }));
-    const { statuses } = collector;
 
     try {
 
-      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "sources-tried",
-        { ...streamInfo(9394, clock), sourceAttempts }, {
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "sources-tried-" + String(numericStreamId),
+        streamInfo(numericStreamId, clock), {
 
-          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
+          onSourceFailed: (): void => { /* The breaker is not what these rows read. */ }
         }, makeUnmarkedDeps(clock));
 
-      await advance(clock, MONITOR_INTERVAL * 3);
+      await advance(clock, MONITOR_INTERVAL);
+      step();
+      await advance(clock, MONITOR_INTERVAL * 2);
     } finally {
 
       collector[Symbol.dispose]();
     }
+
+    return [...collector.statuses];
+  }
+
+  test("every status the monitor reports lists the stream's record of its attempts, so the status page's via line stands through each tick", async () => {
+
+    const clock = new TestClock();
+
+    entry = { ...makeEntry(9394), sourceAttempts: FELL_BACK() };
+    registerStream(entry);
+
+    const statuses = await collectSourceStatuses(clock, 9394);
 
     assert.ok(statuses.length > 0, "precondition: the monitor reported");
-    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => sourceAttempts), "each status carries the list the setup composed");
+    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => FELL_BACK_ROWS), "each status lists the rows the record projects");
   });
 
-  test("a native stream's statuses carry the same list, so its via line stands once the relay takes over", async () => {
+  test("a native stream's statuses list the same rows, so its via line stands once the relay takes over", async () => {
 
     const clock = new TestClock();
-    const sourceAttempts = [{ label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }];
-    const fake = makeAnsweringPage(clock);
 
-    entry = { ...makeEntry(9395), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }) };
+    entry = { ...makeEntry(9395), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }),
+      sourceAttempts: FELL_BACK() };
     registerStream(entry);
 
-    const collector = collectStreamStatuses(9395, createInitialStreamStatus({ channelName: null, numericStreamId: 9395, serviceName: "two-phase-test",
-      startTime: clock.now(), url: "https://two-phase.test/watch" }));
-    const { statuses } = collector;
-
-    try {
-
-      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "sources-tried-native",
-        { ...streamInfo(9395, clock), sourceAttempts }, {
-
-          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
-        }, makeUnmarkedDeps(clock));
-
-      await advance(clock, MONITOR_INTERVAL * 3);
-    } finally {
-
-      collector[Symbol.dispose]();
-    }
+    const statuses = await collectSourceStatuses(clock, 9395);
 
     assert.ok(statuses.some((status) => status.streamingMode === "native"), "precondition: the monitor reported the native stream");
-    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => sourceAttempts), "each status carries the list the setup composed");
+    assert.deepEqual(statuses.map((status) => status.sourceAttempts), statuses.map(() => FELL_BACK_ROWS), "each status lists the rows the record projects");
+  });
+
+  test("a status lists a record settled after its monitor started, and a record still running lists no row", async () => {
+
+    const clock = new TestClock();
+    const running = makeSourceAttempt({ key: "sling", label: "Sling TV", startedAt: 2000 });
+
+    entry = { ...makeEntry(9399), sourceAttempts: [running] };
+    registerStream(entry);
+
+    const statuses = await collectSourceStatuses(clock, 9399, () => {
+
+      running.outcome = { kind: "played" };
+      running.settledAt = 9000;
+    });
+
+    assert.deepEqual(statuses[0]?.sourceAttempts, [], "the status ahead of the settle lists no row for the running record");
+    assert.deepEqual(statuses.at(-1)?.sourceAttempts, [{ label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }],
+      "and a status after it lists the record as it settled");
   });
 });
 
@@ -2863,7 +3138,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-1", streamInfo(9310, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+      onSourceFailed: (): void => { /* The breaker is not reached on this arm. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // Stands in for the real handler's swap: it installs the capture pipeline on the entry and hands back the new page.
@@ -2910,7 +3185,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-2", streamInfo(9317, clock), {
 
-        onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+        onSourceFailed: (): void => { /* The breaker is not reached on this arm. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           // Stands in for the real handler's swap: it installs the capture pipeline on the entry and hands back the new page.
@@ -2960,7 +3235,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-failed-1", streamInfo(9311, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onSourceFailed: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
     }, makeUnmarkedDeps(clock));
 
@@ -3002,7 +3277,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-deferred-1", streamInfo(9312, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onSourceFailed: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
     }, makeUnmarkedDeps(clock));
 
@@ -3057,7 +3332,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-fastpath-grace-1", streamInfo(9315, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onSourceFailed: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         attempts++;
@@ -3102,7 +3377,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "exhaustion-open-page-1", streamInfo(9316, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
     }, makeUnmarkedDeps(clock));
 
@@ -3138,7 +3413,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-stopped-1", streamInfo(9313, clock), {
 
-      onCircuitBreak: (): void => { /* The breaker is not what ends this stream. */ },
+      onSourceFailed: (): void => { /* The breaker is not what ends this stream. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -3173,7 +3448,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-terminated-1", streamInfo(9314, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // The page the stream was running on is gone by the time the attempt exhausts.
@@ -3224,7 +3499,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-fallback-1", streamInfo(9360, clock), {
 
-      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
     }, makeMarkedDeps(clock));
 
@@ -3254,7 +3529,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-exhausted-1", streamInfo(9361, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
       }, makeUnmarkedDeps(clock));
 
@@ -3287,7 +3562,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-notfound-1", streamInfo(9362, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); }
       }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL * 4);
@@ -3321,7 +3596,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-notfound-2", streamInfo(9363, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); }
       }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL * 4);
@@ -3356,7 +3631,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-recovery-1", streamInfo(9364, clock), {
 
-        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+        onSourceFailed: (ending): void => { reasons.push(STREAM_END_REASONS[ending]); }
       }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL * 2);
@@ -3396,7 +3671,7 @@ describe("monitorPlaybackHealth: a stream that turns native ends an episode with
     } });
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ selectReadyVideo: true }), "https://two-phase.test/watch", "native-episode-1",
-      streamInfo(9370, clock), { onCircuitBreak: (): void => undefined, onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null },
+      streamInfo(9370, clock), { onSourceFailed: (): void => undefined, onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null },
       makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
@@ -3422,9 +3697,22 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
    */
   function registerRecording(numericStreamId: number, ended: () => boolean): void {
 
-    const segmenter = { getSegmentIndex: (): number => 1, markDiscontinuity: (): void => undefined, pipe: (): void => undefined,
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeRecordingSession((): number => 1, ended) } };
+    registerStream(entry);
+  }
+
+  /**
+   * Builds a capture session double over a segment index and a recording's end, which are every capture fact these rows read.
+   * @param index - Reads the segmenter's index.
+   * @param ended - Reads whether the recording has ended.
+   * @returns The session double.
+   */
+  function makeRecordingSession(index: () => number, ended: () => boolean): CaptureSession {
+
+    const segmenter = { getSegmentIndex: index, markDiscontinuity: (): void => undefined, pipe: (): void => undefined,
       stop: (): void => undefined } as unknown as FMP4SegmenterResult;
-    const session = {
+
+    return {
 
       attachSegmenter: (): void => undefined,
       dispose: (): void => undefined,
@@ -3440,9 +3728,29 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
       segmenter,
       [Symbol.dispose]: (): void => undefined
     } as unknown as CaptureSession;
+  }
 
-    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
-    registerStream(entry);
+  /**
+   * Stands in for the real handler's splice: the entry takes a fresh capture whose segmenter continues the index the stream reached, has cut its first segment
+   * from the first instant after the swap and cuts another every monitor interval after it, so the tick after the swap reads the replacement's capture
+   * delivering and every tick after it reads the capture still delivering.
+   * @param clock - The clock the row's monitor runs on.
+   * @param numericStreamId - The id the monitor and registry agree on.
+   */
+  function spliceDeliveringCapture(clock: TestClock, numericStreamId: number): void {
+
+    const stream = getStream(numericStreamId);
+
+    if(!stream) {
+
+      return;
+    }
+
+    const swappedAt = clock.now();
+    const startIndex = getStreamSegmenter(stream)?.getSegmentIndex() ?? 0;
+
+    stream.identity = { ...makePendingCaptureIdentity(), captureSession: makeRecordingSession((): number => startIndex +
+      ((clock.now() > swappedAt) ? (1 + Math.floor((clock.now() - swappedAt) / MONITOR_INTERVAL)) : 0), (): boolean => false) };
   }
 
   /**
@@ -3466,7 +3774,19 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
   }
 
   /**
-   * Starts the row's monitor with a handler that swaps the stream onto a fresh page.
+   * Advances past a swap's delivery window: the tick after the swap reads the replacement's capture delivering its first segment, and the first tick a whole
+   * staleness timeout past that one, which reads the capture still delivering, holds the window and writes the recovery line, timed to that first segment.
+   * @param clock - The clock the row's monitor runs on.
+   */
+  async function readDelivery(clock: TestClock): Promise<void> {
+
+    await advance(clock, MONITOR_INTERVAL + SEGMENT_STALENESS_TIMEOUT_MS);
+    await settle();
+  }
+
+  /**
+   * Starts the row's monitor with a handler that swaps the stream onto a fresh page, one that answers every read with a progressing video, so the ticks through
+   * the swap's delivery window run on their cadence and read nothing that starts a recovery of their own.
    * @param options - The row's monitor.
    * @param options.clock - The clock the monitor runs on.
    * @param options.id - The numeric stream id.
@@ -3478,14 +3798,15 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
   function startSwappable({ clock, id, page, replace = (): void => undefined, staticCapture = false }: { clock: TestClock; id: number;
     page: ReturnType<typeof makeFakePage>["page"]; replace?: () => void; staticCapture?: boolean; }): MonitorHandle {
 
-    const fresh = makeFakePage({ clock });
+    const fresh = makeAnsweringPage(clock);
 
     handle = monitorPlaybackHealth(page, page, makeProfile({ staticCapture }), "https://two-phase.test/watch", "failure-start-" + String(id), streamInfo(id, clock), {
 
-      onCircuitBreak: (): void => undefined,
+      onSourceFailed: (): void => undefined,
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replace();
+        spliceDeliveringCapture(clock, id);
 
         return { context: fresh.page, page: fresh.page };
       }
@@ -3508,8 +3829,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     await driveHealthyTicks(clock, fake, 13);
 
-    assert.deepEqual(lines, ["Recovered in 24.0s via tab replacement."], "the line runs from two seconds");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 24000, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 26.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 26000, "and the total reads the same time");
   });
 
   test("times a recording that ended from the index's last advance", async (t) => {
@@ -3532,11 +3855,13 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 6.0s via tab replacement."], "the line runs from two seconds");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 6000, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 8.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 8000, "and the total reads the same time");
   });
 
-  test("times a static capture's ended recording from its own attempt, because its ticks never read the index", async (t) => {
+  test("times a static capture's ended recording from its own attempt, because its ticks never track the index's advance", async (t) => {
 
     // The last advance the monitor holds is the instant it started, ten minutes before the recording ended, which says nothing about this capture's delivery.
     const clock = new TestClock();
@@ -3557,8 +3882,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the attempt");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2000, "and the total reads the same time");
   });
 
   test("times a crash from its own instant, whatever the index last did", async (t) => {
@@ -3585,8 +3912,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the crash");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2000, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 4.0s via tab replacement."], "the line runs from the crash");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 4000, "and the total reads the same time");
   });
 
   test("times a static capture's later death from its own attempt after a crash whose close was refused", async (t) => {
@@ -3616,7 +3945,9 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the attempt");
   });
 
   test("keeps the debug timing line on the replacement's own span beside the recovery line's failure time", async (t) => {
@@ -3651,14 +3982,17 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
+    await readDelivery(clock);
+
     assert.deepEqual(debug, ["Tab replacement completed. Total: 500ms."], "the timing line reads the replacement alone");
-    assert.deepEqual(lines, ["Recovered in 6.5s via tab replacement."], "and the recovery line reads the outage");
+    assert.deepEqual(lines, ["Recovered in 8.5s via tab replacement."], "and the recovery line reads the outage");
   });
 
   test("times a capture fallback from the relay's last segment, past the failure and the recovery its capture ticks left pending", async (t) => {
 
     // The playhead holds from six seconds, so the capture ticks run a source reload whose recovery stands pending from six. The stream then turns native on a relay
-    // whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback until it closes at twenty-two.
+    // whose last segment landed at fifteen and which has stopped itself, and the reload's grace holds the fallback until it closes at twenty-two. The fallback's
+    // capture keeps delivering, so its window holds a staleness timeout past its first segment.
     const clock = new TestClock();
     const start = clock.now();
     const lines = captureRecoveredLines(t);
@@ -3690,10 +4024,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     entry.identity = makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: true, lastSegmentTime: start + 15000 }).proxy });
 
-    await advance(clock, 16000);
+    await advance(clock, 16000 + SEGMENT_STALENESS_TIMEOUT_MS);
 
-    assert.deepEqual(lines, ["Recovered in 7.0s via tab replacement."], "the line runs from the relay's last segment");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 7000, "and the total reads the same time");
+    assert.deepEqual(lines, ["Recovered in 9.0s via tab replacement."], "the line runs from the relay's last segment");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 9000, "and the total reads the same time");
   });
 
   test("times a resolution replacement from its own attempt, past a reading of no progress just before it", async (t) => {
@@ -3749,8 +4083,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     assert.equal(monitor.getMetrics().resolution.tabReplacements, 1, "precondition: the ladder reached its second step");
     assert.equal(holds, 1, "precondition: and one reading just ahead of the step held the playhead still");
-    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the attempt");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2000, "and the total reads the same time");
   });
 
   test("times a closed tab from the index's last advance", async (t) => {
@@ -3771,8 +4107,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 6.0s via tab replacement."], "the line runs from two seconds");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 6000, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 8.0s via tab replacement."], "the line runs from two seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 8000, "and the total reads the same time");
   });
 
   test("times a capture fallback from its own attempt when the relay has delivered no segment", async (t) => {
@@ -3789,11 +4127,13 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     entry.identity = makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: true }).proxy });
 
-    await advance(clock, MONITOR_INTERVAL * 2);
+    await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 0.0s via tab replacement."], "the line times the attempt alone");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 0, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 2.0s via tab replacement."], "the line runs from the attempt");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2000, "and the total reads the same time");
   });
 
   test("keeps the earlier instant when a crash lands on a stream already out", async (t) => {
@@ -3836,15 +4176,17 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     await advance(clock, MONITOR_INTERVAL);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 2.7s via tab replacement."], "the line runs from the still reading at six, ahead of the crash");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 2700, "and the total reads the same time");
+    await readDelivery(clock);
+
+    assert.deepEqual(lines, ["Recovered in 4.7s via tab replacement."], "the line runs from the still reading at six, ahead of the crash");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 4700, "and the total reads the same time");
   });
 
   test("keeps a capture stream's earlier instant through a crash whose close was refused", async (t) => {
 
     /* The playhead holds at four seconds, where the failure begins, and the read at six never answers. The renderer crashes at fourteen and its close is refused, which
-     * leaves the page open and the read outstanding, so the timeouts go on to replace the hung tab. That replacement runs from four seconds. A close that cleared the
-     * instant here would leave the catch to stamp the read's own issue at six.
+     * leaves the page open and the read outstanding, so the timeouts go on to replace the hung tab. That replacement runs from four seconds to its capture's first
+     * segment, its window holding a staleness timeout later. A close that cleared the instant here would leave the catch to stamp the read's own issue at six.
      */
     const clock = new TestClock();
 
@@ -3880,10 +4222,10 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     fake.emit("error", new Error("Page crashed!"));
 
     await settle();
-    await advance(clock, 20000);
+    await advance(clock, 20000 + SEGMENT_STALENESS_TIMEOUT_MS);
     await settle();
 
-    assert.deepEqual(lines, ["Recovered in 26.0s via tab replacement."], "the line runs from four seconds");
-    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 26000, "and the total reads the same time");
+    assert.deepEqual(lines, ["Recovered in 28.0s via tab replacement."], "the line runs from four seconds");
+    assert.equal(monitor.getMetrics().totalRecoveryTimeMs, 28000, "and the total reads the same time");
   });
 });

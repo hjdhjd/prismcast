@@ -98,7 +98,8 @@ export interface CaptureRunOptions {
 }
 
 /**
- * The capture lock's public surface: a single run() method that serializes the supplied task against every other task on this lock.
+ * The capture lock's public surface: a run() method that serializes the supplied task against every other task on this lock, and a count of the calls waiting
+ * for their turn.
  */
 export interface CaptureLock {
 
@@ -106,6 +107,10 @@ export interface CaptureLock {
   // resource after abandonment retire it. Resolves with the task's value, or rejects with CaptureTurnTimeoutError (turn-wait elapsed), CaptureDeadlineError (task
   // deadline elapsed), or the task's own rejection.
   readonly run: <T>(task: (signal: AbortSignal) => Promise<T>, options: CaptureRunOptions) => Promise<T>;
+
+  // Counts the run() calls linked into the chain that are neither granted their turn nor given up, so a caller can tell whether other captures queue for the lock
+  // before it starts one more.
+  readonly waiting: () => number;
 }
 
 // Factory.
@@ -125,6 +130,9 @@ export function createCaptureLock(options: CaptureLockOptions): CaptureLock {
   // sees an already-resolved predecessor and is granted its turn immediately.
   let tail: Promise<void> = Promise.resolve();
 
+  // The calls in their turn-wait phase, counted from the synchronous link below until the turn is granted or the wait gives up.
+  let waiting = 0;
+
   const run = async <T>(task: (signal: AbortSignal) => Promise<T>, runOptions: CaptureRunOptions): Promise<T> => {
 
     // Derive the wedge bound from this call's own deadline so it is always strictly later than the caller-visible deadline. No separate deadline-versus-wedge
@@ -139,10 +147,11 @@ export function createCaptureLock(options: CaptureLockOptions): CaptureLock {
     const { promise: settled, resolve: signalSettled } = Promise.withResolvers<void>();
 
     tail = settled;
+    waiting++;
 
     // Turn-wait phase: wait for the predecessor to settle, bounded by the caller's turn-wait. On timeout, forward our settlement to the predecessor's own settlement
     // so a later caller still cannot begin until the running operation actually settles, then reject the waiter. Forwarding (rather than resolving our node directly)
-    // is what keeps a give-up from advancing the chain past an unsettled predecessor.
+    // is what keeps a give-up from advancing the chain past an unsettled predecessor. The call leaves the waiting count as the wait ends, at its grant or its give-up.
     try {
 
       await waitWithTimeout(predecessor, runOptions.turnWaitMs, { clock, reason: new CaptureTurnTimeoutError() });
@@ -151,6 +160,9 @@ export function createCaptureLock(options: CaptureLockOptions): CaptureLock {
       void predecessor.then(signalSettled, signalSettled);
 
       throw error;
+    } finally {
+
+      waiting--;
     }
 
     // Turn granted. From here the turn is held until the task's promise settles, whatever the caller does.
@@ -198,5 +210,5 @@ export function createCaptureLock(options: CaptureLockOptions): CaptureLock {
     }
   };
 
-  return { run };
+  return { run, waiting: (): number => waiting };
 }

@@ -141,9 +141,9 @@ async function tuneToFailure(t: TestContext, target: { channel: ResolvedChannel;
 
   using stream = registerStreamController("source-key-case");
 
-  const options: StreamSetupOptions = { attemptStartedAt: 1700000000000, bitrateMode: "variable", channel: target.channel, channelName: target.channelName,
+  const options: StreamSetupOptions = { bitrateMode: "variable", channel: target.channel, channelName: target.channelName,
     codecString: "avc1.64002A", numericStreamId: 9431, probeIdentity: { key: "source-key-case", stamp: "source-key-stamp" }, settings: makeStreamSettings(),
-    settledAttempts: [], signal: stream.controller.signal, sourceKey: target.sourceKey, startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE,
+    signal: stream.controller.signal, sourceKey: target.sourceKey, startTime: 1700000000000, streamId: "source-key-case", surface: SURFACE,
     url: target.channel.url };
 
   let failure: unknown;

@@ -78,7 +78,8 @@ function makeMidRecoveryMonitor(): { invocations: number[]; metrics: RecoveryMet
     invocations.push(Date.now());
   };
 
-  const monitor: MonitorHandle = { dispose, getMetrics: (): RecoveryMetrics => metrics, [Symbol.dispose]: dispose };
+  const monitor: MonitorHandle = { deliveryWindowOpen: (): boolean => false, dispose, getMetrics: (): RecoveryMetrics => metrics,
+    holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: dispose };
 
   return { invocations, metrics, monitor };
 }

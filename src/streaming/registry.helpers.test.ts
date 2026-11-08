@@ -5,7 +5,7 @@
  * derivation, override merge semantics, hls always being a fresh HLSState (not a shared mutable reference), and the pending-capture identity default. The
  * stream controller handle beside it registers under the stream's id until it is disposed.
  */
-import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry, registerStreamController } from "./registry.helpers.ts";
+import { STREAM_REGISTRY_ENTRY_KEYS, makeNativeIdentity, makeRegistryEntry, makeSourceAttempt, registerStreamController } from "./registry.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { assertSameShape } from "../testing.helpers.ts";
@@ -166,5 +166,17 @@ describe("registerStreamController", () => {
 
     assert.equal(getAbortController("registered-controller-stream"), undefined, "and disposal releases it");
     assert.equal(registered.signal.aborted, false, "without aborting it, which is terminateStream's to do");
+  });
+});
+
+describe("makeSourceAttempt", () => {
+
+  test("builds a tune's running record labeled by its key, begun at the epoch and tuning a URL its key names, and takes every member a row sets", () => {
+
+    assert.deepEqual(makeSourceAttempt({ key: "abc" }), { failover: false, key: "abc", label: "abc", outcome: null, settledAt: null, startedAt: 0,
+      url: "https://abc.test/watch" });
+    assert.deepEqual(makeSourceAttempt({ failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000, startedAt: 1000,
+      url: "https://abc.test/live" }), { failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000, startedAt: 1000,
+      url: "https://abc.test/live" });
   });
 });

@@ -1737,6 +1737,78 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
     })();
   });
 
+  test("a failover candidate that failed while the stream played on draws no fallback line, and the list shows its row", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const attempts = [
+        { label: "ABC.com", phrase: null, settledAt: 2000, startedAt: 1000 },
+        { failover: true as const, label: "Hulu", phrase: "did not start playing", settledAt: 9000, startedAt: 5000 }
+      ];
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
+        streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via ABC.com", "the cell names the source playing");
+      assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 0, "and draws no fallback line for the candidate that failed");
+      const rows = Array.from(ctx.document.querySelectorAll(".details-source")).map((row) => row.textContent);
+
+      assert.equal(rows.length, 2, "while the list shows every row");
+      assert.ok(rows[1]?.endsWith("Hulu did not start playing."), "the candidate's among them");
+    })();
+  });
+
+  test("a stream that switched mid-stream names the source it left in place of the fallback line, its via line naming the source playing", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+
+      // A tune that fell back from YouTube TV to ABC.com, which later stayed stuck, so the stream moved to Hulu.
+      const attempts = [
+        { label: "YouTube TV", phrase: "needs login", settledAt: 2000, startedAt: 1000 },
+        { failedMidStream: true as const, label: "ABC.com", phrase: "stayed stuck through its tab replacements", settledAt: 9000, startedAt: 2000 },
+        { label: "Hulu", phrase: null, settledAt: 9000, startedAt: 6000 }
+      ];
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
+        streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const line = ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback");
+      const rows = Array.from(ctx.document.querySelectorAll(".details-source")).map((row) => row.textContent);
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via Hulu", "the cell names the source playing");
+      assert.equal(line?.textContent, "Switched from ABC.com, which stayed stuck through its tab replacements.", "and the source it switched from, with why");
+      assert.equal(line.getAttribute("title"), "Switched from ABC.com, which stayed stuck through its tab replacements.", "its title holding the whole sentence");
+      assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 1, "in place of the fallback line");
+      assert.equal(rows.length, 3, "while the list shows every row");
+      assert.ok(rows[1]?.endsWith("ABC.com stayed stuck through its tab replacements."), "the switched row among them");
+    })();
+  });
+
+  test("a stream that switched more than once names the latest source it switched from", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const attempts = [
+        { failedMidStream: true as const, label: "ABC.com", phrase: "kept failing its recovery", settledAt: 5000, startedAt: 1000 },
+        { failedMidStream: true as const, failover: true as const, label: "Hulu", phrase: "is at its stream limit", settledAt: 9000, startedAt: 4000 },
+        { label: "YouTube TV", phrase: null, settledAt: 9000, startedAt: 8000 }
+      ];
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source playing");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback")?.textContent, "Switched from Hulu, which is at its stream limit.",
+        "and the source its latest switch left");
+    })();
+  });
+
   test("every source string is escaped in the via line, the fallback line, its title and the list", () => {
 
     return (async (): Promise<void> => {

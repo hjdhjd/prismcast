@@ -22,7 +22,7 @@ import type { SourceAttempt } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { deleteChannelStreamId } from "./lifecycle.ts";
-import { getAbortSignal } from "../utils/index.ts";
+import { getAbortController } from "../utils/index.ts";
 import { getStream } from "./registry.ts";
 import { getStreamStatus } from "./statusEmitter.ts";
 import { initializeDataDir } from "../config/paths.ts";
@@ -213,19 +213,25 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.deepEqual(attempts.map(({ key, outcome }) => ({ key, outcome })), [{ key: "abc-hulu", outcome: { kind: "played" } }],
       "the tune made one attempt, which played");
     assert.ok((attempts[0]?.settledAt ?? 0) >= (attempts[0]?.startedAt ?? Number.POSITIVE_INFINITY), "settling once setup returned");
-    assert.equal(handed[0]?.attemptStartedAt, attempts[0]?.startedAt, "setup is handed the attempt's start, which its row in the stream's status reports");
-    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ label: "Stub", phrase: null, settledAt: 0, startedAt: attempts[0]?.startedAt }],
-      "and the stream's first status lists the sources setup composed");
+    assert.equal(during[0].attempts[0]?.url, handed[0]?.url, "the record carries the URL the attempt tunes from its start");
+    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ label: attempts[0]?.label, phrase: null, settledAt: attempts[0]?.settledAt,
+      startedAt: attempts[0]?.startedAt }], "and the stream's first status lists the attempt by its record");
   });
 
-  test("setup is handed the termination signal the stream's registration registered", async () => {
+  test("setup is handed a signal the termination controller the stream's registration registered ends", async () => {
 
-    let registered: AbortSignal | undefined;
+    let registered: AbortController | undefined;
 
-    await tune("abc", { duringSetup: (): void => { registered = getAbortSignal(handed[0]?.streamId ?? ""); } });
+    await tune("abc", { duringSetup: (): void => { registered = getAbortController(handed[0]?.streamId ?? ""); } });
 
-    assert.ok(registered, "the stream's controller was registered before its setup ran");
-    assert.equal(handed[0]?.signal, registered, "and setup was handed its signal, so the stream has the one controller");
+    const [setup] = handed;
+
+    assert.ok(registered && setup, "the stream's controller was registered before its setup ran");
+    assert.equal(setup.signal.aborted, false, "precondition: the signal setup was handed is live");
+
+    registered.abort();
+
+    assert.equal(setup.signal.aborted, true, "and the stream's one controller ends it");
   });
 
   test("setup is told the replacement closes first for a source on a service declaring a limit of one stream, and not for a source on another", async () => {

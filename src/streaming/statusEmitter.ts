@@ -7,6 +7,7 @@ import { CONFIG } from "../config/index.ts";
 import type { CaptureSurfaceReason } from "../config/captureSurface.ts";
 import type { ClientTypeCount } from "./clients.ts";
 import { EventEmitter } from "node:events";
+import type { SourceAttempt } from "./registry.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { isDeepStrictEqual } from "node:util";
 
@@ -24,6 +25,14 @@ export type StreamHealthStatus = "buffering" | "error" | "healthy" | "recovering
  * instants its attempt began and settled.
  */
 export interface SourceAttemptStatus {
+
+  // The mark of a source the stream played and then moved off mid-stream, which the stream-info cell names as the source it switched from. Absent from every
+  // other row.
+  readonly failedMidStream?: true;
+
+  // The mark of a failed attempt a failover walk began, a candidate tried for a stream that already played another source, which the fallback line passes over.
+  // Absent from every other row.
+  readonly failover?: true;
 
   // The source's label, as the channel table's Sources cell names it.
   readonly label: string;
@@ -253,6 +262,29 @@ export function createInitialStreamStatus(options: {
     streamingMode: options.streamingMode ?? "capture",
     url: options.url
   };
+}
+
+/**
+ * Projects a stream's record of its attempts into the rows its status lists, the one projection every status reads: each settled record in the order its attempt
+ * began, by its label and its instants, with the phrase its failure reads, or null for the attempt that played, a source the stream moved off mid-stream and a
+ * failed attempt a failover walk began each marked as such. A record still running lists no row.
+ * @param attempts - The stream's record of its attempts.
+ * @returns The rows the stream's status lists.
+ */
+export function projectSourceAttempts(attempts: readonly SourceAttempt[]): SourceAttemptStatus[] {
+
+  return attempts.flatMap(({ failover, label, outcome, settledAt, startedAt }) => {
+
+    if((outcome === null) || (settledAt === null)) {
+
+      return [];
+    }
+
+    const failed = outcome.kind !== "played";
+
+    return [{ ...((outcome.kind === "failedMidStream") ? { failedMidStream: true } as const : {}), ...((failed && failover) ? { failover: true } as const : {}),
+      label, phrase: failed ? outcome.phrase : null, settledAt, startedAt }];
+  });
 }
 
 // Current status for all active streams, keyed by stream ID.

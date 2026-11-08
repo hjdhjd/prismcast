@@ -15,7 +15,7 @@
  * registration rather than registering one of its own.
  */
 import type { NativeProxy, NativeProxyStats } from "../native/proxy.ts";
-import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
+import type { NativeStreamIdentity, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./registry.ts";
 import { registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
@@ -45,6 +45,7 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
   "clientAddress",
   "codec",
   "codecString",
+  "failover",
   "fallbackOff",
   "firstSource",
   "hls",
@@ -128,6 +129,7 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     clientAddress: null,
     codec: CAPTURE_BASELINE_CODEC,
     codecString: getCaptureCodecString(CAPTURE_BASELINE_CODEC, { bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate, ...viewport }),
+    failover: null,
     fallbackOff: false,
     firstSource: null,
     hls: createHLSState(),
@@ -147,6 +149,17 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     url,
     ...overrides
   };
+}
+
+/**
+ * Constructs a stream's record of one source attempt with neutral defaults for tests: a tune's attempt still running, labeled by its key, begun at the epoch, and
+ * tuning a URL its key names. A row sets the outcome and the settle instant for a record that settled, as the walk writes them.
+ * @param overrides - The record's members to set, its key among them.
+ * @returns The record.
+ */
+export function makeSourceAttempt(overrides: Partial<SourceAttempt> & Pick<SourceAttempt, "key">): SourceAttempt {
+
+  return { failover: false, label: overrides.key, outcome: null, settledAt: null, startedAt: 0, url: "https://" + overrides.key + ".test/watch", ...overrides };
 }
 
 /**

@@ -17,6 +17,7 @@ import type { PrerollVariantKey } from "./preroll.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { RefreshedFeedMetadata } from "../native/index.ts";
 import type { ResumePosition } from "./hlsResume.ts";
+import type { StreamFailover } from "./hls.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { TuneFailureReading } from "./setup.ts";
 
@@ -274,18 +275,26 @@ export interface NativeStreamIdentity {
 export type StreamIdentity = CaptureStreamIdentity | NativeStreamIdentity;
 
 /**
- * How one source's attempt settled: it played, or it failed as a walk over the channel's sources reads the failure, which says whether the walk tries the next source,
- * whether the failure marks the channel's health, and the phrase that names it after the source's label.
+ * How one source's attempt settled: it played, it failed as a walk over the channel's sources reads the failure, which says whether the walk tries the next source,
+ * whether the failure marks the channel's health, and the phrase that names it after the source's label, or it played and then failed mid-stream, the stream
+ * moving to another source, with the phrase that names how it stopped playing.
  */
-export type SourceAttemptOutcome = { readonly kind: "played" } | TuneFailureReading;
+export type SourceAttemptOutcome = { readonly kind: "failedMidStream"; readonly phrase: string } | { readonly kind: "played" } | TuneFailureReading;
 
 /**
- * One source a stream's tune tried: the source's key, the epoch millisecond instants its attempt began and settled, and how it settled.
+ * One source a stream tried: the source's key and label, the URL its attempt tuned, whether a failover walk began the attempt, the epoch millisecond instants the
+ * attempt began and settled, and how it settled.
  */
 export interface SourceAttempt {
 
+  // Whether a failover walk began the attempt, tuning the source in the background for a stream that already played another.
+  readonly failover: boolean;
+
   // The key of the source the attempt tuned.
   readonly key: string;
+
+  // The source's label as the attempt began, as every surface names the source, which the stream's status lists the attempt by.
+  readonly label: string;
 
   // How the attempt settled, null while it runs.
   outcome: Nullable<SourceAttemptOutcome>;
@@ -295,6 +304,22 @@ export interface SourceAttempt {
 
   // The instant the attempt began.
   readonly startedAt: number;
+
+  // The URL the attempt tunes, the page it holds while it runs.
+  readonly url: string;
+}
+
+/**
+ * One page a stream holds in the browser, as the registry's page reader names it: the URL the page is on, and whether it is still tuning there rather than the
+ * page the stream plays.
+ */
+export interface StreamPage {
+
+  // Whether the page is still tuning, a running attempt's or a stream's still in its setup, rather than the page an established stream plays.
+  readonly tuning: boolean;
+
+  // The URL the page tunes or plays.
+  readonly url: string;
 }
 
 /**
@@ -325,6 +350,12 @@ export interface StreamRegistryEntry {
   // joins the stream only when it asks for fallback alike, and a pretuned stream that plays the head of its channel's rank turns it on when a request with fallback
   // off takes the stream.
   fallbackOff: boolean;
+
+  /* The stream's failover state: the sources it may move to when the source it plays stops playing, the source it plays with the attempt that tuned it, and
+   * whether a failover walk is running, which the stream's termination ends. Null for a stream whose tune held no later source: an ad-hoc URL stream, a single
+   * source, a tune with fallback off or a profile override, and every stream until its setup completes.
+   */
+  failover: Nullable<StreamFailover>;
 
   // The channel's first source when the stream's tune began, the head of its rank as validation read it, which the tune's success and failure marks file the
   // channel's record under, so the record stands under the source every surface reads it against. Null for an ad-hoc URL stream, which has no record.
@@ -366,8 +397,8 @@ export interface StreamRegistryEntry {
   // that changed them mid-flight would cut, capture and judge its segments against values its own playlist and encoder never started with.
   readonly settings: StreamSettings;
 
-  // Every source the stream's tune tried, in order, each recorded as its attempt begins and settled as it ends, so what reads the source a stream is on reads this
-  // record rather than resolving the channel's selection again. Empty for an ad-hoc URL stream, which has no sources.
+  // Every source the stream tried, its tune's attempts and its failover walks', in order, each recorded as its attempt begins and settled as it ends, so what
+  // reads the source a stream is on reads this record rather than resolving the channel's selection again. Empty for an ad-hoc URL stream, which has no sources.
   readonly sourceAttempts: SourceAttempt[];
 
   // The epoch millisecond instant the stream entry was created, and the basis for the uptime and duration the status and the logs report. The ISO form is produced
@@ -382,7 +413,8 @@ export interface StreamRegistryEntry {
   // fallback all read this one value, so a size learned or a preset saved mid-stream never reaches a running capture.
   readonly surface: CaptureSurface;
 
-  // The URL being captured or proxied: the URL of the source the stream's tune is attempting, from that attempt's start, or an ad-hoc URL supplied by the caller.
+  // The URL being captured or proxied: the URL of the source the stream's tune is attempting, from that attempt's start, then of a source the stream moved to
+  // mid-stream, from its switch, or an ad-hoc URL supplied by the caller.
   url: string;
 }
 
@@ -506,6 +538,36 @@ export function isEstablishedStream(entry: StreamRegistryEntry): boolean {
 export function hasEstablishedStreams(): boolean {
 
   return getAllStreams().some(isEstablishedStream);
+}
+
+/**
+ * Names every page a stream holds in the browser, the one reader each reader of a stream's pages applies: the page an established stream plays, at the entry's
+ * URL, and each attempt still running, a record whose outcome is null, at its record's URL, tuning. A stream still in its setup with no attempt running, an ad-hoc
+ * stream's among them, holds the page its registered URL names, tuning. A settled record names no page, and neither does a record removed from the entry.
+ * @param entry - The stream's registry entry.
+ * @returns The stream's pages, each with the URL it is on and whether it is still tuning.
+ */
+export function listStreamPages(entry: StreamRegistryEntry): StreamPage[] {
+
+  const running: StreamPage[] = entry.sourceAttempts.filter(({ outcome }) => outcome === null).map(({ url }) => ({ tuning: true, url }));
+
+  if(isEstablishedStream(entry)) {
+
+    return [ { tuning: false, url: entry.url }, ...running ];
+  }
+
+  return (running.length > 0) ? running : [{ tuning: true, url: entry.url }];
+}
+
+/**
+ * Finds the record of the source a stream plays, the one reader each reader of that source applies: the last record that played, which a switch to another source
+ * moves to that source's record by settling the one it leaves as failed mid-stream.
+ * @param entry - The stream's registry entry.
+ * @returns The record of the source the stream plays, or undefined while no source has played, and for an ad-hoc stream, which records none.
+ */
+export function findPlayedAttempt(entry: StreamRegistryEntry): SourceAttempt | undefined {
+
+  return entry.sourceAttempts.findLast(({ outcome }) => outcome?.kind === "played");
 }
 
 // Identity.

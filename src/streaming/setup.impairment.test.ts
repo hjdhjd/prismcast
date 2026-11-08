@@ -52,8 +52,8 @@ const STREAM_ID = "capture-impairment-test";
  */
 function makeSetupOptions(signal: AbortSignal): Parameters<typeof setupStream>[0] {
 
-  return { attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY,
-    settings: makeStreamSettings(), settledAttempts: [], signal, startTime: STREAM_START_TIME, streamId: STREAM_ID, surface: { height: 1080, width: 1920 },
+  return { bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY,
+    settings: makeStreamSettings(), signal, startTime: STREAM_START_TIME, streamId: STREAM_ID, surface: { height: 1080, width: 1920 },
     url: STREAM_URL };
 }
 

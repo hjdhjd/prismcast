@@ -21,6 +21,7 @@ import { disablePredefinedChannels, enablePredefinedChannels, getAllChannels } f
 import { getAllStreams, getStream, getStreamCount, onStreamRegistered, registerStream } from "../../../src/streaming/registry.ts";
 import { getChannelStreamId, setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
 import { getDemotionReasons, mutateServiceOrder } from "../../../src/config/services.ts";
+import { makeRegistryEntry, makeSourceAttempt } from "../../../src/streaming/registry.helpers.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "../../../src/streaming/preroll.helpers.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { LOG } from "../../../src/utils/index.ts";
@@ -30,7 +31,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { generatePreroll } from "../../../src/streaming/preroll.ts";
 import { joinChannelStream } from "../../../src/streaming/hls.ts";
-import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { makeReqRes } from "../../../src/routes/express.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
@@ -301,8 +301,8 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
       const urlFor = await boot(ctx, true);
       const lines = countLines(t);
       // A pretune still tuning holds no page, its walk's attempt on the head running, as a tune's setup records each attempt as it begins.
-      const tuning = registerChannelStream(ctx, { preTuned: true, sourceAttempts: [{ key: CHANNEL, outcome: null, settledAt: null, startedAt: Date.now() }] });
-      const elsewhere = { key: "abc-hulu", outcome: { kind: "played" as const }, settledAt: Date.now(), startedAt: Date.now() };
+      const tuning = registerChannelStream(ctx, { preTuned: true, sourceAttempts: [makeSourceAttempt({ key: CHANNEL, startedAt: Date.now() })] });
+      const elsewhere = makeSourceAttempt({ key: "abc-hulu", outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() });
 
       for(const pretuned of [ tuning, null ]) {
 
@@ -341,7 +341,7 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
 
     const urlFor = await boot(ctx, true);
     const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true,
-      sourceAttempts: [{ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() }] });
+      sourceAttempts: [makeSourceAttempt({ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() })] });
     const optioned = await fetch(urlFor("/hls/" + CHANNEL + "/stream.m3u8?fallback=off"), { redirect: "manual" });
 
     assert.equal(optioned.status, 200, "the request joins the pretuned stream");
@@ -356,7 +356,7 @@ describe("a tune's fallback option on the blocking and MPEG-TS routes", () => {
 
     const urlFor = await boot(ctx, true);
     const entry = registerChannelStream(ctx, { page: RETURNED_PAGE, preTuned: true,
-      sourceAttempts: [{ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() }] });
+      sourceAttempts: [makeSourceAttempt({ key: CHANNEL, outcome: { kind: "played" }, settledAt: Date.now(), startedAt: Date.now() })] });
 
     assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, makeReqRes().res), entry.id, "precondition: a request with fallback off takes the stream");
     assert.equal(entry.preTuned, true, "precondition: and, served no playlist yet, leaves it unclaimed");

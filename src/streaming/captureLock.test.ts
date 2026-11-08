@@ -143,6 +143,51 @@ describe("createCaptureLock", () => {
     restore();
   });
 
+  test("waiting counts each call through its turn wait and drops it at the grant and at a give-up", async () => {
+
+    const restore = assertNoUnhandledRejections();
+    const clock = new TestClock();
+    const lock = createCaptureLock({ clock, wedgeFloorMs: 30000, wedgeMarginMs: 5000 });
+    const aWork = Promise.withResolvers<string>();
+    const pA = lock.run(async (): Promise<string> => aWork.promise, runOpts());
+
+    assert.equal(lock.waiting(), 1, "a call counts from its link, before its turn is granted");
+
+    await flushMicro();
+
+    assert.equal(lock.waiting(), 0, "and drops at its grant, though its task still runs");
+
+    const pB = lock.run(async (): Promise<string> => "B", { ...runOpts(), turnWaitMs: 1000 });
+    const pC = lock.run(async (): Promise<string> => "C", runOpts());
+
+    // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than left unhandled.
+    const giveUp = assert.rejects(pB, CaptureTurnTimeoutError);
+
+    await flushMicro();
+
+    assert.equal(lock.waiting(), 2, "each call behind the running task counts");
+
+    clock.advance(1000);
+
+    await giveUp;
+    await flushMicro();
+
+    assert.equal(lock.waiting(), 1, "a give-up drops its call");
+
+    aWork.resolve("A");
+
+    await flushMicro();
+
+    assert.equal(lock.waiting(), 0, "and the last waiter drops at its grant");
+    assert.equal(await pA, "A");
+    assert.equal(await pC, "C");
+
+    // Yields one macrotask so any unhandledRejection event has been emitted before assertNoUnhandledRejections's cleanup reads its capture buffer.
+    await immediate();
+
+    restore();
+  });
+
   test("the wedge fires exactly once at the derived bound and never releases the turn early", async () => {
 
     /* The wedge sits strictly later than the caller deadline by derivation, so a task still running at its wedge is a task whose caller was already rejected at

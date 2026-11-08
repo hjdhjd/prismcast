@@ -67,7 +67,8 @@ export interface StreamSummary {
   readonly recoveryAttempts: number;
   readonly serviceName?: string;
   readonly showName?: string;
-  readonly sourceAttempts?: readonly { readonly label: string; readonly phrase: string | null; readonly settledAt: number; readonly startedAt: number }[];
+  readonly sourceAttempts?: readonly { readonly failedMidStream?: true; readonly failover?: true; readonly label: string; readonly phrase: string | null;
+    readonly settledAt: number; readonly startedAt: number; }[];
   readonly sourceFrameRate?: number;
   readonly sourceResolution?: string;
   readonly startTime: string;
@@ -399,8 +400,9 @@ function streamChannelText(s: StreamSummary): string {
   return (s.channel ?? "") || (s.serviceName ?? "") || getDomain(s.url);
 }
 
-// The source a channel stream plays from, as its stream-info cell draws it: "via" the label of the attempt that played. An ad-hoc stream tried no source, so its
-// cell draws no source line, and the health handler compares this text, as it compares the channel text, to decide whether an event changes that cell.
+// The source a channel stream plays from, as its stream-info cell draws it: "via" the label of the attempt that played, the source playing, since a stream that
+// moves off a source mid-stream settles that source's row as failed. An ad-hoc stream tried no source, so its cell draws no source line, and the health handler
+// compares this text, as it compares the channel text, to decide whether an event changes that cell.
 function streamSourceText(s: StreamSummary): string {
 
   const played = (s.sourceAttempts ?? []).find((attempt) => attempt.phrase === null);
@@ -408,14 +410,34 @@ function streamSourceText(s: StreamSummary): string {
   return played ? ("via " + played.label) : "";
 }
 
-// The fallback a channel stream took, as its stream-info cell draws it: the first source that failed, and why. A stream reports a status only once a source played,
-// so a failed attempt means more than one source was tried, and a stream that tuned its first source draws none. The health handler compares this text beside
-// the source line.
+// The fallback a channel stream's tune took, or the switch it made mid-stream, as its stream-info cell draws it. A stream that moved off a source mid-stream names
+// the latest source it switched from, and why, in place of the fallback line. Otherwise the cell names the first source that failed before the first one played,
+// and why: a failed row a failover walk began is marked, a candidate tried for a stream that played on, so it draws no line, and a stream that tuned its first
+// source draws none. The sources list keeps every row. The health handler compares this text beside the source line.
 function streamFallbackText(s: StreamSummary): string {
 
-  const failed = (s.sourceAttempts ?? []).find((attempt) => attempt.phrase !== null);
+  const attempts = s.sourceAttempts ?? [];
+  const switched = attempts.findLast((attempt) => attempt.failedMidStream === true);
 
-  return ((failed !== undefined) && (failed.phrase !== null)) ? ("Fell back from " + failed.label + ", which " + failed.phrase + ".") : "";
+  if(switched && (switched.phrase !== null)) {
+
+    return "Switched from " + switched.label + ", which " + switched.phrase + ".";
+  }
+
+  for(const attempt of attempts) {
+
+    if(attempt.phrase === null) {
+
+      return "";
+    }
+
+    if(!attempt.failover) {
+
+      return "Fell back from " + attempt.label + ", which " + attempt.phrase + ".";
+    }
+  }
+
+  return "";
 }
 
 // Resolve the recovery-level label for a stream in the recovering state. Kept as a dedicated helper because the mapping is level-based, not string-based, so it
@@ -800,8 +822,8 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
 
-    // A channel stream names the source it plays from beneath its channel, and the source it fell back from when the first it tried failed. The fallback line can
-    // outrun the cell, so its title carries the whole sentence.
+    // A channel stream names the source it plays from beneath its channel, and the source it switched from mid-stream, or else the source it fell back from when
+    // the first it tried failed. That line can outrun the cell, so its title carries the whole sentence.
     const sourceText = streamSourceText(s);
     const fallbackText = streamFallbackText(s);
     const sourceLine = sourceText ? ("<div class=\"stream-via\">" + escapeHtml(sourceText) + "</div>") : "";
@@ -832,8 +854,9 @@ function renderStreamsTable(ctx: HandlerContext): void {
       html += "</div>";
 
       // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's label, and the phrase its failure reads or how
-      // long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its "via" line. The list is composed once, as the
-      // stream's tune verifies, so the targeted row update has nothing of it to redraw.
+      // long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its "via" line. The list is the stream's record of its
+      // attempts as each status carries it, which the targeted row update leaves alone, so it is redrawn by the full render a change of its source or fallback
+      // line brings.
       const attempts = s.sourceAttempts ?? [];
 
       if(attempts.length > 1) {

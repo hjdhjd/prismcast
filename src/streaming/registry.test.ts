@@ -6,10 +6,10 @@
  * arithmetic in getStreamMemoryUsage, the established-stream predicate the impaired browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getCaptureVideoRate, getNextStreamId, getStream, getStreamCount,
-  getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream,
-  updateLastAccess } from "./registry.ts";
+  getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, listStreamPages, makePendingCaptureIdentity, onStreamRegistered, registerStream,
+  unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
-import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { makeNativeIdentity, makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
@@ -662,5 +662,50 @@ describe("getCaptureVideoRate", () => {
     assert.equal(getCaptureVideoRate(makeRegistryEntry()), null, "and a pending capture has no encoder to retune");
     assert.equal(getCaptureVideoRate(makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession } })), videoRate,
       "while a capture answers the rate report its session holds");
+  });
+});
+
+describe("listStreamPages", () => {
+
+  // A settled record of an attempt that met a limit screen, as the walk writes it.
+  const LIMIT_READING = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
+
+  test("an established stream names the page it plays, at its URL, and a settled record names none", () => {
+
+    const entry = makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [makeSourceAttempt({ key: "played", outcome: { kind: "played" }, settledAt: 2000,
+      url: "https://played.test/live" })], url: "https://played.test/live" });
+
+    assert.deepEqual(listStreamPages(entry), [{ tuning: false, url: "https://played.test/live" }]);
+  });
+
+  test("an established stream with an attempt running on another service names that attempt's page beside its own, tuning", () => {
+
+    const entry = makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [makeSourceAttempt({ key: "candidate", url: "https://candidate.test/live" })],
+      url: "https://played.test/live" });
+
+    assert.deepEqual(listStreamPages(entry), [ { tuning: false, url: "https://played.test/live" }, { tuning: true, url: "https://candidate.test/live" } ]);
+  });
+
+  test("a pending ad-hoc stream, which records no attempt, names its registered URL, tuning", () => {
+
+    assert.deepEqual(listStreamPages(makeRegistryEntry({ url: "https://ad-hoc.test/watch" })), [{ tuning: true, url: "https://ad-hoc.test/watch" }]);
+  });
+
+  test("a pending stream names its running attempt's page, and its settled record names none", () => {
+
+    const entry = makeRegistryEntry({ sourceAttempts: [ makeSourceAttempt({ key: "first", outcome: LIMIT_READING, settledAt: 2000, url: "https://first.test/live" }),
+      makeSourceAttempt({ key: "second", url: "https://second.test/live" }) ], url: "https://second.test/live" });
+
+    assert.deepEqual(listStreamPages(entry), [{ tuning: true, url: "https://second.test/live" }]);
+  });
+
+  test("a record removed from the entry names no page", () => {
+
+    const removed = makeSourceAttempt({ key: "retried", url: "https://retried.test/live" });
+    const entry = makeRegistryEntry({ sourceAttempts: [removed], url: "https://registered.test/watch" });
+
+    entry.sourceAttempts.splice(entry.sourceAttempts.indexOf(removed), 1);
+
+    assert.deepEqual(listStreamPages(entry), [{ tuning: true, url: "https://registered.test/watch" }], "the stream's registered URL stands in for the removed record");
   });
 });

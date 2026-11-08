@@ -2,12 +2,12 @@
  *
  * monitor.test.ts: Unit tests for the playback health monitor. monitorPlaybackHealth takes its browser-boundary collaborators through MonitorDeps (the clock, the
  * capture-impairment mark, the window sync, and the fullscreen correction's login read, chain read, correction and enrollment) and its hand-offs to the stream's
- * owner through its callbacks object (the circuit break, the delivered-size recorder and the tab replacement), so the coverage here is everything those injection
- * points make drivable without a live Chrome: how the monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that
- * finishes after the stream is already gone, the status it emits, the page navigation a video that never becomes ready to play reaches and the ticks and resets
- * that end its wait, the resolution ladder's decisions and the counts it keeps for the stream's end line, the first-minute observation and every recovery that
- * disqualifies it, the tab-replacement and breaker decisions on a browser that is or is not marked as unable to start captures, the fullscreen correction's
- * triggers, skips and episode with the lines each transition logs, and the fullscreen reinforcement's warnings.
+ * owner through its callbacks object (the ending that gives up on the source, the delivered-size recorder and the tab replacement), so the coverage here is
+ * everything those injection points make drivable without a live Chrome: how the monitor schedules and bounds its health reads, what it does with a read that
+ * fails or a recovery that finishes after the stream is already gone, the status it emits, the page navigation a video that never becomes ready to play reaches
+ * and the ticks and resets that end its wait, the resolution ladder's decisions and the counts it keeps for the stream's end line, the first-minute observation
+ * and every recovery that disqualifies it, the tab-replacement and breaker decisions on a browser that is or is not marked as unable to start captures, the
+ * fullscreen correction's triggers, skips and episode with the lines each transition logs, and the fullscreen reinforcement's warnings.
  * The assertions run the real module against a Page double and a virtual clock, so what they exercise is the shipped code path, not a re-implementation of it.
  *
  * Two mechanics make that possible and are baked into every assertion below. The clock advances in steps no larger than one monitor interval, because a single large
@@ -30,7 +30,9 @@ import { EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamI
 import { FakeCdpSession, assertNoUnhandledRejections, collectStreamStatuses, flushMicrotasks, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenOwner, FullscreenRestore } from "../browser/video.ts";
+import type { MonitorDeps, StreamEndKind } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
+import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
@@ -40,8 +42,8 @@ import type { CaptureImpairment } from "../browser/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import type { MonitorDeps } from "./monitor.ts";
 import type { NativeProxy } from "../native/proxy.ts";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -49,7 +51,6 @@ import { format } from "node:util";
 import { formatRecoveryMetricsSummary } from "./recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { monitorPlaybackHealth } from "./monitor.ts";
 
 // The surface the status rows' entries carry: a fitted size that is no preset's, so a projection that read the preset instead of the entry cannot report it.
 const FITTED_SURFACE: CaptureSurface = { height: 576, reason: "fitted", width: 1024 };
@@ -222,17 +223,18 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
  * @param streamId - The stream id string for log context and abort lookup.
  * @param numericStreamId - The numeric stream id the status and registry lookups use.
  * @param clock - The clock this row drives. The monitor arms its tick on it and reads every instant from it, so the row's advances are the whole timeline.
- * @param options - The collaborators an assertion substitutes: the callbacks the monitor hands off to (a circuit-break stub, a delivered-size recorder, a
- *                  tab-replacement handler), the browser-boundary deps, the site profile, the stream's settings, and the video's context. Each is optional and
- *                  defaults to a no-op break, no recorder, no handler, the unmarked-browser reads over the row's clock, the minimal profile, the default settings,
- *                  and the page itself as the context.
+ * @param options - The collaborators an assertion substitutes: the callbacks the monitor hands off to (an ending stub, a delivered-size recorder, an answer to a
+ *                  page navigation's limit screen, a tab-replacement handler), the browser-boundary deps, the site profile, the stream's settings, and the video's
+ *                  context. Each is optional and defaults to an ending that does nothing, no recorder, no answer, no handler, the unmarked-browser reads over the
+ *                  row's clock, the minimal profile, the default settings, and the page itself as the context.
  * @returns The monitor handle.
  */
 function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: string, numericStreamId: number, clock: TestClock, options: {
   context?: Frame | Page;
   deps?: MonitorDeps;
-  onCircuitBreak?: (reason: string) => void;
+  onSourceFailed?: (ending: StreamEndKind) => void;
   onDeliveredSize?: (event: DeliveredSizeEvent) => void;
+  onStreamLimit?: () => boolean;
   onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
   profile?: ResolvedSiteProfile;
   replacementClosesFirst?: boolean;
@@ -245,12 +247,12 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
     numericStreamId,
     serviceName: "monitor-test",
     settings: options.settings ?? makeStreamSettings(),
-    sourceAttempts: [],
     startTime: clock.now()
   }, {
 
-    onCircuitBreak: options.onCircuitBreak ?? ((): void => { /* The circuit-break callback is not what these assertions exercise. */ }),
     onDeliveredSize: options.onDeliveredSize,
+    onSourceFailed: options.onSourceFailed ?? ((): void => { /* The ending hand-off is not what these assertions exercise. */ }),
+    onStreamLimit: options.onStreamLimit,
     onTabReplacement: options.onTabReplacement,
     replacementClosesFirst: options.replacementClosesFirst
   }, options.deps ?? makeHealthyDeps(clock));
@@ -1111,7 +1113,7 @@ describe("monitorPlaybackHealth: tab replacement on a browser that can no longer
     const handle = startMonitor(fake.page, "impaired-unresponsive-1", 9101, clock, {
 
       deps: makeImpairedDeps(clock),
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1217,7 +1219,7 @@ describe("monitorPlaybackHealth: the circuit breaker across a tab replacement", 
     const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(readableState(++playhead)); } });
     const handle = startMonitor(fake.page, "breaker-sustained-" + String(numericStreamId), numericStreamId, clock, {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onSourceFailed: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -1836,6 +1838,62 @@ describe("monitorPlaybackHealth: the resolution ladder's wait for a climb", () =
     assert.equal((acceptedAt ?? 0) - (replacedAt[0] ?? 0), RESOLUTION_GRACE_PERIOD + ((NO_CLIMB_READINGS - 1) * MONITOR_INTERVAL),
       "the grace and one reading short of a whole period's readings after the replacement");
   });
+
+  test("starts a held tab's grace on its first tick on the stream's page, while a monitor never held off keeps the grace from its start", async (t) => {
+
+    /* Each monitor reads the peak and then a degraded rendition, and a degraded reading counts, writing its resolution line, from the first tick at its grace's
+     * end. A monitor whose entry holds its own page counts from the grace its creation set. A monitor whose entry holds another page past that grace reads
+     * nothing while held, and once the entry holds its page it counts only a whole grace after its first tick there, not at its first degraded reading.
+     */
+    const clock = new TestClock();
+    const counted: number[] = [];
+    const size = (tick: number): PixelSize => ((tick < 2) ? PEAK : SIZE_234);
+
+    t.mock.method(LOG, "debug", (category: string): void => {
+
+      if(category === "recovery:resolution") {
+
+        counted.push(clock.now());
+      }
+    });
+
+    const own = makeFakePage({ clock });
+
+    registerStream(makeRegistryEntry({ id: 9123, page: own.page }));
+    t.after(() => { unregisterStream(9123); });
+
+    const startedAt = clock.now();
+    const ownHandle = startMonitor(own.page, "resolution-wait-9", 9123, clock);
+
+    await drive({ clock, fake: own, size, until: HOLD_TICKS + 2 });
+    ownHandle.dispose();
+
+    assert.equal(counted[0], startedAt + RESOLUTION_GRACE_PERIOD, "a monitor never held off counts its first degraded reading at the grace from its start");
+
+    counted.length = 0;
+
+    const held = makeFakePage({ clock });
+    const entry = makeRegistryEntry({ id: 9124, page: makeFakePage({ clock }).page });
+
+    registerStream(entry);
+    t.after(() => { unregisterStream(9124); });
+
+    const handle = startMonitor(held.page, "resolution-wait-10", 9124, clock);
+
+    await advance(clock, RESOLUTION_GRACE_PERIOD + (5 * MONITOR_INTERVAL));
+
+    assert.equal(held.evaluations.length, 0, "precondition: the monitor read nothing while its entry held another page past its grace");
+
+    entry.page = held.page;
+
+    const tickedAt: number[] = [];
+
+    await drive({ clock, fake: held, onTick: (): void => { tickedAt.push(clock.now()); }, size, until: HOLD_TICKS + 2 });
+    handle.dispose();
+
+    assert.equal(tickedAt.length, HOLD_TICKS + 2, "precondition: the monitor ticked on the stream's page");
+    assert.equal(counted[0], (tickedAt[0] ?? 0) + RESOLUTION_GRACE_PERIOD, "and the held monitor counts its first a whole grace after its first tick there");
+  });
 });
 
 // The first-minute observation.
@@ -1864,8 +1922,9 @@ interface ObservedPageOptions {
   // The clock the double stamps its calls with.
   readonly clock: TestClock;
 
-  // Whether each navigation loads its document, so a page navigation can succeed, or is rejected, so each one fails. Defaults to rejected.
-  readonly navigations?: "loaded" | "rejected";
+  // Whether each navigation loads its document, so a page navigation can succeed, is rejected, so each one fails, meets a stream limit screen, so each one
+  // fails on the service's limit, or is held, its goto call left unanswered on the double's record of navigations for the row to settle. Defaults to rejected.
+  readonly navigations?: "held" | "limited" | "loaded" | "rejected";
 
   // What the presence read of the given index answers, the read a tick that found no video state makes to tell a video that is not ready from no video at all.
   // Defaults to the answer a recovery's reads take, which names no video, so the tick takes the video-not-found ladder.
@@ -1896,10 +1955,12 @@ interface ObservedPageOptions {
  * read, the one page function that reads the playhead, answers from the row's reading program by its index. Every other evaluate is a recovery's own read - play
  * and unmute, the styling, the fullscreen check, the presence and validation probes - and is answered or refused as the row says, which decides whether
  * ensurePlayback settles or throws. A read of the reloaded video's ready state answers the row's figure when it gives one, and so does a presence read. Each
- * navigation is rejected, so each page navigation the monitor issues fails, unless the row asks for loaded navigations, whose documents load at once. A
- * validation probe answers from the row's validation program when it gives one, and otherwise finds the video on a document a navigation loaded, so a re-search
- * before the navigation finds none, and in the context the tick's re-search validates after a state read the program answered DETACHED. The volume write a
- * muted reading draws fails on a detached frame or stays open when the row asks for that, and is otherwise answered as a recovery's read is.
+ * navigation is rejected, so each page navigation the monitor issues fails, on a stream limit screen when the row asks for limited navigations, unless the row
+ * asks for loaded navigations, whose documents load at once, or for held navigations, whose goto calls stay unanswered on the double's record of navigations
+ * for the row to settle. A validation probe answers from the row's validation program when it gives one, and otherwise finds the video on a document a
+ * navigation loaded, so a re-search before the navigation finds none, and in the context the tick's re-search validates after a state read the program
+ * answered DETACHED. The volume write a muted reading draws fails on a detached frame or stays open when the row asks for that, and is otherwise answered as a
+ * recovery's read is.
  * @param options - The row's clock, its reading, presence and validation programs, how its navigations answer, how a recovery's reads answer, what the
  *                  reloaded video's ready state reads, and how a muted reading's volume write does.
  * @returns The double, beside a count of the recovery reads it answered or refused.
@@ -1992,9 +2053,14 @@ function makeObservedPage({ clock, navigations = "rejected", presence, reading, 
     },
     onGoto: (call): void => {
 
-      if(navigations === "rejected") {
+      if(navigations === "held") {
 
-        call.reject(new Error("net::ERR_ABORTED"));
+        return;
+      }
+
+      if(navigations !== "loaded") {
+
+        call.reject((navigations === "limited") ? new StreamLimitError("Monitor TV") : new Error("net::ERR_ABORTED"));
 
         return;
       }
@@ -2259,6 +2325,121 @@ describe("monitorPlaybackHealth: a page navigation's page listings", () => {
     assert.equal(fake.navigations.length, 0, "with no navigation issued behind the listing");
 
     handle.dispose();
+  });
+});
+
+describe("monitorPlaybackHealth: a stream limit screen a page navigation meets", () => {
+
+  // The warning a failed navigation's tune writes, which names the limit through the error's message, and the warning a navigation that restored nothing writes.
+  const TUNE_FAILED_LINE = "Failed to reinitialize video after page navigation: %s.";
+  const NOT_RESTORED_LINE = "Page navigation did not restore playback.";
+
+  /**
+   * Runs a stream whose player goes missing into the page navigation the video-not-found ladder takes, whose tune meets the service's stream limit screen, with
+   * the owner's answer to the limit as the row gives it. Ticking every twelve seconds: open at twelve, no video at twenty-four, thirty-six and forty-eight, the
+   * third escalating to the navigation.
+   * @param t - The test context whose mock registry restores the log methods at row end.
+   * @param options - The row's stream id and the owner's answer.
+   * @param options.endsSource - Whether the owner answers that the limit ends the source.
+   * @param options.numericStreamId - The stream's id.
+   * @returns The hand-offs the monitor made in order, each ending by its kind and each ask as "asked", beside every warning and error line's arguments.
+   */
+  async function navigateIntoLimit(t: TestContext, { endsSource, numericStreamId }: { endsSource: boolean; numericStreamId: number }): Promise<{
+    calls: string[]; lines: unknown[][]; }> {
+
+    const clock = new TestClock();
+    const calls: string[] = [];
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "warn", (...args: unknown[]) => { lines.push(args); });
+    t.mock.method(LOG, "error", (...args: unknown[]) => { lines.push(args); });
+
+    const { fake } = makeObservedPage({ clock, navigations: "limited", reading: (index) => (((index >= 1) && (index <= 3)) ? NO_VIDEO :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "nav-limit-" + String(numericStreamId), numericStreamId, clock, {
+
+      onSourceFailed: (ending): void => { calls.push(ending); },
+      onStreamLimit: (): boolean => {
+
+        calls.push("asked");
+
+        return endsSource;
+      },
+      settings: makeStreamSettings({ monitorInterval: 12000 })
+    });
+
+    t.after(() => { handle.dispose(); });
+
+    await advanceSettled({ clock, totalMs: 108000 });
+
+    return { calls, lines };
+  }
+
+  test("asks the stream's owner whether the limit ends the source, and gives up on the source with the limit's ending when it does", async (t) => {
+
+    const { calls, lines } = await navigateIntoLimit(t, { endsSource: true, numericStreamId: 9801 });
+
+    assert.ok(lines.some(([ message, detail ]) => (message === TUNE_FAILED_LINE) && String(detail).includes("is at its stream limit")),
+      "precondition: the navigation's tune met the limit, its warning naming it");
+    assert.deepEqual(calls, [ "asked", "streamLimit" ], "the owner is asked first, and the monitor then gives up on the source with the limit's ending");
+    assert.ok(!lines.some(([message]) => message === NOT_RESTORED_LINE), "the navigation's caller applying nothing once the monitor stopped");
+    assert.ok(!lines.some(([message]) => String(message).endsWith("giving up on this source.")), "and the monitor writing no give-up line of its own");
+  });
+
+  test("fails the navigation with no ending when the owner answers that the limit does not end the source", async (t) => {
+
+    const { calls, lines } = await navigateIntoLimit(t, { endsSource: false, numericStreamId: 9802 });
+
+    assert.ok(lines.some(([ message, detail ]) => (message === TUNE_FAILED_LINE) && String(detail).includes("is at its stream limit")),
+      "precondition: the navigation's tune met the limit, its warning naming it");
+    assert.ok(calls.includes("asked"), "the owner is asked");
+    assert.ok(!calls.includes("streamLimit"), "and no ending follows");
+    assert.ok(lines.some(([message]) => message === NOT_RESTORED_LINE), "the navigation failing as any failed navigation does, the ladder carrying on");
+  });
+
+  test("asks the owner nothing and hands no ending for a navigation whose tune meets the limit after the monitor stopped", async (t) => {
+
+    const clock = new TestClock();
+    const calls: string[] = [];
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "warn", (...args: unknown[]) => { lines.push(args); });
+    t.mock.method(LOG, "error", (...args: unknown[]) => { lines.push(args); });
+
+    const { fake } = makeObservedPage({ clock, navigations: "held", reading: (index) => (((index >= 1) && (index <= 3)) ? NO_VIDEO :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "nav-limit-9803", 9803, clock, {
+
+      onSourceFailed: (ending): void => { calls.push(ending); },
+      onStreamLimit: (): boolean => {
+
+        calls.push("asked");
+
+        return true;
+      },
+      settings: makeStreamSettings({ monitorInterval: 12000 })
+    });
+
+    t.after(() => { handle.dispose(); });
+
+    for(let elapsed = 0; (elapsed < 108000) && (fake.navigations.length === 0); elapsed += OBSERVATION_STEP_MS) {
+
+      // Sequential by definition: each step must let the work it released settle before the next step fires.
+      // eslint-disable-next-line no-await-in-loop
+      await advanceSettled({ clock, totalMs: OBSERVATION_STEP_MS });
+    }
+
+    const [navigation] = fake.navigations;
+
+    assert.ok(navigation, "precondition: the navigation's tune waits on its page load");
+
+    handle.dispose();
+    navigation.reject(new StreamLimitError("Monitor TV"));
+    await advanceSettled({ clock, totalMs: OBSERVATION_STEP_MS });
+
+    assert.ok(lines.some(([ message, detail ]) => (message === TUNE_FAILED_LINE) && String(detail).includes("is at its stream limit")),
+      "precondition: the navigation's tune met the limit once the monitor stopped, its warning naming it");
+    assert.deepEqual(calls, [], "the owner is asked nothing, and no ending follows");
   });
 });
 
@@ -2681,24 +2862,26 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
   test("times a hung tab from the read that hung, through the bound and the probes that noticed it", async (t) => {
 
-    // The read at four seconds never answers. Its bound lapses at nineteen, the short probes after it run out by twenty-six, and the swap lands there.
+    // The read at four seconds never answers. Its bound lapses at nineteen, the short probes after it run out by twenty-six, and the swap lands there, its
+    // capture's first segment read at twenty-eight and its window holding a staleness timeout later.
     const { clock, handle, lines } = startHungTab(t, 9711, async (_attempt, swap) => swap());
 
-    await advanceSettled({ clock, totalMs: 30000 });
+    await advanceSettled({ clock, totalMs: 50000 });
 
-    assert.deepEqual(recoveredLines(lines), ["Recovered in 22.0s via tab replacement."], "the line runs from the read's issue to the swap");
-    assert.equal(formatRecoveryMetricsSummary(handle.getMetrics()), "Recoveries: 1 (1x tab replacement), avg 22.0s.", "and the end line's average reads the same time");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 24.0s via tab replacement."], "the line runs from the read's issue to the tick that read the capture deliver");
+    assert.equal(formatRecoveryMetricsSummary(handle.getMetrics()), "Recoveries: 1 (1x tab replacement), avg 24.0s.", "and the end line's average reads the same time");
   });
 
   test("keeps a hung tab's start through a replacement that failed, for the attempt that follows it", async (t) => {
 
-    // The replacement at twenty-six fails its attempts and arms its grace, so the next one swaps at thirty-eight. The failure began at four seconds all along.
+    // The replacement at twenty-six fails its attempts and arms its grace, so the next one swaps at thirty-eight, its capture's first segment read at forty. The
+    // failure began at four seconds all along.
     const { clock, handle, lines } = startHungTab(t, 9712, async (attempt, swap) => ((attempt <= 2) ? null : swap()));
 
     await advanceSettled({ clock, totalMs: 60000 });
 
-    assert.deepEqual(recoveredLines(lines), ["Recovered in 34.0s via tab replacement."], "the line runs from the read's issue to the swap the retry made");
-    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 34000, "and the total reads the same time");
+    assert.deepEqual(recoveredLines(lines), ["Recovered in 36.0s via tab replacement."], "the line runs from the read's issue to the delivery after the retry's swap");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 36000, "and the total reads the same time");
   });
 
   test("times a video that cannot be found from the first tick that found none", async (t) => {
@@ -2792,10 +2975,13 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
   test("starts a fresh page's failure fresh after a swap that answered a hung tab", async (t) => {
 
-    // The swap at twenty-six answers the hung tab from four seconds, and the fresh page then holds its playhead still into a failure of its own.
+    /* The swap at twenty-six answers the hung tab from four seconds. The fresh page plays through its capture's window, which holds at forty-eight, and then holds
+     * its playhead still into a failure of its own, which outlasts the source reload's grace, so the page navigation after it answers the failure.
+     */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
-    const replacement = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: (index <= 7) ? 1 : index + 1 }), recoveryReads: "answered" });
+    const replacement = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: ((index >= 11) && (index <= 18)) ? 11 : index + 1 }),
+      recoveryReads: "answered" });
     const stream = registerReplaceableStream(9718, { context: replacement.fake.page, page: replacement.fake.page });
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
     const handle = startMonitor(fake.page, "failure-start-9718", 9718, clock, { onTabReplacement: stream.onTabReplacement,
@@ -2803,11 +2989,11 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
     t.after(() => { unregisterStream(9718); });
 
-    await advanceSettled({ clock, totalMs: 70000 });
+    await advanceSettled({ clock, totalMs: 110000 });
 
-    assert.deepEqual(recoveredLines(lines), [ "Recovered in 22.0s via tab replacement.", "Recovered in 18.0s via source reload." ],
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 24.0s via tab replacement.", "Recovered in 18.0s via page navigation." ],
       "the fresh page's line runs from its own first still reading");
-    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 40000, "and the total sums the lines");
+    assert.equal(handle.getMetrics().totalRecoveryTimeMs, 42000, "and the total sums the lines");
 
     handle.dispose();
   });
@@ -2815,16 +3001,21 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
   test("times a stalled capture pipeline from the segment index's last advance, past the source reload it followed", async (t) => {
 
     /* An errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The post-recovery check then finds no
-     * segment past it, and the replacement it escalates to runs from the last advance the monitor holds, which is its own start.
+     * segment past it, and the replacement it escalates to runs from the last advance the monitor holds, which is the first tick that read the capture's
+     * segmenter at two seconds, to the replacement's capture cutting its first segment. That capture cuts one on every read after the swap.
      */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const replacement = makeSteadyPage(clock);
+
+    let delivered = 0;
+    let swappedAt: Nullable<number> = null;
+
     const captureSession = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
       encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), end: new AbortController().signal, ended: false, fault: (): void => undefined,
       lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      segmenter: { getSegmentIndex: (): number => 0 } as unknown as FMP4SegmenterResult, videoRate: null,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+      segmenter: { getSegmentIndex: (): number => (((swappedAt !== null) && (clock.now() > swappedAt)) ? ++delivered : 0) } as unknown as FMP4SegmenterResult,
+      videoRate: null, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
 
     registerStream(makeRegistryEntry({ id: 9719, identity: { ...makePendingCaptureIdentity(), captureSession } }));
     t.after(() => { unregisterStream(9719); });
@@ -2833,7 +3024,12 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
     const handle = startMonitor(fake.page, "failure-start-9719", 9719, clock, {
 
-      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: replacement.fake.page, page: replacement.fake.page }),
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        swappedAt = clock.now();
+
+        return { context: replacement.fake.page, page: replacement.fake.page };
+      },
       settings: makeStreamSettings({ monitorInterval: INTERVAL_MS })
     });
 
@@ -2841,7 +3037,7 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
     assert.ok(lines.includes("Capture pipeline still stalled - escalating to tab replacement."), "precondition: the stalled pipeline reached the replacement");
     assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 20.0s via tab replacement." ],
-      "the replacement's line runs from the monitor's start");
+      "the replacement's line runs from the first tick that read the segmenter");
 
     handle.dispose();
   });
@@ -2900,7 +3096,7 @@ describe("monitorPlaybackHealth: the capture tracks at a post-recovery stall", (
 
     /* An errored reading at four seconds runs the source reload, and playback holds after it. The registered capture's segmenter reports index zero throughout,
      * so the reload records zero as its pre-recovery index and the post-recovery check finds nothing past it once the reload's grace and the stall timeout have
-     * run, while the continuous staleness check, which waits for a first segment, stays quiet.
+     * run, which ends the stream before the continuous staleness check, timed from the first tick that read the segmenter, reaches its own timeout.
      */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
@@ -2990,7 +3186,7 @@ describe("monitorPlaybackHealth: a video that never becomes ready to play", () =
 
     const breaks: string[] = [];
     const { fake } = makeObservedPage({ clock, presence, reading, recoveryReads: "answered", reloadedReadyState, validation });
-    const handle = startMonitor(fake.page, "never-ready-" + String(id), id, clock, { onCircuitBreak: (reason: string): void => { breaks.push(reason); },
+    const handle = startMonitor(fake.page, "never-ready-" + String(id), id, clock, { onSourceFailed: (ending): void => { breaks.push(STREAM_END_REASONS[ending]); },
       onTabReplacement, profile: makeProfile({ selectReadyVideo: true }), settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
 
     return { breaks, fake, handle };

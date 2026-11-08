@@ -27,7 +27,7 @@ import { terminateStream } from "../streaming/lifecycle.ts";
  */
 function optionsOf(overrides: Partial<StreamSetupOptions> = {}): StreamSetupOptions {
 
-  return { attemptStartedAt: 1700000000000, channelName: "abc", numericStreamId: 9801, probeIdentity: null, settledAttempts: [], sourceKey: "abc",
+  return { channelName: "abc", numericStreamId: 9801, probeIdentity: null, sourceKey: "abc",
     streamId: "abc-tune-helpers", url: "https://www.abc.test/live", ...overrides } as unknown as StreamSetupOptions;
 }
 
@@ -60,21 +60,6 @@ describe("makeAfterSetupDeps", () => {
 });
 
 describe("makePlayedSetupResult", () => {
-
-  test("lists the attempts the walk settled before the attempt, then the attempt from its start, and none for an ad-hoc tune", () => {
-
-    const settled = [ { label: "ABC", phrase: "did not start playing", settledAt: 1700000001000, startedAt: 1700000000000 },
-      { label: "Hulu", phrase: "is at its stream limit", settledAt: 1700000002000, startedAt: 1700000001000 } ];
-    const walked = makePlayedSetupResult(optionsOf({ attemptStartedAt: 1700000002000, settledAttempts: settled }));
-    const adHoc = makePlayedSetupResult(optionsOf({ sourceKey: undefined }));
-
-    assert.deepEqual(walked.result.sourceAttempts, [ ...settled, { label: "Stub", phrase: null, settledAt: 0, startedAt: 1700000002000 } ],
-      "the settled attempts in their order, then the played attempt");
-    assert.deepEqual(adHoc.result.sourceAttempts, [], "an ad-hoc tune composes no sources");
-
-    walked.unwind();
-    adHoc.unwind();
-  });
 
   test("its unwinding disposes the session and unregisters the stream's controller and entry, and a repeat changes nothing", () => {
 

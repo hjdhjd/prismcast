@@ -11,6 +11,7 @@
  * and letting the next through, an established stream holding nothing back, the join, the deadline with its detach, a session that opens late, and the stop.
  */
 import type { Browser, CDPSession, Protocol, Target } from "puppeteer-core";
+import type { SourceAttempt, StreamRegistryEntry } from "../streaming/registry.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
 import { carrySessionCookies, requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./cookieCarry.ts";
@@ -18,7 +19,6 @@ import type { CdpAnswer } from "../testing.helpers.ts";
 import type { CookieCarryDeps } from "./cookieCarry.ts";
 import { FakeCdpSession } from "../testing.helpers.ts";
 import { LOG } from "../utils/index.ts";
-import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import assert from "node:assert/strict";
 
 // The schedule's private deadline and interval, restated, so the rows read each to the millisecond.
@@ -265,7 +265,7 @@ describe("the carry's schedule", () => {
   for(const { gate, name } of [
     { gate: (world: World): void => { world.state.shuttingDown = true; }, name: "a graceful shutdown" },
     { gate: (world: World): void => { world.state.loginOnScreen = true; }, name: "a login on screen" },
-    { gate: (world: World): void => { world.state.streams = [{ page: null } as unknown as StreamRegistryEntry]; }, name: "a tune in progress" },
+    { gate: (world: World): void => { world.state.streams = [{ page: null, sourceAttempts: [] } as unknown as StreamRegistryEntry]; }, name: "a tune in progress" },
     { gate: (world: World): void => { world.state.present = false; }, name: "no browser" },
     { gate: (world: World): void => { world.state.connected = false; }, name: "a disconnected browser" }
   ]) {
@@ -290,13 +290,34 @@ describe("the carry's schedule", () => {
     });
   }
 
+  test("an established stream holding an attempt still tuning holds the carry back, and carries once every attempt has settled", async (t) => {
+
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    const world = makeWorld();
+    const tuning = { key: "candidate", label: "Candidate", outcome: null, settledAt: null, startedAt: 0, url: "https://candidate.test/live" } as SourceAttempt;
+
+    world.state.streams = [{ page: {}, sourceAttempts: [tuning], url: "https://played.test/live" } as unknown as StreamRegistryEntry];
+    requestCookieCarry();
+    await settle();
+
+    assert.equal(world.opened.length, 0, "a page still tuning holds the carry back, though the stream plays");
+
+    tuning.outcome = { kind: "played" };
+    tuning.settledAt = 2000;
+    requestCookieCarry();
+    await settle();
+
+    assert.equal(world.opened.length, 1, "and with every attempt settled the carry runs");
+  });
+
   test("an established stream does not hold the carry back", async (t) => {
 
     t.mock.method(LOG, "debug", () => { /* Silenced. */ });
 
     const world = makeWorld();
 
-    world.state.streams = [{ page: {} } as unknown as StreamRegistryEntry];
+    world.state.streams = [{ page: {}, sourceAttempts: [], url: "https://played.test/live" } as unknown as StreamRegistryEntry];
     requestCookieCarry();
     await settle();
 

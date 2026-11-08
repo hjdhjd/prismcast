@@ -182,6 +182,10 @@ let unregistered: Page[];
 // before its setup builds the replacement handler. A row aborts it to stand in for terminateStream.
 let streamTermination: AbortController;
 
+// The attempt the handler serves, built with the handler: its controller, which a row aborts to stand in for a switch to another source, and the note each of
+// the handler's answers overwrites.
+let attempt: { readonly controller: AbortController; readonly note: { ownSlotLimit: boolean } };
+
 beforeEach(() => {
 
   // Every row starts with an empty demotion memory, because a limit a row's replacement meets is learned for every later tune in the process.
@@ -216,7 +220,7 @@ const PAGE_CALL_BOUND_MS = 15000;
 
 /**
  * Builds the handler under test with a substituted establishment, registering the stream's termination controller under the entry the handler serves, because the
- * handler reads the stream's signal at its entry and treats a stream without one as ended.
+ * handler reads the stream's signal at its entry and treats a stream without one as ended, and building the attempt the handler serves, with an empty note.
  * @param establish - Stands in for createPageWithCapture; receives the same options the real one would.
  * @param options - How the handler replaces.
  * @param options.clock - The clock a close-first release's bounded close arms on. A fresh TestClock unless a row drives its own, so no close arms a platform timer.
@@ -235,8 +239,10 @@ function makeHandler(establish: TabReplacementDeps["createPageWithCapture"], { c
 
   streamTermination = new AbortController();
   registerAbortController(entry.streamIdStr, streamTermination);
+  attempt = { controller: new AbortController(), note: { ownSlotLimit: false } };
 
-  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), { closeFirst, deps });
+  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), { closeFirst, deps, note: attempt.note,
+    signal: attempt.controller.signal });
 }
 
 /**
@@ -790,14 +796,35 @@ describe("createTabReplacementHandler: a limit screen the fresh tab meets is lea
     setServiceStreamReader(serviceStreamReader);
   });
 
-  test("a replacement that builds before its swap counts its own stuck tab, still open, as a stream held there", async (t) => {
+  test("a replacement that builds before its swap counts its own stuck tab, still open, as a stream held there, and throws the limit it learned", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
-    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => { throw new StreamLimitError("Replacement TV"); });
+    const limit = new StreamLimitError("Replacement TV");
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => { throw limit; });
 
-    assert.equal(await handler(), null, "the replacement misses");
+    await assert.rejects(handler(), (error: unknown) => error === limit, "the replacement throws the limit, so its round makes no retry");
     assert.equal(readStreamLimit(DOMAIN), "full", "and the service's learned limit is the one stream the stuck tab holds, which PrismCast still holds");
+    assert.equal(attempt.note.ownSlotLimit, false, "the note reading no own-slot limit");
+  });
+
+  test("a close-first round meeting the limit with another stream held there learns it with that stream and throws it", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    // Another stream PrismCast holds on the service, established on its page.
+    const peer = makeRegistryEntry({ page: makePageDouble().page, url: "https://replacement.test/other" });
+
+    registerStream(peer);
+    t.after(() => { unregisterStream(peer.id); });
+
+    const limit = new StreamLimitError("Replacement TV");
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => { throw limit; }, { closeFirst: true });
+
+    await assert.rejects(handler(), (error: unknown) => error === limit, "the replacement throws the limit, so its round makes no retry");
+    assert.equal(readStreamLimit(DOMAIN), "full", "the service's learned limit is the one other stream, which PrismCast still holds");
+    assert.deepEqual(readDemotionKeys().domains, [DOMAIN], "the memory holding the limit it learned");
+    assert.equal(attempt.note.ownSlotLimit, false, "and the note reading no own-slot limit");
   });
 
   test("a close-first round meeting the limit with no other stream there records no held-none mark, the closed tab's slot perhaps still held", async (t) => {
@@ -890,10 +917,10 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
 
   test("an establishment that rejects once the stream's signal has aborted is noted at debug and returns null", async (t) => {
 
-    /* The establishment is handed the stream's own termination signal, which ends it at its verdict wait or its next re-entry once the stream is terminated. The
-     * substituted establishment stands in for the termination and the wait at once: it aborts the stream's controller the way terminateStream does and rejects
-     * with the signal's reason, the way the bounded wait does. The stream's end is the termination's to log, so the handler notes it at debug and never warns
-     * about a failed replacement.
+    /* The establishment is handed a signal the stream's termination ends, the stream's own composed with its attempt's, which ends it at its verdict wait or its
+     * next re-entry once the stream is terminated. The substituted establishment stands in for the termination and the wait at once: it aborts the stream's
+     * controller the way terminateStream does and rejects with the signal's reason, the way the bounded wait does. The stream's end is the termination's to log,
+     * so the handler notes it at debug and never warns about a failed replacement.
      */
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
@@ -911,7 +938,7 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
     const endedLines = debug.mock.calls.filter((call) => (call.arguments[0] === "recovery:tab") &&
       String(call.arguments[1]).startsWith("The stream ended during its tab replacement"));
 
-    assert.equal(received[0]?.signal, streamTermination.signal, "the establishment was handed the stream's own termination signal");
+    assert.equal(received[0]?.signal.aborted, true, "the establishment was handed a signal the stream's termination ended");
     assert.equal(result, null, "the handler reports no replacement");
     assert.equal(endedLines.length, 1, "the stream's end is noted once, at debug");
     assert.equal(warn.mock.calls.length, 0, "with no warning about a failed replacement");
@@ -942,5 +969,87 @@ describe("createTabReplacementHandler: a native fallback whose relay stored no s
     assert.equal(entry.hls.prerollLooping, false, "and the swap decides the switch");
     assert.equal(entry.hls.prerollSegmentCount, revealed, "at the reveal then");
     assert.equal(establishment.newSession.attached()?.getSegmentIndex(), revealed, "the capture's first segment taking the reveal's next index");
+  });
+});
+
+describe("createTabReplacementHandler: the attempt a handler serves", () => {
+
+  test("a replacement whose attempt was aborted before it begins answers null and touches nothing", async () => {
+
+    let establishments = 0;
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      establishments++;
+
+      return makeEstablishment().result;
+    });
+
+    attempt.controller.abort();
+
+    assert.equal(await handler(), null, "the handler reports no replacement");
+    assert.equal(establishments, 0, "and tunes nothing");
+    assert.equal(oldSession.disposals(), 0, "leaving the stream's capture running");
+    assert.equal(oldPage.closes(), 0, "and its page open");
+  });
+
+  test("a close-first replacement whose attempt is aborted while its tab closes answers null and tunes nothing", async () => {
+
+    let establishments = 0;
+
+    const close = oldPage.page.close.bind(oldPage.page);
+
+    // The stream moves to another source while the release awaits the outgoing tab's close.
+    Object.assign(oldPage.page, { close: async (): Promise<void> => {
+
+      attempt.controller.abort();
+
+      await close();
+    } });
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      establishments++;
+
+      return makeEstablishment().result;
+    }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "the handler reports no replacement");
+    assert.equal(establishments, 0, "and tunes nothing once the release's close settles");
+  });
+
+  test("a replacement whose attempt is aborted while it tunes discards the fresh capture and leaves the stream's own", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const establishment = makeEstablishment();
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      attempt.controller.abort();
+
+      return establishment.result;
+    });
+
+    assert.equal(await handler(), null, "the handler reports no replacement");
+    assert.equal(establishment.newSession.disposals(), 1, "the fresh capture is disposed");
+    assert.equal(establishment.newPage.closes(), 1, "and its page closed");
+    assert.equal(oldSession.disposals(), 0, "the stream's own capture left running");
+    assert.equal(entry.page, oldPage.page, "on its own page");
+    assert.equal(warn.mock.callCount(), 0, "with no warning, the stream having left the source rather than the capture ending");
+  });
+
+  test("the own-slot limit's answer writes the attempt's note true, and a later answer writes it false", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const failures: Error[] = [ new StreamLimitError("Replacement TV"), new Error("The tune failed.") ];
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
+
+      throw failures.shift() ?? new Error("The row scripts no further attempt.");
+    }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "a close-first attempt meeting the limit with no other stream held there misses");
+    assert.equal(attempt.note.ownSlotLimit, true, "and the note reads the own-slot limit");
+    assert.equal(await handler(), null, "a later attempt failing otherwise misses");
+    assert.equal(attempt.note.ownSlotLimit, false, "and overwrites the note");
   });
 });

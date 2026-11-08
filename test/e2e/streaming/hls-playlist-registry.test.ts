@@ -606,7 +606,8 @@ describe("cleanupIdleStreams idle reclamation", () => {
     registerAll(ctx, [pending]);
 
     // What setup produced. The teardown reads the session's segmenter and the monitor's metrics and disposes each, so the doubles answer those calls alone.
-    const monitor: MonitorHandle = { dispose: (): void => undefined, getMetrics: createRecoveryMetrics, [Symbol.dispose]: (): void => undefined };
+    const monitor: MonitorHandle = { deliveryWindowOpen: (): boolean => false, dispose: (): void => undefined, getMetrics: createRecoveryMetrics,
+      holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: (): void => undefined };
     const captureSession = { dispose: (): void => undefined, segmenter: null } as unknown as CaptureSession;
     const completedAt = Date.now();
 

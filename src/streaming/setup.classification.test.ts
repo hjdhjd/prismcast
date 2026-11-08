@@ -240,8 +240,8 @@ async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Prom
 
   try {
 
-    await setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY,
-      settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal, startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID,
+    await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), signal: stream.controller.signal, startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID,
       surface: SURFACE, url: STREAM_URL, ...overrides },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {

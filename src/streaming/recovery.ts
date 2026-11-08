@@ -95,6 +95,10 @@ export interface ResolutionRecoveryMetrics {
  */
 export interface MonitorHandle extends Disposable {
 
+  // Whether a delivery window that clears the stream's stuck-round tally is open: a replacement's capture, or the stream's own capture resuming after a stuck
+  // round, has delivered and its window has not yet held. The stream's owner reads it to tell a source that is bringing video back from one that is not.
+  readonly deliveryWindowOpen: () => boolean;
+
   // Stops the health-monitor interval. Safe to call more than once: a second call disposes a clock handle that is already disposed, which does nothing, and the
   // monitor's internal guard short-circuits any in-flight async tick. Aliased to [Symbol.dispose].
   readonly dispose: () => void;
@@ -102,6 +106,13 @@ export interface MonitorHandle extends Disposable {
   // Returns the live recovery metrics accumulated over the monitor's lifetime. Safe to read at any time, including after disposal. Read in the termination prologue
   // for the stream-end summary log.
   readonly getMetrics: () => RecoveryMetrics;
+
+  /* Arms the held tab's freeze check while the stream's owner holds a ready tab of the channel's next source beside the stream: an open delivery window whose
+   * latest segment stands past the monitor's freeze bound, counted in the stream's own segment durations and never later than the staleness timeout, reads as the
+   * source's freeze, which the check answers once through onFreeze, and the staleness check starts no replacement meanwhile. Disposing the returned hold disarms
+   * the check, and so does the monitor's own disposal.
+   */
+  readonly holdReadyTab: (onFreeze: () => void) => Disposable;
 
   // TC39 explicit resource management hook. Aliases dispose() so the monitor can be consumed with "using" or composed alongside the other self-disposing nodes.
   readonly [Symbol.dispose]: () => void;

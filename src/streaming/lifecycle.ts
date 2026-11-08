@@ -118,6 +118,13 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
   getAbortController(entry.streamIdStr)?.abort();
   unregisterAbortController(entry.streamIdStr);
 
+  // End what the stream's failover is doing through the entry as well, so the termination reaches the background tune and the tab held beside the stream: a
+  // walk's tune is aborted, the walk releasing its candidate as the candidate's setup unwinds, and a held tab's page, capture and monitor are released.
+  if(entry.failover && (entry.failover.phase.kind !== "idle")) {
+
+    entry.failover.phase[Symbol.dispose]();
+  }
+
   // Stop the health monitor; it no longer needs to react to the stream. Its metrics were already read in the termination prologue.
   entry.monitor?.dispose();
 

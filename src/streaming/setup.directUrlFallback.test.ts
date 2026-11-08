@@ -449,8 +449,8 @@ describe("setupStream - the guide fallback", () => {
      */
     using stream = registerStreamController("direct-url-fallback");
 
-    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the fallback's own failure surfaces to the caller");
@@ -467,8 +467,8 @@ describe("setupStream - the guide fallback", () => {
 
     using stream = registerStreamController("direct-url-fallback");
 
-    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
@@ -489,8 +489,8 @@ describe("setupStream - the guide fallback", () => {
 
       using stream = registerStreamController("direct-url-fallback");
 
-      await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-        numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+      await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+        numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
         startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
       isSetupFailure("stayed open"),
       "the pass's error surfaces to the caller");
@@ -511,8 +511,8 @@ describe("setupStream - the guide fallback", () => {
 
     using stream = registerStreamController("direct-url-fallback");
 
-    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
 
@@ -534,8 +534,8 @@ describe("setupStream - the guide fallback", () => {
 
     using stream = registerStreamController("direct-url-fallback");
 
-    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
@@ -564,8 +564,8 @@ describe("setupStream - the guide fallback", () => {
       unregisterAbortController(streamId);
     };
 
-    await assert.rejects(setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9422, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9422, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
 
@@ -621,8 +621,8 @@ describe("setupStream - the guide fallback", () => {
 
     using stream = registerStreamController(streamId);
 
-    const setup = setupStream({ attemptStartedAt: STREAM_START_TIME, bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
-      numericStreamId: 9423, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), settledAttempts: [], signal: stream.controller.signal,
+    const setup = setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A",
+      numericStreamId: 9423, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), signal: stream.controller.signal,
       startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, rowDeps);
 

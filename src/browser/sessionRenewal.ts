@@ -5,6 +5,7 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
+import { getAllStreams, listStreamPages } from "../streaming/registry.ts";
 import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse, providerNeedsLogin, resolveProviderAuthDomain } from "./channelSelection.ts";
 import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
@@ -14,7 +15,6 @@ import type { Page } from "puppeteer-core";
 import type { ProviderPageDeps } from "./precaching.ts";
 import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
-import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -394,11 +394,14 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
     return;
   }
 
-  /* A stream on the provider, pending or established, holds a page of its site, and that page renews the session inside its own window while the stream runs.
-   * The match is the provider registry's domain match over each stream's URL, so a pending stream counts before its page exists. The gate is read again after the
-   * re-arm delay, so a pending stream that fails before its page loads holds the renewal back no longer than that.
+  /* A stream with a page on the provider, the page it plays or one still tuning, holds a page of its site, and that page renews the session inside its own window
+   * while it is open. The match is the provider registry's domain match over each page the stream holds, as the registry's page reader names them, so a pending
+   * stream counts before its page exists. The gate is read again after the re-arm delay, so a pending stream that fails before its page loads holds the renewal
+   * back no longer than that.
    */
-  if(deps.getAllStreams().some((entry) => deps.getProvidersForDomain(extractDomain(entry.url)).some((candidate) => candidate.slug === slug))) {
+  const onProvider = (url: string): boolean => deps.getProvidersForDomain(extractDomain(url)).some((candidate) => candidate.slug === slug);
+
+  if(deps.getAllStreams().some((entry) => listStreamPages(entry).some(({ url }) => onProvider(url)))) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: a stream on it holds its site open. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);

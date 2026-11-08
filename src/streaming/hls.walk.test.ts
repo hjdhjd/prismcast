@@ -5,10 +5,12 @@
  * after setup returns reading the source that played. The walk ends on a failure the next source would meet as well, on its last source, and at a boundary between
  * attempts: the stream ended, login mode, a shutdown, or no client left. A limit on a service that holds one stream ends, once in a walk, PrismCast's own stream
  * there whose client has left, and the walk tries that source again, while a service holding as many of PrismCast's streams as it allows is tried after the rest
- * and every other limit a walk meets is learned. And the walk is held to a time limit from the stream's start, a one-shot on the injected clock that fires the
- * stream's stop signal and ends the stream as failed, which never outlives the walk. A source whose failure is its own, one that marks the channel and moves the
- * walk on, is tried last by the channel's next tunes until it plays under the binding it failed on, and every row starts with that memory empty. A stream
- * ended while its relay starts answers as ended, with nothing reported for it, and the blocking route answers a stream ended during its setup with a 404.
+ * and every other limit a walk meets is learned. An attempt that shows no video a delay past its capture's acquisition gets a head start, the next source on
+ * another service tuning beside it, and whichever plays first keeps the stream. And the walk is held to a time limit from the stream's start, a one-shot
+ * on the injected clock that fires the stream's stop signal and ends the stream as failed, which never outlives the walk. A source whose failure is its own, one
+ * that marks the channel and moves the walk on, is tried last by the channel's next tunes until it plays under the binding it failed on, and every row starts
+ * with that memory empty. A stream ended while its relay starts answers as ended, with nothing reported for it, and the blocking route answers a stream ended
+ * during its setup with a 404.
  *
  * Most rows drive the real registration, walk, segmenter attachment and marks through initializeStream and completeStreamSetup, with the setup collaborator, the
  * clock, the native coordinator and the tab replacement's collaborators substituted at their InitializeStreamDeps port, so no Chrome is involved: the substituted
@@ -20,34 +22,41 @@
 import type { Browser, Page } from "puppeteer-core";
 import { BrowserUnavailableError, CaptureLaunchError, setGracefulShutdown } from "../browser/index.ts";
 import type { CaptureStream, VideoClock } from "../capture/index.ts";
-import type { CreatePageWithCaptureDeps, StreamSetupOptions, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
+import type { CreatePageWithCaptureDeps, CreatePageWithCaptureResult, StreamSetupOptions, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
+import type { FMP4SegmenterResult, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { InitializeStreamDeps, TuneSources } from "./hls.ts";
 import { LOG, TimeLimitError, extractDomain, getAbortController, getAbortSignal, resolvePrerollFFmpegPath,
   unregisterAbortController } from "../utils/index.ts";
+import type { MonitorCallbacks, MonitorDeps, StreamEndKind } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import { PageClosedRetriesExhaustedError, StreamSetupError, labelTuneSource, setupStream } from "./setup.ts";
 import { PassThrough, Readable } from "node:stream";
+import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makePlayedSetupResult } from "../testing.helpers.ts";
+import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makeFakePage, makePlayedSetupResult } from "../testing.helpers.ts";
+import { cleanupIdleStreams, completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, joinChannelStream, registerPendingStream,
+  serviceStreamReader, validateChannel } from "./hls.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
-import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, serviceStreamReader,
-  validateChannel } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId, terminateStream } from "./lifecycle.ts";
+import { findPlayedAttempt, getAllStreams, getStream, getStreamCount, getStreamSegmenter, isCaptureIdentity, isHardwareAccelerated, listStreamPages,
+  makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream } from "./registry.ts";
 import { flushHealthStateNow, getChannelHealth, getDomainAuthState, getLearnedSize, listDeliveredSizeSources, loadHealthState, markDomainAuthRequired,
   subscribeToHealth } from "../config/health.ts";
-import { getAllStreams, getStream, getStreamCount, onStreamRegistered, registerStream, unregisterStream } from "./registry.ts";
 import { getAuthDomainForChannel, getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, isUntrackedSource, setChannelSources,
   setServiceOrder } from "../config/services.ts";
+import { getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { readDemotionKeys, readStreamLimit, recordSourceFailure, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureImpairment } from "../browser/index.ts";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DemotionEvent } from "../config/demotion.ts";
 import type { Express } from "express";
 import type { ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
+import type { MonitorHandle } from "./recovery.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { NativeStreamResult } from "../native/index.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
@@ -57,8 +66,9 @@ import { TuneFailureError } from "../browser/tuneFailure.ts";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "../hdhr/channelMap.ts";
 import { buildProbeCacheStamp } from "../native/probe.ts";
+import { captureCodecName } from "./codec.ts";
+import { createRecoveryMetrics } from "./recovery.ts";
 import { getPresetViewportFor } from "../config/presets.ts";
-import { getStreamStatus } from "./statusEmitter.ts";
 import { getTunerStates } from "../hdhr/tunerState.ts";
 import { handleMpegTsStream } from "./mpegts.ts";
 import { initializeDataDir } from "../config/paths.ts";
@@ -86,6 +96,9 @@ const CHANNEL = "abc";
 
 // The list every walking row saves, under which the channel's walk names its website, then Hulu, then YouTube TV.
 const LIST = [ "hulu", "yttv" ];
+
+// How long a tune's walk and a failover walk may run, a copy of hls.ts's setup ceiling, which the module does not export.
+const SETUP_CEILING_MS = 300000;
 
 // A page that answers what a stream's termination asks of its page, whether it is open and its close, for a row that ends a stream holding one.
 const OPEN_PAGE = { close: async (): Promise<void> => undefined, isClosed: (): boolean => false } as unknown as Page;
@@ -379,7 +392,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       },
 
       // The setup that plays hands back an interception, as a page whose manifest the interceptor caught does, so the native attempt runs.
-      setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => ({ ...(await scripted.setupStream(options, onCircuitBreak)),
+      setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => ({ ...(await scripted.setupStream(options, onSourceFailed)),
         manifestInterception: { promise: Promise.withResolvers<null>().promise } as unknown as ManifestInterceptorHandle })
     };
     const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources }, deps);
@@ -407,9 +420,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
       // The setup that plays hands back an interception, so the native attempt runs, and a page whose audio suppression ends the stream, as a request that ends
       // the stream can while its relay starts.
-      setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+      setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
 
-        const result = await scripted.setupStream(options, onCircuitBreak);
+        const result = await scripted.setupStream(options, onSourceFailed);
         const page = { close: async (): Promise<void> => undefined, evaluateOnNewDocument: async (): Promise<void> => {
 
           terminateStream(options.numericStreamId, CHANNEL, "test ending");
@@ -459,7 +472,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     }
   });
 
-  test("every attempt runs on the stream's one registration, reservation, stop signal and start, and the attempts settled before it reach its setup", async () => {
+  test("every attempt runs on the stream's one registration, reservation, stop signal and start, and the first status lists each attempt's record", async () => {
 
     const { streamId } = await tune([unplayed()]);
     const [ first, second ] = handed;
@@ -468,19 +481,24 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.ok(first && second && entry, "precondition: the first attempt failed and the second played");
     assert.equal(second.numericStreamId, first.numericStreamId, "one stream id");
     assert.equal(second.streamId, first.streamId, "one string id");
-    assert.equal(second.signal, first.signal, "one stop signal");
     assert.equal(second.startTime, first.startTime, "and one start, which the tune time and the time limit read");
     assert.equal(getStreamCount(), 1, "the stream holds one slot");
-    assert.deepEqual(first.settledAttempts, [], "the first attempt has none settled before it");
-    assert.deepEqual(second.settledAttempts, [{ label: "ABC.com", phrase: "did not start playing", settledAt: entry.sourceAttempts[0]?.settledAt,
-      startedAt: entry.sourceAttempts[0]?.startedAt }], "and the second is handed the first's row, by its label and what it did");
-    assert.equal(second.attemptStartedAt, entry.sourceAttempts[1]?.startedAt, "with its own start");
-    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts.map(({ label }) => label), [ "ABC.com", "Stub" ], "so the stream's first status lists each attempt");
+    assert.notEqual(second.signal, first.signal, "each attempt runs on a signal of its own");
+    assert.deepEqual([ first.signal.aborted, second.signal.aborted ], [ false, false ], "precondition: neither is aborted");
+
+    getAbortController(first.streamId)?.abort();
+
+    assert.deepEqual([ first.signal.aborted, second.signal.aborted ], [ true, true ], "and each follows the stream's one stop signal");
+    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts, [ { label: "ABC.com", phrase: "did not start playing", settledAt: entry.sourceAttempts[0]?.settledAt,
+      startedAt: entry.sourceAttempts[0]?.startedAt }, { label: entry.sourceAttempts[1]?.label, phrase: null, settledAt: entry.sourceAttempts[1]?.settledAt,
+      startedAt: entry.sourceAttempts[1]?.startedAt } ], "so the stream's first status lists each attempt's record, by its label and what it did");
   });
 
-  test("every attempt is handed one termination callback, which ends the stream with its reason and one status, and writes nothing once it has", async (t) => {
+  test("every attempt is handed one owner hand-off, which ends the stream on an ending no source fixes with its reason and one status, and writes nothing once it " +
+    "has", async (t) => {
 
     const log = capturingLog();
+    const error = t.mock.method(LOG, "error", () => undefined);
 
     t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
 
@@ -488,36 +506,39 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    // The callback each attempt's setup is handed, in order. The setup that plays answers with a result its stream's termination can end.
-    const callbacks: ((reason: string) => void)[] = [];
+    // The hand-off each attempt's setup is handed, in order. The setup that plays answers with a result its stream's termination can end.
+    const callbacks: MonitorCallbacks["onSourceFailed"][] = [];
     const scripted = makeDeps([unplayed()], clock);
     const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
-      { ...scripted, setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+      { ...scripted, setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
 
-        callbacks.push(onCircuitBreak);
+        callbacks.push(onSourceFailed);
 
-        return scripted.setupStream(options, onCircuitBreak);
+        return scripted.setupStream(options, onSourceFailed);
       } });
     const [ first, second ] = callbacks;
 
     assert.ok(getStream(streamId ?? 0) && first && second, "precondition: the walk's second source played");
-    assert.equal(second, first, "every attempt is handed the one callback");
+    assert.equal(second, first, "every attempt is handed the one hand-off");
 
-    // The system status reads the process's memory once per emit, at the call, so a spy set once the tune has returned counts the callback's own emits.
+    // The system status reads the process's memory once per emit, at the call, so a spy set once the tune has returned counts the hand-off's own emits.
     const memoryReads = t.mock.method(process, "memoryUsage");
     const summaries = (): { message: string; streamId?: string }[] => log.lines().filter(({ level, message }) => (level === "info") &&
       message.startsWith("Stream ended after"));
 
-    first("test trip");
+    first("tabUnresponsive");
 
-    assert.equal(getStream(streamId ?? 0), undefined, "a call ends the stream");
-    assert.deepEqual(summaries().map(({ message, streamId: id }) => ({ id, reason: message.endsWith("(test trip).") })), [{ id: handed[0]?.streamId, reason: true }],
-      "with one termination summary, for the stream the callback was built for and naming the reason it was handed");
+    assert.equal(getStream(streamId ?? 0), undefined, "an ending no other source fixes ends the stream");
+    assert.deepEqual(summaries().map(({ message, streamId: id }) => ({ id, reason: message.endsWith("(" + STREAM_END_REASONS.tabUnresponsive + ").") })),
+      [{ id: handed[0]?.streamId, reason: true }], "with one termination summary, for the stream the hand-off was built for and naming the ending's reason");
+    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "No other source can take over %s - terminating stream.", "ABC" ]],
+      "under the owner's line");
     assert.equal(memoryReads.mock.callCount(), 1, "and one system status");
 
-    first("late trip");
+    first("breakerTripped");
 
     assert.equal(summaries().length, 1, "a call once the stream has ended writes no second summary");
+    assert.equal(error.mock.callCount(), 1, "and no second owner's line");
     assert.equal(memoryReads.mock.callCount(), 1, "and emits no second status");
   });
 
@@ -1084,9 +1105,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.ok(validation.valid, "precondition: the channel validates");
 
     const deps = makeDeps([unplayed()], clock);
-    const composed: InitializeStreamDeps = { ...deps, setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+    const composed: InitializeStreamDeps = { ...deps, setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
 
-      const result = await deps.setupStream(options, onCircuitBreak);
+      const result = await deps.setupStream(options, onSourceFailed);
 
       // The capture session is read as the entry is filled, the first step after setup returns, so a throw there is a failure of the source that played.
       return (handed.length === 2) ? Object.defineProperty({ ...result }, "captureSession", { get: (): never => { throw new Error("The page is gone."); } }) :
@@ -1409,9 +1430,10 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.equal(getStream(peer.id), undefined, "after the stream holding it is ended");
     assert.deepEqual(reclaimLines(info), [peer.id], "with the reclaim's one line");
     assert.deepEqual(fallbackLines(warn), FALLBACKS_TO_DIRECTV, "and the retry is no fallback, so the fallback lines are the walk's moves to DirecTV");
-    assert.deepEqual(handed[3]?.settledAttempts, handed[2]?.settledAttempts, "and the retry lists no failed row of its own");
     assert.deepEqual(entry.sourceAttempts.map(({ key, outcome }) => ({ key, kind: outcome?.kind })), [ { key: "abc-hulu", kind: "next" },
-      { key: "abc", kind: "next" }, { key: "abc-directv", kind: "next" }, { key: "abc-directv", kind: "played" } ], "while the stream records each attempt");
+      { key: "abc", kind: "next" }, { key: "abc-directv", kind: "played" } ], "the stream's record holds no row for the attempt the retry tried again");
+    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts.map(({ phrase }) => phrase !== null), [ true, true, false ],
+      "so the retry lists no failed row of its own, the status listing the walk's fallbacks and then the attempt that played");
 
     terminateStream(entry.id, CHANNEL, "test stop");
 
@@ -1662,6 +1684,2106 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.equal(handed.length, 2, "a slot below the limit, the walk's second attempt runs on the reservation its registration made");
     assert.ok(getStream(streamId ?? 0), "and plays");
   });
+
+  /* A switch to the channel's next source mid-stream. Each row tunes the channel through the blocking path over a setup double that keeps the owner's hand-off
+   * every attempt is handed, which the row calls as a monitor giving up on its source calls it, and that records each result it answers with and each result a
+   * walk released. The failover walk the hand-off starts runs on the row's clock, and the row lets it run to its end before reading the entry, the record, the
+   * demotion memory, the health store and the lines the switch writes. With the row's list saved, a stream that plays the website moves to Hulu, then YouTube TV.
+   */
+  describe("a switch to the channel's next source mid-stream", () => {
+
+    // The mark of a browser that cannot start captures.
+    const IMPAIRED: CaptureImpairment = { reason: "The capture probe did not answer.", since: 0 };
+
+    // The switch's warning, and the owner's line for a stream no other source can take over.
+    const SWITCH_LINE = "Switching to %s for %s mid-stream: %s %s.";
+    const OWNER_LINE = "No other source can take over %s - terminating stream.";
+
+    // The owner's hand-off the walk's setups were handed, the results the double answered with, in order, and the source of each result a walk released.
+    let handoff: Nullable<MonitorCallbacks["onSourceFailed"]>;
+
+    // The stream a client polls while a row drives its monitors, its access stamped at every step, or null when no client polls.
+    let polled: Nullable<StreamRegistryEntry>;
+    let released: (string | undefined)[];
+    let results: StreamSetupResult[];
+
+    beforeEach(() => {
+
+      handoff = null;
+      polled = null;
+      released = [];
+      results = [];
+    });
+
+    /**
+     * What a switch row changes in the double: the attempts whose capture ends before their setup returns, whether the browser reads impaired, and the result an
+     * attempt answers with in place of the played one.
+     */
+    interface SwitchScript {
+
+      readonly endsCaptureOf?: readonly number[];
+      readonly impaired?: () => boolean;
+      readonly result?: (options: StreamSetupOptions, played: StreamSetupResult, onSourceFailed: MonitorCallbacks["onSourceFailed"]) => StreamSetupResult;
+    }
+
+    /**
+     * Builds the collaborators a switch row's tune reaches: the walk's scripted setup, keeping the hand-off and recording each result and its release.
+     * @param answers - How each attempt answers, the failover walk's candidates after the tune's attempts.
+     * @param script - What the row changes in the double.
+     * @returns The substituted collaborators.
+     */
+    function makeSwitchDeps(answers: readonly Answer[], script: SwitchScript = {}): InitializeStreamDeps {
+
+      const scripted = makeDeps(answers, clock);
+
+      return {
+
+        ...scripted,
+        getCaptureImpairment: (): Nullable<CaptureImpairment> => ((script.impaired?.() ?? false) ? IMPAIRED : null),
+        setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
+
+          const index = handed.length;
+
+          handoff = onSourceFailed;
+
+          const played = await scripted.setupStream(options, onSourceFailed);
+          const answered = script.result?.(options, played, onSourceFailed) ?? played;
+          const result = { ...answered, cleanup: async (): Promise<void> => {
+
+            released.push(options.sourceKey);
+            await answered.cleanup();
+          } };
+
+          // A recording that ends before its setup returns, its session reading ended once its stream's error has reached it.
+          if(script.endsCaptureOf?.includes(index)) {
+
+            result.captureSession.fault(new Error("The recording ended."));
+            await new Promise<void>((resolve) => { setImmediate(resolve); });
+          }
+
+          results.push(result);
+
+          return result;
+        }
+      };
+    }
+
+    /**
+     * Tunes the channel through the blocking path over a switch row's collaborators.
+     * @param deps - The collaborators.
+     * @param options - The tune's pretune flag and profile override, when the row sets them.
+     * @param options.preTuned - Whether the stream is pretuned.
+     * @param options.profileOverride - The request's profile override.
+     * @returns The stream's entry.
+     */
+    async function tuneStream(deps: InitializeStreamDeps, options: { preTuned?: boolean; profileOverride?: string } = {}): Promise<StreamRegistryEntry> {
+
+      const validation = validateChannel(CHANNEL, { profileOverride: options.profileOverride });
+
+      assert.ok(validation.valid, "precondition: the channel validates");
+
+      const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, preTuned: options.preTuned,
+        profileOverride: options.profileOverride, sources: validation.sources }, deps);
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "precondition: the tune played");
+
+      return entry;
+    }
+
+    /**
+     * Lets every continuation and every immediate queued so far run, a few rounds over, so a failover walk's candidates and its switch have run.
+     */
+    async function settleTurns(): Promise<void> {
+
+      for(let round = 0; round < 5; round++) {
+
+        // Sequential by definition: each round drains what the one before it released.
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise<void>((resolve) => { setImmediate(resolve); });
+      }
+    }
+
+    /**
+     * Hands the stream's owner an ending, as a monitor giving up on its source does, and lets the failover walk it starts run.
+     * @param ending - The ending.
+     */
+    async function giveUp(ending: StreamEndKind): Promise<void> {
+
+      assert.ok(handoff, "precondition: the walk handed its setups the owner's hand-off");
+      handoff(ending);
+
+      await settleTurns();
+    }
+
+    /**
+     * Seeds a stream's outgoing capture with a segmenter whose continuity carries the given index, the numbering a switch reads at its splice.
+     * @param entry - The stream's entry.
+     * @param index - The index the outgoing segmenter has reached.
+     */
+    function seedOutgoingIndex(entry: StreamRegistryEntry, index: number): void {
+
+      const session = isCaptureIdentity(entry) ? entry.identity.captureSession : null;
+
+      assert.ok(session, "precondition: the stream holds a capture");
+
+      const segmenter = { getContinuitySnapshot: (): SegmenterContinuity => ({ startingSegmentIndex: index }), getSegmentIndex: (): number => index,
+        stop: (): void => undefined } as unknown as FMP4SegmenterResult;
+
+      Object.defineProperty(session, "segmenter", { get: (): FMP4SegmenterResult => segmenter });
+    }
+
+    /**
+     * Reads the lines a level's mock recorded with the given format.
+     * @param mock - The level's mock.
+     * @param format - The line's format.
+     * @returns Each such line's arguments.
+     */
+    function linesOf(mock: { mock: { calls: { arguments: unknown[] }[] } }, format: string): unknown[][] {
+
+      return mock.mock.calls.filter((call) => call.arguments[0] === format).map((call) => call.arguments);
+    }
+
+    test("a fixable ending moves the stream to the next source in place, its page, capture, numbering, monitor, URL, probe identity and records, demoting the source " +
+      "it left, marking no health and writing one warning", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const error = t.mock.method(LOG, "error", () => undefined);
+      const entry = await tuneStream(makeSwitchDeps([]));
+      const [first] = results;
+      const health = getChannelHealth(CHANNEL, CHANNEL);
+
+      assert.ok(first, "precondition: the website played");
+      assert.equal(health?.source, CHANNEL, "precondition: the channel's record names the website");
+      seedOutgoingIndex(entry, 42);
+
+      await giveUp("tabStayedStuck");
+
+      const [ , candidate ] = results;
+
+      assert.ok(candidate, "a candidate's setup ran");
+      assert.equal(handed[1]?.sourceKey, "abc-hulu", "the candidate is the channel's next source");
+      assert.deepEqual([ handed[1].bitrateMode, handed[1].codecString, handed[1].settings, handed[1].surface ], [ entry.bitrateMode, entry.codecString,
+        entry.settings, entry.surface ], "tuned at the entry's bitrate mode, codec, settings and surface");
+      assert.deepEqual([ entry.firstSource, entry.fallbackOff ], [ CHANNEL, false ], "the entry's first source and fallback setting unchanged");
+      assert.equal(entry.page, candidate.page, "the stream plays the candidate's page");
+      assert.ok(first.page.isClosed(), "and the page it left is closed");
+      assert.equal(isCaptureIdentity(entry) ? entry.identity.captureSession : null, candidate.captureSession, "on the candidate's capture");
+      assert.ok(first.captureSession.disposed, "the capture it left disposed");
+      assert.equal(getStreamSegmenter(entry)?.getSegmentIndex(), 42, "its numbering continuing from the segmenter it left");
+      assert.equal(entry.monitor, candidate.monitor, "under the candidate's monitor");
+      assert.equal(entry.url, handed[1].url, "at the candidate's URL");
+      assert.equal(entry.probeIdentity, candidate.probeIdentity, "and its probe identity");
+      assert.deepEqual(entry.sourceAttempts.map(({ failover, key, outcome }) => ({ failover, key, outcome })), [
+        { failover: false, key: CHANNEL, outcome: { kind: "failedMidStream", phrase: "stayed stuck through its tab replacements" } },
+        { failover: true, key: "abc-hulu", outcome: { kind: "played" } } ], "the record settles the website as failed mid-stream and the candidate as played");
+      assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts.map(({ failedMidStream, label, phrase }) => ({ failedMidStream, label, phrase })), [
+        { failedMidStream: true, label: "ABC.com", phrase: "stayed stuck through its tab replacements" }, { failedMidStream: undefined, label: "Hulu", phrase: null } ],
+      "the stream's status marks the row of the source it switched from");
+      assert.equal(getRecentFailurePhrase(CHANNEL), "stayed stuck through its tab replacements", "the website is tried last for a while, under the ending's phrase");
+      assert.deepEqual(getChannelHealth(CHANNEL, CHANNEL), health, "the channel's record is as the tune left it");
+      assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", "ABC.com", "stayed stuck through its tab replacements" ]],
+        "one warning names the next source, the channel, the source left and why");
+      assert.deepEqual(linesOf(error, OWNER_LINE), [], "and no owner's line, the stream moving on");
+      assert.deepEqual(entry.failover?.order.map(({ key }) => key), ["abc-yttv"], "the stream may still move to YouTube TV");
+      assert.equal(entry.failover.phase.kind, "idle", "and waits on no walk");
+    });
+
+    test("an ending no other source fixes ends the stream under the owner's line and the ending's reason, tuning nothing", async (t) => {
+
+      const log = capturingLog();
+      const error = t.mock.method(LOG, "error", () => undefined);
+
+      t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      await giveUp("captureStalled");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+      assert.deepEqual(linesOf(error, OWNER_LINE), [[ OWNER_LINE, "ABC" ]], "under the owner's line");
+      assert.ok(log.lines().some(({ message }) => message.endsWith("(" + STREAM_END_REASONS.captureStalled + ").")), "and the ending's reason");
+    });
+
+    test("an impaired browser, fallback turned off, a profile override and a single source each end the stream on a fixable ending under the owner's line", async (t) => {
+
+      const error = t.mock.method(LOG, "error", () => undefined);
+
+      // The browser cannot start a capture.
+      const impaired = await tuneStream(makeSwitchDeps([], { impaired: (): boolean => true }));
+
+      await giveUp("tabStayedStuck");
+
+      assert.equal(getStream(impaired.id), undefined, "a stream on an impaired browser ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+
+      // A fallback-off request took the pretune, as a takeover turns the flag on.
+      handed = [];
+
+      const fallbackOff = await tuneStream(makeSwitchDeps([]));
+
+      fallbackOff.fallbackOff = true;
+      await giveUp("breakerTripped");
+
+      assert.equal(getStream(fallbackOff.id), undefined, "a stream whose fallback is off ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+
+      // A profile override tunes the head alone, and a list with no later source holds none.
+      handed = [];
+
+      const overridden = await tuneStream(makeSwitchDeps([]), { profileOverride: "fullscreenApi" });
+
+      assert.equal(overridden.failover, null, "precondition: an override holds no later source");
+      await giveUp("videoNotFound");
+
+      assert.equal(getStream(overridden.id), undefined, "a stream tuned under an override ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+
+      handed = [];
+      setServiceOrder([]);
+
+      const single = await tuneStream(makeSwitchDeps([]));
+
+      assert.equal(single.failover, null, "precondition: a single source holds no later source");
+      await giveUp("replacementFailed");
+
+      assert.equal(getStream(single.id), undefined, "and a single-source stream ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+      assert.equal(linesOf(error, OWNER_LINE).length, 4, "each under the owner's line");
+    });
+
+    test("a candidate skips the struggling service and tries no source twice, and a later failover from another service tries the source it passed over", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+
+      await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+      assert.deepEqual(nextWalk(), [ "abc-directv", "abc-mine", "abc-hulu", "abc" ], "precondition: the second DirecTV source follows the first");
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      await giveUp("breakerTripped");
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu" ],
+        "the stream moves off DirecTV to Hulu, passing the second DirecTV source");
+      assert.deepEqual(entry.failover?.order.map(({ key }) => key), [ "abc-mine", CHANNEL ], "the second DirecTV source stays in the order");
+
+      await giveUp("breakerTripped");
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc-mine" ],
+        "and a failover from Hulu tries it, no source twice");
+      assert.equal(linesOf(warn, SWITCH_LINE).length, 2, "one warning for each switch");
+    });
+
+    test("a failover walk whose candidates each fail ends the stream with the ending's reason, each candidate's record marked as a failover's", async (t) => {
+
+      const log = capturingLog();
+      const error = t.mock.method(LOG, "error", () => undefined);
+
+      t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([ "play", unplayed(), unplayed() ]));
+
+      await giveUp("breakerTripped");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends");
+      const settled = [ { failover: false, key: CHANNEL, kind: "played" }, { failover: true, key: "abc-hulu", kind: "next" },
+        { failover: true, key: "abc-yttv", kind: "next" } ];
+
+      assert.deepEqual(entry.sourceAttempts.map(({ failover, key, outcome }) => ({ failover, key, kind: outcome?.kind })), settled,
+        "each candidate settles failed, marked as a failover's");
+      assert.deepEqual(linesOf(error, OWNER_LINE), [[ OWNER_LINE, "ABC" ]], "under one owner's line");
+      assert.ok(log.lines().some(({ message }) => message.endsWith("(" + STREAM_END_REASONS.breakerTripped + ").")), "and the ending's reason");
+    });
+
+    test("a stream terminated while its failover tunes establishes nothing, the candidate that returns released", async (t) => {
+
+      t.mock.method(LOG, "error", () => undefined);
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: (): void => { terminateStream(entry.id, CHANNEL, "test ending"); } } ]));
+
+      await giveUp("tabStayedStuck");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ended");
+      assert.deepEqual(released, ["abc-hulu"], "and the candidate's setup is released");
+      assert.deepEqual(linesOf(warn, SWITCH_LINE), [], "with no switch");
+    });
+
+    test("a candidate that returns after the browser is marked impaired is released and the stream ends, tuning no further candidate", async (t) => {
+
+      const error = t.mock.method(LOG, "error", () => undefined);
+      let impaired = false;
+      const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: (): void => { impaired = true; } } ],
+        { impaired: (): boolean => impaired }));
+
+      await giveUp("tabStayedStuck");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends");
+      assert.deepEqual(released, ["abc-hulu"], "the candidate released");
+      assert.equal(handed.length, 2, "and no further candidate tuned");
+      assert.deepEqual(linesOf(error, OWNER_LINE), [[ OWNER_LINE, "ABC" ]], "under the owner's line");
+    });
+
+    test("a candidate whose capture ended before the switch settles as a tune that did not start playing, and the walk tries the next", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const entry = await tuneStream(makeSwitchDeps([], { endsCaptureOf: [1] }));
+
+      await giveUp("breakerTripped");
+
+      const outcome = entry.sourceAttempts[1]?.outcome;
+
+      assert.deepEqual(released, ["abc-hulu"], "the candidate whose capture ended is released");
+      assert.ok((outcome?.kind === "next") && (outcome.phrase === "did not start playing"), "and settles as a tune that did not start playing");
+      assert.equal(entry.page, results[2]?.page, "the stream moves to the next candidate");
+      assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "YouTube TV", "ABC", "ABC.com", "kept failing its recovery" ]], "with its one warning");
+    });
+
+    test("a candidate still tuning at the failover's ceiling settles as the limit's failure, its late return released, and the stream ends under the owner's " +
+      "line with no limit line", async (t) => {
+
+      const error = t.mock.method(LOG, "error", () => undefined);
+      const held = Promise.withResolvers<undefined>();
+      const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: async (): Promise<void> => { await held.promise; } } ]));
+
+      await giveUp("tabStayedStuck");
+
+      const record = entry.sourceAttempts[1];
+
+      assert.ok(record, "precondition: the candidate's attempt is recorded");
+      assert.deepEqual({ outcome: record.outcome }, { outcome: null }, "precondition: and still tuning");
+
+      clock.advance(SETUP_CEILING_MS);
+      await settleTurns();
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends at the ceiling");
+      assert.notEqual(record.outcome, null, "the candidate settled");
+      assert.equal(record.settledAt, clock.now(), "at the ceiling");
+      assert.equal(getRecentFailurePhrase("abc-hulu"), null, "with no recent failure");
+      assert.deepEqual(error.mock.calls.map((call) => call.arguments[0]), [OWNER_LINE], "under the owner's line alone, no limit line");
+
+      held.resolve(undefined);
+      await settleTurns();
+
+      assert.deepEqual(released, ["abc-hulu"], "and its late return is released");
+    });
+
+    test("a stream its failover walk switched plays its new source on past the walk's ceiling, the source's attempt never aborted", async () => {
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      await giveUp("tabStayedStuck");
+
+      const candidate = handed[1];
+
+      assert.ok(candidate && getStream(entry.id) && (entry.url === candidate.url), "precondition: the walk switched the stream to its next source");
+
+      clock.advance(SETUP_CEILING_MS);
+      await settleTurns();
+
+      assert.equal(candidate.signal.aborted, false, "the walk's ceiling, disposed at the switch, aborts nothing");
+    });
+
+    test("a failover walk a termination ends leaves no timer on the clock once its candidate answers", async () => {
+
+      const held = Promise.withResolvers<undefined>();
+      const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: async (): Promise<void> => { await held.promise; } } ]));
+      const idle = clock.pending;
+
+      await giveUp("tabStayedStuck");
+
+      assert.equal(clock.pending, idle + 1, "precondition: the walk arms its ceiling");
+
+      terminateStream(entry.id, CHANNEL, "test stop");
+      held.resolve(undefined);
+      await settleTurns();
+
+      assert.equal(clock.pending, idle, "the walk the termination ended leaves no timer");
+    });
+
+    test("a close-first source whose round's last attempt met only its own slot switches with no recent failure, and one whose last attempt failed otherwise " +
+      "is demoted", async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+      t.mock.method(LOG, "debug", () => undefined);
+      rankDirecTVFirst();
+
+      // Each replacement attempt answers as the row scripts it: a limit screen, or an establishment that fails for another reason.
+      const replacements: Error[] = [];
+      const deps: InitializeStreamDeps = { ...makeSwitchDeps([]), tabReplacement: { clock, createPageWithCapture: async (): Promise<never> => {
+
+        throw replacements.shift() ?? new Error("The replacement's establishment failed.");
+      }, unregisterManagedPage: (): void => undefined } };
+
+      /**
+       * Runs a close-first replacement round of the stream's playing attempt, each of its attempts answering as given, as the monitor runs one.
+       * @param entry - The stream's entry.
+       * @param answers - The failure each attempt meets.
+       */
+      async function failRound(entry: StreamRegistryEntry, answers: readonly Error[]): Promise<void> {
+
+        const factory = handed.at(-1)?.onTabReplacementFactory;
+
+        assert.ok(factory, "precondition: the playing attempt builds its replacement handler");
+
+        const replace = factory(entry.id, entry.streamIdStr, makeProfile());
+
+        for(const answer of answers) {
+
+          replacements.push(answer);
+
+          // Sequential by definition: a round's attempts run one after the other.
+          // eslint-disable-next-line no-await-in-loop
+          assert.equal(await replace(), null, "each attempt fails");
+        }
+      }
+
+      const ownSlot = await tuneStream(deps);
+
+      assert.equal(handed[0]?.sourceKey, "abc-directv", "precondition: the stream plays DirecTV, which closes its tab first");
+      await failRound(ownSlot, [ new Error("The tune failed."), new StreamLimitError("DirecTV") ]);
+      await giveUp("replacementFailed");
+
+      assert.equal(ownSlot.sourceAttempts[0]?.outcome?.kind, "failedMidStream", "the stream moves off DirecTV");
+      assert.equal(getRecentFailurePhrase("abc-directv"), null, "with no recent failure, its round's last answer the closed tab's own slot");
+      assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "and no limit mark");
+
+      terminateStream(ownSlot.id, CHANNEL, "test ending");
+      handed = [];
+
+      const failed = await tuneStream(deps);
+
+      await failRound(failed, [ new StreamLimitError("DirecTV"), new Error("The tune failed.") ]);
+      await giveUp("replacementFailed");
+
+      assert.equal(getRecentFailurePhrase("abc-directv"), "could not replace its tab",
+        "a round whose last answer failed otherwise demotes the source, the note overwritten");
+    });
+
+    test("a fallback-off takeover of a pretune holding an ending ends the stream and its walk and starts the request's own tune", async (t) => {
+
+      t.mock.method(LOG, "error", () => undefined);
+
+      const held = Promise.withResolvers<undefined>();
+      const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: async (): Promise<void> => { await held.promise; } } ]),
+        { preTuned: true });
+
+      await giveUp("tabStayedStuck");
+
+      assert.equal(entry.failover?.phase.kind, "tuning", "precondition: the pretune holds its ending while the candidate tunes");
+
+      const { res } = makeReqRes();
+
+      assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, res), undefined, "the request starts its own tune");
+      assert.equal(getStream(entry.id), undefined, "the pretune ends");
+      assert.equal(handed[1]?.signal.aborted, true, "and its termination ends the walk's candidate");
+
+      held.resolve(undefined);
+      await settleTurns();
+
+      assert.deepEqual(released, ["abc-hulu"], "whose late return is released");
+    });
+
+    test("a fallback-off request takes a switched pretune once the source it plays heads the channel's rank, reading the source it plays", async () => {
+
+      const entry = await tuneStream(makeSwitchDeps([]), { preTuned: true });
+
+      await giveUp("videoNeverReady");
+
+      assert.equal(findPlayedAttempt(entry)?.key, "abc-hulu", "precondition: the pretune plays Hulu");
+      setChannelSources({ [CHANNEL]: { first: ["abc-hulu"] } });
+
+      const { res } = makeReqRes();
+
+      assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, res), entry.id, "the request takes the stream");
+      assert.equal(entry.fallbackOff, true, "turning its fallback off");
+    });
+
+    test("a relay whose capture fallback gave the source up switches with its relay state released and the entry's codec on its label", async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      // The identity and the playlist state a relay leaves once its capture fallback round gave the source up: the pending capture shape, holding no session.
+      entry.identity = makePendingCaptureIdentity();
+      entry.hls.hasAudio = true;
+      entry.hls.audioPlaylist = "#EXTM3U";
+      entry.hls.videoPlaylist = "#EXTM3U";
+
+      await giveUp("replacementFailed");
+
+      assert.equal(entry.page, results[1]?.page, "the stream moves to the candidate");
+      assert.deepEqual([ entry.hls.hasAudio, entry.hls.audioPlaylist, entry.hls.videoPlaylist ], [ false, "", "" ], "with the relay's playlist state released");
+      assert.equal(entry.identity.captureCodec, captureCodecName(entry.codec), "and the entry's codec on the capture's label");
+      assert.equal(isHardwareAccelerated(entry), true, "beside the candidate encoder's acceleration");
+    });
+
+    test("a close-first source's failed round switches with its numbering carried on from its disposed capture", async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+      const [first] = results;
+
+      assert.ok(first, "precondition: the website played");
+      seedOutgoingIndex(entry, 77);
+
+      // A close-first round released the capture and closed the tab before its tunes, keeping the session's segmenter.
+      first.captureSession.dispose();
+      await first.page.close();
+
+      await giveUp("replacementFailed");
+
+      assert.equal(getStreamSegmenter(entry)?.getSegmentIndex(), 77, "the candidate's numbering continues from the disposed capture's segmenter");
+    });
+
+    test("a dying Chrome's refusal ends the failover walk, and the stream ends under the ending's reason", async (t) => {
+
+      const log = capturingLog();
+
+      t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
+      t.mock.method(LOG, "error", () => undefined);
+
+      const entry = await tuneStream(makeSwitchDeps([ "play", failedWith(new BrowserUnavailableError(5), 503) ]));
+
+      await giveUp("replacementFailed");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends");
+      assert.equal(handed.length, 2, "the refusal stopping the walk at its first candidate");
+      assert.ok(log.lines().some(({ message }) => message.endsWith("(" + STREAM_END_REASONS.replacementFailed + ").")), "under the ending's reason");
+    });
+
+    test("a limit screen's ending moves the stream under the tune's limit phrase, recording no recent failure for the source it left", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      await giveUp("streamLimit");
+
+      assert.equal(entry.page, results[1]?.page, "the stream moves to the next source");
+      assert.deepEqual(entry.sourceAttempts[0]?.outcome, { kind: "failedMidStream", phrase: "is at its stream limit" },
+        "the source it left settles failed mid-stream under the phrase a tune names a limit by");
+      assert.equal(getRecentFailurePhrase(CHANNEL), null, "with no recent failure, the limit being the service's");
+      assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", "ABC.com", "is at its stream limit" ]], "under its one warning");
+    });
+
+    test("a page navigation's limit screen ends the source only with the stream's peers held, learned with the peers alone, and learns nothing at none",
+      async () => {
+
+        const entry = await tuneStream(makeSwitchDeps([]));
+        const answer = handed[0]?.onStreamLimit;
+        const domain = extractDomain(entry.url);
+
+        assert.ok(answer, "precondition: the playing attempt's setup is handed the owner's answer");
+        assert.equal(answer(), false, "with no peer held there the limit ends nothing");
+        assert.equal(readStreamLimit(domain), null, "learning no limit");
+        assert.deepEqual(readDemotionKeys().domains, [], "and recording no mark");
+
+        const peer = registerPeer(0, { url: entry.url });
+
+        assert.equal(answer(), true, "with a peer held there the limit ends the source");
+
+        // The learned limit is the one peer, the stream's own slot left out, so with the peer gone the stream alone still fills it.
+        unregisterStream(peer.id);
+
+        assert.equal(readStreamLimit(domain), "full", "the limit learned with the peer alone");
+      });
+
+    test("a limit screen's ending on a stream that may not move ends it under the owner's line and the limit's reason", async (t) => {
+
+      const log = capturingLog();
+      const error = t.mock.method(LOG, "error", () => undefined);
+
+      t.mock.method(LOG, "withStreamId", log.logger.withStreamId);
+      setServiceOrder([]);
+
+      const entry = await tuneStream(makeSwitchDeps([]));
+
+      assert.equal(entry.failover, null, "precondition: a single source holds no later source");
+      await giveUp("streamLimit");
+
+      assert.equal(getStream(entry.id), undefined, "the stream ends");
+      assert.equal(handed.length, 1, "with no candidate tuned");
+      assert.deepEqual(linesOf(error, OWNER_LINE), [[ OWNER_LINE, "ABC" ]], "under the owner's line");
+      assert.ok(log.lines().some(({ message }) => message.endsWith("(" + STREAM_END_REASONS.streamLimit + ").")), "and the limit's reason");
+    });
+
+    test("a switched stream's monitor starts its breaker and stuck tally afresh from a source one short of each end, and counts into the stream's metrics", async (t) => {
+
+      const messages: string[] = [];
+
+      t.mock.method(LOG, "info", (message: string) => { messages.push(message); });
+      t.mock.method(LOG, "warn", (message: string) => { messages.push(message); });
+      t.mock.method(LOG, "error", (message: string) => { messages.push(message); });
+      t.mock.method(LOG, "debug", () => undefined);
+
+      const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+      CONFIG.recovery.circuitBreakerThreshold = 2;
+      t.after(() => { CONFIG.recovery.circuitBreakerThreshold = threshold; });
+
+      // Every attempt's result carries a real monitor on a page that never answers, handed the attempt's own owner hand-off and the metrics its setup was handed.
+      const deps = makeSwitchDeps([], { result: (options, played, onSourceFailed): StreamSetupResult => {
+
+        const fake = makeFakePage({ clock });
+        const page = Object.assign(fake.page, { close: async (): Promise<void> => { fake.setClosed(true); } });
+        const monitor = monitorPlaybackHealth(page, page, makeProfile(), options.url, options.streamId, { channelName: "ABC", metrics: options.metrics,
+          numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startTime: options.startTime },
+        { onSourceFailed, onTabReplacement: async (): Promise<null> => null }, makeMonitorDeps());
+
+        t.after(() => { monitor.dispose(); });
+
+        return { ...played, monitor, page };
+      } });
+      const entry = await tuneStream(deps);
+      const metrics = entry.monitor?.getMetrics();
+
+      assert.ok(metrics, "precondition: the source's monitor keeps the stream's metrics");
+
+      // A client polls the stream's playlist throughout, so the stream keeps its client by the terms a failover reads.
+      polled = entry;
+
+      // The source's first stuck round counts once on the breaker and once on the stuck tally, each one short of its end, and its second trips the breaker.
+      await driveHungTab();
+      await advanceMonitors(GRACE_MS);
+      await driveStrike(false);
+      await settleTurns();
+
+      assert.equal(messages.filter((message) => message === "Recovery exhausted (%s) - giving up on this source.").length, 1, "the source's breaker gives it up");
+      assert.equal(messages.filter((message) => message === SWITCH_LINE).length, 1, "and the stream moves to the next source");
+      assert.equal(entry.monitor, results[1]?.monitor, "under the candidate's monitor");
+      assert.equal(entry.monitor.getMetrics(), metrics, "which counts into the stream's recovery metrics");
+      assert.equal(metrics.currentRecoveryMethod, null, "with no pending recovery carried");
+      assert.ok(metrics.tabReplacementAttempts > 0, "and the source's recoveries counted");
+
+      // The candidate's first stuck round trips no breaker and ends no source.
+      await driveHungTab();
+
+      assert.ok(getStream(entry.id), "the stream plays on");
+      assert.equal(messages.filter((message) => message.endsWith("giving up on this source.")).length, 1, "the candidate's monitor giving nothing up");
+      assert.equal(messages.filter((message) => message === OWNER_LINE).length, 0, "and the owner ending nothing");
+    });
+
+    // The monitor's tick step, its grace window after a failed round, and the evaluate wrapper's default bound and the probe a timeout streak arms.
+    const TICK_MS = makeStreamSettings().monitorInterval;
+    const GRACE_MS = 10000;
+    const EVALUATE_BOUND_MS = 15000;
+    const PROBE_MS = 2000;
+
+    /**
+     * Builds the deps of an unmarked browser for a real monitor on the row's clock, with every fullscreen collaborator at rest.
+     * @returns The dependency set.
+     */
+    function makeMonitorDeps(): MonitorDeps {
+
+      return {
+
+        clock,
+        getCaptureImpairment: (): null => null,
+        isLoginOnScreen: (): boolean => false,
+        readFullscreenOwner: async (): Promise<"video"> => "video",
+        restoreVideoFullscreen: async (): Promise<{ result: "not-needed" }> => ({ result: "not-needed" }),
+        syncWindowVisibility: async (): Promise<void> => undefined,
+        watchFullscreenChanges: (): (() => void) => (): void => undefined
+      };
+    }
+
+    /**
+     * Advances the row's clock in tick-sized steps, letting each tick's work settle before the next.
+     * @param totalMs - How much time to advance.
+     */
+    async function advanceMonitors(totalMs: number): Promise<void> {
+
+      for(let remaining = totalMs; remaining > 0; remaining -= TICK_MS) {
+
+        clock.advance(Math.min(TICK_MS, remaining));
+
+        if(polled) {
+
+          polled.info.lastPlaylistRequest = clock.now();
+        }
+
+        // Sequential by definition: each step must let the work it caused settle before the next step fires.
+        // eslint-disable-next-line no-await-in-loop
+        await flushMicrotasks();
+      }
+    }
+
+    /**
+     * Drives one evaluate timeout strike against a page that does not answer: the first of a streak lapses at the full bound, every later one at the probe.
+     * @param first - Whether the strike opens the streak.
+     */
+    async function driveStrike(first: boolean): Promise<void> {
+
+      await advanceMonitors(TICK_MS);
+      await advanceMonitors(first ? EVALUATE_BOUND_MS : PROBE_MS);
+    }
+
+    /**
+     * Drives the strikes that take a tab past its timeout streak, which fires the unresponsive tab's replacement round.
+     */
+    async function driveHungTab(): Promise<void> {
+
+      await driveStrike(true);
+      await driveStrike(false);
+      await driveStrike(false);
+      await settleTurns();
+    }
+
+    describe("the early start, the race and the held tab", () => {
+
+      // The phrase a switch the background tab won names the source it left by.
+      const RACE_PHRASE = "stayed stuck after a tab replacement";
+
+      // The source a stream plays, as each status names its row.
+      const SOURCE_LABEL = "ABC.com";
+
+      // The monitor's segment staleness timeout, a copy of its closure-scoped constant.
+      const STALENESS_MS = 20000;
+
+      /**
+       * A monitor as the race reads it: whether its delivery window is open, which the row sets, the freeze answer of each hold armed on it, how many of its
+       * holds were disposed, and how many times it was disposed.
+       */
+      interface RacedMonitor {
+
+        disposals: number;
+        readonly freezes: (() => void)[];
+        readonly handle: MonitorHandle;
+        holdsDisposed: number;
+        open: boolean;
+      }
+
+      // Each attempt's monitor, in the order the attempts' setups returned, as the results are.
+      let monitors: RacedMonitor[];
+
+      beforeEach(() => {
+
+        monitors = [];
+      });
+
+      /**
+       * Builds a monitor the race reads, its window closed until the row opens it.
+       * @returns The monitor.
+       */
+      function makeRacedMonitor(): RacedMonitor {
+
+        const metrics = createRecoveryMetrics();
+        const state = { disposals: 0, freezes: [] as (() => void)[], holdsDisposed: 0, open: false };
+        const dispose = (): void => { state.disposals++; };
+        const handle: MonitorHandle = {
+
+          deliveryWindowOpen: (): boolean => state.open,
+          dispose,
+          getMetrics: () => metrics,
+          holdReadyTab: (onFreeze): Disposable => {
+
+            state.freezes.push(onFreeze);
+
+            return { [Symbol.dispose]: (): void => { state.holdsDisposed++; } };
+          },
+          [Symbol.dispose]: dispose
+        };
+
+        return Object.assign(state, { handle });
+      }
+
+      /**
+       * Releases a result as setup's own release does, disposing its monitor and capture and closing its page.
+       * @param played - The result.
+       * @returns The result with that release.
+       */
+      function withRelease(played: StreamSetupResult): StreamSetupResult {
+
+        return { ...played, cleanup: async (): Promise<void> => {
+
+          played.monitor.dispose();
+          played.captureSession.dispose();
+          await played.page.close();
+        } };
+      }
+
+      /**
+       * Answers each attempt's setup with a monitor the race reads and setup's own release, the source's profile capturing a static page when the row says so.
+       * @param options - The script's options.
+       * @param options.staticSource - Whether the channel's own website captures a static page.
+       * @returns The script.
+       */
+      function racedScript({ staticSource = false }: { staticSource?: boolean } = {}): SwitchScript {
+
+        return { result: (options, played): StreamSetupResult => {
+
+          const raced = makeRacedMonitor();
+
+          monitors.push(raced);
+
+          return withRelease({ ...played, monitor: raced.handle, profile: (staticSource && (options.sourceKey === CHANNEL)) ?
+            { ...played.profile, staticCapture: true } : played.profile });
+        } };
+      }
+
+      /**
+       * Builds an attempt that tunes until the row lets it return.
+       * @param gate - The gate the row resolves.
+       * @returns The attempt's answer.
+       */
+      function heldUntil(gate: PromiseWithResolvers<undefined>): Answer {
+
+        return { answer: "play", during: async (): Promise<void> => { await gate.promise; } };
+      }
+
+      /**
+       * Hands the stream's owner the word a monitor gives when the source struggles, or recovered, and lets what it starts run.
+       * @param word - Which word.
+       */
+      async function tell(word: "onSourceRecovered" | "onSourceStruggling"): Promise<void> {
+
+        const handOff = handed[0]?.[word];
+
+        assert.ok(handOff, "precondition: the walk handed its setups the owner's hand-offs");
+        handOff();
+
+        await settleTurns();
+      }
+
+      /**
+       * Tunes a stream whose next source's tab becomes ready while the source's window is open, so the stream holds it.
+       * @param options - The tune's pretune flag.
+       * @param options.preTuned - Whether the stream is pretuned.
+       * @returns The stream's entry, the source's monitor, and the held tab's monitor.
+       */
+      async function holdNextSource(options: { preTuned?: boolean } = {}): Promise<{ entry: StreamRegistryEntry; held: RacedMonitor; source: RacedMonitor }> {
+
+        const entry = await tuneStream(makeSwitchDeps([], racedScript()), options);
+        const [source] = monitors;
+
+        assert.ok(source, "precondition: the source's monitor is the race's");
+        source.open = true;
+
+        await tell("onSourceStruggling");
+
+        const [ , held ] = monitors;
+
+        assert.ok(held, "precondition: the next source's tab became ready");
+        assert.equal(entry.failover?.phase.kind, "holding", "precondition: and is held beside the source");
+
+        return { entry, held, source };
+      }
+
+      /**
+       * Reads whether a held tab was released as setup's own release does: its page closed, its capture disposed, its monitor disposed.
+       * @param index - The tab's result index.
+       * @returns True when each was released.
+       */
+      function releasedTab(index: number): boolean {
+
+        const result = results[index];
+
+        return (result !== undefined) && result.page.isClosed() && result.captureSession.disposed && ((monitors[index]?.disposals ?? 0) > 0);
+      }
+
+      test("a tab held beside the stream stands past the failover walk's ceiling, its attempt never aborted", async () => {
+
+        await holdNextSource();
+
+        const candidate = handed[1];
+
+        assert.ok(candidate, "precondition: the next source's attempt was handed");
+
+        clock.advance(SETUP_CEILING_MS);
+        await settleTurns();
+
+        assert.equal(candidate.signal.aborted, false, "the walk's ceiling, disposed at the hold, aborts nothing");
+      });
+
+      test("a failover walk the source's recovery ended leaves no timer on the clock once its candidate answers", async () => {
+
+        const gate = Promise.withResolvers<undefined>();
+        const entry = await tuneStream(makeSwitchDeps([ "play", heldUntil(gate) ], racedScript()));
+        const idle = clock.pending;
+
+        await tell("onSourceStruggling");
+
+        assert.equal(clock.pending, idle + 1, "precondition: the walk arms its ceiling");
+
+        await tell("onSourceRecovered");
+        gate.resolve(undefined);
+        await settleTurns();
+
+        assert.equal(entry.failover?.phase.kind, "idle", "precondition: the recovery ended the walk");
+        assert.equal(clock.pending, idle, "and the walk its owner ended leaves no timer");
+      });
+
+      test("a candidate whose walk the source's recovery ended settles nothing though the ceiling lapses before its setup unwinds, its source left in " +
+        "the order for the next struggle", async () => {
+
+        const gate = Promise.withResolvers<undefined>();
+        const entry = await tuneStream(makeSwitchDeps([ "play", heldUntil(gate) ], racedScript()));
+
+        await tell("onSourceStruggling");
+
+        assert.equal(entry.sourceAttempts[1]?.outcome, null, "precondition: the next source's attempt is recorded and still tuning");
+
+        await tell("onSourceRecovered");
+
+        assert.equal(entry.failover?.phase.kind, "idle", "precondition: the recovery ended the walk");
+
+        clock.advance(SETUP_CEILING_MS);
+        await settleTurns();
+
+        assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [CHANNEL], "the candidate lists no row");
+        assert.deepEqual(entry.failover.order.map(({ key }) => key), [ "abc-hulu", "abc-yttv" ], "and its source stays in the order, untried");
+        assert.equal(getRecentFailurePhrase("abc-hulu"), null, "with no recent failure");
+
+        gate.resolve(undefined);
+        await settleTurns();
+
+        assert.deepEqual(released, ["abc-hulu"], "and its late return is released");
+      });
+
+      test("a background tab that plays before the second replacement delivers takes the stream under the race's phrase, the replacement in flight " +
+        "discarded", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const error = t.mock.method(LOG, "error", () => undefined);
+        const candidate = Promise.withResolvers<undefined>();
+        const replacementTune = Promise.withResolvers<undefined>();
+
+        t.mock.method(LOG, "info", () => undefined);
+        t.mock.method(LOG, "debug", () => undefined);
+
+        // The replacement capture the source's second round tunes, once its tune returns.
+        const replaced: { fresh: Nullable<StreamSetupResult> } = { fresh: null };
+
+        const deps: InitializeStreamDeps = { ...makeSwitchDeps([ "play", heldUntil(candidate) ], racedScript()), tabReplacement: { clock,
+          createPageWithCapture: async (): Promise<CreatePageWithCaptureResult> => {
+
+            await replacementTune.promise;
+
+            const options = handed[0];
+
+            assert.ok(options, "precondition: the source's setup was handed its options");
+            const fresh = makePlayedSetupResult(options).result;
+
+            replaced.fresh = fresh;
+
+            return { captureSession: fresh.captureSession, context: fresh.page, directTune: false, manifestInterception: null, page: fresh.page };
+          }, unregisterManagedPage: (): void => undefined } };
+        const entry = await tuneStream(deps);
+        const [source] = monitors;
+
+        assert.ok(source, "precondition: the source's monitor is the race's");
+
+        await tell("onSourceStruggling");
+
+        assert.equal(handed[1]?.sourceKey, "abc-hulu", "the struggling source starts the next source's tune");
+        assert.equal(entry.failover?.phase.kind, "tuning", "holding no ending");
+
+        // The source's second replacement round starts its tune.
+        const factory = handed[0]?.onTabReplacementFactory;
+
+        assert.ok(factory, "precondition: the source's attempt builds its replacement handler");
+
+        const replacing = factory(entry.id, entry.streamIdStr, makeProfile())();
+
+        await settleTurns();
+        candidate.resolve(undefined);
+        await settleTurns();
+
+        assert.equal(entry.page, results[1]?.page, "the background tab takes the stream");
+        assert.equal(source.disposals, 1, "the source's monitor is disposed at the switch");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, RACE_PHRASE ]], "under the race's phrase");
+        assert.deepEqual(linesOf(error, OWNER_LINE), [], "with no owner's line");
+        assert.deepEqual(entry.sourceAttempts.map(({ key, outcome }) => ({ key, outcome })), [
+          { key: CHANNEL, outcome: { kind: "failedMidStream", phrase: RACE_PHRASE } }, { key: "abc-hulu", outcome: { kind: "played" } } ],
+        "the record settles the source as failed mid-stream and the background tab as played");
+        assert.equal(getRecentFailurePhrase(CHANNEL), RACE_PHRASE, "the source is tried last for a while");
+
+        replacementTune.resolve(undefined);
+
+        assert.equal(await replacing, null, "the replacement's tune returning after the switch is discarded");
+        assert.ok(replaced.fresh?.captureSession.disposed && replaced.fresh.page.isClosed(), "its fresh capture disposed and its page closed");
+        assert.equal(entry.page, results[1]?.page, "and the stream stays on the background tab");
+      });
+
+      test("a second replacement that delivers first holds the background tab beside the stream, which closes with no row listing it once the window " +
+        "holds", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const { entry, held, source } = await holdNextSource();
+
+        assert.equal(entry.page, results[0]?.page, "the stream stays on its source");
+        assert.equal(source.freezes.length, 1, "whose monitor arms the freeze check for the held tab");
+        assert.equal(held.disposals, 0, "and the held tab's monitor runs beside it");
+        assert.deepEqual(projectSourceAttempts(entry.sourceAttempts).map(({ label }) => label), [SOURCE_LABEL], "the held tab lists no row");
+
+        await tell("onSourceRecovered");
+
+        assert.equal(entry.failover?.phase.kind, "idle", "the held window releases the background tab");
+        assert.ok(releasedTab(1), "closing its page and disposing its capture and monitor");
+        assert.equal(source.holdsDisposed, 1, "and disarming the freeze check");
+        assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [CHANNEL], "its record dropped");
+        assert.deepEqual(entry.failover.order.map(({ key }) => key), [ "abc-hulu", "abc-yttv" ], "and its source left untried");
+        assert.equal(getRecentFailurePhrase("abc-hulu"), null, "with no recent failure");
+        assert.equal(entry.page, results[0]?.page, "the stream playing on its source");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [], "with no switch");
+      });
+
+      test("a second replacement that delivers first and then fails at an ending moves the stream to the held tab at that ending, tuning nothing more", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const { entry, source } = await holdNextSource();
+
+        await giveUp("tabStayedStuck");
+
+        assert.equal(entry.page, results[1]?.page, "the stream moves to the held tab");
+        assert.equal(handed.length, 2, "with no tune of its own");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, "stayed stuck through its tab replacements" ]],
+          "under the ending's phrase");
+        assert.ok(source.holdsDisposed >= 1, "the freeze check disarmed");
+        assert.equal(entry.failover?.phase.kind, "idle", "and the failover idle");
+      });
+
+      test("a second replacement that delivers first and then freezes moves the stream to the held tab at the freeze under the race's phrase, giving " +
+        "nothing up", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const error = t.mock.method(LOG, "error", () => undefined);
+        const { entry, source } = await holdNextSource();
+
+        source.freezes[0]?.();
+        await settleTurns();
+
+        assert.equal(entry.page, results[1]?.page, "the hold's freeze moves the stream to the held tab");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, RACE_PHRASE ]], "under the race's phrase");
+        assert.equal(error.mock.calls.length, 0, "with no error line");
+        assert.equal(source.disposals, 1, "the source's monitor disposed");
+        assert.equal(entry.sourceAttempts[0]?.outcome?.kind, "failedMidStream", "and its source settled as failed mid-stream");
+      });
+
+      test("a source capturing a static page switches to the background tab at once, whatever its window reads", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const entry = await tuneStream(makeSwitchDeps([], racedScript({ staticSource: true })));
+        const [source] = monitors;
+
+        assert.ok(source, "precondition: the source's monitor is the race's");
+        assert.equal(entry.failover?.playing.staticCapture, true, "precondition: the source captures a static page");
+        source.open = true;
+
+        await tell("onSourceStruggling");
+
+        assert.equal(entry.page, results[1]?.page, "the stream moves to the background tab");
+        assert.equal(source.freezes.length, 0, "holding nothing beside the source");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, RACE_PHRASE ]], "under the race's phrase");
+      });
+
+      test("a held tab whose capture ended by the source's ending is released and the walk resumes at the next candidate under that ending", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const { entry } = await holdNextSource();
+
+        results[1]?.captureSession.fault(new Error("The recording ended."));
+        await settleTurns();
+        await giveUp("breakerTripped");
+
+        const outcome = entry.sourceAttempts[1]?.outcome;
+
+        assert.ok(released.includes("abc-hulu"), "the held tab is released");
+        assert.ok((outcome?.kind === "next") && (outcome.phrase === "did not start playing"), "and settles as a tune that did not start playing");
+        assert.equal(handed[2]?.sourceKey, "abc-yttv", "the walk resumes at the next candidate");
+        assert.equal(entry.page, results[2]?.page, "which takes the stream");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "YouTube TV", "ABC", SOURCE_LABEL, "kept failing its recovery" ]],
+          "under the ending's phrase");
+      });
+
+      test("a source whose window holds while the walk still tunes aborts the walk, the outrun candidate settling nothing", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const entry = await tuneStream(makeSwitchDeps([ "play", { answer: "play", during: async (options): Promise<void> => {
+
+          await new Promise<never>((_resolve, reject) => {
+
+            options.signal.addEventListener("abort", () => { reject(unplayed()); }, { once: true });
+          });
+        } } ], racedScript()));
+
+        await tell("onSourceStruggling");
+
+        assert.equal(entry.failover?.phase.kind, "tuning", "precondition: the next source tunes");
+
+        await tell("onSourceRecovered");
+
+        assert.equal(handed[1]?.signal.aborted, true, "the source's recovery aborts the background tune");
+        assert.equal(entry.failover.phase.kind, "idle", "and returns the failover to idle");
+        assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [CHANNEL], "the outrun candidate lists no record");
+        assert.equal(getRecentFailurePhrase("abc-hulu"), null, "records no recent failure");
+        assert.deepEqual(entry.failover.order.map(({ key }) => key), [ "abc-hulu", "abc-yttv" ], "and stays untried");
+        assert.deepEqual(fallbackLines(warn), [], "with no fallback line");
+        assert.ok(getStream(entry.id), "the stream playing on");
+      });
+
+      test("a source that recovers and later struggles again has its candidate tried again with no row listing the first try, a second hold arming " +
+        "afresh", async (t) => {
+
+        t.mock.method(LOG, "warn", () => undefined);
+
+        const { entry, source } = await holdNextSource();
+
+        await tell("onSourceRecovered");
+
+        assert.ok(releasedTab(1), "precondition: the first hold released its tab");
+
+        await tell("onSourceStruggling");
+
+        assert.equal(handed[2]?.sourceKey, "abc-hulu", "the second struggle tries the candidate again");
+        assert.equal(entry.failover?.phase.kind, "holding", "and holds its tab");
+        assert.equal(source.freezes.length, 2, "a second hold armed");
+        assert.equal(source.holdsDisposed, 1, "the first disarmed");
+        assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [ CHANNEL, "abc-hulu" ], "one record for the candidate");
+
+        source.freezes[1]?.();
+        await settleTurns();
+
+        assert.deepEqual(projectSourceAttempts(entry.sourceAttempts).map(({ label, phrase }) => ({ label, phrase })), [ { label: SOURCE_LABEL, phrase: RACE_PHRASE },
+          { label: "Hulu", phrase: null } ], "and the rows list the switch alone");
+      });
+
+      test("an ending while the walk tunes holds the stream for the walk, which then switches under that ending", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+        const error = t.mock.method(LOG, "error", () => undefined);
+        const candidate = Promise.withResolvers<undefined>();
+        const entry = await tuneStream(makeSwitchDeps([ "play", heldUntil(candidate) ], racedScript()));
+        const [source] = monitors;
+
+        assert.ok(source, "precondition: the source's monitor is the race's");
+        source.open = true;
+
+        await tell("onSourceStruggling");
+        await giveUp("tabStayedStuck");
+
+        assert.ok(getStream(entry.id), "the stream waits on the walk");
+        assert.equal(handed.length, 2, "tuning nothing more");
+        assert.deepEqual(linesOf(error, OWNER_LINE), [], "and ending nothing");
+
+        candidate.resolve(undefined);
+        await settleTurns();
+
+        assert.equal(entry.page, results[1]?.page, "the walk's candidate takes the stream");
+        assert.equal(source.freezes.length, 0, "beside a source given up, holding nothing");
+        assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, "stayed stuck through its tab replacements" ]],
+          "under the ending's phrase");
+      });
+
+      test("a termination, the idle sweep and a fallback-off takeover's termination while a tab is held each release the held tab", async (t) => {
+
+        t.mock.method(LOG, "warn", () => undefined);
+        t.mock.method(LOG, "error", () => undefined);
+
+        const terminated = await holdNextSource();
+
+        terminateStream(terminated.entry.id, CHANNEL, "test ending");
+        await settleTurns();
+
+        assert.ok(releasedTab(1), "a termination releases the held tab");
+
+        handed = [];
+        monitors = [];
+        results = [];
+
+        const swept = await holdNextSource();
+
+        swept.entry.info.lastPlaylistRequest = 0;
+        cleanupIdleStreams();
+        await settleTurns();
+
+        assert.equal(getStream(swept.entry.id), undefined, "precondition: the idle sweep ended the stream");
+        assert.ok(releasedTab(1), "and the sweep releases the held tab");
+
+        handed = [];
+        monitors = [];
+        results = [];
+
+        const taken = await holdNextSource({ preTuned: true });
+        const { res } = makeReqRes();
+
+        setChannelSources({ [CHANNEL]: { first: ["abc-hulu"] } });
+
+        assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, res), undefined, "precondition: the request ends the pretune to start its own tune");
+        await settleTurns();
+
+        assert.equal(getStream(taken.entry.id), undefined, "the pretune ends");
+        assert.ok(releasedTab(1), "and its termination releases the held tab");
+      });
+
+      test("a fallback-off takeover of a pretune ends a walk holding no ending and takes the stream, and releases a held tab", async () => {
+
+        const candidate = Promise.withResolvers<undefined>();
+        const tuning = await tuneStream(makeSwitchDeps([ "play", heldUntil(candidate) ], racedScript()), { preTuned: true });
+
+        await tell("onSourceStruggling");
+
+        assert.equal(tuning.failover?.phase.kind, "tuning", "precondition: the walk tunes with no ending held");
+        assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, makeReqRes().res), tuning.id, "the request takes the stream");
+        assert.equal(tuning.fallbackOff, true, "turning its fallback off");
+        assert.equal(handed[1]?.signal.aborted, true, "and ending the walk");
+        assert.equal(tuning.failover.phase.kind, "idle", "its failover idle");
+
+        candidate.resolve(undefined);
+        await settleTurns();
+
+        assert.deepEqual(released, ["abc-hulu"], "the walk's late return released");
+        assert.equal(tuning.page, results[0]?.page, "the stream playing on its source");
+
+        terminateStream(tuning.id, CHANNEL, "test ending");
+        handed = [];
+        monitors = [];
+        results = [];
+
+        const holding = await holdNextSource({ preTuned: true });
+
+        assert.equal(joinChannelStream(CHANNEL, { fallbackOff: true }, makeReqRes().res), holding.entry.id, "a request takes a stream holding a tab");
+        assert.ok(releasedTab(1), "releasing the held tab");
+        assert.equal(holding.entry.failover?.phase.kind, "idle", "its failover idle");
+        assert.equal(holding.entry.page, results[0]?.page, "the stream playing on its source");
+      });
+
+      test("a walk whose candidates each fail with no ending held leaves the stream playing, each candidate's row marked as a failover's", async (t) => {
+
+        t.mock.method(LOG, "warn", () => undefined);
+
+        const error = t.mock.method(LOG, "error", () => undefined);
+        const entry = await tuneStream(makeSwitchDeps([ "play", unplayed(), unplayed() ], racedScript()));
+
+        await tell("onSourceStruggling");
+
+        assert.ok(getStream(entry.id), "the stream plays on");
+        assert.equal(entry.failover?.phase.kind, "idle", "its failover idle");
+        assert.deepEqual(entry.failover.order, [], "with no candidate left untried");
+        assert.deepEqual(linesOf(error, OWNER_LINE), [], "and no owner's line");
+        assert.deepEqual(projectSourceAttempts(entry.sourceAttempts).map(({ failover, label, phrase }) => ({ failover, label, played: phrase === null })), [
+          { failover: undefined, label: SOURCE_LABEL, played: true }, { failover: true, label: "Hulu", played: false },
+          { failover: true, label: "YouTube TV", played: false } ], "each candidate's row is marked as a failover's");
+      });
+
+      /**
+       * Advances the row's clock tick by tick, a client polling the stream throughout, and lets each tick's work settle before the next.
+       * @param totalMs - How much time to advance.
+       */
+      async function advanceTicks(totalMs: number): Promise<void> {
+
+        for(let remaining = totalMs; remaining > 0; remaining -= TICK_MS) {
+
+          clock.advance(Math.min(TICK_MS, remaining));
+
+          if(polled) {
+
+            polled.info.lastPlaylistRequest = clock.now();
+          }
+
+          // Sequential by definition: each step must let the work it caused settle before the next step fires.
+          // eslint-disable-next-line no-await-in-loop
+          await settleTurns();
+        }
+      }
+
+      test("a source's own capture that resumes after a failed stuck round holds the background tab beside it, released once its window holds", async (t) => {
+
+        t.mock.method(LOG, "info", () => undefined);
+        t.mock.method(LOG, "warn", () => undefined);
+        t.mock.method(LOG, "error", () => undefined);
+        t.mock.method(LOG, "debug", () => undefined);
+
+        const candidate = Promise.withResolvers<undefined>();
+
+        let index = 1;
+        let playhead = 0;
+
+        const segmenter = { getContinuitySnapshot: (): SegmenterContinuity => ({ startingSegmentIndex: index }), getSegmentIndex: (): number => index,
+          stop: (): void => undefined } as unknown as FMP4SegmenterResult;
+
+        // The source's attempt carries a real monitor on a page whose video plays on every read, handed the owner's hand-offs, whose replacements each fail.
+        const deps = makeSwitchDeps([ "play", heldUntil(candidate) ], { result: (options, played, onSourceFailed): StreamSetupResult => {
+
+          if(options.sourceKey !== CHANNEL) {
+
+            return withRelease(played);
+          }
+
+          const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+            call.resolve({ currentTime: ++playhead, ended: false, error: false, muted: false, networkState: 1, paused: false, readyState: 2, videoHeight: 0,
+              videoWidth: 0, volume: 1 });
+          } });
+          const page = Object.assign(fake.page, { close: async (): Promise<void> => { fake.setClosed(true); } });
+          const monitor = monitorPlaybackHealth(page, page, makeProfile(), options.url, options.streamId, { channelName: "ABC", metrics: options.metrics,
+            numericStreamId: options.numericStreamId, serviceName: "Stub", settings: options.settings, startTime: options.startTime }, { onSourceFailed,
+            onSourceRecovered: options.onSourceRecovered, onSourceStruggling: options.onSourceStruggling, onTabReplacement: async (): Promise<null> => null },
+          makeMonitorDeps());
+
+          t.after(() => { monitor.dispose(); });
+
+          return { ...played, monitor, page };
+        } });
+        const entry = await tuneStream(deps);
+        const session = isCaptureIdentity(entry) ? entry.identity.captureSession : null;
+
+        assert.ok(session, "precondition: the stream holds a capture");
+        Object.defineProperty(session, "segmenter", { get: (): FMP4SegmenterResult => segmenter });
+        polled = entry;
+
+        // The frozen index's staleness round fails on the page still open, a stuck round short of the end.
+        await advanceTicks(STALENESS_MS + (TICK_MS * 2));
+
+        assert.equal(handed[1]?.sourceKey, "abc-hulu", "the struggling source starts the next source's tune");
+
+        index++;
+        await advanceTicks(TICK_MS);
+
+        assert.equal(entry.monitor?.deliveryWindowOpen(), true, "precondition: the source's own resumed capture opened its window");
+
+        candidate.resolve(undefined);
+        await settleTurns();
+
+        assert.equal(entry.failover?.phase.kind, "holding", "the background tab ready inside that window is held");
+        assert.equal(entry.page, results[0]?.page, "beside the source the stream still plays");
+
+        // The phase as each tick leaves it, read through a call, since the ticks move it.
+        const phase = (): string | undefined => entry.failover?.phase.kind;
+
+        for(let tick = 0; (tick < ((STALENESS_MS / TICK_MS) + 4)) && (phase() === "holding"); tick++) {
+
+          index++;
+
+          // Sequential by definition: each segment is read on its own tick.
+          // eslint-disable-next-line no-await-in-loop
+          await advanceTicks(TICK_MS);
+        }
+
+        assert.equal(entry.failover.phase.kind, "idle", "the resumed capture's held window releases the background tab");
+        assert.ok(results[1]?.page.isClosed() && results[1].captureSession.disposed, "closing its page and disposing its capture");
+        assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [CHANNEL], "its record dropped");
+        assert.equal(entry.page, results[0]?.page, "and the stream plays on its source");
+      });
+    });
+  });
+
+  describe("a head start beside a slow tune", () => {
+
+    // How long an attempt may show no video past its capture's acquisition before the walk tunes a head start beside it, a copy of the walk's delay.
+    const HEAD_START_MS = 17000;
+
+    /**
+     * An attempt the row settles by hand. It tells its capture's acquisition when the row says, and it rejects with the stream's stop once its signal aborts, as
+     * a real setup does, unless the row's double ignores its signal, as a step that takes no signal does.
+     */
+    interface HeldTune {
+
+      // Tells the walk the attempt's capture was acquired, as its establishment does once the capture lock resolves.
+      readonly acquire: () => void;
+
+      // Settles the attempt with a failure.
+      readonly fail: (error: Error) => void;
+
+      // What the attempt's setup was handed.
+      readonly options: StreamSetupOptions;
+
+      // Settles the attempt as played.
+      readonly play: () => void;
+    }
+
+    // Each attempt as its setup began, the capture starts the double reports waiting for the lock, the source of each result a walk released, and the owner's
+    // hand-off the walk handed its setups.
+    let tunes: HeldTune[];
+    let waiters: number;
+    let released: (string | undefined)[];
+    let handoff: Nullable<MonitorCallbacks["onSourceFailed"]>;
+
+    beforeEach(() => {
+
+      tunes = [];
+      waiters = 0;
+      released = [];
+      handoff = null;
+    });
+
+    /**
+     * Builds the collaborators a head-start row's tune reaches: a setup whose every attempt the row settles by hand, each result recording its release, the waiter
+     * count the row sets, and the collaborators after setup.
+     * @param ignoresSignal - Whether an attempt ignores its signal, so an attempt the walk lets go can still return late.
+     * @returns The substituted collaborators.
+     */
+    function makeHeadStartDeps(ignoresSignal = false): InitializeStreamDeps {
+
+      return {
+
+        ...makeAfterSetupDeps(clock),
+        clock,
+        countCaptureWaiters: (): number => waiters,
+        setupStream: async (options: StreamSetupOptions, onSourceFailed: MonitorCallbacks["onSourceFailed"]): Promise<StreamSetupResult> => {
+
+          handed.push(options);
+          handoff = onSourceFailed;
+
+          const settled = Promise.withResolvers<StreamSetupResult>();
+
+          tunes.push({ acquire: (): void => { options.onCaptureAcquired?.(); }, fail: settled.reject, options, play: (): void => {
+
+            const result = playedResult(options);
+
+            settled.resolve({ ...result, cleanup: async (): Promise<void> => {
+
+              released.push(options.sourceKey);
+              await result.cleanup();
+            } });
+          } });
+
+          if(!ignoresSignal) {
+
+            options.signal.addEventListener("abort", () => { settled.reject(failedWith(new DOMException("This operation was aborted", "AbortError"))); },
+              { once: true });
+          }
+
+          return settled.promise;
+        }
+      };
+    }
+
+    /**
+     * Validates the channel and starts its tune through the blocking path, its starter waiting throughout, as the time limit's rows start theirs.
+     * @param deps - The collaborators.
+     * @returns The tune's stream id, or the failure it threw.
+     */
+    async function startTune(deps: InitializeStreamDeps): Promise<{ error?: unknown; streamId?: Nullable<number> }> {
+
+      const validation = validateChannel(CHANNEL);
+
+      assert.ok(validation.valid, "precondition: the channel validates");
+
+      try {
+
+        return { streamId: await initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true,
+          firstSource: validation.firstSource, sources: validation.sources }, deps) };
+      } catch(error) {
+
+        return { error };
+      }
+    }
+
+    /**
+     * Tells the walk's first attempt's acquisition and lets the delay run out, the attempt still unsettled, so its head start falls due.
+     */
+    async function lapseHeadStart(): Promise<void> {
+
+      await flushMicrotasks();
+      tunes[0]?.acquire();
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+    }
+
+    /**
+     * Reads a stream's record of its attempts, each by its source and how it settled.
+     * @param entry - The stream's entry.
+     * @returns Each record's key and outcome kind, in order.
+     */
+    function records(entry: StreamRegistryEntry): { key: string; kind: string | undefined }[] {
+
+      return entry.sourceAttempts.map(({ key, outcome }) => ({ key, kind: outcome?.kind }));
+    }
+
+    test("a head start comes due its delay past the attempt's capture acquisition and not before, so a late acquisition takes it that much later", async () => {
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await flushMicrotasks();
+
+      // The attempt waits on the capture lock before it acquires, so the delay from its start runs out before the delay from its acquisition does.
+      clock.advance(5000);
+      tunes[0]?.acquire();
+      clock.advance(HEAD_START_MS - 1);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 1, "no head start opens short of the delay from the acquisition, though the delay from the attempt's start has passed");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ CHANNEL, "abc-hulu" ], "the head start tunes the next source the delay past the acquisition");
+
+      tunes[1]?.play();
+
+      const { streamId } = await outcome;
+
+      assert.ok(getStream(streamId ?? 0), "and the stream plays");
+    });
+
+    test("a head start due while another capture waits for the lock opens none, the lapse read once", async () => {
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      waiters = 1;
+      await lapseHeadStart();
+
+      assert.equal(tunes.length, 1, "no head start opens while another capture waits for the lock");
+
+      waiters = 0;
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 1, "and the attempt takes none once the queue drains");
+
+      tunes[0]?.play();
+
+      const { streamId } = await outcome;
+
+      assert.ok(getStream(streamId ?? 0), "the slow attempt plays alone");
+    });
+
+    test("a slow attempt that plays first wins, and the head start it outran is let go alone, its record dropped and its late return released", async () => {
+
+      const outcome = startTune(makeHeadStartDeps(true));
+
+      await lapseHeadStart();
+
+      assert.equal(tunes[1]?.options.sourceKey, "abc-hulu", "precondition: the head start tunes Hulu beside the slow attempt");
+
+      tunes[0]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the slow attempt plays");
+      assert.equal(entry.url, tunes[0]?.options.url, "on its own URL");
+      assert.ok(tunes[1].options.signal.aborted, "the head start's tune is aborted through its own controller");
+      assert.equal(tunes[0]?.options.signal.aborted, false, "and the winner's signal stands");
+      assert.deepEqual(records(entry), [{ key: CHANNEL, kind: "played" }], "the head start's record is dropped, so it lists no row");
+      assert.deepEqual(entry.failover?.order.map(({ key }) => key), [ "abc-hulu", "abc-yttv" ], "and its source stays untried, in the stream's failover order");
+
+      tunes[1].play();
+      await flushMicrotasks();
+
+      assert.deepEqual(released, ["abc-hulu"], "the head start's late return is released");
+      assert.ok(getStream(entry.id), "with the stream still playing");
+    });
+
+    test("a head start the walk let go of that fails later has its late failure noted at debug", async (t) => {
+
+      const debug = t.mock.method(LOG, "debug", () => undefined);
+      const outcome = startTune(makeHeadStartDeps(true));
+
+      await lapseHeadStart();
+
+      assert.equal(tunes[1]?.options.sourceKey, "abc-hulu", "precondition: the head start tunes Hulu beside the slow attempt");
+
+      tunes[0]?.play();
+      await outcome;
+
+      tunes[1].fail(unplayed());
+      await flushMicrotasks();
+
+      assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "The tune the walk let go of for %s failed later: %s.").length, 1,
+        "the late failure of the head start the slow attempt outran is noted once, at debug");
+    });
+
+    test("a head start that plays first wins, the slow attempt aborted with no recent failure, and only the winner's URL reaches the entry", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+
+      const pending = getStream(tunes[0]?.options.numericStreamId ?? 0);
+
+      assert.ok(pending && (tunes.length === 2), "precondition: the head start tunes while the stream sets up");
+      assert.equal(pending.url, tunes[0]?.options.url, "the head start writes no URL to the entry, which holds the slow attempt's");
+      assert.deepEqual(listStreamPages(pending), [ { tuning: true, url: tunes[0]?.options.url }, { tuning: true, url: tunes[1]?.options.url } ],
+        "and the page reader names the head start's page beside the slow attempt's, each tuning");
+
+      tunes[1]?.play();
+
+      const { streamId } = await outcome;
+
+      await flushMicrotasks();
+
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the head start's source plays");
+      assert.equal(entry.url, tunes[1]?.options.url, "and its URL reaches the entry as its setup fills it");
+      assert.ok(tunes[0]?.options.signal.aborted, "the slow attempt is aborted");
+      assert.deepEqual(records(entry), [{ key: "abc-hulu", kind: "played" }], "its record dropped, so it lists no row");
+      assert.equal(getRecentFailurePhrase(CHANNEL), null, "and its aborted tune's rejection records no recent failure");
+      assert.deepEqual(fallbackLines(warn), [], "with no fallback line");
+      assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.source, "abc-hulu", "the channel's record names the source that played");
+    });
+
+    test("a head start never tunes a one-stream service, passing it for the next source on a service that declares more", async () => {
+
+      setServiceOrder([ "directv", "hulu" ]);
+
+      assert.deepEqual(nextWalk(), [ CHANNEL, "abc-directv", "abc-hulu" ], "precondition: DirecTV follows the website");
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+
+      assert.equal(tunes[1]?.options.sourceKey, "abc-hulu", "the head start passes DirecTV, whose service holds one stream, for Hulu");
+
+      tunes[1].play();
+      await outcome;
+    });
+
+    test("a head start never tunes the slow attempt's own service, passing its later source there for the next service's", async () => {
+
+      await mutateChannels((data) => {
+
+        data.channels["abc-mine"] = { canonicalKey: CHANNEL, url: "https://www.hulu.com/live/abc" };
+      });
+      setChannelSources({ [CHANNEL]: { first: [ "abc-hulu", "abc-mine" ] } });
+
+      assert.deepEqual(nextWalk().slice(0, 3), [ "abc-hulu", "abc-mine", CHANNEL ], "precondition: a second Hulu source follows the first");
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+
+      assert.equal(tunes[1]?.options.sourceKey, CHANNEL, "the head start passes the second Hulu source for the website");
+
+      tunes[1].play();
+      await outcome;
+    });
+
+    test("a single source takes no head start", async () => {
+
+      setServiceOrder([]);
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+
+      assert.equal(tunes.length, 1, "no other source tunes beside the channel's one");
+
+      tunes[0]?.play();
+      await outcome;
+    });
+
+    test("a head start due once PrismCast begins shutting down opens none, the walk's boundaries read as it falls due", async () => {
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await flushMicrotasks();
+      tunes[0]?.acquire();
+      setGracefulShutdown(true);
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 1, "no head start opens past a boundary the walk stops at");
+
+      setGracefulShutdown(false);
+      tunes[0]?.play();
+      await outcome;
+    });
+
+    test("a head start passes a source the walk already tried for the next one it has not", async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await flushMicrotasks();
+      tunes[0]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.equal(tunes[1]?.options.sourceKey, "abc-hulu", "precondition: the walk fell back to Hulu");
+
+      tunes[1].acquire();
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+
+      assert.equal(tunes[2]?.options.sourceKey, "abc-yttv", "the head start passes the website the walk already tried for YouTube TV");
+
+      tunes[2].play();
+      await outcome;
+    });
+
+    test("a slow attempt that fails while its head start tunes settles as the walk settles a failure, the head start taking none of its own", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+      tunes[0]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.deepEqual(fallbackLines(warn), [[ "Falling back to %s for %s: %s %s.", "Hulu", "ABC", "ABC.com", "did not start playing" ]],
+        "the fallback line names the head start, which the walk goes on with");
+      assert.equal(getRecentFailurePhrase(CHANNEL), "did not start playing", "and the failure is remembered as the source's own");
+
+      tunes[1]?.acquire();
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 2, "the head start left running takes no head start of its own");
+
+      tunes[1]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the head start plays");
+      assert.deepEqual(records(entry), [ { key: CHANNEL, kind: "next" }, { key: "abc-hulu", kind: "played" } ], "the stream records the failure and the play");
+    });
+
+    test("a head start that fails while the slow attempt tunes settles as the walk settles a failure, the slow attempt taking no second one", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+      tunes[1]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.deepEqual(fallbackLines(warn), [[ "Falling back to %s for %s: %s %s.", "ABC.com", "ABC", "Hulu", "did not start playing" ]],
+        "the fallback line names the slow attempt, which the walk goes on with");
+      assert.equal(getRecentFailurePhrase("abc-hulu"), "did not start playing", "and the head start's failure is remembered as its source's own");
+
+      clock.advance(HEAD_START_MS);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 2, "the slow attempt left running takes no second head start");
+
+      tunes[0]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the slow attempt plays");
+      assert.deepEqual(records(entry), [ { key: CHANNEL, kind: "played" }, { key: "abc-hulu", kind: "next" } ], "the stream records the play and the failure");
+    });
+
+    test("a head start the browser refuses leaves the slow attempt tuning, the walk going on with it rather than ending at the refusal", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+      tunes[1]?.fail(failedWith(new BrowserUnavailableError(5), 503));
+      await flushMicrotasks();
+
+      assert.equal(tunes[0]?.options.signal.aborted, false, "the refusal, which would end a walk before its next attempt, leaves the attempt already tuning");
+      assert.equal(fallbackLines(warn)[0]?.[1], "ABC.com", "and the fallback line names it");
+
+      tunes[0].play();
+
+      const { streamId } = await outcome;
+
+      assert.ok(getStream(streamId ?? 0), "the slow attempt plays");
+    });
+
+    test("once neither attempt runs the walk resumes at the source the head start passed over, ahead of the later sources", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+
+      await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+      assert.deepEqual(nextWalk(), [ "abc-directv", "abc-mine", "abc-hulu", CHANNEL ], "precondition: the second DirecTV source follows the first");
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+
+      assert.equal(tunes[1]?.options.sourceKey, "abc-hulu", "precondition: the head start passes the second DirecTV source for Hulu");
+
+      tunes[0]?.fail(unplayed());
+      await flushMicrotasks();
+      tunes[1].fail(unplayed());
+      await flushMicrotasks();
+
+      assert.equal(tunes[2]?.options.sourceKey, "abc-mine", "the walk resumes at the second DirecTV source, which the head start passed over");
+      assert.equal(fallbackLines(warn)[1]?.[1], labelTuneSource({ url: DIRECTV_URL }, "abc-mine"), "and its fallback line names it");
+
+      tunes[2].play();
+      await outcome;
+    });
+
+    /**
+     * Starts a DirecTV-first tune whose slow attempt on DirecTV meets its limit while a head start tunes Hulu beside it. PrismCast's idle stream on DirecTV is
+     * registered once the walk has begun, so the tune's validation counted none there and ranked DirecTV first.
+     * @returns The tune, settling to its stream id or the failure it threw, and the idle stream.
+     */
+    async function limitBesideHeadStart(): Promise<{ outcome: Promise<{ error?: unknown; streamId?: Nullable<number> }>; peer: StreamRegistryEntry }> {
+
+      rankDirecTVFirst();
+
+      const outcome = startTune(makeHeadStartDeps());
+      const peer = registerPeer(LEFT_MS);
+
+      await lapseHeadStart();
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu" ], "precondition: the head start tunes Hulu beside the slow attempt");
+
+      tunes[0]?.fail(atLimit());
+      await flushMicrotasks();
+
+      return { outcome, peer };
+    }
+
+    test("a limit a slow attempt meets beside a head start ends PrismCast's idle stream there once the head start fails, and tries the source again", async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { outcome, peer } = await limitBesideHeadStart();
+
+      assert.ok(getStream(peer.id), "the idle stream runs on while the head start tunes");
+      assert.deepEqual(readDemotionKeys().domains, [], "and DirecTV's limit is not learned");
+
+      tunes[1]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc-directv" ], "once the head start fails DirecTV is tried again");
+      assert.equal(getStream(peer.id), undefined, "after the idle stream there is ended");
+      assert.deepEqual(reclaimLines(info), [peer.id], "with the reclaim's one line");
+      assert.deepEqual(fallbackLines(warn).map((line) => line[1]), ["Hulu"], "and the one fallback line, at the limit, naming the head start, the retry writing none");
+
+      tunes[2]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the retried source plays");
+      assert.deepEqual(records(entry), [ { key: "abc-hulu", kind: "next" }, { key: "abc-directv", kind: "played" } ], "with no failed row for its first attempt");
+
+      terminateStream(entry.id, CHANNEL, "test stop");
+
+      assert.deepEqual(readDemotionKeys().domains, [], "and the limit the reclaim answered recorded nothing, so with its stream ended nothing is held for DirecTV");
+    });
+
+    test("a limit a slow attempt meets beside a head start ends no stream and learns nothing when the head start plays", async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => undefined);
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const { outcome, peer } = await limitBesideHeadStart();
+
+      tunes[1]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the head start plays");
+      assert.ok(getStream(peer.id), "the idle stream runs on");
+      assert.deepEqual(reclaimLines(info), [], "with no reclaim line");
+      assert.deepEqual(readDemotionKeys().domains, [], "DirecTV's limit is not learned");
+      assert.deepEqual(records(entry), [ { key: "abc-directv", kind: "next" }, { key: "abc-hulu", kind: "played" } ], "and DirecTV's failed row is kept");
+    });
+
+    test("a limit a slow attempt meets beside a head start whose idle stream regains its client ends no stream, learning the limit as the head start fails " +
+      "and resuming at the next untried source", async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { outcome, peer } = await limitBesideHeadStart();
+
+      assert.deepEqual(readDemotionKeys().domains, [], "precondition: DirecTV's limit is not learned while the head start tunes");
+
+      peer.info.lastPlaylistRequest = clock.now();
+      tunes[1]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.ok(getStream(peer.id), "the stream with its client again runs on");
+      assert.deepEqual(reclaimLines(info), [], "with no reclaim line");
+      assert.equal(readStreamLimit(DIRECTV_DOMAIN), "full", "the limit is learned as the head start fails, with the one stream PrismCast holds there");
+      assert.equal(tunes[2]?.options.sourceKey, CHANNEL, "and the walk resumes at its next untried source");
+      assert.deepEqual(fallbackLines(warn).map((line) => line[1]), [ "Hulu", "ABC.com" ], "naming it in its fallback line");
+
+      tunes[2].play();
+      await outcome;
+    });
+
+    // The debug line a walk writes when it tries a source again once PrismCast's idle stream there has ended on its own.
+    const RETRY_AFTER_END = "The tune for %s tries %s again, PrismCast's idle stream there having ended.";
+
+    test("a limit a slow attempt meets beside a head start whose idle stream ends while the head start tunes tries the source again once the head start fails, " +
+      "ending no stream and learning nothing", async (t) => {
+
+      const debug = t.mock.method(LOG, "debug", () => undefined);
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { outcome, peer } = await limitBesideHeadStart();
+
+      // The idle sweep ends the stream the reclaim is held for, as it ends any stream whose client has left, before the head start answers.
+      terminateStream(peer.id, peer.info.storeKey, "no active clients");
+      tunes[1]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc-directv" ], "once the head start fails DirecTV is tried again");
+      assert.deepEqual(reclaimLines(info), [], "with no stream left there to end, so no reclaim line");
+      assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "and no held-none mark sends DirecTV last, the slot the limit met being the ended stream's");
+      assert.deepEqual(readDemotionKeys().domains, [], "the memory learning nothing for it");
+      assert.deepEqual(fallbackLines(warn).map((line) => line[1]), ["Hulu"], "the one fallback line, at the limit, naming the head start, the retry writing none");
+      assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === RETRY_AFTER_END).map((call) => call.arguments.slice(2)),
+        [[ "ABC", labelTuneSource({ url: DIRECTV_URL }, "abc-directv") ]], "and the retry noted once at debug, naming the stream and the source it tries again");
+
+      tunes[2]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry, "the retried source plays");
+      assert.deepEqual(records(entry), [ { key: "abc-hulu", kind: "next" }, { key: "abc-directv", kind: "played" } ], "with no failed row for its first attempt");
+
+      terminateStream(entry.id, CHANNEL, "test stop");
+
+      assert.deepEqual(readDemotionKeys().domains, [], "and with its stream ended nothing is held or learned for DirecTV");
+    });
+
+    test("a limit a slow attempt meets beside a head start whose idle stream gains an MPEG-TS client before the head start fails learns the limit with that one " +
+      "stream held, trying no source again", async (t) => {
+
+      const debug = t.mock.method(LOG, "debug", () => undefined);
+      const info = t.mock.method(LOG, "info", () => undefined);
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const { outcome, peer } = await limitBesideHeadStart();
+
+      peer.mpegTsClientCount = 1;
+      tunes[1]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.ok(getStream(peer.id), "the stream with its client runs on");
+      assert.deepEqual(reclaimLines(info), [], "with no reclaim line");
+      assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === RETRY_AFTER_END), [], "and no retry");
+      assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", CHANNEL ], "the walk resuming at its next untried source");
+      assert.deepEqual(readDemotionKeys().domains, [DIRECTV_DOMAIN], "DirecTV's limit is learned as the head start fails");
+
+      terminateStream(peer.id, peer.info.storeKey, "test stop");
+
+      assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "with the one stream PrismCast held there as its count, so with that stream ended DirecTV reads below it");
+
+      tunes[2]?.play();
+      await outcome;
+    });
+
+    test("a head start that wins leaves the attempt it outran and the source it passed over to later failovers, the outrun source first", async (t) => {
+
+      t.mock.method(LOG, "error", () => undefined);
+      t.mock.method(LOG, "warn", () => undefined);
+
+      await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+      const outcome = startTune(makeHeadStartDeps());
+
+      await lapseHeadStart();
+      tunes[1]?.play();
+
+      const { streamId } = await outcome;
+      const entry = getStream(streamId ?? 0);
+
+      assert.ok(entry && (tunes[1]?.options.sourceKey === "abc-hulu"), "precondition: the head start on Hulu won");
+      assert.deepEqual(entry.failover?.order.map(({ key }) => key), [ "abc-directv", "abc-mine", CHANNEL ],
+        "the stream's failover holds the outrun DirecTV source and the one the head start passed over, in order");
+
+      assert.ok(handoff, "precondition: the walk handed its setups the owner's hand-off");
+      handoff("breakerTripped");
+      await flushMicrotasks();
+
+      assert.equal(tunes[2]?.options.sourceKey, "abc-directv", "a failover from Hulu tries the outrun source first");
+
+      tunes[2].fail(unplayed());
+      await flushMicrotasks();
+
+      assert.equal(tunes[3]?.options.sourceKey, "abc-mine", "and the source the head start passed over next");
+
+      tunes[3].play();
+      await flushMicrotasks();
+
+      assert.equal(getStream(entry.id)?.url, tunes[3].options.url, "where the stream switches");
+    });
+
+    test("a tune that plays before the delay, and an acquisition told after its attempt settled, leave no head start's one-shot on the clock", async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      /* The one-shot, while armed, is the earliest timer on the clock, ahead of the walk's limit, so the clock's next deadline reads it. The count reads it beside
+       * the timers the row arms otherwise: the limit, and the recent failure the demotion memory keeps on the walk's clock for the source that fails.
+       */
+      const outcome = startTune(makeHeadStartDeps());
+
+      await flushMicrotasks();
+
+      const limitDue = clock.nextDeadline;
+      const beforeAcquired = clock.pending;
+
+      tunes[0]?.acquire();
+
+      assert.equal(clock.nextDeadline, clock.now() + HEAD_START_MS, "the first acquisition arms the head start's one-shot");
+      assert.equal(clock.pending, beforeAcquired + 1, "precondition: one timer beside the limit");
+
+      tunes[0]?.acquire();
+
+      assert.equal(clock.pending, beforeAcquired + 1, "and a second acquisition arms no other");
+
+      tunes[0]?.fail(unplayed());
+      await flushMicrotasks();
+
+      assert.equal(clock.nextDeadline, limitDue, "the attempt's settle disposes its one-shot, the walk's limit the earliest timer again");
+
+      tunes[0]?.acquire();
+
+      assert.equal(clock.nextDeadline, limitDue, "and an acquisition told after the settle arms none");
+
+      const beforeSecond = clock.pending;
+
+      tunes[1]?.acquire();
+      clock.advance(HEAD_START_MS - 1);
+      tunes[1]?.play();
+      await outcome;
+
+      assert.equal(clock.pending, beforeSecond - 1, "a tune that plays before its delay disposes its one-shot with the limit, the recent failure the timer left");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.equal(tunes.length, 2, "and no head start opens where its delay would have run out");
+    });
+
+    test("the time limit cuts a slow attempt and its head start alike, each settling as its failure and each late return released, under one line", async (t) => {
+
+      const errors = t.mock.method(LOG, "error", () => undefined);
+      const outcome = startTune(makeHeadStartDeps(true));
+      const deadline = clock.now() + SETUP_CEILING_MS;
+
+      await lapseHeadStart();
+
+      const entry = getStream(tunes[0]?.options.numericStreamId ?? 0);
+
+      assert.ok(entry && (tunes.length === 2), "precondition: the head start tunes beside the slow attempt");
+
+      clock.advance(deadline - clock.now());
+
+      const { error } = await outcome;
+
+      assert.equal((error as StreamSetupError | undefined)?.message, "Stream setup time limit reached.", "the walk answers the limit's failure");
+      assert.equal(errors.mock.calls.filter((call) => call.arguments[0] === "Stream setup time limit reached for %s (%s minutes) - terminating stream.").length, 1,
+        "under the limit's one line");
+      assert.deepEqual(entry.sourceAttempts.map(({ key, outcome: settled, settledAt }) => ({ key, phrase: ((settled !== null) && (settled.kind !== "played")) ?
+        settled.phrase : null, settledAt })), [ { key: CHANNEL, phrase: "did not start playing", settledAt: deadline },
+        { key: "abc-hulu", phrase: "did not start playing", settledAt: deadline } ], "each attempt settles as the limit's failure");
+
+      tunes[0]?.play();
+      tunes[1]?.play();
+      await flushMicrotasks();
+
+      assert.deepEqual(released, [ CHANNEL, "abc-hulu" ], "and each late return is released");
+      assert.equal(clock.pending, 0, "with no timer left");
+    });
+  });
 });
 
 describe("completeStreamSetup - the time limit on a tune's walk", () => {
@@ -1755,11 +3877,11 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
     const outcome = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true, firstSource: validation.firstSource,
       sources: validation.sources }, deps).then((streamId) => ({ streamId }),
       (error: unknown) => ({ error }));
-    const deadline = clock.nextDeadline;
+    const deadline = clock.now() + SETUP_CEILING_MS;
 
-    assert.notEqual(deadline, null, "the walk armed its limit as it began, in the registration's own frame");
+    assert.equal(clock.nextDeadline, deadline, "precondition: the walk armed its limit as it began, in the registration's own frame");
 
-    return { deadline: deadline ?? 0, limitMs: (deadline ?? 0) - clock.now(), outcome };
+    return { deadline, limitMs: SETUP_CEILING_MS, outcome };
   }
 
   test("an attempt still running at the limit is cut: the stream ends with the limit's 500 and one error line, its first source reading failed", async (t) => {
@@ -2157,7 +4279,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     const verdicts: unknown[] = [];
     const boundary = makeBoundary({ failing: ["first.example.test"] }, verdicts);
     const streamId = await initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", sources: SOURCES },
-      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onCircuitBreak) => setupStream(options, onCircuitBreak, boundary) });
+      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onSourceFailed) => setupStream(options, onSourceFailed, boundary) });
 
     try {
 
@@ -2179,6 +4301,31 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     }
   });
 
+  test("the real setup tells the walk its capture's acquisition once, before the tune navigates, and the walk arms the head start's delay there", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const navigations: string[] = [];
+    const acquiredAfter: number[] = [];
+    const boundary = makeBoundary({}, [], navigations);
+    const streamId = await initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", sources: SOURCES }, { ...makeAfterSetupDeps(clock),
+      clock, setupStream: async (options, onSourceFailed) => setupStream({ ...options, onCaptureAcquired: (): void => {
+
+        acquiredAfter.push(navigations.length);
+        options.onCaptureAcquired?.();
+      } }, onSourceFailed, boundary) });
+
+    try {
+
+      assert.ok(getStream(streamId ?? 0), "precondition: the first source played through the real setup");
+      assert.deepEqual(acquiredAfter, [0], "the acquisition is told once, before any navigation");
+      assert.ok(clock.requested.includes(17000), "and the walk armed the head start's delay as it was told");
+    } finally {
+
+      terminateStream(streamId ?? 0, "walk-test", "test cleanup");
+    }
+  });
+
   test("a limit landing in a guided navigation answers its starter at once and hands the capture verdict nothing, never the stream's own stop reason", async (t) => {
 
     t.mock.method(LOG, "debug", () => undefined);
@@ -2193,14 +4340,14 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     let answered = false;
 
     const outcome = initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", sources: GUIDED_SOURCES }, { ...makeAfterSetupDeps(clock),
-      clock, setupStream: async (options, onCircuitBreak) => {
+      clock, setupStream: async (options, onSourceFailed) => {
 
         handedId = options.streamId;
         handedSignal = options.signal;
 
-        return setupStream(options, onCircuitBreak, boundary);
+        return setupStream(options, onSourceFailed, boundary);
       } }).catch((error: unknown) => error);
-    const deadline = clock.nextDeadline ?? 0;
+    const deadline = clock.now() + SETUP_CEILING_MS;
 
     void outcome.then(() => {
 
@@ -2249,7 +4396,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     const profiles: ResolvedSiteProfile[] = [];
 
     await assert.rejects(initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", profileOverride: "fullscreenApi", sources: refused },
-      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
 
         const factory = options.onTabReplacementFactory;
 
@@ -2258,7 +4405,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
           profiles.push(profile);
 
           return factory(numericStreamId, streamId, profile);
-        }) }, onCircuitBreak, makeBoundary({}, []));
+        }) }, onSourceFailed, makeBoundary({}, []));
       } }), { constructor: StreamSetupError, statusCode: 400 });
 
     assert.notDeepEqual(resolveProfile("fullscreenApi"), resolveProfile(FIRST.profile), "precondition: the override names a profile other than the source's own");
