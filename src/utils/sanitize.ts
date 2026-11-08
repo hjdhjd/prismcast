@@ -28,6 +28,18 @@ export function sanitizeString(value: string): string {
 }
 
 /**
+ * Reads one text field of a request body or query, trimmed. A field the client sent as anything but a string - a number, a boolean, null, an array, an object -
+ * reads as the empty string, as an absent field does, so a route that reads the field only through here answers it as it answers an empty field: a required
+ * field with its required sentence, an optional one as absent. A route that sanitizes the text wraps this in sanitizeString.
+ * @param value - The field as the request carries it.
+ * @returns The trimmed text, or the empty string when the field is not a string.
+ */
+export function readTextField(value: unknown): string {
+
+  return (typeof value === "string") ? value.trim() : "";
+}
+
+/**
  * Sanitizes every string-valued own member of an object in place, leaving members of any other type alone. This is the rule a data-collection boundary applies
  * to a whole object rather than to one field at a time: a caller that names its string fields one by one has to be edited every time the shape gains another,
  * and the field it forgets is the one that reaches storage uncleaned. Nesting is not followed - a caller with a nested object calls this again for that object,

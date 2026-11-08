@@ -14,7 +14,8 @@ import { emitChannelUpdate } from "./statusEmitter.ts";
 import { getAllStreams } from "./registry.ts";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
 
-/* This module integrates with the Channels DVR API for show name lookup and channel logo population. Its DVR host and device mappings also serve pretune.
+/* This module integrates with the Channels DVR API for show name lookup and channel logo population. Its DVR host and device mappings, each PrismCast source's
+ * playlist URL among them, also serve pretune.
  *
  * Show names are determined from two sources:
  *
@@ -44,7 +45,8 @@ import { registerConfigChangeHandler } from "../config/reactivity.ts";
  * State and caching strategy:
  * - DVR host: The running configuration's channelsDvr.host, the one copy every reader consults. The boot reads it from the file, discovery writes it and
  *   persists it, and a save that changes it takes effect live, so it outlives the poller and survives restarts
- * - Device channel mappings: Cached for 5 minutes per host, aged on the poller's clock (rarely change)
+ * - Device channel mappings: Cached for 5 minutes per host, aged on the poller's clock (rarely change), each matched source's playlist URL read beside its channels,
+ *   a URL whose read fails standing as none, which pretune reads as no fallback option, until the next refresh
  * - Recording jobs and guide data: Fetched fresh each poll cycle (30 seconds)
  * - Channel logos: Cached by station ID in userChannels.ts, refreshed every 24 hours
  *
@@ -104,6 +106,27 @@ interface ChannelsDvrDevice {
 }
 
 /**
+ * M3U source entry from the Channels DVR /providers/m3u/sources/{name} endpoint, where the name is the source's device ID after its M3U prefix.
+ */
+interface ChannelsDvrM3uSource {
+
+  // The URL the DVR fetches the source's playlist from, with its query.
+  url?: string;
+}
+
+/**
+ * One of PrismCast's own M3U sources in Channels DVR, as a device-mappings refresh reads it.
+ */
+export interface DvrSource {
+
+  // Map of guide number to channel key.
+  readonly guideNumbers: Map<string, string>;
+
+  // The URL the DVR fetches the source's playlist from, with the options its query sets, or null when the DVR answered none.
+  readonly playlistUrl: Nullable<string>;
+}
+
+/**
  * Job entry from Channels DVR /dvr/jobs endpoint.
  */
 interface ChannelsDvrJob {
@@ -129,9 +152,12 @@ interface DeviceMappingsCache {
   // Last refresh timestamp.
   lastRefresh: number;
 
-  // Map of DeviceID -> (Map of GuideNumber -> channel ID).
-  mappings: Map<string, Map<string, string>>;
+  // Map of DeviceID -> the source's guide numbers and playlist URL.
+  mappings: Map<string, DvrSource>;
 }
+
+// The prefix Channels DVR gives an M3U source's device ID ahead of the source's name.
+const M3U_DEVICE_PREFIX = "M3U-";
 
 /**
  * Airing entry from the guide/now endpoint.
@@ -424,7 +450,7 @@ async function updateShowNamesForHost(host: string, port: number, hostStreams: {
     }
 
     // Look up the channel key for this job's guide number.
-    const channelKey = deviceMappings.get(job.Channel);
+    const channelKey = deviceMappings.guideNumbers.get(job.Channel);
 
     if(channelKey) {
 
@@ -515,13 +541,15 @@ export function matchesM3uDevice(deviceChannelIds: Set<string>, prismcastChannel
 
 /**
  * Gets device channel mappings for a DVR host, refreshing the cache if needed. The cache is keyed by host alone and was fetched at the running port, so the
- * channelsDvr. handler clears it when a change includes the port; a host change leaves it, because a host's entry stays valid at the same port.
+ * channelsDvr. handler clears it when a change includes the port; a host change leaves it, because a host's entry stays valid at the same port. A refresh reads
+ * each matched source's playlist URL beside its channels, so the URL a source edited in Channels DVR carries is read at the next refresh, and a read that fails
+ * stands as no URL, which pretune reads as no fallback option, until then.
  * @param host - The DVR server hostname or IP address.
  * @param port - The DVR's API port.
  * @param now - The instant the cache's freshness is measured against.
- * @returns Map of DeviceID -> (Map of GuideNumber -> channel ID).
+ * @returns Map of DeviceID -> the source's guide numbers and playlist URL.
  */
-export async function getDeviceMappings(host: string, port: number, now: number): Promise<Map<string, Map<string, string>>> {
+export async function getDeviceMappings(host: string, port: number, now: number): Promise<Map<string, DvrSource>> {
 
   const cached = deviceMappingsByHost.get(host);
 
@@ -538,7 +566,7 @@ export async function getDeviceMappings(host: string, port: number, now: number)
   const prismcastChannelKeys = new Set(Object.keys(getAllChannels()));
 
   // Build mappings for M3U devices that match PrismCast's channel list.
-  const mappings = new Map<string, Map<string, string>>();
+  const guideMaps = new Map<string, Map<string, string>>();
   const deviceIds: string[] = [];
   let totalChannels = 0;
 
@@ -597,10 +625,16 @@ export async function getDeviceMappings(host: string, port: number, now: number)
       setChannelLogos(logos);
     }
 
-    mappings.set(device.DeviceID, guideToChannelId);
+    guideMaps.set(device.DeviceID, guideToChannelId);
     deviceIds.push(device.DeviceID);
     totalChannels += device.Channels.length;
   }
+
+  // Each matched source's playlist URL is read beside its channels, in the order the DVR lists its devices, because the stream URLs that playlist lists carry
+  // the options its query sets.
+  const playlistUrls = await Promise.all(deviceIds.map(async (deviceId) => readSourcePlaylistUrl(host, port, deviceId)));
+  const mappings = new Map(Array.from(guideMaps, ([ deviceId, guideNumbers ], index): [ string, DvrSource ] => [ deviceId,
+    { guideNumbers, playlistUrl: playlistUrls[index] ?? null } ]));
 
   // Cache the mappings and device IDs.
   deviceMappingsByHost.set(host, { deviceIds, lastRefresh: now, mappings });
@@ -654,6 +688,26 @@ async function getGuideShowNames(host: string, port: number): Promise<Map<string
 }
 
 /**
+ * Reads the playlist URL of the M3U source a Channels DVR device ID names, the source's name being the ID after its M3U prefix.
+ * @param host - The DVR server hostname or IP address.
+ * @param port - The DVR's API port.
+ * @param deviceId - The matched device's ID (e.g., "M3U-Prism").
+ * @returns The URL with its query, or null when the ID names no M3U source or the DVR answers no URL.
+ */
+async function readSourcePlaylistUrl(host: string, port: number, deviceId: string): Promise<Nullable<string>> {
+
+  if(!deviceId.startsWith(M3U_DEVICE_PREFIX)) {
+
+    return null;
+  }
+
+  const source = await requestFromDvr<ChannelsDvrM3uSource>(host, port, "/providers/m3u/sources/" + encodeURIComponent(deviceId.slice(M3U_DEVICE_PREFIX.length)),
+    pollingClock);
+
+  return (typeof source?.url === "string") ? source.url : null;
+}
+
+/**
  * Fetches JSON data from a Channels DVR API endpoint. The caller hands it the host and the port, so a request made while a save is being reconciled can reach
  * the DVR the candidate configuration names rather than the one the running configuration still holds.
  * @param host - The DVR server hostname or IP address.
@@ -664,6 +718,19 @@ async function getGuideShowNames(host: string, port: number): Promise<Map<string
  * @returns Array of results, empty array on any error.
  */
 export async function fetchFromDvr<T>(host: string, port: number, path: string, clock: Clock = pollingClock): Promise<T[]> {
+
+  return (await requestFromDvr<T[]>(host, port, path, clock)) ?? [];
+}
+
+/**
+ * Requests one Channels DVR API endpoint and reads its JSON body, the request every read of the DVR makes, bounded by the API's timeout.
+ * @param host - The DVR server hostname or IP address.
+ * @param port - The DVR's API port.
+ * @param path - The API path.
+ * @param clock - The clock this request's bound arms on.
+ * @returns The body, or null on any error.
+ */
+async function requestFromDvr<T>(host: string, port: number, path: string, clock: Clock): Promise<Nullable<T>> {
 
   const url = "http://" + host + ":" + String(port) + path;
 
@@ -682,10 +749,10 @@ export async function fetchFromDvr<T>(host: string, port: number, path: string, 
 
     if(!response.ok) {
 
-      return [];
+      return null;
     }
 
-    return await response.json() as T[];
+    return await response.json() as T;
   } catch(error) {
 
     if(error instanceof Error) {
@@ -697,7 +764,7 @@ export async function fetchFromDvr<T>(host: string, port: number, path: string, 
       }
     }
 
-    return [];
+    return null;
   } finally {
 
     bound.cancel();

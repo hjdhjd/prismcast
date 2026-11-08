@@ -7,10 +7,10 @@
  * record itself (a predefined channel has no mutable record to toggle).
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { LOG, readTextField } from "../../../../utils/index.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
   isPredefinedChannel } from "../../../../config/userChannels.ts";
-import { LOG } from "../../../../utils/index.ts";
 import { route } from "../http/handler.ts";
 
 type BulkScope = "all" | "east" | "pacific";

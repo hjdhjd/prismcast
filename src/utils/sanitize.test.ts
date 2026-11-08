@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sanitize.test.ts: Unit tests for the non-printable-character sanitizers in sanitize.ts - the single-string cleaner, the whole-record sweep built on it, and
- * the non-printable predicate. The exports share a global regex (NON_PRINTABLE_PATTERN) whose lastIndex must be reset before each .test() call, so the tests
- * deliberately call containsNonPrintable() several times in a row to assert that the reset works.
- * Special characters in test inputs are written as \uXXXX escapes rather than literal Unicode codepoints so the test source itself stays plain ASCII; embedding
- * U+2028 or U+FEFF literally would break editor tooling and lint linebreak-style detection.
+ * sanitize.test.ts: Unit tests for the input readers in sanitize.ts - the text-field reader, the non-printable-character sanitizers (the single-string cleaner and the
+ * whole-record sweep built on it), and the non-printable predicate. The sanitizers and the predicate share a global regex (NON_PRINTABLE_PATTERN) whose lastIndex must
+ * be reset before each .test() call, so the tests deliberately call containsNonPrintable() several times in a row to assert that the reset works. Special characters in
+ * test inputs are written as \uXXXX escapes rather than literal Unicode codepoints so the test source itself stays plain ASCII; embedding U+2028 or U+FEFF literally
+ * would break editor tooling and lint linebreak-style detection.
  */
-import { containsNonPrintable, sanitizeString, sanitizeStringFields } from "./sanitize.ts";
+import { containsNonPrintable, readTextField, sanitizeString, sanitizeStringFields } from "./sanitize.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -189,4 +189,28 @@ describe("containsNonPrintable", () => {
     assert.equal(containsNonPrintable(clean), false);
     assert.equal(containsNonPrintable(clean), false);
   });
+});
+
+// A route reads a free-text field through the text reader, so its rows read each answer it gives: a string trimmed, and the empty string for anything else.
+describe("readTextField", () => {
+
+  test("answers a string trimmed", () => {
+
+    assert.equal(readTextField("  abc  "), "abc");
+  });
+
+  for(const [ description, value ] of [
+
+    [ "a number", 7 ],
+    [ "null", null ],
+    [ "an array", ["abc"] ],
+    [ "an object", { text: "abc" } ],
+    [ "undefined", undefined ]
+  ] as const) {
+
+    test("answers " + description + " as the empty string", () => {
+
+      assert.equal(readTextField(value), "");
+    });
+  }
 });

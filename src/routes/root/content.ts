@@ -601,11 +601,14 @@ export function generateApiReferenceContent(): string {
     "<td>M3U playlist of all channels in Channels DVR format. Use this URL when adding PrismCast as a custom channel source. " +
     "Optional query parameters: " +
     "<code>?service=</code> keeps the channels whose first source in your order is one of these services, ahead of any source PrismCast tries last because it " +
-    "cannot play right now. It does not change which service a tune uses. " +
+    "cannot play right now. On its own, it does not change which service a tune uses. " +
     "Examples: <code>?service=yttv</code>, <code>?service=yttv,sling</code>, <code>?service=-hulu</code>. " +
+    "<code>?fallback=off</code> tunes each listed channel from the first source in your order alone, with no fallback to another source, so a channel whose first " +
+    "source cannot play fails at once with the reason. The playlist lists the same channels with or without it. " +
     "<code>?sort=</code> overrides sort field (<code>name</code>, <code>key</code>, <code>channelNumber</code>, <code>service</code>," +
     "<code>profile</code>, <code>stationId</code>, <code>channelSelector</code>). " +
     "<code>?direction=</code> overrides sort direction (<code>asc</code> or <code>desc</code>). " +
+    "<code>?tag=</code> keeps the channels with any of the listed tags, or leaves them out when each starts with <code>-</code>. " +
     "All parameters are optional and can be combined.</td>",
     "</tr>",
     "</table>",

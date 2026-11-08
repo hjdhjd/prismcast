@@ -192,7 +192,7 @@ describe("generatePlaylistContent", () => {
 
     // The merged channel map contains channels with various services. A filter for a service tag that no channel uses must produce a playlist with the EXTM3U
     // header but no EXTINF lines.
-    const playlist = generatePlaylistContent("http://e.test", { exclude: false, tags: ["totally-not-a-real-service-x9"] });
+    const playlist = generatePlaylistContent("http://e.test", { serviceFilter: { exclude: false, tags: ["totally-not-a-real-service-x9"] } });
     const extinfCount = (playlist.match(/^#EXTINF:/gm) ?? []).length;
 
     assert.equal(extinfCount, 0, "no channels should match an unknown service tag");
@@ -202,7 +202,7 @@ describe("generatePlaylistContent", () => {
 
     // Boundary: an exclude filter for an unused service tag means no channels match the exclude list, so all channels remain.
     const allPlaylist = generatePlaylistContent("http://e.test");
-    const filteredPlaylist = generatePlaylistContent("http://e.test", { exclude: true, tags: ["totally-not-a-real-service-x9"] });
+    const filteredPlaylist = generatePlaylistContent("http://e.test", { serviceFilter: { exclude: true, tags: ["totally-not-a-real-service-x9"] } });
 
     const allCount = (allPlaylist.match(/^#EXTINF:/gm) ?? []).length;
     const filteredCount = (filteredPlaylist.match(/^#EXTINF:/gm) ?? []).length;
@@ -353,6 +353,15 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
           next.source + " (" + next.name + ")");
       }
     }
+  });
+
+  test("returns 400 when the fallback option holds any value but off, which it reads in any case", async () => {
+
+    const refused = await fetch(urlFor("/playlist?fallback=on"));
+
+    assert.equal(refused.status, 400);
+    assert.equal((await refused.json() as { error: string }).error, "The fallback option's only valid value is off.");
+    assert.equal((await fetch(urlFor("/playlist?fallback=OFF"))).status, 200);
   });
 
   test("accepts mixed-case direction (lowercased before validation)", async () => {

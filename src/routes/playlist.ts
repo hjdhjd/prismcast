@@ -4,13 +4,15 @@
  */
 import type { ChannelSortField, SortDirection } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
+import { FALLBACK_OPTION_REFUSAL, readFallbackOff } from "../streaming/hls.ts";
 import { VALID_SORT_FIELDS, isChannelSortField, sortChannels } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
 import { getAllServiceTags, getFirstSource, getServiceTagForChannel, getSourceListTag } from "../config/services.ts";
-import { readTextField, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
 import { escapeM3uAttribute } from "../utils/m3u.ts";
 import { getProfileForChannel } from "../config/profiles.ts";
+import { readTextField } from "../utils/index.ts";
+import { sendValidationError } from "./config/http/envelope.ts";
 
 /* The playlist endpoint generates an M3U playlist in Channels DVR format. The playlist includes all available channels (both video player and static capture) with
  * their stream URLs dynamically constructed from the request host header so the playlist works regardless of how the server is accessed.
@@ -137,20 +139,35 @@ export function resolveBaseUrl(req: Request): string {
 }
 
 /**
+ * The options a playlist request sets, each validated by the endpoint before the playlist is generated.
+ */
+interface PlaylistOptions {
+
+  // The sort direction, overriding the saved one.
+  readonly direction?: SortDirection;
+
+  // Whether every listed channel's stream URL carries fallback=off, under which a tune of the channel tries its first source alone.
+  readonly fallbackOff?: boolean;
+
+  // The service filter, read against each channel's first source. In include mode only a channel whose first source matches a tag is listed, and in exclude mode
+  // a channel whose first source matches any tag is left out.
+  readonly serviceFilter?: IncludeExcludeFilter;
+
+  // The sort field, overriding the saved one, validated against VALID_SORT_FIELDS.
+  readonly sort?: ChannelSortField;
+
+  // The tag filter, read against each channel's effective organizational tags in the same modes. Tag and service filters compose via intersection.
+  readonly tagFilter?: IncludeExcludeFilter;
+}
+
+/**
  * Generates the M3U playlist content for display on the landing page or the playlist endpoint. The playlist includes all configured video channels with their
  * stream URLs dynamically constructed from the provided base URL.
  * @param baseUrl - The base URL to use for stream URLs (e.g., "http://localhost:5589").
- * @param serviceFilter - Optional service filter based on the currently selected service for each channel. In include mode, only channels whose selected
- * service matches a filter tag are included. In exclude mode, channels whose selected service matches any filter tag are excluded.
- * @param tagFilter - Optional tag filter based on the channel's effective organizational tags. In include mode, only channels with at least one matching tag are
- * included. In exclude mode, channels with any matching tag are excluded. Tag and service filters compose via intersection.
- * @param sort - Optional sort field override. When provided, channels are sorted by this field instead of the user's saved preference. Validated against
- * VALID_SORT_FIELDS before calling.
- * @param direction - Optional sort direction override ("asc" or "desc"). When provided, overrides the user's saved sort direction.
+ * @param options - The request's filters, sort and fallback option, each optional.
  * @returns The M3U playlist content.
  */
-export function generatePlaylistContent(baseUrl: string, serviceFilter?: IncludeExcludeFilter, tagFilter?: IncludeExcludeFilter,
-  sort?: ChannelSortField, direction?: SortDirection): string {
+export function generatePlaylistContent(baseUrl: string, { direction, fallbackOff = false, serviceFilter, sort, tagFilter }: PlaylistOptions = {}): string {
 
   const channels = getAllChannels();
   const lines = [ "#EXTM3U", "" ];
@@ -195,9 +212,9 @@ export function generatePlaylistContent(baseUrl: string, serviceFilter?: Include
     }
 
     // We use the channel key as the channel-id and the guide title, falling back to the channel name and then to the channel key, for display. HLS URLs are used
-    // for Channels DVR compatibility.
+    // for Channels DVR compatibility. With fallback off, each URL carries the option, so a tune of the channel tries its first source alone.
     const displayName = channel.guideTitle ?? channel.name ?? name;
-    const streamUrl = baseUrl + "/hls/" + name + "/stream.m3u8";
+    const streamUrl = baseUrl + "/hls/" + name + "/stream.m3u8" + (fallbackOff ? "?fallback=off" : "");
 
     // Build the EXTINF line with required channel-id attribute and tvg-name for the friendly display name. Include channel-number when the user has specified one,
     // tvc-guide-stationid for Gracenote guide data when a stationId is defined, tvg-shift for EPG time offset, tvg-logo for custom channel logos, and group-title
@@ -272,7 +289,7 @@ function isSortDirection(value: string): value is SortDirection {
 export function setupPlaylistEndpoint(app: Express): void {
 
   // GET /playlist - Returns the M3U playlist file. Supports optional query parameters: ?service= for filtering by streaming service, ?tag= for filtering by
-  // organizational tags, ?sort= for sort field override, and ?direction= for sort direction override.
+  // organizational tags, ?sort= for sort field override, ?direction= for sort direction override, and ?fallback=off for tuning each channel's first source alone.
   app.get("/playlist", (req: Request, res: Response): void => {
 
     const baseUrl = resolveBaseUrl(req);
@@ -280,6 +297,7 @@ export function setupPlaylistEndpoint(app: Express): void {
     const tagParam = readTextField(req.query["tag"]);
     const sortParam = readTextField(req.query["sort"]) || undefined;
     const directionParam = readTextField(req.query["direction"]).toLowerCase() || undefined;
+    const fallbackOff = readFallbackOff(req.query["fallback"]);
     let serviceFilter: IncludeExcludeFilter | undefined;
     let tagFilter: IncludeExcludeFilter | undefined;
 
@@ -329,7 +347,15 @@ export function setupPlaylistEndpoint(app: Express): void {
       return;
     }
 
-    const playlist = generatePlaylistContent(baseUrl, serviceFilter, tagFilter, sortParam, directionParam);
+    // The fallback option takes one value, which turns fallback off for every channel the playlist lists.
+    if(fallbackOff === undefined) {
+
+      sendValidationError(res, FALLBACK_OPTION_REFUSAL);
+
+      return;
+    }
+
+    const playlist = generatePlaylistContent(baseUrl, { direction: directionParam, fallbackOff, serviceFilter, sort: sortParam, tagFilter });
 
     res.set("Content-Type", "audio/x-mpegurl");
     res.send(playlist);

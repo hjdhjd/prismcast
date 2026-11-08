@@ -2,8 +2,9 @@
  *
  * mpegts.hangup.test.ts: Tests for how an MPEG-TS client is counted against its stream. A client is counted, registered and subscribed only once it is still
  * there after the serve path's last wait, so one that left during setup or a wait leaves nothing behind; a client that stays is counted once on connect and once
- * out on its close, and the last close restamps the stream's access, so the idle sweep's grace starts there. A client arriving on a stream still setting up stamps
- * its access as it arrives, so a tune's walk reads a client waiting on it, and hears that the stream is starting once its wait reaches its bound.
+ * out on its close, and the last close restamps the stream's access, so the idle sweep's grace starts there. A client that joins a pretuned stream claims it. A
+ * client arriving on a stream still setting up stamps its access as it arrives, so a tune's walk reads a client waiting on it, and hears that the stream is
+ * starting once its wait reaches its bound.
  *
  * Every row drives handleMpegTsStream's fast path through the public route surface, with no port carved for the read: the row seeds a registered entry whose
  * init the serve path waits on, and signals that init once the row has played its client's part. The entry is a native MPEG-TS relay, whose pass-through serves
@@ -74,6 +75,20 @@ describe("handleMpegTsStream: an MPEG-TS client is counted only while it is ther
     assert.equal(entry.mpegTsClientCount, 0, "its close counts it out once");
     assert.equal(getClientSummary(entry.id, Date.now()).total, 0, "and unregisters it");
     assert.equal(entry.hls.segmentEmitter.listenerCount("segment"), 0, "and unsubscribes it");
+  });
+
+  test("a client that joins a pretuned stream claims it, so the pretune's safety timeout leaves the stream running", async () => {
+
+    entry.preTuned = true;
+
+    const { req, res } = makeReqRes({ ip: "192.168.1.62", params: { name: CHANNEL } });
+    const serving = handleMpegTsStream(req, res);
+
+    entry.hls.signalInitSegmentReady();
+    await serving;
+
+    assert.equal(entry.mpegTsClientCount, 1, "precondition: the client is counted");
+    assert.equal(entry.preTuned, false, "and the stream it joined is claimed");
   });
 
   test("the last client's close restamps the stream's access, and an earlier close leaves the stamp", async () => {

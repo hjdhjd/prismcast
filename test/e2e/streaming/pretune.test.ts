@@ -33,7 +33,9 @@ import { deleteChannelStreamId, setChannelStreamId } from "../../../src/streamin
 import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { getStream, registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { DvrSource } from "../../../src/streaming/showInfo.ts";
 import { LOG } from "../../../src/utils/index.ts";
+import type { Nullable } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
 import { getDvrHost } from "../../../src/streaming/showInfo.ts";
@@ -49,8 +51,11 @@ const BASE_TIME_MS = 1700000000000;
 let scheduledJobs: pretune.ScheduledJob[] = [];
 
 // Synthetic device mappings - guide number to channel key. pretune calls getDeviceMappings(host, port, now) to resolve job.channels[0] (a guide number) to a
-// PrismCast channel key. The injected getDeviceMappings returns one synthetic device whose guide map is this. Reassigned per test.
+// PrismCast channel key. The injected getDeviceMappings returns one synthetic source whose guide map is this. Reassigned per test.
 let deviceGuideMap = new Map<string, string>();
+
+// The synthetic source's playlist URL, which the pretune reads the recording's fallback option from, or null for a source whose URL could not be read.
+let devicePlaylistUrl: Nullable<string> = null;
 
 // The initializeStream spy stands in for the browser-launching capture path so tests observe pretune's go / no-go decisions by call count and arguments. Typed as
 // the production PretuneDeps field so the double cannot drift from initializeStream's real signature.
@@ -60,9 +65,9 @@ const initializeStreamSpy = mock.fn<pretune.PretuneDeps["initializeStream"]>(asy
 const fetchFromDvrSpy = mock.fn<pretune.PretuneDeps["fetchFromDvr"]>(async (_host, _port, path) => ((path === "/api/v1/jobs") ? scheduledJobs : []));
 
 /* The injected pretune dependencies: the DVR data-acquisition trio and the initializeStream go-action, substituted at pretune's PretuneDeps port so the decision
- * logic runs against synthetic schedule data with no HTTP round-trip or real capture. getDeviceMappings returns one synthetic device whose guide map is the per-
- * test deviceGuideMap; getDvrHost is a stable stub. The clock is the row's own, so each row owns its timeline outright and no state carries between rows. Typed
- * as PretuneDeps so the doubles cannot drift from the production port.
+ * logic runs against synthetic schedule data with no HTTP round-trip or real capture. getDeviceMappings returns one synthetic source whose guide map is the per-test
+ * deviceGuideMap and whose playlist URL is devicePlaylistUrl; getDvrHost is a stable stub. The clock is the row's own, so each row owns its timeline outright and no
+ * state carries between rows. Typed as PretuneDeps so the doubles cannot drift from the production port.
  * @param clock - The row's virtual clock, which every timer and every read the scheduler performs runs on.
  * @returns The dependency object to hand startPretunePolling.
  */
@@ -72,7 +77,7 @@ function makeDeps(clock: Clock): pretune.PretuneDeps {
 
     clock,
     fetchFromDvr: fetchFromDvrSpy,
-    getDeviceMappings: async (): Promise<Map<string, Map<string, string>>> => new Map([[ "test-device", deviceGuideMap ]]),
+    getDeviceMappings: async (): Promise<Map<string, DvrSource>> => new Map([[ "test-device", { guideNumbers: deviceGuideMap, playlistUrl: devicePlaylistUrl } ]]),
     getDvrHost: (): string => "stub-dvr-host",
     initializeStream: initializeStreamSpy
   };
@@ -89,6 +94,7 @@ describe("pretune scheduling state machine", () => {
     fetchFromDvrSpy.mock.resetCalls();
     scheduledJobs = [];
     deviceGuideMap = new Map();
+    devicePlaylistUrl = null;
   });
 
   test("a stop within the first five seconds of the start cancels the deferred first poll", async () => {
@@ -149,7 +155,7 @@ describe("pretune scheduling state machine", () => {
   test("a job for a channel that is already streaming does NOT trigger pretune (duplicate-stream guard)", async () => {
 
     /* The already-streaming guard: pretune must coexist with active streams without spawning duplicates. A scheduled program for channel X arriving in the
-     * polling window when X is already streaming must end at the existingStreamId guard inside pretuneChannel - no second initializeStream call for X. The
+     * polling window when X is already streaming must end at the already-streaming guard inside pretuneChannel - no second initializeStream call for X. The
      * symptom this catches in production is duplicate streams competing for the same channel slot, capacity-limit-related rejection cascades, or in the worst
      * case, two browser tabs racing on the same provider session.
      */
@@ -380,8 +386,8 @@ describe("pretune scheduling state machine", () => {
    * service list (the left-out-channel row), or is on the user's predefined-disabled list (the disabled-predefined row). The predefined positive control
    * proves these rows' assertions are informative: a normally-available predefined channel still pretunes through the same code paths the negative tests share.
    *
-   * The pretune entry point is pretuneChannel(channelId, jobName, startTimeMs, deps), which calls validateChannel(channelId) to gate the actual capture. The decision
-   * surface that matters per scenario:
+   * The pretune entry point is pretuneChannel(jobChannel, jobName, startTimeMs, deps), which calls validateChannel(channelId, { fallbackOff }) to gate the actual
+   * capture. The decision surface that matters per scenario:
    *
    *   - Channel not in catalog: validateChannel returns invalid (Channel not found, 404). Pretune short-circuits before initializeStream.
    *   - Channel disabled via disabledPredefined: validateChannel returns invalid (Channel is disabled, 404). Pretune short-circuits.
@@ -852,6 +858,100 @@ describe("pretune scheduling state machine", () => {
     assert.equal(initializeStreamSpy.mock.callCount(), 1, "retries must be abandoned once the clock passes start_time; no second attempt after the guard trips");
   });
 
+  /**
+   * Schedules one job for a channel whose pretune attempt the given implementation answers, after registering another stream under the channel as any request
+   * that starts the channel's stream while the attempt runs does, and fires the job's timer, leaving the pretune parked on its retry sleep or ended.
+   * @param ctx - The row's integration context.
+   * @param answer - What the attempt answers once the other stream is registered: null, as a stream ended during its setup answers, or a throw.
+   * @returns The row's clock.
+   */
+  async function attemptUnderAnotherStream(ctx: Awaited<ReturnType<typeof createIntegrationContext>>, answer: () => null): Promise<TestClock> {
+
+    await initializePersistence(ctx);
+
+    await mutateServiceOrder([]);
+    await mutateChannels((data) => {
+
+      data.channels["pyield"] = { name: "PYield", url: "https://example.test/pyield" };
+    });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const deps = makeDeps(clock);
+    const taken = makeRegistryEntry({ channelName: "pyield" });
+
+    initializeStreamSpy.mock.mockImplementation(async () => {
+
+      registerStream(taken);
+      setChannelStreamId("pyield", taken.id);
+
+      return answer();
+    });
+    ctx.registerCleanup(() => {
+
+      initializeStreamSpy.mock.mockImplementation(async () => 999);
+      deleteChannelStreamId("pyield");
+      unregisterStream(taken.id);
+    });
+
+    deviceGuideMap = new Map([[ "312", "pyield" ]]);
+
+    scheduledJobs = [{
+
+      channels: ["312"],
+      id: "job-yield",
+      item: {},
+      name: "Yield Show",
+      // eslint-disable-next-line camelcase -- DVR wire protocol field name.
+      start_time: Math.floor((clock.now() + 50000) / 1000)
+    }];
+
+    pretune.startPretunePolling(deps);
+
+    // Fire the per-job timer at +20s, well before start_time, whose attempt answers once the other stream is registered.
+    clock.advance(5000);
+    await settle();
+    clock.advance(15000);
+    await settle();
+    await settle();
+
+    assert.equal(initializeStreamSpy.mock.callCount(), 1, "precondition: the first attempt ran");
+
+    return clock;
+  }
+
+  test("a retry finds the channel streaming under a stream a request started between attempts, and makes no further attempt", async () => {
+
+    /* An attempt that answers no stream parks the pretune on its retry sleep, and a request that starts the channel's stream meanwhile registers under the
+     * channel. The retry must find the channel streaming and stop, since a further attempt would register over the request's stream.
+     */
+    await using ctx = await createIntegrationContext();
+
+    const clock = await attemptUnderAnotherStream(ctx, () => null);
+
+    clock.advance(5000);
+    await settle();
+
+    assert.equal(initializeStreamSpy.mock.callCount(), 1, "the retry finds the channel streaming and makes no attempt");
+  });
+
+  test("an attempt that fails once the channel streams under another stream ends the pretune at debug, with no warning and no further attempt", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    await using ctx = await createIntegrationContext();
+
+    const clock = await attemptUnderAnotherStream(ctx, () => { throw new Error("pretune capture ended"); });
+
+    clock.advance(5000);
+    await settle();
+
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === "Pretune attempt %d/%d failed for %s: %s.").length, 0, "the failure writes no warning");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Pretune for %s ended with the channel streaming under another stream: %s.").length, 1,
+      "and is noted at debug once");
+    assert.equal(initializeStreamSpy.mock.callCount(), 1, "with no further attempt");
+  });
+
   test("cancelled and skipped jobs are never scheduled while an eligible job still fires", async () => {
 
     /* The pre-schedule skip for lifecycle flags: pollForUpcomingJobs drops any job with item.cancelled or a top-level skipped before it ever creates a timer, so
@@ -1304,7 +1404,7 @@ describe("pretune scheduling state machine", () => {
     const deps = makeDeps(clock);
 
     // A deps variant whose device mappings are empty, so mappings.size === 0 short-circuits the poll. Everything else mirrors the shared deps.
-    const emptyMappingDeps: pretune.PretuneDeps = { ...deps, getDeviceMappings: async (): Promise<Map<string, Map<string, string>>> => new Map() };
+    const emptyMappingDeps: pretune.PretuneDeps = { ...deps, getDeviceMappings: async (): Promise<Map<string, DvrSource>> => new Map() };
 
     deviceGuideMap = new Map([[ "390", "pmap" ]]);
 
@@ -1372,5 +1472,98 @@ describe("the poll reaches the DVR address the running configuration holds", () 
     const latest = fetchFromDvrSpy.mock.calls.at(-1);
 
     assert.deepEqual([ latest?.arguments[0], latest?.arguments[1] ], [ "pretune-dvr-b.example.invalid", 19191 ], "the next poll reaches the running host and port");
+  });
+
+  describe("the recording's fallback option, read from the playlist URL of each PrismCast source listing its guide number", () => {
+
+    // A playlist URL as a source in Channels DVR holds it, with the row's query appended.
+    const PLAYLIST_URL = "http://prismcast.example.test:5589/playlist";
+
+    /**
+     * Schedules one job for the channel, fires its pretune and answers what the pretune's one attempt was handed, then stops the scheduler, so a row reads one
+     * option after another on fresh schedulers.
+     * @param deps - The scheduler's deps, carrying the row's clock and the sources the row's mappings list.
+     * @param clock - The row's clock.
+     * @returns Whether the attempt turned fallback off, and the keys of the sources it walks.
+     */
+    async function pretuneAttempt(deps: pretune.PretuneDeps, clock: TestClock): Promise<{ fallbackOff: boolean | undefined; keys: string[] | undefined }> {
+
+      scheduledJobs = [{
+
+        channels: ["320"],
+        id: "job-fallback-" + String(clock.now()),
+        item: {},
+        name: "Fallback Show",
+        // eslint-disable-next-line camelcase -- DVR wire protocol field name.
+        start_time: Math.floor((clock.now() + 50000) / 1000)
+      }];
+
+      pretune.startPretunePolling(deps);
+
+      // Fire the first poll at +5s and the per-job timer at +20s, whose one attempt the default spy answers with a stream.
+      clock.advance(5000);
+      await settle();
+      clock.advance(15000);
+      await settle();
+      await settle();
+
+      const options = initializeStreamSpy.mock.calls[0]?.arguments[0];
+
+      pretune.stopPretunePolling();
+      initializeStreamSpy.mock.resetCalls();
+      clock.advance(60000);
+
+      return { fallbackOff: options?.fallbackOff, keys: options?.sources?.map((source) => source.key) };
+    }
+
+    test("a source whose playlist URL turns fallback off pretunes the channel's first source alone, its option read as the playlist route reads it", async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+      await mutateServiceOrder([ "hulu", "yttv" ]);
+      ctx.registerCleanup(async () => { await mutateServiceOrder([]); });
+
+      const clock = new TestClock(BASE_TIME_MS);
+
+      deviceGuideMap = new Map([[ "320", "abc" ]]);
+
+      for(const [ query, expected ] of [ [ "?fallback=OFF", { fallbackOff: true, keys: ["abc"] } ],
+        // This case reads the query's shape alone, the option beside a filter, through mappings the row injects: a refresh never matches a filtered playlist's
+        // source, which lists too few of PrismCast's channels.
+        [ "?service=yttv&fallback=off", { fallbackOff: true, keys: ["abc"] } ],
+        [ "?fallback=off&fallback=off", { fallbackOff: false, keys: [ "abc", "abc-hulu", "abc-yttv" ] } ],
+        [ "", { fallbackOff: false, keys: [ "abc", "abc-hulu", "abc-yttv" ] } ] ] as const) {
+
+        devicePlaylistUrl = PLAYLIST_URL + query;
+
+        // eslint-disable-next-line no-await-in-loop -- each playlist URL is read on a scheduler of its own, one after another.
+        assert.deepEqual(await pretuneAttempt(makeDeps(clock), clock), expected, "the source's query " + JSON.stringify(query));
+      }
+    });
+
+    test("a guide number more than one matched PrismCast source lists pretunes the first source alone only when every one of them turns fallback off", async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+      await mutateServiceOrder([ "hulu", "yttv" ]);
+      ctx.registerCleanup(async () => { await mutateServiceOrder([]); });
+
+      const clock = new TestClock(BASE_TIME_MS);
+      const guideNumbers = new Map([[ "320", "abc" ]]);
+      const off = PLAYLIST_URL + "?fallback=off";
+
+      for(const [ first, second, fallbackOff ] of [ [ off, off, true ], [ off, PLAYLIST_URL, false ], [ PLAYLIST_URL, off, false ], [ off, null, false ] ] as const) {
+
+        const deps: pretune.PretuneDeps = { ...makeDeps(clock), getDeviceMappings: async (): Promise<Map<string, DvrSource>> => new Map([
+          [ "M3U-First", { guideNumbers, playlistUrl: first } ], [ "M3U-Second", { guideNumbers, playlistUrl: second } ] ]) };
+
+        // eslint-disable-next-line no-await-in-loop -- each pair of sources is read on a scheduler of its own, one after another.
+        const attempt = await pretuneAttempt(deps, clock);
+
+        assert.equal(attempt.fallbackOff, fallbackOff, "the sources " + JSON.stringify([ first, second ]));
+      }
+    });
   });
 });

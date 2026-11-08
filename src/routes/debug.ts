@@ -2,15 +2,15 @@
  *
  * debug.ts: Debug logging configuration endpoint for PrismCast.
  */
-import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, serializeAttrs } from "../utils/index.ts";
+import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, readTextField, serializeAttrs } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
 import { generateBaseStyles, generatePageWrapper } from "./ui.ts";
-import { readRequestBody, readTextField } from "./config/http/envelope.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
 import { getDebugEnv } from "../config/paths.ts";
+import { readRequestBody } from "./config/http/envelope.ts";
 
 /* This module provides a hidden (undocumented) web page at /debug for runtime control of debug logging categories. Toggling a category enables or disables its
  * debug output immediately; the runtime filter is updated in place and the canonical form is persisted to config.json through the validated save every write to

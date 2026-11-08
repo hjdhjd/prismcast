@@ -2,8 +2,8 @@
  *
  * playlist-generation.test.ts: HTTP-level integration coverage for the M3U playlist endpoint. The unit tier (routes/playlist.test.ts) covers the playlist
  * generators and validation paths against a synthetic server with default predefined channels. This suite tests the live interaction with mutated channel
- * state - a user-set channelNumber surfacing in the playlist, the request-derived host prefixing the stream URLs, and the canonical M3U structure (paired
- * EXTINF and URL lines) - confirming the runtime composition behaves as documented.
+ * state - a user-set channelNumber surfacing in the playlist, the request-derived host prefixing the stream URLs, the canonical M3U structure (paired EXTINF
+ * and URL lines), and the fallback option carried on every listed channel's own URL - confirming the runtime composition behaves as documented.
  *
  * Why integration coverage adds value: the playlist endpoint reads CONFIG.channels.disabledPredefined, the tag registry, the resolved channel map, and applies
  * filter/sort transformations. A regression where any of those layers stops being read correctly would still pass the unit tier but produce a wrong playlist
@@ -86,6 +86,69 @@ describe("GET /playlist?service= - the source the next tune tries first", () => 
     setServiceOrder([ "yttv", "direct" ]);
 
     assert.equal((await playlistKeys(urlFor, "yttv")).includes("cnn"), true, "the list's first service leads the channel");
+  });
+});
+
+describe("GET /playlist?fallback=off - each listed channel's own stream URL carries the option", () => {
+
+  afterEach(() => {
+
+    setServiceOrder([]);
+  });
+
+  /**
+   * Fetches a playlist and pairs each channel-id with the stream URL listed under it.
+   * @param urlFor - The booted app's URL builder.
+   * @param query - The playlist's query string.
+   * @returns The channel-id and stream URL of each listed channel, in playlist order.
+   */
+  async function playlistEntries(urlFor: (route: string) => string, query: string): Promise<{ id: string; url: string }[]> {
+
+    const body = await (await fetch(urlFor("/playlist" + query))).text();
+
+    return Array.from(body.matchAll(/channel-id="([^"]+)".*\n([^\n]+)/g), (match) => ({ id: match[1] ?? "", url: match[2] ?? "" }));
+  }
+
+  test("every listed channel's stream URL is its own with the option, its channel-id the channel key, and a playlist without the option carries none",
+    async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+
+      const { urlFor } = await bootApp(ctx);
+
+      setServiceOrder([ "yttv", "direct" ]);
+
+      const optioned = await playlistEntries(urlFor, "?fallback=off");
+
+      assert.ok(optioned.some(({ id }) => id === "cnn"), "precondition: the playlist lists a channel whose first source is a service");
+      assert.ok(optioned.every(({ id, url }) => url === urlFor("/hls/" + id + "/stream.m3u8?fallback=off")), "each URL is the channel's own with the option");
+      assert.ok((await playlistEntries(urlFor, "")).every(({ id, url }) => url === urlFor("/hls/" + id + "/stream.m3u8")), "and without the option none carries it");
+    });
+
+  test("a filtered playlist with the option lists the filter's own channels for each shape: a service, a tag, each left out, and a service with a tag", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    setServiceOrder([ "yttv", "direct" ]);
+
+    const unfiltered = await playlistEntries(urlFor, "?fallback=off");
+
+    for(const query of [ "", "?service=yttv", "?service=-yttv", "?tag=news", "?tag=-news", "?service=yttv&tag=news" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- each filter shape is read in turn, on the one booted app.
+      const plain = (await playlistEntries(urlFor, query)).map(({ id }) => id);
+      // eslint-disable-next-line no-await-in-loop -- the optioned playlist is read beside the plain one.
+      const optioned = (await playlistEntries(urlFor, query + (query ? "&" : "?") + "fallback=off")).map(({ id }) => id);
+
+      assert.deepEqual(optioned, plain, (query || "no filter") + " lists the same channels with the option");
+      assert.ok((query === "") || ((optioned.length > 0) && (optioned.length < unfiltered.length)), (query || "no filter") + " lists some channels and not all");
+    }
   });
 });
 

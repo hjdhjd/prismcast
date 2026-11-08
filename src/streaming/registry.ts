@@ -321,6 +321,11 @@ export interface StreamRegistryEntry {
   // the codec through captureCodecName.
   readonly codecString: string;
 
+  // Whether the stream's tune turned fallback off, as the request or the pretune that started it asked, so it tried the channel's first source alone. A request
+  // joins the stream only when it asks for fallback alike, and a pretuned stream that plays the head of its channel's rank turns it on when a request with fallback
+  // off takes the stream.
+  fallbackOff: boolean;
+
   // The channel's first source when the stream's tune began, the head of its rank as validation read it, which the tune's success and failure marks file the
   // channel's record under, so the record stands under the source every surface reads it against. Null for an ad-hoc URL stream, which has no record.
   readonly firstSource: Nullable<string>;
@@ -593,6 +598,24 @@ export function applyNativeQualityRefresh(entry: StreamRegistryEntry, refreshed:
   }
 
   entry.identity = { ...identity, captureCodec: refreshed.codec, nativeBandwidth: refreshed.bandwidth, nativeResolution: refreshed.resolution };
+}
+
+/**
+ * Claims a pretuned stream for the client that joins it first, whichever route it joins on, so the pretune's safety timeout leaves the stream running and the idle
+ * sweep reads its clients by the terms it reads every stream's. A stream already claimed, or never pretuned, is left as it is.
+ * @param stream - The stream a client joined.
+ * @param clientAddress - The joining client's address, for the debug line.
+ */
+export function claimPretunedStream(stream: StreamRegistryEntry, clientAddress: string): void {
+
+  if(!stream.preTuned) {
+
+    return;
+  }
+
+  stream.preTuned = false;
+
+  LOG.debug("streaming:pretune", "Cleared pretune flag for stream %d on first client connection from %s.", stream.id, clientAddress);
 }
 
 /**

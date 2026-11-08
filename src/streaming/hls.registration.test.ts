@@ -384,6 +384,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
       assert.equal(joined.status.mock.calls.length, 0, "the request is answered with no error status");
       assert.ok(String(joined.send.mock.calls[0]?.arguments[0]).includes("http://" + JOINING_HOST + "/preroll/"), "and served the placeholder at once");
+      assert.equal(entry.preTuned, false, "which claims the stream for its client");
     } finally {
 
       clearClients(entry.id);

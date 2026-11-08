@@ -6,11 +6,11 @@
  * snapshot semantics so a bulk action targets exactly what the user sees in the table.
  */
 import type { Express, Request, Response } from "express";
+import { LOG, readTextField } from "../../../../utils/index.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField, sortChannels } from "../../../../config/channelSort.ts";
 import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannels, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { LOG } from "../../../../utils/index.ts";
+import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { route } from "../http/handler.ts";
 
 /**

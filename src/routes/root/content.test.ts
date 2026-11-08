@@ -391,7 +391,10 @@ describe("the page's words for the service list and channel sources", () => {
 
     assert.equal(text.split("Channel discovery, the service list, and channel source orders.").length - 1, 2, "the index and the section read alike");
     assert.ok(text.includes("?service= keeps the channels whose first source in your order is one of these services, ahead of any source PrismCast tries last " +
-      "because it cannot play right now. It does not change which service a tune uses."));
+      "because it cannot play right now. On its own, it does not change which service a tune uses."));
+    assert.ok(text.includes("?fallback=off tunes each listed channel from the first source in your order alone, with no fallback to another source, so a channel " +
+      "whose first source cannot play fails at once with the reason. The playlist lists the same channels with or without it."));
+    assert.ok(text.includes("?tag= keeps the channels with any of the listed tags, or leaves them out when each starts with -."));
     assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, reset and remove."));
     assert.ok(text.includes("serviceWarning when the new channel's service isn't on your list."));
     assert.ok(text.includes("each channel's source order and switches as a JSON file download."), "the export names the orders");

@@ -18,6 +18,7 @@
  *      saved port; and a host change repopulates them from the saved host and clears nothing, so a host the cache already holds keeps its mappings.
  *   C. Two-tier channel logo population - the /devices endpoint's tier-1 logos land in the shared logo cache and are broadcast via the channelUpdate SSE
  *      event, normalized through normalizeLogoUrl. A tier-2 TMS station-name fallback is attempted for a channel with a station ID but no tier-1 logo.
+ *   D. Each PrismCast source's playlist URL - a device-mappings refresh reads each matched source's URL by the source's name, beside its channels.
  *
  * Device-mapping fixtures mirror PrismCast's actual channel lineup (built from getAllChannels() after initializePersistence, not a hand-picked subset) so
  * the >=80% channel-ID overlap gate in getDeviceMappings() passes deterministically regardless of how the predefined catalog evolves.
@@ -36,7 +37,8 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { createIntegrationContext, initializePersistence, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { firstOf, nthOf } from "../../../src/testing.helpers.ts";
 import { getAllChannels, getChannelListing, getChannelStationId } from "../../../src/config/userChannels.ts";
-import { getDvrHost, getShowName, setDvrHost, startShowInfoPolling, stopShowInfoPolling, triggerShowNameUpdate } from "../../../src/streaming/showInfo.ts";
+import { getDeviceMappings, getDvrHost, getShowName, setDvrHost, startShowInfoPolling, stopShowInfoPolling,
+  triggerShowNameUpdate } from "../../../src/streaming/showInfo.ts";
 import { registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
 import { LOG } from "../../../src/utils/index.ts";
 import type { TestContext } from "node:test";
@@ -120,6 +122,9 @@ interface DvrStubState {
   // from a downstream effect.
   pathCalls: Map<string, number>;
 
+  // Each M3U source's playlist URL by the source's name, which /providers/m3u/sources/{name} answers inside an object.
+  sourceUrls: Map<string, string>;
+
   tmsByName: Map<string, FixtureTmsResult[]>;
 }
 
@@ -152,7 +157,7 @@ interface BuildFullDeviceOptions {
  */
 function createDvrStubState(): DvrStubState {
 
-  return { deviceAddresses: [], devices: [], guideByDevice: new Map(), jobs: [], pathCalls: new Map(), tmsByName: new Map() };
+  return { deviceAddresses: [], devices: [], guideByDevice: new Map(), jobs: [], pathCalls: new Map(), sourceUrls: new Map(), tmsByName: new Map() };
 }
 
 /**
@@ -201,6 +206,14 @@ function installDvrFetchStub(state: DvrStubState): void {
       const deviceId = decodeURIComponent(nthOf(guideMatch, 1, "guide route device id capture group"));
 
       return jsonResponse(state.guideByDevice.get(deviceId) ?? []);
+    }
+
+    const sourceMatch = /^\/providers\/m3u\/sources\/([^/]+)$/.exec(url.pathname);
+    const sourceUrl = sourceMatch ? state.sourceUrls.get(decodeURIComponent(nthOf(sourceMatch, 1, "source route name capture group"))) : undefined;
+
+    if(sourceUrl !== undefined) {
+
+      return jsonResponse({ url: sourceUrl });
     }
 
     const tmsMatch = /^\/tms\/stations\/(.+)$/.exec(url.pathname);
@@ -765,6 +778,31 @@ describe("showInfo: Channels DVR API integration (show names, DVR host persisten
         assert.equal(getDvrHost(), "showinfo-test-b4.example.invalid", "the running host is the first host again");
         assert.equal(firstHostRequests(), 1, "the first host's mappings, cached at the start, survived the host change, so /devices was requested there once");
       });
+  });
+
+  describe("each PrismCast source's playlist URL, read beside its channels", () => {
+
+    test("a refresh reads each matched source's playlist URL by the source's name, a source the DVR answers no URL for reading none", async () => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializeConfiguration();
+      await initializePersistence(ctx);
+
+      const state = createDvrStubState();
+      const optioned = "http://prismcast.example.test:5589/playlist?fallback=off";
+
+      installDvrFetchStub(state);
+      state.devices = [ buildFullDevice("M3U-PrismOff").device, buildFullDevice("M3U-PrismPlain").device ];
+      state.sourceUrls.set("PrismOff", optioned);
+
+      const sources = await getDeviceMappings("showinfo-test-d1.example.invalid", CONFIG.channelsDvr.port, 0);
+
+      assert.deepEqual(Array.from(sources.keys()), [ "M3U-PrismOff", "M3U-PrismPlain" ], "each matched source is mapped, in the order the DVR lists its devices");
+      assert.equal(sources.get("M3U-PrismOff")?.playlistUrl, optioned, "a source the DVR answers a URL for reads it");
+      assert.equal(sources.get("M3U-PrismPlain")?.playlistUrl, null, "and one it answers none for reads none");
+      assert.equal(state.pathCalls.get("/providers/m3u/sources/PrismOff"), 1, "each URL read by the source's name");
+    });
   });
 
   describe("two-tier channel logo population and channelUpdate SSE emission", () => {

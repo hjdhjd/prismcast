@@ -5,12 +5,11 @@
  * success: false, reserved fields override caller-supplied data on collision, the playlistHint append fires only when both message and the flag are present,
  * every store refusal answers 409 with its own message and no log, a configuration the validation rejects answers 400 rather than a generic 500, a not-found
  * refusal thrown inside a store mutation answers 404 with its message and no log, the request body reader hands back an object body and answers 400 for a
- * missing, empty or non-object one, the text reader trims a string and reads any other value as empty, and a client error the router or the body parsers raise
- * answers its own status with the sentence for its type while every other error, and a client error arriving once the response has started, goes on to the next
- * handler.
+ * missing, empty or non-object one, and a client error the router or the body parsers raise answers its own status with the sentence for its type while every
+ * other error, and a client error arriving once the response has started, goes on to the next handler.
  */
 import { FileStoreParseError, FileStoreReadError } from "../../../config/persistence.ts";
-import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, readTextField, recordEmptyRequestBody, sendConflictError, sendError,
+import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, recordEmptyRequestBody, sendConflictError, sendError,
   sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
 import { describe, mock, test } from "node:test";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
@@ -504,30 +503,6 @@ describe("readRequestBody", () => {
       assert.equal(readRequestBody(req, res), null, "nothing is handed back");
       assert.equal(status.mock.calls[0]?.arguments[0], 400);
       assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "The request body must be a JSON object.", success: false });
-    });
-  }
-});
-
-// A route reads a free-text field through the text reader, so its rows read each answer it gives: a string trimmed, and the empty string for anything else.
-describe("readTextField", () => {
-
-  test("answers a string trimmed", () => {
-
-    assert.equal(readTextField("  abc  "), "abc");
-  });
-
-  for(const [ description, value ] of [
-
-    [ "a number", 7 ],
-    [ "null", null ],
-    [ "an array", ["abc"] ],
-    [ "an object", { text: "abc" } ],
-    [ "undefined", undefined ]
-  ] as const) {
-
-    test("answers " + description + " as the empty string", () => {
-
-      assert.equal(readTextField(value), "");
     });
   }
 });

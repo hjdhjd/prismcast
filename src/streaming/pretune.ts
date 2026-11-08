@@ -7,12 +7,14 @@ import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearAllPretuneSafetyTimers, setPretuneSafetyTimer, startPretuneSafetyTimers } from "./pretuneTimers.ts";
 import { fetchFromDvr, getDeviceMappings, getDvrHost } from "./showInfo.ts";
 import { getChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { initializeStream, validateChannel } from "./hls.ts";
+import { initializeStream, readFallbackOff, validateChannel } from "./hls.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { DvrSource } from "./showInfo.ts";
 import type { Nullable } from "../types/index.ts";
 import { emitCurrentSystemStatus } from "../browser/index.ts";
 import { getStream } from "./registry.ts";
+import { parse as parseQuery } from "node:querystring";
 
 /* This module polls the Channels DVR schedule API to discover upcoming recordings and pretunes channels 30 seconds before they start. When the DVR requests the
  * stream, it's already live with buffered segments - achieving near-instant tuning instead of 3-7 second cold starts.
@@ -24,6 +26,8 @@ import { getStream } from "./registry.ts";
  *
  * Key design decisions:
  * - Only pretune when a PrismCast guide number is the FIRST entry in the job's channels array (DVR's preferred source).
+ * - Tune as the recording's request will: a guide number whose every matched PrismCast source's playlist URL turns fallback off pretunes the channel's first
+ *   source alone, so the recording, whose stream URL carries the option, joins the pretuned stream.
  * - Skip channels that are already streaming - no duplicate streams for the same channel.
  * - Pretune alongside existing streams freely; capacity enforcement is handled by initializeStream().
  * - Retry up to 5 times within the pretune window on failure.
@@ -51,6 +55,18 @@ const MAX_RETRIES = 5;
 const RETRY_DELAY_MS = 5000;
 
 // Types.
+
+/**
+ * A scheduled job's channel, the one its preferred guide number names, and the fallback option the recording's request will carry.
+ */
+interface JobChannel {
+
+  // The PrismCast channel key (e.g., "cnn").
+  readonly channelId: string;
+
+  // Whether the playlist URL of every matched PrismCast source listing the guide number turns fallback off, so the recording's stream URL carries the option.
+  readonly fallbackOff: boolean;
+}
 
 /**
  * Scheduled recording job from the Channels DVR /api/v1/jobs endpoint.
@@ -232,9 +248,9 @@ async function pollForUpcomingJobs(deps: PretuneDeps, jobRegistry: TimerRegistry
       continue;
     }
 
-    const channelId = resolveGuideNumber(mappings, guideNumber);
+    const jobChannel = resolveGuideNumber(mappings, guideNumber);
 
-    if(!channelId) {
+    if(!jobChannel) {
 
       continue;
     }
@@ -251,12 +267,13 @@ async function pollForUpcomingJobs(deps: PretuneDeps, jobRegistry: TimerRegistry
     const pretuneTime = startMs - PRETUNE_LEAD_MS;
     const effectiveDelay = Math.max(0, pretuneTime - now);
 
-    LOG.debug("streaming:pretune", "Scheduling pretune for '%s' (%s) in %ds.", job.name, channelId, Math.round(effectiveDelay / 1000));
+    LOG.debug("streaming:pretune", "Scheduling pretune for '%s' (%s) in %ds%s.", job.name, jobChannel.channelId, Math.round(effectiveDelay / 1000),
+      jobChannel.fallbackOff ? ", tuning its first source alone" : "");
 
     // The registry removes a keyed one-shot's entry before running its callback, so the fired job's key is already gone by the time the pretune begins.
     jobRegistry.setTimeout(job.id, () => {
 
-      void pretuneChannel(channelId, job.name, startMs, deps);
+      void pretuneChannel(jobChannel, job.name, startMs, deps);
     }, effectiveDelay);
   }
 
@@ -274,45 +291,52 @@ async function pollForUpcomingJobs(deps: PretuneDeps, jobRegistry: TimerRegistry
 }
 
 /**
- * Resolves a DVR guide number to a PrismCast channel ID by checking all device mappings.
- * @param mappings - Map of DeviceID to (Map of GuideNumber to channel ID).
+ * Resolves a DVR guide number to a PrismCast channel ID by checking all device mappings, the first source listing it naming the channel, and reads the fallback
+ * option the recording's request will carry. The option is off only when every matched PrismCast source listing the guide number turns it off, because the
+ * recording comes through one of them: sources that disagree, or one whose playlist URL could not be read, leave the walk a request without the option makes.
+ * The mappings hold only the sources a refresh matched against PrismCast's channel list, so a filtered playlist's source, which lists too few of them, is in none.
+ * @param mappings - Map of DeviceID to that source's guide numbers and playlist URL.
  * @param guideNumber - The guide number to resolve (e.g., "7220").
- * @returns The PrismCast channel ID if the guide number maps to a PrismCast channel, undefined otherwise.
+ * @returns The PrismCast channel and its option if the guide number maps to a PrismCast channel, undefined otherwise.
  */
-function resolveGuideNumber(mappings: Map<string, Map<string, string>>, guideNumber: string): string | undefined {
+function resolveGuideNumber(mappings: ReadonlyMap<string, DvrSource>, guideNumber: string): JobChannel | undefined {
 
-  for(const deviceMappings of mappings.values()) {
+  const listing = Array.from(mappings.values()).filter((source) => source.guideNumbers.has(guideNumber));
+  const channelId = listing[0]?.guideNumbers.get(guideNumber);
 
-    const channelId = deviceMappings.get(guideNumber);
+  if(!channelId) {
 
-    if(channelId) {
-
-      return channelId;
-    }
+    return undefined;
   }
 
-  return undefined;
+  return { channelId, fallbackOff: listing.every((source) => readSourceFallbackOff(source.playlistUrl)) };
 }
 
 /**
- * Pretunes a channel ahead of a scheduled recording. Checks for conflicts, validates the channel, initializes the stream with the preTuned flag, and sets up a
- * safety timeout for unclaimed streams. Retries on failure up to MAX_RETRIES times within the pretune window.
- * @param channelId - The PrismCast channel key (e.g., "cnn").
+ * Reads whether a PrismCast source's playlist URL turns fallback off. The query is parsed by node:querystring, the parser behind Express's default query
+ * parsing, and read through readFallbackOff, so the option reads as the playlist route reads it when Channels DVR fetches that URL.
+ * @param playlistUrl - The source's playlist URL, or null when it could not be read.
+ * @returns True when the URL turns fallback off, false when it carries no option, any other value, or could not be read or parsed.
+ */
+function readSourceFallbackOff(playlistUrl: Nullable<string>): boolean {
+
+  const search = (playlistUrl === null) ? "" : (URL.parse(playlistUrl)?.search ?? "");
+
+  return readFallbackOff(parseQuery(search.slice(1))["fallback"]) === true;
+}
+
+/**
+ * Pretunes a channel ahead of a scheduled recording. Validates the channel, checks for conflicts before each attempt, initializes the stream with the preTuned flag,
+ * and sets up a safety timeout for unclaimed streams. Retries on failure up to MAX_RETRIES times within the pretune window. The tune asks for fallback as the
+ * recording's request will, so that request joins the stream.
+ * @param jobChannel - The PrismCast channel and the fallback option the recording's request will carry.
  * @param jobName - The program title for logging (e.g., "Anderson Cooper 360").
  * @param startTimeMs - The recording start time in milliseconds.
  */
-async function pretuneChannel(channelId: string, jobName: string, startTimeMs: number, deps: PretuneDeps): Promise<void> {
-
-  // Check if the channel is already streaming.
-  const existingStreamId = getChannelStreamId(channelId);
-
-  if(existingStreamId !== undefined) {
-
-    return;
-  }
+async function pretuneChannel({ channelId, fallbackOff }: JobChannel, jobName: string, startTimeMs: number, deps: PretuneDeps): Promise<void> {
 
   // Validate the channel.
-  const validation = validateChannel(channelId);
+  const validation = validateChannel(channelId, { fallbackOff });
 
   if(!validation.valid) {
 
@@ -328,6 +352,13 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
 
   while(attempts < MAX_RETRIES) {
 
+    // A channel already streaming is never pretuned, at the first attempt or a retry, because a retry would register over the stream of any request that starts the
+    // channel's stream between attempts.
+    if(getChannelStreamId(channelId) !== undefined) {
+
+      return;
+    }
+
     attempts++;
 
     try {
@@ -337,6 +368,7 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
 
         channelName: channelId,
         clientAddress: null,
+        fallbackOff,
         firstSource: validation.firstSource,
         preTuned: true,
         sources: validation.sources
@@ -367,6 +399,15 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
         return;
       }
     } catch(error) {
+
+      // A failure met once the channel streams under another stream is this pretune's end, as a failure after its own stream's termination is a setup's end, so it
+      // is noted at debug and no attempt follows.
+      if(getChannelStreamId(channelId) !== undefined) {
+
+        LOG.debug("streaming:pretune", "Pretune for %s ended with the channel streaming under another stream: %s.", channelId, formatError(error));
+
+        return;
+      }
 
       LOG.warn("Pretune attempt %d/%d failed for %s: %s.", attempts, MAX_RETRIES, displayName, formatError(error));
     }

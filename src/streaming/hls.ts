@@ -8,14 +8,14 @@ import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
-  registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
+  readTextField, registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, classifyTuneFailure, createPageWithCapture, generateStreamId, isBrowserRefusal, labelTuneSource, reestablishChannelManifest, setupStream,
   validateStreamUrl } from "./setup.ts";
-import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
-  isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
+import { applyNativeQualityRefresh, cancelPrerollTimer, claimPretunedStream, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount,
+  isCaptureIdentity, isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
 import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
@@ -76,8 +76,9 @@ import { triggerShowNameUpdate } from "./showInfo.ts";
  *   receives live content on the next poll.
  *
  * Shared streams: If multiple clients request the same channel (or the same ad-hoc URL with the same profile, selector, clickToPlay, and clickSelector), they share
- * one stream. The first client triggers stream creation, and subsequent clients get the existing playlist and segments. Ad-hoc streams are identified by a
- * synthetic key ("play-<hash>") derived from the URL, profile, selector, clickToPlay, and clickSelector, allowing them to use the same channelToStreamId
+ * one stream. The first client triggers stream creation, and subsequent clients get the existing playlist and segments. A channel's clients share its stream only
+ * when they ask for fallback alike, because a stream's tune either walks the channel's sources or tries its first source alone. Ad-hoc streams are identified by
+ * a synthetic key ("play-<hash>") derived from the URL, profile, selector, clickToPlay, and clickSelector, allowing them to use the same channelToStreamId
  * deduplication mechanism as predefined channels.
  */
 
@@ -165,6 +166,61 @@ const LOGIN_MODE_BODY: { readonly error: string; readonly message: string } = {
   message: "Please finish logging in before starting new streams."
 };
 
+// The sentence a request whose fallback option holds any value but off is refused with, on a stream URL and on the playlist alike.
+export const FALLBACK_OPTION_REFUSAL = "The fallback option's only valid value is off.";
+
+/**
+ * What a stream request asks of its tune beside its channel, read from the request's query.
+ */
+export interface TuneRequest {
+
+  // Whether the request turns fallback off, under which the tune tries the head of the channel's rank alone and fails at once with that source's reason.
+  readonly fallbackOff?: boolean;
+
+  // The request's profile override, under which the tune tries the head of the rank alone, because a profile chosen for one source's site says nothing about
+  // another's.
+  readonly profileOverride?: string;
+}
+
+/**
+ * Reads a request's fallback option, which takes one value, off, in any case. The option is read as every route reads a text field, so a value that is not text
+ * reads as no option.
+ * @param value - The request's fallback query field.
+ * @returns True when the option is off, false when the request carries none or an empty one, and undefined for any other value, which the request is refused for.
+ */
+export function readFallbackOff(value: unknown): boolean | undefined {
+
+  const text = readTextField(value).toLowerCase();
+
+  if(text === "") {
+
+    return false;
+  }
+
+  return (text === "off") ? true : undefined;
+}
+
+/**
+ * Reads what a stream request asks of its tune, answering a fallback option that holds any value but off with a 400, so a client that asked for something no tune
+ * does hears so rather than playing as if it had not asked.
+ * @param req - Express request object.
+ * @param res - Express response object, answered when the request is refused.
+ * @returns The request's tune options, or undefined when the request was refused.
+ */
+export function readTuneRequest(req: Request, res: Response): TuneRequest | undefined {
+
+  const fallbackOff = readFallbackOff(req.query["fallback"]);
+
+  if(fallbackOff === undefined) {
+
+    res.status(400).send(FALLBACK_OPTION_REFUSAL);
+
+    return undefined;
+  }
+
+  return { fallbackOff, profileOverride: req.query["profile"] as string | undefined };
+}
+
 /**
  * Validates a channel name for streaming. Performs all fast, synchronous checks: disabled status, service resolution, channel lookup, service-list availability,
  * and login mode. Returns a discriminated union so callers can handle success and failure without coupling to Express response objects.
@@ -172,11 +228,10 @@ const LOGIN_MODE_BODY: { readonly error: string; readonly message: string } = {
  * This is extracted from ensureChannelStream() so it can be called by both HLS and MPEG-TS code paths without duplicating the validation logic.
  *
  * @param channelName - The channel key to validate.
- * @param profileOverride - The request's profile override, under which the tune tries the head of the channel's rank alone, because a profile chosen for one
- *   source's site says nothing about another's.
+ * @param tune - What the request asks of its tune. A profile override, or fallback turned off, tries the head of the channel's rank alone.
  * @returns Validation result with the sources the tune walks and the channel's first source on success, or error details on failure.
  */
-export function validateChannel(channelName: string, profileOverride?: string): ValidateChannelResult {
+export function validateChannel(channelName: string, { fallbackOff = false, profileOverride }: TuneRequest = {}): ValidateChannelResult {
 
   if(isPredefinedChannelDisabled(channelName)) {
 
@@ -187,10 +242,11 @@ export function validateChannel(channelName: string, profileOverride?: string): 
    * every mark files the channel's record under the one first source. For a multi-service channel the walk is its effective order (e.g., "espn-disneyplus" first)
    * with every source that probably cannot play moved after the rest, cut to its head while no list is saved, and a variant key in the URL walks itself alone
    * while it is eligible and the head alone while it is not. For a single-service channel it is the canonical key unchanged, and a channel with nothing to walk
-   * reads its own key, which the checks below refuse. A profile override tries the head of the rank alone.
+   * reads its own key, which the checks below refuse. A profile override, or fallback turned off, tries the head of the rank alone, even while it probably cannot
+   * play.
    */
   const { first, walk } = readTuneWalk(channelName);
-  const [ firstKey = channelName, ...laterKeys ] = profileOverride ? [first] : walk;
+  const [ firstKey = channelName, ...laterKeys ] = (fallbackOff || profileOverride) ? [first] : walk;
 
   // Get the resolved channel with inheritance applied. For service variants, this merges the variant's properties with inherited properties from the canonical
   // entry (name, stationId).
@@ -341,6 +397,59 @@ function reserveStreamSlot(): boolean {
 // Public Endpoint Handlers.
 
 /**
+ * Answers the stream a request for a channel joins. A request joins the channel's stream only when it asks for fallback as that stream's tune did, so a client that
+ * turned fallback off never plays a source a walk fell back to and an ordinary client never waits on a tune that cannot fall back. A pretuned stream no client has
+ * claimed was started by PrismCast ahead of a recording, so one whose tune walks gives way to a request that turned fallback off: the request takes it as its own
+ * once its walk played the head of the channel's rank (its page set), which is the stream the request would start, and otherwise ends it to start its own, unless
+ * validation refuses the request. Any other stream keeps its clients, a taken stream among them while its first playlist is not yet served, and the request is
+ * answered as a busy tuner is, with the back-off headers that tell its client to retry.
+ * @param channelName - The channel key from the request URL.
+ * @param tune - What the request asks of its tune.
+ * @param res - Express response object, answered when the request is refused.
+ * @returns The stream the request joins, undefined when it starts one of its own, or null when it was refused.
+ */
+export function joinChannelStream(channelName: string, { fallbackOff = false }: TuneRequest, res: Response): Nullable<number> | undefined {
+
+  const streamId = getChannelStreamId(channelName);
+  const existing = (streamId === undefined) ? undefined : getStream(streamId);
+
+  if(!existing || (existing.fallbackOff === fallbackOff)) {
+
+    return streamId;
+  }
+
+  if(fallbackOff && existing.preTuned) {
+
+    // A tune's setup returns its page once the walk has played a source, the source of its last attempt.
+    if(existing.page && (existing.sourceAttempts.at(-1)?.key === readTuneWalk(channelName).first)) {
+
+      existing.fallbackOff = true;
+
+      return existing.id;
+    }
+
+    // A request validation refuses, in login mode above all, starts no tune, so the pretune stays for the request that can.
+    const validation = validateChannel(channelName, { fallbackOff });
+
+    if(!validation.valid) {
+
+      sendValidationError(validation, res);
+
+      return null;
+    }
+
+    terminateStream(existing.id, channelName, "replaced by a request with fallback off");
+    void emitCurrentSystemStatus();
+
+    return undefined;
+  }
+
+  sendSetupFailure({ statusCode: 503, userMessage: "This channel is already streaming with another fallback setting. Try again later." }, res);
+
+  return null;
+}
+
+/**
  * Ensures a stream is running for a channel. If no stream exists, registers a pending stream with a preroll playlist (when available) and launches async setup. If a
  * stream already exists (either fully set up or pending), returns its ID immediately.
  *
@@ -351,16 +460,28 @@ function reserveStreamSlot(): boolean {
  * plays. The stream is registered under the canonical key (channelName) for deduplication, but each attempt uses its own source's URL and settings.
  *
  * @param channelName - The channel key (or synthetic ad-hoc key) to stream.
- * @param req - Express request object (for profile override and client IP).
+ * @param req - Express request object (for its tune options and client IP).
  * @param res - Express response object (for error responses).
  * @returns The stream ID if a stream is running or pending, or null if an error occurred.
  */
 export async function ensureChannelStream(channelName: string, req: Request, res: Response): Promise<Nullable<number>> {
 
+  const tune = readTuneRequest(req, res);
+
+  if(!tune) {
+
+    return null;
+  }
+
   // Check for an existing stream first. This must happen before channel validation so that ad-hoc streams (registered under synthetic keys like "play-a1b2c3d4") can
   // be served by the standard HLS playlist handler without failing the "Channel not found" check. A stream in channelToStreamId was already validated when it was
   // started, so no re-validation is needed. A registered entry, pending or set up, always carries a real stream ID.
-  const streamId = getChannelStreamId(channelName);
+  const streamId = joinChannelStream(channelName, tune, res);
+
+  if(streamId === null) {
+
+    return null;
+  }
 
   if(streamId !== undefined) {
 
@@ -380,8 +501,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
 
   // No existing stream - validate the channel and start a new one. Channel validation is only needed for new streams because existing streams were already validated
   // at startup time.
-  const profileOverride = req.query["profile"] as string | undefined;
-  const validation = validateChannel(channelName, profileOverride);
+  const validation = validateChannel(channelName, tune);
 
   if(!validation.valid) {
 
@@ -410,11 +530,11 @@ export async function ensureChannelStream(channelName: string, req: Request, res
 
     const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
     const { firstSource, sources } = validation;
-    const pending = registerPendingStream({ channelName, clientAddress, firstSource, req, sources });
+    const pending = registerPendingStream({ channelName, clientAddress, fallbackOff: tune.fallbackOff, firstSource, req, sources });
 
     // Launch async setup. Errors are caught here to clean up the pending entry and prevent unhandled rejections. No starter waits on this setup, whose client is
     // fed the placeholder and polls, so the walk reads that client through the stamps its polls leave.
-    void completeStreamSetup({ channelName, clientAddress, entry: pending, firstSource, profileOverride, sources }).catch((error: unknown) => {
+    void completeStreamSetup({ channelName, clientAddress, entry: pending, firstSource, profileOverride: tune.profileOverride, sources }).catch((error: unknown) => {
 
       handleSetupFailure(pending.id, channelName, error);
     });
@@ -423,7 +543,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
   }
 
   // Fallback: no preroll available. Block until the stream is fully set up.
-  return startHLSStream(channelName, validation, req, res);
+  return startHLSStream(channelName, { ...validation, ...tune }, req, res);
 }
 
 /**
@@ -761,11 +881,9 @@ async function sendPlaylistResponse(streamId: number, clientAddress: string, res
     LOG.debug("streaming:preroll", "Serving preroll playlist for stream %d.", streamId);
   }
 
-  if(stream?.preTuned) {
+  if(stream) {
 
-    stream.preTuned = false;
-
-    LOG.debug("streaming:pretune", "Cleared pretune flag for stream %d on first client connection from %s.", streamId, clientAddress);
+    claimPretunedStream(stream, clientAddress);
   }
 
   sendPlaylist(playlist, res);
@@ -1323,7 +1441,7 @@ function firstTuneUrl(target: StreamTarget): string {
 /**
  * Options for initializing a stream.
  */
-type InitializeStreamOptions = StreamTarget & {
+type InitializeStreamOptions = StreamTarget & TuneRequest & {
 
   // Channel selector for multi-channel sites (e.g., "E-_East" for usanetwork.com/live). Only used for ad-hoc streams; predefined channels get their selector from
   // the channel definition via getProfileForChannel.
@@ -1355,9 +1473,6 @@ type InitializeStreamOptions = StreamTarget & {
   // cannot be natively streamed to MPEG-TS clients because the independent video and audio MPEG-TS segments have incompatible PAT/PMT tables from ad splicing.
   // These channels fall back to capture mode for MPEG-TS clients but use native streaming for HLS clients (Channels DVR).
   mpegTsClient?: boolean;
-
-  // Profile name to override auto-detection, from query parameter.
-  profileOverride?: string;
 };
 
 /* The collaborators a stream's setup reaches the browser boundary, the native relay and time through, injected as a default parameter, with the collaborators each
@@ -1443,6 +1558,9 @@ interface RegisterPendingStreamOptions {
   // Client IP address for Channels DVR API integration.
   readonly clientAddress: Nullable<string>;
 
+  // Whether the request turned fallback off, which the entry carries for every request that would join it.
+  readonly fallbackOff?: boolean;
+
   // The channel's first source, the head of its rank, which the tune's marks file the channel's record under.
   readonly firstSource: string;
 
@@ -1458,24 +1576,27 @@ interface RegisterPendingStreamOptions {
  * header describes, used by the HLS playlist handler. The pending entry has a real stream ID but no playlist yet - the response is held until either the preroll
  * timer fires (after PREROLL_DELAY_MS) or real content arrives from the segmenter/native proxy. A stream whose tune finishes before the timer skips preroll
  * entirely, and one still tuning gets preroll content after the delay, looping until live content's first segment is ready. Every registration arms the
- * placeholder, because how long a tune takes is known only once it ends, so the timer alone decides which streams play it.
+ * placeholder, because how long a tune takes is known only once it ends, so the timer decides which streams play it, unless a relay that follows no placeholder
+ * disarms the timer when it starts.
  *
  * The entry is created first and the preroll is armed after, its variant chosen from the surface and codec the entry carries, so the preroll a client plays and
  * the capture that follows it agree on the surface and the codec. A stream whose exact variant is not ready plays the nearest ready one and asks the scheduler
  * for nothing, so no encode starts beside a tune. Exported for unit-test coverage of that order: the function is synchronous and touches no browser, so its suite
  * drives it directly. Production callers reach it only through ensureChannelStream(), which admits a registration only while some variant is ready.
- * @param options - The channel's key, the client's address, the channel's first source, the request, and the sources the tune walks.
+ * @param options - The channel's key, the client's address, whether the request turned fallback off, the channel's first source, the request, and the sources the
+ *   tune walks.
  * @returns The registered pending entry, which carries the stream's ids, settings, surface and codec down to its setup.
  */
 export function registerPendingStream(options: RegisterPendingStreamOptions): StreamRegistryEntry {
 
-  const { channelName, clientAddress, firstSource, req, sources } = options;
+  const { channelName, clientAddress, fallbackOff, firstSource, req, sources } = options;
   const numericStreamId = getNextStreamId();
   const streamIdStr = generateStreamId(channelName, sources[0].channel.url);
 
   // Register the pending entry, which decides the stream's surface and codec, then arm the preroll from them. The registration and the arming run in one
   // synchronous frame, so no request can read the entry between them.
-  const entry = createPendingEntry({ channelName, clientAddress, firstSource, hls: createHLSState(), numericStreamId, preTuned: false, sources, streamIdStr });
+  const entry = createPendingEntry({ channelName, clientAddress, fallbackOff, firstSource, hls: createHLSState(), numericStreamId, preTuned: false, sources,
+    streamIdStr });
 
   armPreroll({ entry, req, seed: "deferred" });
 
@@ -1582,6 +1703,9 @@ type CreatePendingEntryOptions = StreamTarget & {
   // Client IP address for Channels DVR API integration.
   clientAddress?: Nullable<string>;
 
+  // Whether the request or the pretune that started the stream turned fallback off.
+  fallbackOff?: boolean;
+
   // Pre-created HLS state, which the entry carries. A preroll registration stamps its preroll fields after the entry exists, because the variant is chosen from
   // the surface and codec the entry decides.
   hls: HLSState;
@@ -1642,6 +1766,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
     clientAddress: options.clientAddress ?? null,
     codec,
     codecString,
+    fallbackOff: options.fallbackOff ?? false,
     firstSource: options.firstSource ?? null,
     hls,
     id: numericStreamId,
@@ -2723,6 +2848,14 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
 
       const nativeStreamResult = await startNativeProxy({ entry: options.entry, mpegTsClient, setup, url }, deps);
 
+      // A stream ended while its relay started, across the page's audio suppression above all, is one whose termination already emitted its removal, so a status
+      // added here would outlive the stream, and a Streaming line or a success mark would describe a stream that is gone. The setup answers as one whose stream
+      // ended during its walk does. A capture stream ended here is read where its segmenter attaches below, the capture path's one home for that ending.
+      if(nativeStreamResult && !getStream(numericStreamId)) {
+
+        return null;
+      }
+
       if(nativeStreamResult) {
 
         streamingMode = "native";
@@ -2813,23 +2946,25 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
 
 /**
  * Starts a new HLS stream for a predefined channel using the blocking path. Used as a fallback when the preroll is not available (no FFmpeg). Delegates to
- * initializeStream() for the actual setup. Error responses are sent directly to the client, including HDHomeRun-specific headers for capacity errors.
+ * initializeStream() for the actual setup. Error responses are sent directly to the client, including HDHomeRun-specific headers for capacity errors, and a
+ * stream that ends during its setup is answered as a stream terminated otherwise is, so no request is left open.
  *
  * @param channelName - The channel key (canonical key for stream registration and deduplication).
- * @param tune - What validation read: the sources the tune walks and the channel's first source.
- * @param req - Express request object (for profile override and client IP).
+ * @param tune - What the request asks of its tune, beside what validation read: the sources the tune walks and the channel's first source.
+ * @param req - Express request object (for client IP).
  * @param res - Express response object (for error responses).
  * @returns The stream ID if successful, null if an error occurred (error response already sent).
  */
-async function startHLSStream(channelName: string, { firstSource, sources }: { readonly firstSource: string; readonly sources: TuneSources }, req: Request,
-  res: Response): Promise<Nullable<number>> {
+async function startHLSStream(channelName: string, { fallbackOff, firstSource, profileOverride, sources }: TuneRequest & { readonly firstSource: string;
+  readonly sources: TuneSources; }, req: Request, res: Response): Promise<Nullable<number>> {
 
-  const profileOverride = req.query["profile"] as string | undefined;
   const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
+
+  let streamId: Nullable<number>;
 
   try {
 
-    return await initializeStream({ channelName, clientAddress, clientWaiting: (): boolean => !req.destroyed, firstSource, profileOverride, sources });
+    streamId = await initializeStream({ channelName, clientAddress, clientWaiting: (): boolean => !req.destroyed, fallbackOff, firstSource, profileOverride, sources });
   } catch(error) {
 
     // A StreamSetupError is an expected refusal whose message is already meant for the client, so only an unexpected failure earns an error log here.
@@ -2842,6 +2977,15 @@ async function startHLSStream(channelName: string, { firstSource, sources }: { r
 
     return null;
   }
+
+  // A setup whose stream ended before it finished answers null with nothing sent, so the request hears the 404 sendPlaylistResponse gives a stream terminated
+  // otherwise, and its client moves on rather than waiting on a response that never comes.
+  if(streamId === null) {
+
+    res.status(404).send("Stream not found.");
+  }
+
+  return streamId;
 }
 
 // Idle Detection.

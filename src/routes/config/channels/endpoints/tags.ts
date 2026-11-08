@@ -7,10 +7,10 @@
  * in sync.
  */
 import type { Express, Request, Response } from "express";
+import { LOG, readTextField } from "../../../../utils/index.ts";
 import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { readRequestBody, readTextField, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { LOG } from "../../../../utils/index.ts";
+import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
 import { route } from "../http/handler.ts";
 

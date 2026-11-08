@@ -5,14 +5,13 @@
 import { LOG, formatError, resolveFFmpegPath, spawnMpegTsRemuxer } from "../utils/index.ts";
 import type { Request, Response } from "express";
 import { StreamSetupError, isBrowserRefusal } from "./setup.ts";
-import { describeSetupFailure, initializeStream, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { claimPretunedStream, getStream, updateLastAccess } from "./registry.ts";
+import { describeSetupFailure, initializeStream, joinChannelStream, readTuneRequest, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { getNamedInitSegment, waitForInitSegment } from "./hlsSegments.ts";
-import { getStream, updateLastAccess } from "./registry.ts";
 import { registerClient, unregisterClient } from "./clients.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
-import { getChannelStreamId } from "./lifecycle.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module provides a continuous MPEG-TS byte stream for HDHomeRun-compatible clients (such as Plex) that expect raw MPEG-TS when tuning a channel. It supports
@@ -60,8 +59,21 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
     return;
   }
 
-  // Check for an existing stream first. If one exists, we can skip validation and header flushing.
-  const existingStreamId = getChannelStreamId(channelName);
+  const tune = readTuneRequest(req, res);
+
+  if(!tune) {
+
+    return;
+  }
+
+  // Check for an existing stream first, which the request joins when it asks for fallback as that stream's tune did. If it joins, we can skip validation and
+  // header flushing.
+  const existingStreamId = joinChannelStream(channelName, tune, res);
+
+  if(existingStreamId === null) {
+
+    return;
+  }
 
   // Fast path: a stream already exists (either fully set up or a pending entry from an HLS request). Serve it directly.
   if(existingStreamId !== undefined) {
@@ -73,8 +85,7 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
 
   // No existing stream - validate the channel before flushing headers. This ensures we can still return proper error responses for invalid channels, disabled
   // channels, and login mode.
-  const profileOverride = req.query["profile"] as string | undefined;
-  const validation = validateChannel(channelName, profileOverride);
+  const validation = validateChannel(channelName, tune);
 
   if(!validation.valid) {
 
@@ -102,9 +113,10 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
       channelName,
       clientAddress: req.ip ?? req.socket.remoteAddress ?? null,
       clientWaiting: (): boolean => !req.destroyed,
+      fallbackOff: tune.fallbackOff,
       firstSource: validation.firstSource,
       mpegTsClient: true,
-      profileOverride,
+      profileOverride: tune.profileOverride,
       sources: validation.sources
     });
   } catch(error) {
@@ -431,6 +443,7 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
   stream.mpegTsClientCount++;
   updateLastAccess(streamId, now);
   registerClient(streamId, clientAddress, "mpegts", now);
+  claimPretunedStream(stream, clientAddress);
 
   const streamLog = LOG.withStreamId(stream.streamIdStr);
 

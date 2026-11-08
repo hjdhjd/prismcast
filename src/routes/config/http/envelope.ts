@@ -12,8 +12,8 @@
  * request the router or the body parsers refuse is answered in the same envelope at its own status. The pipeline also hands the parsers this module's recorder, which
  * keeps a record of each request whose body they read as zero bytes for as long as the request is held. Every route that reads a body, the auth and debug routes
  * among them, takes it through this module's reader, which reads that record, so a request with no body to act on is answered here before any handler acts on it.
- * A route reads a free-text field of a body or a query through this module's text reader, and a route whose store write finds the record it names gone throws this
- * module's not-found refusal from inside the write, which writes nothing and answers 404 through sendErrorResponse.
+ * A route whose store write finds the record it names gone throws this module's not-found refusal from inside the write, which writes nothing and answers 404
+ * through sendErrorResponse.
  */
 import type { ChannelTableCounts, ChannelTablePatch } from "../channels/table.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -339,18 +339,6 @@ export function readRequestBody<T>(req: Request, res: Response): Nullable<T> {
   }
 
   return body as T;
-}
-
-/**
- * Reads one text field of a request body or query, trimmed. A field the client sent as anything but a string - a number, a boolean, null, an array, an object -
- * reads as the empty string, as an absent field does, so a route that reads the field only through here answers it as it answers an empty field: a required
- * field with its required sentence, an optional one as absent. A route that sanitizes the text wraps this in sanitizeString.
- * @param value - The field as the request carries it.
- * @returns The trimmed text, or the empty string when the field is not a string.
- */
-export function readTextField(value: unknown): string {
-
-  return (typeof value === "string") ? value.trim() : "";
 }
 
 /**

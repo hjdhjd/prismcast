@@ -16,8 +16,8 @@ import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, classifyTuneFailure } from "./setup.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
-  handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
-import { buildServiceGroups, setChannelSources, setServiceOrder } from "../config/services.ts";
+  handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, readFallbackOff, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { buildServiceGroups, getResolvedChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { capturingLog, makeBox } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
@@ -26,6 +26,7 @@ import { getCaptureCodecString, resolveVideoBitrateMode } from "./codec.ts";
 import { getChannelHealth, loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import { recordSourceFailure, resetSourceDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/index.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
@@ -46,7 +47,6 @@ import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-import { resetSourceDemotion } from "../config/demotion.ts";
 
 // Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
 beforeEach(() => {
@@ -174,11 +174,37 @@ describe("validateChannel", () => {
 
     try {
 
-      const overridden = validateChannel("cnn", "fullscreenApi");
+      const overridden = validateChannel("cnn", { profileOverride: "fullscreenApi" });
 
       assert.equal(overridden.valid, true);
       assert.deepEqual(overridden.sources.map((source) => source.key), ["cnn"], "a profile chosen for one source's site tries that source alone");
       assert.equal(overridden.firstSource, "cnn", "which is the head of the rank the answer carries beside it");
+    } finally {
+
+      setServiceOrder([]);
+      buildServiceGroups({});
+    }
+  });
+
+  test("fallback turned off tunes the head of the rank alone, even while it probably cannot play", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+    setServiceOrder([ "direct", "hulu" ]);
+
+    try {
+
+      const head = getResolvedChannel("cnn");
+
+      assert.ok(head, "precondition: the catalog holds the channel");
+      recordSourceFailure({ channel: head, phrase: "did not find the channel", sourceKey: "cnn" });
+
+      const walking = validateChannel("cnn");
+      const held = validateChannel("cnn", { fallbackOff: true });
+
+      assert.equal(walking.valid && walking.sources[0].key, "cnn-hulu", "precondition: an ordinary tune tries the failed head last");
+      assert.equal(held.valid, true);
+      assert.deepEqual(held.sources.map((source) => source.key), ["cnn"], "fallback turned off tries the head of the rank alone");
+      assert.equal(held.firstSource, "cnn", "which is the head of the rank the answer carries beside it");
     } finally {
 
       setServiceOrder([]);
@@ -242,6 +268,18 @@ describe("validateChannel", () => {
 
       setServiceOrder([]);
       buildServiceGroups({});
+    }
+  });
+});
+
+describe("readFallbackOff", () => {
+
+  test("reads off in any case as fallback turned off, no option, an empty one or one that is not text as none, and any other value as refused", () => {
+
+    for(const [ value, expected ] of [ [ "off", true ], [ "OFF", true ], [ " Off ", true ], [ undefined, false ], [ "", false ], [ ["off"], false ],
+      [ "on", undefined ], [ "false", undefined ] ] as const) {
+
+      assert.equal(readFallbackOff(value), expected, "the option " + JSON.stringify(value));
     }
   });
 });

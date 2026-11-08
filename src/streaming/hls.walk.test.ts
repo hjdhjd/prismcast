@@ -7,7 +7,8 @@
  * there whose client has left, and the walk tries that source again, while a service holding as many of PrismCast's streams as it allows is tried after the rest
  * and every other limit a walk meets is learned. And the walk is held to a time limit from the stream's start, a one-shot on the injected clock that fires the
  * stream's stop signal and ends the stream as failed, which never outlives the walk. A source whose failure is its own, one that marks the channel and moves the
- * walk on, is tried last by the channel's next tunes until it plays under the binding it failed on, and every row starts with that memory empty.
+ * walk on, is tried last by the channel's next tunes until it plays under the binding it failed on, and every row starts with that memory empty. A stream
+ * ended while its relay starts answers as ended, with nothing reported for it, and the blocking route answers a stream ended during its setup with a 404.
  *
  * Most rows drive the real registration, walk, segmenter attachment and marks through initializeStream and completeStreamSetup, with the setup collaborator, the
  * clock, the native coordinator and the tab replacement's collaborators substituted at their InitializeStreamDeps port, so no Chrome is involved: the substituted
@@ -34,9 +35,9 @@ import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initialize
 import { deleteChannelStreamId, getChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { flushHealthStateNow, getChannelHealth, getDomainAuthState, getLearnedSize, listDeliveredSizeSources, loadHealthState, markDomainAuthRequired,
   subscribeToHealth } from "../config/health.ts";
+import { getAllStreams, getStream, getStreamCount, onStreamRegistered, registerStream, unregisterStream } from "./registry.ts";
 import { getAuthDomainForChannel, getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, isUntrackedSource, setChannelSources,
   setServiceOrder } from "../config/services.ts";
-import { getStream, getStreamCount, registerStream, unregisterStream } from "./registry.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
@@ -47,6 +48,8 @@ import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DemotionEvent } from "../config/demotion.ts";
 import type { Express } from "express";
 import type { ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
+import type { NativeProxy } from "../native/proxy.ts";
+import type { NativeStreamResult } from "../native/index.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -253,7 +256,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
   async function tune(answers: readonly Answer[], options: { clientWaiting?: () => boolean; profileOverride?: string } = {}): Promise<{ error?: unknown;
     streamId?: Nullable<number>; }> {
 
-    const validation = validateChannel(CHANNEL, options.profileOverride);
+    const validation = validateChannel(CHANNEL, { profileOverride: options.profileOverride });
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
@@ -385,6 +388,75 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.ok(getStream(streamId ?? 0) && first && second, "precondition: the walk's second source played");
     assert.notEqual(second.url, first.url, "precondition: each attempt tuned its own source's URL");
     assert.deepEqual(relayed, [second.url], "the native attempt is handed the URL of the source that played");
+  });
+
+  test("a stream ended while its relay starts is answered as ended, with no Streaming line, no success mark and no status left behind", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const validation = validateChannel(CHANNEL);
+
+    assert.ok(validation.valid, "precondition: the channel validates");
+
+    const scripted = makeDeps([], clock);
+    const relay: NativeProxy = { ...makeNativeIdentity().nativeProxy, start: (): void => { /* The relay stores nothing a row reads. */ } };
+    const deps: InitializeStreamDeps = {
+
+      ...scripted,
+      attemptNativeStreaming: async (): Promise<NativeStreamResult> => ({ bandwidth: 0, codec: "H264", container: "ts", hasAudio: false, proxy: relay,
+        resolution: null }),
+
+      // The setup that plays hands back an interception, so the native attempt runs, and a page whose audio suppression ends the stream, as a request that ends
+      // the stream can while its relay starts.
+      setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+
+        const result = await scripted.setupStream(options, onCircuitBreak);
+        const page = { close: async (): Promise<void> => undefined, evaluateOnNewDocument: async (): Promise<void> => {
+
+          terminateStream(options.numericStreamId, CHANNEL, "test ending");
+        }, isClosed: (): boolean => false } as unknown as Page;
+
+        return { ...result, manifestInterception: { promise: Promise.withResolvers<null>().promise } as unknown as ManifestInterceptorHandle, page };
+      }
+    };
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources }, deps);
+    const [attempt] = handed;
+
+    assert.ok(attempt, "precondition: the tune's one source was tried");
+    assert.equal(streamId, null, "the tune answers that its stream ended");
+    assert.equal(info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Streaming ")).length, 0, "with no Streaming line");
+    assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.status, undefined, "no success mark");
+    assert.equal(getStreamStatus(attempt.numericStreamId), undefined, "and no status left behind");
+  });
+
+  test("the blocking route answers a stream that ends during its setup with the 404 a stream terminated otherwise hears, leaving no request open", async () => {
+
+    /* The blocking route sets up on the default collaborators, so no row reaches its relay's start without Chrome. A registration subscriber that ends the stream
+     * as it registers is the reachable stand-in for that window: the setup answers null for a stream already ended, as it does for one ended while its relay
+     * starts (the row above), and the route reads every null alike. No production path ends a stream inside its own registration, and the registration writes
+     * the channel's mapping after its subscribers run, which the suite's cleanup deletes.
+     */
+    const stop = onStreamRegistered(() => {
+
+      const registered = getAllStreams().at(-1);
+
+      if(registered) {
+
+        terminateStream(registered.id, CHANNEL, "test ending");
+      }
+    });
+
+    try {
+
+      const { req, res, send, status } = makeReqRes({ ip: "192.168.1.73", params: { name: CHANNEL } });
+
+      await handleHLSPlaylist(req, res);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 404, "the blocking route answers the stream as ended");
+      assert.equal(send.mock.calls[0]?.arguments[0], "Stream not found.");
+    } finally {
+
+      stop();
+    }
   });
 
   test("every attempt runs on the stream's one registration, reservation, stop signal and start, and the attempts settled before it reach its setup", async () => {

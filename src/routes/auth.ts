@@ -6,10 +6,11 @@ import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config/services.ts";
 import { getProviderBySlug, resolveProviderAuthDomain } from "../browser/channelSelection.ts";
-import { readRequestBody, readTextField, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
+import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearDomainAuthRequirement } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
+import { readTextField } from "../utils/index.ts";
 
 /* These routes manage the login workflow for TV provider authentication. Many streaming channels require users to authenticate with their TV provider (cable,
  * satellite, or streaming service) before content can be accessed.
