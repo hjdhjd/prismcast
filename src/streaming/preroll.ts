@@ -6,6 +6,7 @@ import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, pixelArea, sameSize } from "
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
+import type { HLSState, StreamRegistryEntry } from "./registry.ts";
 import { LOG, formatProseDuration, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
@@ -17,7 +18,6 @@ import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { PlaylistSegmentEntry } from "./playlistBuilder.ts";
 import type { ResumePosition } from "./hlsResume.ts";
-import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
 import { getStreamStatus } from "./statusEmitter.ts";
@@ -30,17 +30,18 @@ import { spawn } from "node:child_process";
 import { buffer as streamToBuffer } from "node:stream/consumers";
 
 /* When a client requests an HLS playlist for a channel that is still starting up, PrismCast returns a startup playlist immediately to prevent HTTP timeouts. Channels
- * DVR requires at least one segment in the playlist - an empty playlist is rejected with "Playlist had no segments." This module generates PREROLL_TOTAL_DURATION
- * seconds of black+silence fMP4, splits it into individual segments with naturally monotonic PTS, and serves them via global routes so the startup playlist can
- * reference valid media content.
+ * DVR requires at least one segment in the playlist - an empty playlist is rejected with "Playlist had no segments." This module generates one pass of
+ * black+silence fMP4, PREROLL_PASS_SEGMENTS segments at the stream's segment duration, splits it into individual segments with naturally monotonic PTS, and
+ * serves them via global routes so the startup playlist can reference valid media content.
  *
  * Each preroll variant is identified by a PrerollVariantKey: the capture codec it is encoded in, the surface's width and height, its keyframe cadence and the
  * level it declares. Matching the key to what capture produces keeps the preroll-to-live boundary free of a cross-codec discontinuity, which would force a decoder
  * reinitialization, of a resolution step, and of a change in the profile, the level or the group of pictures: the cadence is the stream's segment duration, as
  * the capture's keyframe interval is, and the profile and level are the ones codec.ts states for the capture, so the preroll and the live capture agree by
  * construction.
- * prerollVariantId() is the key's one spelling: the variant cache's key and, under /preroll/, the variant's URL path, so each URL names exactly one variant and a
- * client's day-long cache of one surface's init segment is never reused for another.
+ * prerollVariantId() is the key's one spelling with the pass's segment count: the variant cache's key and, under /preroll/, the variant's URL path, so each URL
+ * names exactly one variant and a client's day-long cache of one surface's init segment, or of a segment a pass of another length encoded, is never reused for
+ * another.
  *
  * Every variant is generated through one scheduler, ensurePrerollVariant(). An ask for a variant already queued or encoding joins that encode, and queued variants
  * start in priority order, the preset's surface first. An encode starts only once every capture stream has settled - been live for PREROLL_SETTLE_MS and reported
@@ -58,17 +59,18 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
  *
  * The preroll playlist is served progressively - segments are revealed over time based on elapsed wall-clock time, simulating a live stream. The client polls for
- * updates, sees new segments appear, and keeps playing without stalling for the full duration of the tune. A tune that outlasts one pass through the variant's
- * segments loops it: an index past the last segment names that segment's pass-relative copy, served with each track's timestamps moved past every pass before it,
- * so the client sees one timeline however many passes the tune takes. When real content arrives, the fMP4 segmenter's composite playlist takes over, including
- * preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries fall off the window and the playlist becomes purely
- * live content.
+ * updates, sees new segments appear, and keeps playing without stalling for the full duration of the tune and the wait for live content's first segment. A tune
+ * that outlasts one pass through the variant's segments loops it: an index past the last segment names that segment's pass-relative copy, served with each
+ * track's timestamps moved past every pass before it, so the client sees one timeline however many passes the tune takes. When real content arrives, the fMP4
+ * segmenter's composite playlist takes over, including preroll entries in its sliding window during the transition. As real segments accumulate, preroll entries
+ * fall off the window and the playlist becomes purely live content.
  */
 
-// Total duration of one pass of preroll content in seconds. FFmpeg generates this much continuous black+silence fMP4, which is then split into individual segments at
-// keyframe boundaries. One pass covers most tunes, and the progressive playlist loops it for a tune that runs longer, so the duration bounds the memory a variant
-// holds rather than how long a tune can be covered.
-const PREROLL_TOTAL_DURATION = 30;
+// The segments one pass of preroll content holds: the one value the encode's length and every segment URL's pass component are spelled from, so a cached
+// segment of a pass of another length is never served beside this one. It is one by design rather than a tunable. The switch to live falls on the reveal's next
+// segment without a skip only where the placeholder's audio and video end together, which a pass of one segment gives at every segment and every cadence, and
+// inside a longer pass the tracks end together only at some segments, so the switch would round past segments a client was already shown.
+const PREROLL_PASS_SEGMENTS = 1;
 
 // The segments the placeholder playlist lists: revealed at once on the first request, and the reveal's last this many on every request after, whichever passes
 // they come from. The HLS spec (RFC 8216 Section 6.3.3) says a client should start playback 3 target durations from the end of a live playlist, so 4 segments gives
@@ -156,7 +158,7 @@ interface PrerollVariant {
 
 // Ready preroll variants keyed by prerollVariantId(). A variant is stored only once its encode completes, and is never evicted: clients cache preroll for a day, so a
 // URL must serve the same bytes for the process's life. The set stays bounded at one variant per recognized codec for each distinct surface, cadence and level
-// streams are captured at, and each variant weighs under 400 KB.
+// streams are captured at, and each variant holds one pass of black and silence.
 const prerollVariants = new Map<string, PrerollVariant>();
 
 // The file extension of every preroll media segment. The entries build their URLs with it and the segment route accepts exactly it, so a URL a playlist names is
@@ -183,14 +185,15 @@ const DEFAULT_PREROLL_ENCODER: PrerollEncoder = { resolve: resolvePrerollFFmpegP
 // Variant Keys.
 
 /**
- * Returns a variant key's one spelling as a string, "codec/WxH/cadence/level": the variant cache's key and, under /preroll/, the variant's URL path. Spelling the
- * cache key and the path from here keeps the cache, the routes and the playlist entries from ever disagreeing about which variant a URL names.
+ * Returns a variant key's one spelling as a string, "codec/WxH/cadence/level/pass", the pass being the segments one pass holds: the variant cache's key and,
+ * under /preroll/, the variant's URL path. Spelling the cache key and the path from here keeps the cache, the routes and the playlist entries from ever
+ * disagreeing about which variant a URL names, and the pass in the path changes every URL when a pass's length does.
  * @param key - The variant key.
  * @returns The variant's id.
  */
 export function prerollVariantId(key: PrerollVariantKey): string {
 
-  return key.codec + "/" + formatResolution(key.width, key.height) + "/" + String(key.cadence) + "/" + key.level;
+  return key.codec + "/" + formatResolution(key.width, key.height) + "/" + String(key.cadence) + "/" + key.level + "/" + String(PREROLL_PASS_SEGMENTS);
 }
 
 /**
@@ -258,8 +261,8 @@ export function hasAnyPrerollVariant(): boolean {
 }
 
 /**
- * Returns the number of preroll segments the specified variant holds. Stream registration records the count on the stream's HLS state, from which the capture
- * segmenter and the native proxy take it as the preroll-to-real segment index boundary.
+ * Returns the number of preroll segments one pass of the specified variant holds: the count the reveal and the loop read every index modulo, and the one the
+ * switch to live rounds its boundary up to a whole pass of.
  * @param key - The preroll variant.
  * @returns The count of preroll media segments.
  */
@@ -774,11 +777,11 @@ export function createPrerollSettingsHandler(encoder: PrerollEncoder = DEFAULT_P
 
 /**
  * Encodes one preroll variant and stores it in the variant cache, resolving true once it is stored and false when no FFmpeg is available, the encode fails, or its output
- * carries no media segment. It never rejects, so the scheduler always gets its slot back. FFmpeg creates PREROLL_TOTAL_DURATION seconds of black frame + silence at the
- * key's surface as fragmented MP4, from shared parameters (input sources, duration, no B-frames, audio codec, fMP4 output flags) combined with the key's
- * codec-specific video encoder arguments, the profile and level the key declares and the group of pictures its cadence names, and the output is split into an init
- * segment (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4 box parser. Each segment has naturally monotonic PTS because it comes from a
- * continuous FFmpeg encode, and the encode is bounded by the generation deadline.
+ * carries no media segment. It never rejects, so the scheduler always gets its slot back. FFmpeg creates one pass of black frame + silence at the key's surface,
+ * PREROLL_PASS_SEGMENTS groups of pictures at its cadence, as fragmented MP4, from shared parameters (input sources, duration, no B-frames, audio codec, fMP4 output
+ * flags) combined with the key's codec-specific video encoder arguments, the profile and level the key declares and the group of pictures its cadence names, and the
+ * output is split into an init segment (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4 box parser. Each segment has naturally monotonic PTS
+ * because it comes from a continuous FFmpeg encode, and the encode is bounded by the generation deadline.
  * @param key - The variant to encode.
  * @param encoder - How the binary is resolved and the encode is run.
  * @returns Whether the variant was stored.
@@ -786,6 +789,7 @@ export function createPrerollSettingsHandler(encoder: PrerollEncoder = DEFAULT_P
 async function generateVariant(key: PrerollVariantKey, encoder: PrerollEncoder): Promise<boolean> {
 
   const id = prerollVariantId(key);
+  const passSec = String(PREROLL_PASS_SEGMENTS * key.cadence);
 
   // The group of pictures is the key's cadence in frames at the source's constant rate, so with frag_keyframe each preroll segment is one group at the stream's
   // segment duration, as each of the capture's segments is. No variant encodes B-frames, because the capture's frames present at their decode times: a reorder
@@ -793,10 +797,9 @@ async function generateVariant(key: PrerollVariantKey, encoder: PrerollEncoder):
   // past the video by that delay every pass.
   const args = [
     "-hide_banner", "-nostats", "-loglevel", "warning",
-    "-f", "lavfi", "-i", "color=black:size=" + formatResolution(key.width, key.height) + ":rate=" + String(PREROLL_FRAME_RATE) + ":duration=" +
-      String(PREROLL_TOTAL_DURATION),
+    "-f", "lavfi", "-i", "color=black:size=" + formatResolution(key.width, key.height) + ":rate=" + String(PREROLL_FRAME_RATE) + ":duration=" + passSec,
     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-    "-t", String(PREROLL_TOTAL_DURATION),
+    "-t", passSec,
     ...PREROLL_VIDEO_ARGUMENTS[key.codec],
     ...getCaptureProfileArguments(key.codec, key.level, PREROLL_X265_PARAMETERS),
     "-g", String(Math.round(PREROLL_FRAME_RATE * key.cadence)),
@@ -1119,7 +1122,7 @@ export interface PrerollEntryOptions {
   // own segment numbering.
   startIndex: number;
 
-  // The preroll variant. Its id is the URL path under /preroll/ (e.g., "/preroll/h264/1280x720/2/3.2/segment0.m4s"), and its cached durations are the entries'
+  // The preroll variant. Its id is the URL path under /preroll/ (e.g., "/preroll/h264/1280x720/2/3.2/1/segment0.m4s"), and its cached durations are the entries'
   // durations.
   variant: PrerollVariantKey;
 }
@@ -1150,7 +1153,7 @@ export function buildPrerollEntries(options: PrerollEntryOptions): PlaylistSegme
 }
 
 // The route parameters a variant's URL path is matched with, in prerollVariantId()'s order.
-const PREROLL_ROUTE_PARAMETERS = ":codec/:surface/:cadence/:level";
+const PREROLL_ROUTE_PARAMETERS = ":codec/:surface/:cadence/:level/:pass";
 
 /**
  * Builds the URI of a preroll variant's init segment. This is the one spelling of that path: the startup playlist's map entry, the composite playlists the capture
@@ -1172,8 +1175,8 @@ export function buildPrerollInitUri(baseUrl: string, variant: PrerollVariantKey 
  * initial window up to and including itself.
  *
  * The reveal loops past the variant's last segment up to its limit, each index past the last naming a segment of a later pass, so its duration is read modulo the
- * segment count. A looping stream reveals without a limit, Number.POSITIVE_INFINITY, until its tune commits a boundary, and every duration the split stores is
- * positive, so an unlimited reveal still ends at the elapsed time.
+ * segment count. A looping stream reveals without a limit, Number.POSITIVE_INFINITY, until its switch to live sets a boundary, and every duration the split
+ * stores is positive, so an unlimited reveal still ends at the elapsed time.
  *
  * @param totalSegments - The number of segments one pass holds (from variant.mediaSegments.length), the count every index is read modulo. Distinct from
  *   durations.length - the durations array is tracked separately and may differ in length.
@@ -1229,8 +1232,8 @@ export function computeReveal(totalSegments: number, durations: readonly number[
  */
 export interface ProgressiveRevealOptions {
 
-  // The most segments the reveal reaches, any number of passes: Number.POSITIVE_INFINITY while the stream's placeholder loops, and the boundary its tune
-  // committed after. Absent, the reveal stops at the end of one pass.
+  // The most segments the reveal reaches, any number of passes: Number.POSITIVE_INFINITY while the stream's placeholder loops, and the boundary its switch to
+  // live set after. Absent, the reveal stops at the end of one pass.
   readonly limit?: number;
 
   // The epoch millisecond instant of the poll the reveal is being computed for.
@@ -1265,6 +1268,45 @@ export function computeProgressiveReveal(options: ProgressiveRevealOptions): num
   return computeReveal(variant.mediaSegments.length, variant.durations, elapsedSec, options.limit);
 }
 
+/**
+ * Returns how far a stream's standalone preroll playlist reveals: without limit while the placeholder loops, and up to the boundary once the switch to live is
+ * decided.
+ * @param hls - The stream's HLS state.
+ * @returns The reveal's limit in segments.
+ */
+export function prerollRevealLimit(hls: HLSState): number {
+
+  return hls.prerollLooping ? Number.POSITIVE_INFINITY : hls.prerollSegmentCount;
+}
+
+/**
+ * Decides a looping preroll's boundary, the switch to live, at the instant live content's first segment is ready: the passes the placeholder has begun times the
+ * variant's segment count, one pass when the playlist was never seeded, and ends the loop, in one synchronous step. Real content then follows whole passes, where
+ * the placeholder's tracks end together, so its first index is the next pass's first, the capture segmenter's timestamps continue from the looped total, and the
+ * native proxy numbers past it. Every pass is PREROLL_PASS_SEGMENTS long, so a seeded stream's boundary is the reveal itself, and an unseeded one's is one pass.
+ * A request served after this reads the boundary as the reveal's limit. A stream that armed no preroll, or whose boundary is already decided, is left as it is,
+ * and the boundary it holds is returned.
+ * @param hls - The stream's HLS state.
+ * @param now - The instant live content's first segment is ready, on the clock the reveal reads.
+ * @returns The boundary: how many preroll segments real content follows.
+ */
+export function commitPrerollBoundary(hls: HLSState, now: number): number {
+
+  if(!hls.prerollLooping || !hls.prerollVariant) {
+
+    return hls.prerollSegmentCount;
+  }
+
+  const count = getPrerollSegmentCount(hls.prerollVariant);
+  const revealed = (hls.prerollStartTime === null) ? 0 :
+    computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now, prerollStartTime: hls.prerollStartTime, variant: hls.prerollVariant });
+
+  hls.prerollSegmentCount = Math.max(1, Math.ceil(revealed / count)) * count;
+  hls.prerollLooping = false;
+
+  return hls.prerollSegmentCount;
+}
+
 // Playlist Generation.
 
 /**
@@ -1290,8 +1332,9 @@ export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
  * live playlist - the client polls for updates and receives the real content playlist when ready.
  *
  * PROGRAM-DATE-TIME is intentionally omitted from the preroll playlist. Preroll is synthetic placeholder content - assigning it wall-clock timestamps would be
- * misleading and would create a backward time jump at the preroll-to-live boundary (preroll PDT would overshoot real content PDT because the preroll covers 30
- * seconds of content but real content typically arrives in ~15 seconds). PDT is emitted only on real segments once the segmenter produces them.
+ * misleading and would create a backward time jump at the preroll-to-live boundary (preroll PDT would overshoot real content PDT because the initial window is
+ * revealed at once, putting the preroll's timeline ahead of the wall clock real content is dated by). PDT is emitted only on real segments once the segmenter
+ * produces them.
  *
  * A resumed stream's playlist continues the media sequence and the discontinuity sequence from its resume position, and marks its first entry with a
  * discontinuity, because its preroll opens a new timeline. A fresh stream's playlist starts its media sequence at 0 and carries neither the discontinuity
@@ -1342,9 +1385,9 @@ export function generatePrerollPlaylist(options: PrerollPlaylistOptions): string
 
 /**
  * Returns the cached variant a preroll route's parameters name. The codec must be a recognized capture codec, the surface must read as WIDTHxHEIGHT, the cadence
- * as a whole number of seconds and the level as one digit, a point and one digit, so the cache is read only through prerollVariantId() of a typed key, and the
- * variant map, which holds exactly the variants generated, decides which variants a route serves. Any other parameter finds no variant, as does a key the map
- * never held, and the route answers 404.
+ * as a whole number of seconds, the level as one digit, a point and one digit, and the pass as the segments every pass holds, so the cache is read only through
+ * prerollVariantId() of a typed key, and the variant map, which holds exactly the variants generated, decides which variants a route serves. Any other parameter
+ * finds no variant, as does a key the map never held, and the route answers 404.
  * @param req - The route's request.
  * @returns The variant the parameters name, or undefined.
  */
@@ -1362,7 +1405,7 @@ function findRouteVariant(req: Request): PrerollVariant | undefined {
   const cadence = read("cadence", /^\d+$/);
   const level = read("level", /^\d\.\d$/);
 
-  if(!codec || !surface || !cadence || !level) {
+  if(!codec || !surface || !cadence || !level || (req.params["pass"] !== String(PREROLL_PASS_SEGMENTS))) {
 
     return undefined;
   }
@@ -1371,9 +1414,9 @@ function findRouteVariant(req: Request): PrerollVariant | undefined {
 }
 
 /**
- * Registers the preroll segment routes on the Express application. Each variant is served under its own codec, surface, cadence and level
- * (/preroll/:codec/:surface/:cadence/:level/init.mp4 and /preroll/:codec/:surface/:cadence/:level/segmentN.m4s), so each URL names exactly one variant. The cached
- * preroll buffers are served with immutable cache headers since a variant's content never changes after generation.
+ * Registers the preroll segment routes on the Express application. Each variant is served under its own codec, surface, cadence, level and pass
+ * (/preroll/:codec/:surface/:cadence/:level/:pass/init.mp4 and /preroll/:codec/:surface/:cadence/:level/:pass/segmentN.m4s), so each URL names exactly one variant. The
+ * cached preroll buffers are served with immutable cache headers since a variant's content never changes after generation.
  * @param app - The Express application.
  */
 export function setupPrerollRoutes(app: Express): void {

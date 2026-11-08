@@ -326,7 +326,7 @@ describe("generatePreroll and the populated variant", () => {
     const lines = playlist.split("\n");
     const segmentUrls = lines.filter((line) => line.startsWith(BASE_URL + "/preroll/"));
 
-    const path = "/preroll/h264/" + presetSurface() + "/" + String(key.cadence) + "/" + key.level;
+    const path = "/preroll/h264/" + presetSurface() + "/" + String(key.cadence) + "/" + key.level + "/1";
 
     assert.ok(lines.includes("#EXT-X-MAP:URI=\"" + BASE_URL + path + "/init.mp4\""), "the playlist maps the variant's init segment");
     assert.ok(segmentUrls.every((url) => url.startsWith(BASE_URL + path + "/segment")), "and lists the variant's own segments");
@@ -339,12 +339,12 @@ describe("generatePreroll and the populated variant", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4");
-    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:segment");
+    const initRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:pass/init.mp4");
+    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:pass/:segment");
 
     assert.ok(initRoute && segmentRoute, "the init and segment routes are registered");
 
-    const init = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, surface: presetSurface() } });
+    const init = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, pass: "1", surface: presetSurface() } });
 
     void initRoute.handler(init.req, init.res);
 
@@ -352,16 +352,16 @@ describe("generatePreroll and the populated variant", () => {
 
     // The last URL the playlist names, requested by its file name, is a segment the route serves: the playlist and the route agree on the extension.
     const lastUrl = segmentUrls.at(-1) ?? "";
-    const named = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: lastUrl.slice(lastUrl.lastIndexOf("/") + 1),
-      surface: presetSurface() } });
+    const named = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, pass: "1",
+      segment: lastUrl.slice(lastUrl.lastIndexOf("/") + 1), surface: presetSurface() } });
 
     void segmentRoute.handler(named.req, named.res);
 
     assert.ok((named.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(makeSyntheticFmp4(FRAGMENT_DURATIONS), segmentUrls.length - 1)),
       "the segment route serves the fragment the playlist's last URL names");
 
-    const beyond = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: "segment" + String(FRAGMENT_DURATIONS.length) +
-      ".m4s", surface: presetSurface() } });
+    const beyond = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, pass: "1",
+      segment: "segment" + String(FRAGMENT_DURATIONS.length) + ".m4s", surface: presetSurface() } });
 
     void segmentRoute.handler(beyond.req, beyond.res);
 
@@ -371,8 +371,8 @@ describe("generatePreroll and the populated variant", () => {
     assert.equal(beyond.status.mock.calls.length, 0, "an index past the stored segments is served, as the loop's next pass");
     assert.ok((looped.length === firstFragment.length) && !looped.equals(firstFragment), "as the first fragment's copy with its timestamps moved");
 
-    const unsafe = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: "segment" + String(Number.MAX_SAFE_INTEGER) +
-      "0.m4s", surface: presetSurface() } });
+    const unsafe = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, pass: "1",
+      segment: "segment" + String(Number.MAX_SAFE_INTEGER) + "0.m4s", surface: presetSurface() } });
 
     void segmentRoute.handler(unsafe.req, unsafe.res);
 
@@ -859,13 +859,14 @@ describe("the variant scheduler and the chooser", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:segment");
+    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:pass/:segment");
 
     assert.ok(segmentRoute, "the segment route is registered");
 
     for(const [ key, output ] of [ [ short, twoSecond ], [ long, sixSecond ] ] as const) {
 
-      const exchange = makeReqRes({ params: { cadence: String(key.cadence), codec: key.codec, level: key.level, segment: "segment0.m4s", surface: "1120x630" } });
+      const exchange = makeReqRes({ params: { cadence: String(key.cadence), codec: key.codec, level: key.level, pass: "1",
+        segment: "segment0.m4s", surface: "1120x630" } });
 
       void segmentRoute.handler(exchange.req, exchange.res);
 
@@ -949,7 +950,7 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("the routes serve a generated variant at the exact URLs it names, and answer 404 for a surface, cadence or level the cache never held or cannot read",
+  test("the routes serve a generated variant at the exact URLs it names, and answer 404 for a surface, cadence, level or pass the cache never held or cannot read",
     async () => {
 
       const output = makeSyntheticFmp4(FRAGMENT_DURATIONS);
@@ -1006,11 +1007,14 @@ describe("the variant scheduler and the chooser", () => {
       assert.equal(segment.status.mock.callCount(), 0, "the last segment URL the variant names answers 200");
       assert.ok((segment.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(output, FRAGMENT_DURATIONS.length - 1)), "with that segment's bytes");
 
-      const timing = String(key.cadence) + "/" + key.level;
+      const timing = String(key.cadence) + "/" + key.level + "/1";
 
+      // A path naming a pass of thirty segments, a length no encode here holds, finds no variant, so a URL cached from a pass of another length is never served.
       for(const path of [ buildPrerollInitUri("", keyAt("h264", { height: 1080, width: 2048 })), "/preroll/h264/2048x1152p/" + timing + "/init.mp4",
-        "/preroll/av1/2048x1152/" + timing + "/init.mp4", "/preroll/hevc/2048x1152/" + timing + "/segment0.m4s", "/preroll/h264/2048x1152/x/" + key.level + "/init.mp4",
-        "/preroll/h264/2048x1152/" + String(key.cadence) + "/50/init.mp4", "/preroll/h264/2048x1152/" + String(key.cadence + 1) + "/" + key.level + "/init.mp4" ]) {
+        "/preroll/av1/2048x1152/" + timing + "/init.mp4", "/preroll/hevc/2048x1152/" + timing + "/segment0.m4s", "/preroll/h264/2048x1152/x/" + key.level + "/1/init.mp4",
+        "/preroll/h264/2048x1152/" + String(key.cadence) + "/50/1/init.mp4", "/preroll/h264/2048x1152/" + String(key.cadence + 1) + "/" + key.level + "/1/init.mp4",
+        "/preroll/h264/2048x1152/" + String(key.cadence) + "/" + key.level + "/30/init.mp4",
+        "/preroll/h264/2048x1152/" + String(key.cadence) + "/" + key.level + "/30/segment0.m4s" ]) {
 
         const missing = request(path);
 

@@ -32,7 +32,7 @@ function makeRefreshHandle(): { disposals: number; handle: Disposable } {
   return record;
 }
 
-/* makeProxyOptions builds a NativeProxyOptions literal with sensible defaults. Tests override the encryption mode, audio variant URL, and prerollSegmentCount as
+/* makeProxyOptions builds a NativeProxyOptions literal with sensible defaults. Tests override the encryption mode, audio variant URL, and preroll variant as
  * needed. The onError callback defaults to a no-op; tests that need to observe error escalation override it. The proxy does not hold a CDP session reference;
  * session ownership lives entirely inside the manifest interceptor's tab network observer and is disposed deterministically when interception ends.
  */
@@ -80,23 +80,17 @@ describe("createNativeProxy initial state", () => {
     proxy.stop();
   });
 
-  test("returns the prerollSegmentCount from getSegmentIndex when no preroll is configured (defaults to 0)", () => {
+  test("returns 0 from getSegmentIndex before any segment is stored, with or without a preroll variant", () => {
 
-    // Boundary: the segment index starts at prerollSegmentCount to reserve the index space. With the default option (prerollSegmentCount undefined), it starts at 0.
+    // Boundary: a relay with no preroll numbers from 0, and one with a preroll variant decides its boundary only when it stores its first segment, so before
+    // then its index reads 0 too.
     const proxy = createNativeProxy(makeProxyOptions());
+    const withPreroll = createNativeProxy(makeProxyOptions({ prerollVariant: { cadence: 2, codec: "h264", height: 720, level: "3.2", width: 1280 } }));
 
-    assert.equal(proxy.getSegmentIndex(), 0);
+    assert.equal(proxy.getSegmentIndex(), 0, "a relay with no preroll starts at 0");
+    assert.equal(withPreroll.getSegmentIndex(), 0, "and so does one with a preroll variant, before its first segment");
     proxy.stop();
-  });
-
-  test("returns the configured prerollSegmentCount from getSegmentIndex when preroll is specified", () => {
-
-    // The proxy reserves the [0, prerollSegmentCount) range for preroll entries and starts numbering real segments at prerollSegmentCount. Locks the index offset
-    // contract.
-    const proxy = createNativeProxy(makeProxyOptions({ prerollSegmentCount: 5 }));
-
-    assert.equal(proxy.getSegmentIndex(), 5, "real segment numbering starts after the preroll reservation");
-    proxy.stop();
+    withPreroll.stop();
   });
 
   test("returns the documented stats shape from getStats with all counters at zero", () => {

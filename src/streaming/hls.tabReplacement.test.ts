@@ -9,15 +9,18 @@
  *
  * The handler reaches the establishment through its injected TabReplacementDeps, so a substituted createPageWithCapture stands in for a Chrome tune - which is
  * also what lets a row complete the fresh recording at a chosen moment, before or after the swap, and read what the handler and the registry make of it, or
- * terminate the stream while the establishment is still running.
+ * terminate the stream while the establishment is still running. The native fallback row readies a one-segment preroll variant on the synthetic encoder before
+ * any row registers a stream, because the preroll scheduler holds an encode back beside a young capture.
  */
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import { LOG, registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import type { ResolvedEncoder, VideoClock } from "../capture/index.ts";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
+import { computeProgressiveReveal, ensurePrerollVariant, getPrerollSegmentCount } from "./preroll.ts";
 import { createTabReplacementHandler, serviceStreamReader } from "./hls.ts";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { readDemotionKeys, readStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -26,6 +29,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
+import type { PrerollVariantKey } from "./preroll.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
@@ -153,6 +157,16 @@ function makePageDouble(): { closes: () => number; page: Page } {
 
   return { closes: (): number => closes, page };
 }
+
+// The preroll variant a native fallback's placeholder plays, one two-second segment a pass.
+const FALLBACK_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 720, level: "3.2", width: 1280 };
+
+before(async () => {
+
+  assert.equal(await ensurePrerollVariant(FALLBACK_VARIANT, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([2]) })), true,
+    "precondition: the fallback's variant is ready");
+  assert.equal(getPrerollSegmentCount(FALLBACK_VARIANT), 1, "precondition: and holds one segment");
+});
 
 // The stream every row builds on: a registered entry in capture mode whose pipeline is a recording session with a live outgoing segmenter attached.
 let entry: StreamRegistryEntry;
@@ -902,5 +916,31 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
     assert.equal(endedLines.length, 1, "the stream's end is noted once, at debug");
     assert.equal(warn.mock.calls.length, 0, "with no warning about a failed replacement");
     assert.equal(oldSession.disposals(), 0, "and the handler disposed nothing, the stream's pipeline being its termination's to tear down");
+  });
+});
+
+describe("createTabReplacementHandler: a native fallback whose relay stored no segment", () => {
+
+  test("switches from the placeholder still looping, numbering its capture past the reveal as the setup's capture would", async (t) => {
+
+    // The fallback declares a capture identity with no session over a relay that never stored a segment, its placeholder seeded ten seconds before the swap.
+    const now = Date.UTC(2026, 0, 1);
+
+    t.mock.timers.enable({ apis: ["Date"], now });
+    entry.identity = makePendingCaptureIdentity();
+    entry.hls.prerollBaseUrl = "http://host.test";
+    entry.hls.prerollLooping = true;
+    entry.hls.prerollStartTime = now - 10000;
+    entry.hls.prerollVariant = FALLBACK_VARIANT;
+
+    const revealed = computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now, prerollStartTime: now - 10000, variant: FALLBACK_VARIANT });
+    const establishment = makeEstablishment();
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
+
+    assert.ok(revealed > 4, "precondition: the reveal is past the initial window");
+    assert.notEqual(await handler(), null, "the replacement swaps");
+    assert.equal(entry.hls.prerollLooping, false, "and the swap decides the switch");
+    assert.equal(entry.hls.prerollSegmentCount, revealed, "at the reveal then");
+    assert.equal(establishment.newSession.attached()?.getSegmentIndex(), revealed, "the capture's first segment taking the reveal's next index");
   });
 });

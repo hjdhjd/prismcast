@@ -1869,9 +1869,9 @@ describe("createFMP4Segmenter", () => {
     const firstEntries = listedEntries(first);
 
     assert.equal(segmenter.getSegmentIndex(), 3, "precondition: the first real segment follows the preroll's indices");
-    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment0.m4s",
-      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment1.m4s", "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
-    assert.match(first, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"$/m,
+    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/1/segment0.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/1/segment1.m4s", "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
+    assert.match(first, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/1\/init\.mp4"$/m,
       "and maps the preroll's init at the carried variant");
     assert.deepEqual(firstEntries.map((entry) => entry.tags.includes("#EXT-X-DISCONTINUITY")), [ true, false, true ],
       "the preroll's first entry carries the resume's marker and the real segment the preroll-to-real one, two in all");
@@ -1938,10 +1938,10 @@ describe("createFMP4Segmenter", () => {
     assert.equal(segmenter.getSegmentIndex(), 516, "precondition: the first real segment follows the preroll's indices");
     assert.match(playlist, /^#EXT-X-MEDIA-SEQUENCE:512$/m, "the window starts at the preroll cap counted from the preroll's first index");
     assert.match(playlist, /^#EXT-X-DISCONTINUITY-SEQUENCE:4$/m, "the persisted count plus the resume's marker, which is off the front");
-    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment12.m4s",
-      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment13.m4s", "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment14.m4s", "segment515.m4s" ],
+    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/1/segment12.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/1/segment13.m4s", "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/1/segment14.m4s", "segment515.m4s" ],
     "the preroll's last entries, then the first real segment, and nothing between");
-    assert.match(playlist, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"$/m,
+    assert.match(playlist, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/1\/init\.mp4"$/m,
       "the window maps the preroll's init at the carried variant");
     assert.equal(entries.at(-1)?.tags[0], "#EXT-X-DISCONTINUITY", "the real segment opens with the preroll-to-real marker");
   });

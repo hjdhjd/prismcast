@@ -5,6 +5,7 @@
 import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
+import type { FMP4SegmenterOptions, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
   registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
@@ -17,8 +18,8 @@ import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllSt
   isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
 import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
-import { choosePrerollVariant, computeProgressiveReveal, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount,
-  hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
+import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
+  prerollKeyFor, prerollRevealLimit } from "./preroll.ts";
 import { clearSourceFailure, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
@@ -38,7 +39,6 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Page } from "puppeteer-core";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
-import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { ServiceStreamReader } from "../config/demotion.ts";
 import type { SourceAttemptStatus } from "./statusEmitter.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
@@ -60,8 +60,8 @@ import { triggerShowNameUpdate } from "./showInfo.ts";
  *   The client requests a playlist. If no stream exists and preroll is available, a pending registry entry is registered immediately with a deferred preroll timer.
  *   The entry decides the stream's capture surface and codec, and the preroll variant is chosen from them.
  *   The client receives a valid, playable playlist on the first request - no blocking wait for the real stream. If preroll is unavailable, the request blocks until
- *   stream setup completes (fallback path). The preroll loops until the tune commits, and a pretuned stream, which registers with none, is armed by the first
- *   request that joins it while it is still tuning.
+ *   stream setup completes (fallback path). The preroll loops until live content's first segment is ready, and a pretuned stream, which registers with none, is
+ *   armed by the first request that joins it while it is still tuning.
  *
  * Phase 2 - Browser setup (async, fire-and-forget from the request handler):
  *   setupStream() creates the browser page, emulates the capture surface, acquires the capture and the session over its fragmented MP4, then navigates to the URL
@@ -81,9 +81,9 @@ import { triggerShowNameUpdate } from "./showInfo.ts";
  * deduplication mechanism as predefined channels.
  */
 
-// Delay before seeding the preroll playlist in milliseconds. If stream setup completes before this timer fires, the preroll is skipped and the client receives real
-// content directly. This ensures fast-tuning services (native HLS at 2-3s, most capture services at 4-7s) never see preroll, while slow services (Xfinity/Cox at
-// 13-15s) get preroll content after the delay to prevent HTTP timeouts.
+// Delay before seeding the preroll playlist in milliseconds. A stream whose first real playlist arrives before this timer fires never lists the placeholder, and a
+// stream still waiting at the delay lists it then, so a client's request is answered before it times out, unless a relay that follows no placeholder disarmed the
+// seed when it started.
 const PREROLL_DELAY_MS = 9000;
 
 // How long a playlist request waits for a playlist to exist, in milliseconds. It bounds the window between a pending entry's registration and the first playlist
@@ -1013,15 +1013,17 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
     }
   }
 
-  // Build the new segmenter on the continuity just read, and mark its first segment with a discontinuity tag so clients flush decoder state. The tag is
-  // suppressed automatically when the new init segment turns out byte-identical to the old one. The segmenter cuts at the stream's own segment duration, so the
-  // playlist's target duration holds across the replacement.
+  /* Build the new segmenter on the continuity just read, and mark its first segment with a discontinuity tag so clients flush decoder state. The tag is
+   * suppressed automatically when the new init segment turns out byte-identical to the old one. The segmenter cuts at the stream's own segment duration, so the
+   * playlist's target duration holds across the replacement. A native fallback whose relay stored no segment arrives with no outgoing segmenter and its
+   * placeholder still looping, so its capture switches from the placeholder as the setup's capture would, numbering past the reveal, its resume data already
+   * consumed by the native upgrade.
+   */
   const newSegmenter = createFMP4Segmenter({
 
     ...buildSegmenterEndHandlers(entry.id, entry.info.storeKey, captureResult.captureSession, { logSuffix: "after tab replacement" }),
-    ...(continuity ? { continuity } : {}),
     pendingDiscontinuity: true,
-    prerollVariant: null,
+    ...(entry.hls.prerollLooping ? decideCaptureSwitch(entry, null) : { ...(continuity ? { continuity } : {}), prerollVariant: null }),
     segmentDuration: entry.settings.segmentDuration,
     streamId: entry.id
   });
@@ -1454,8 +1456,9 @@ interface RegisterPendingStreamOptions {
 /**
  * Registers a pending stream entry in the registry with deferred preroll. This is the synchronous Phase 1 (registration) of the stream initialization the module
  * header describes, used by the HLS playlist handler. The pending entry has a real stream ID but no playlist yet - the response is held until either the preroll
- * timer fires (after PREROLL_DELAY_MS) or real content arrives from the segmenter/native proxy. This ensures that fast-tuning streams (native, most capture
- * services) skip preroll entirely, while slow streams (Xfinity/Cox at 13-15s) get preroll content after the delay, looping until the tune commits.
+ * timer fires (after PREROLL_DELAY_MS) or real content arrives from the segmenter/native proxy. A stream whose tune finishes before the timer skips preroll
+ * entirely, and one still tuning gets preroll content after the delay, looping until live content's first segment is ready. Every registration arms the
+ * placeholder, because how long a tune takes is known only once it ends, so the timer alone decides which streams play it.
  *
  * The entry is created first and the preroll is armed after, its variant chosen from the surface and codec the entry carries, so the preroll a client plays and
  * the capture that follows it agree on the surface and the codec. A stream whose exact variant is not ready plays the nearest ready one and asks the scheduler
@@ -1510,17 +1513,19 @@ interface ArmPrerollOptions {
 }
 
 /**
- * Arms a stream's preroll in one step: the resume position its playlists continue from, the base URL, the variant chosen from the entry's surface and codec, its
- * segment count, the loop, and the seeding of the standalone playlist. A stream with no ready variant arms nothing and blocks its requests until setup completes.
+ * Arms a stream's preroll in one step: the resume position its playlists continue from, the base URL, the variant chosen from the entry's surface and codec, the
+ * loop, and the seeding of the standalone playlist. A stream with no ready variant arms nothing and blocks its requests until setup completes.
  *
- * The base URL, the variant and the count are set at once so the segmenter and native proxy can read them whether or not the seed has happened. They are structural
+ * The base URL and the variant are set at once so the segmenter and native proxy can read them whether or not the seed has happened. They are structural
  * properties of the preroll system - they determine segment index offsets, the variant's URL paths, and composite playlist behavior - while the seed controls only
- * the client-facing timing. Decoupling these ensures correct behavior for fast-tune/slow-proxy scenarios (e.g., Fox native at 5s tune but 15s proxy first poll)
- * where setup completes before the timer fires. The resume position is read once, here, and the seed, the playlist regeneration and the segmenter's creation all
- * take it, so an entry whose TTL expires mid-tune cannot leave them disagreeing, and a resumed stream's preroll continues the prior session's sequences.
+ * the client-facing timing. Decoupling these ensures correct behavior when setup completes before the timer fires: the segmenter or the native proxy is created
+ * then, while the seed can still come before live content's first segment does. The resume position is read once, here, and the seed, the playlist regeneration
+ * and the segmenter's creation all take it, so an entry whose TTL expires mid-tune cannot leave them disagreeing, and a resumed stream's preroll continues the prior
+ * session's sequences.
  *
- * The loop runs from here until the tune commits, so the placeholder covers a tune however long it takes. A deferred seed is a one-shot on the system clock whose
- * handle the single disarm point disposes, so cancelPrerollTimer() stops it once real content arrives or preroll state is otherwise invalidated.
+ * The loop runs from here until live content's first segment is ready, so the placeholder covers a tune and the wait after it however long they take. A deferred seed is
+ * a one-shot on the system clock whose handle the single disarm point disposes, so cancelPrerollTimer() stops it once real content arrives or preroll state is otherwise
+ * invalidated.
  * @param options - The entry, the request, and when to seed.
  */
 function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
@@ -1538,12 +1543,11 @@ function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
   hls.resumePosition = getResumePosition(entry.info.storeKey, systemClock.now());
   hls.prerollBaseUrl = baseUrl;
   hls.prerollVariant = variant;
-  hls.prerollSegmentCount = getPrerollSegmentCount(variant);
   hls.prerollLooping = true;
 
   // Record the preroll start time and seed the initial progressive playlist, waking every request parked on the entry. On subsequent polls, sendPlaylistResponse()
   // regenerates the playlist with an advancing window based on elapsed time from this start time, simulating a live stream. The reveal at the seed instant is the
-  // initial window, and its limit is read then, because a deferred seed can fire after the tune committed its boundary.
+  // initial window, and its limit is read then, because a deferred seed can fire after the switch to live was decided.
   const seedPlaylist = (): void => {
 
     const seededAt = systemClock.now();
@@ -1562,42 +1566,6 @@ function armPreroll({ entry, req, seed }: ArmPrerollOptions): void {
   }
 
   hls.prerollTimer = systemClock.schedule(seedPlaylist, PREROLL_DELAY_MS);
-}
-
-/**
- * Returns how far a stream's standalone preroll playlist reveals: without limit while the placeholder loops, and up to the boundary once the tune committed it.
- * @param hls - The stream's HLS state.
- * @returns The reveal's limit in segments.
- */
-function prerollRevealLimit(hls: HLSState): number {
-
-  return hls.prerollLooping ? Number.POSITIVE_INFINITY : hls.prerollSegmentCount;
-}
-
-/**
- * Commits a looping preroll's boundary at the tune's commit: the passes the placeholder has begun times the variant's segment count, one pass when the playlist was
- * never seeded, and ends the loop, in one synchronous step. Real content then follows whole passes, so its first index is the next pass's first, the segmenter's
- * timestamps continue from the looped total, and the native proxy numbers past it. A request served after this reads the boundary as the reveal's limit. A stream
- * that armed no preroll, or whose boundary is already committed, is left as it is.
- *
- * Exported for unit-test coverage of the rounding on a deferred preroll whose timer has not fired, which no exported setup path arms. Production callers reach it
- * only through completeStreamSetup().
- * @param hls - The stream's HLS state.
- * @param now - The commit instant.
- */
-export function commitPrerollBoundary(hls: HLSState, now: number): void {
-
-  if(!hls.prerollLooping || !hls.prerollVariant) {
-
-    return;
-  }
-
-  const count = getPrerollSegmentCount(hls.prerollVariant);
-  const revealed = (hls.prerollStartTime === null) ? 0 :
-    computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now, prerollStartTime: hls.prerollStartTime, variant: hls.prerollVariant });
-
-  hls.prerollSegmentCount = Math.max(1, Math.ceil(revealed / count)) * count;
-  hls.prerollLooping = false;
 }
 
 // Pending Entry Helpers.
@@ -1837,12 +1805,6 @@ async function startNativeProxy(options: NativeProxyOptions, deps: InitializeStr
   // The manifest interception was finalized and verified during setupStream(). By the time we get here, setup.manifestInterception.promise has already resolved
   // (or is about to) with the URL setupStream verified. We just consume it.
 
-  // Read the preroll segment count from the entry to pass to the native coordinator. The count is the boundary the tune's commit set just before this read: the
-  // passes the placeholder began times its segment count, one pass when the placeholder was never seeded, and zero for a stream that armed none, so it holds
-  // whether or not the deferred preroll timer has fired. The proxy numbers its segments past it. The base URL for composite playlists is read dynamically from
-  // the stream's HLS state at playlist generation time.
-  const nativePrerollSegmentCount = entry.hls.prerollSegmentCount;
-
   // The re-establishment capability closes over the stream's own tune facts here, in the layer that owns them: a token-refresh reload re-acquires its
   // manifest through the stream's real tune rather than a bare navigation. The page stays a parameter rather than a captured value because the callers
   // own the page reference - the monitor hands its own current page to every recovery action it drives.
@@ -1884,7 +1846,6 @@ async function startNativeProxy(options: NativeProxyOptions, deps: InitializeStr
       applyNativeQualityRefresh(refreshed, metadata);
     },
     page: setup.page,
-    prerollSegmentCount: nativePrerollSegmentCount,
     prerollVariant: entry.hls.prerollVariant,
     probeIdentity: setup.probeIdentity,
     reestablishManifest,
@@ -1917,21 +1878,17 @@ async function startNativeProxy(options: NativeProxyOptions, deps: InitializeStr
   // sequencing (MPEG-TS or fMP4, per the source), so the capture resume state is obsolete the moment we commit to native.
   deleteResumeData(channelName);
 
-  // Update the registry entry to reflect native mode. For streams with separate audio, clear preroll state - preroll is muxed video+audio and can't be
-  // split into separate renditions. For muxed-audio streams, preserve preroll state so the proxy can build composite playlists with preroll entries.
-  //
-  // The separate-audio path disarms the preroll timer alongside nulling the fields. The timer's callback closed over its own base-URL and variant-key copies at
-  // registration, so nulling the fields silences only sendPlaylistResponse's per-poll regeneration, not the one-shot overwrite the callback would still perform when
-  // it fires. Disarming here completes the invalidation. One residual is inherent to preroll-for-hasAudio: if the native tune already exceeded PREROLL_DELAY_MS the
-  // timer has already fired, so the nulled fields freeze the already-written preroll playlist until the proxy's first real content arrives - bounded, not a stall.
+  /* Update the registry entry to reflect native mode. A relay with muxed audio switches from the placeholder itself, at its first stored segment. A relay with
+   * separate audio follows no placeholder, because the placeholder is muxed video and audio and cannot be split into separate renditions, so its master playlist
+   * replaces the placeholder outright: a placeholder already seeded keeps looping until that playlist, whose arrival ends the loop. A relay of MPEG-TS segments
+   * follows no placeholder seeded after it starts, because its segments cannot follow the placeholder's fMP4 initialization in one window. A relay that follows no
+   * placeholder this way disarms the deferred seed, so a stream not yet seeded is never seeded and its waiting requests take the relay's first playlist.
+   */
   currentStream.hls.hasAudio = nativeResult.hasAudio;
 
-  if(nativeResult.hasAudio) {
+  if(nativeResult.hasAudio || (nativeResult.container === "ts")) {
 
     cancelPrerollTimer(currentStream.hls);
-    currentStream.hls.prerollBaseUrl = null;
-    currentStream.hls.prerollSegmentCount = 0;
-    currentStream.hls.prerollVariant = null;
   }
 
   // The mode flip is one whole-identity replacement written as a pure literal, so the capture pipeline this stream no longer has cannot survive the transition.
@@ -2040,6 +1997,38 @@ export function buildResumeContinuity(options: BuildResumeContinuityOptions): Se
 }
 
 /**
+ * The members a capture segmenter takes from its stream's placeholder: the continuity it numbers from, the preroll its composite playlist lists, and whether its
+ * first segment opens a new timeline.
+ */
+type CaptureSwitch = Pick<FMP4SegmenterOptions, "continuity" | "pendingDiscontinuity" | "prerollBaseUrl" | "prerollSegmentCount" | "prerollVariant">;
+
+/**
+ * Decides a stream's switch to live as a capture segmenter is created for it, and answers the members that segmenter is built with. The capture's first segment
+ * is ready then, or within one keyframe interval of it, because the recording runs from before the tune's navigation and the capture stream holds its fragments
+ * until the segmenter reads them, so a looping placeholder switches here, on the clock the reveal reads, before any reader of the boundary. The instant is read
+ * fresh, because a native attempt can run between a tune's completion and its capture while the placeholder goes on revealing, and a boundary behind the reveal
+ * would rewind what a client was already shown. A stream that armed no placeholder, or whose switch is decided, keeps the boundary it holds. A capture follows
+ * the placeholder the same way wherever its segmenter is created: the setup's, and a native fallback's whose relay stored no segment, build through here.
+ * @param entry - The stream's registry entry, read for its preroll state and its registered resume position.
+ * @param resumeData - The prior session's state the segmenter's creation peeked, or null when none was inside the TTL or the stream consumed it.
+ * @returns The segmenter's continuity, preroll and discontinuity members.
+ */
+function decideCaptureSwitch(entry: StreamRegistryEntry, resumeData: Nullable<ResumeData>): CaptureSwitch {
+
+  const prerollSegmentCount = commitPrerollBoundary(entry.hls, systemClock.now());
+
+  return {
+
+    continuity: buildResumeContinuity({ prerollSegmentCount, registeredPosition: entry.hls.resumePosition, resumeData }),
+
+    // A preroll in the segmenter's window, and the pending discontinuity at its boundary, which a resume needs too.
+    ...((prerollSegmentCount > 0) ? { prerollBaseUrl: entry.hls.prerollBaseUrl, prerollSegmentCount, prerollVariant: entry.hls.prerollVariant } :
+      { prerollVariant: null }),
+    ...((resumeData || (prerollSegmentCount > 0)) ? { pendingDiscontinuity: true } : {})
+  };
+}
+
+/**
  * Options for creating a capture stream's segmenter.
  *
  * Exported for unit-test coverage of createCaptureSegmenter(), whose suite builds these options the way completeStreamSetup() does.
@@ -2091,7 +2080,6 @@ export function createCaptureSegmenter(options: CaptureSegmenterOptions): boolea
   // stored in the registry. This ensures resume data survives if segmenter creation fails - the next stream start retries with the same resume state instead
   // of losing it and causing an HLS sequence reset.
   const resumeData = peekResumeData(channelName, now);
-  const prerollSegmentCount = entry.hls.prerollSegmentCount;
 
   // Announce the resume once per resumed capture stream, before the segmenter is built, so a stream terminated mid-setup still reports the session it resumed.
   if(resumeData) {
@@ -2099,23 +2087,11 @@ export function createCaptureSegmenter(options: CaptureSegmenterOptions): boolea
     logStreamResume({ displayName: entry.channelName ?? entry.info.storeKey, resumeData });
   }
 
-  const continuity = buildResumeContinuity({ prerollSegmentCount, registeredPosition: entry.hls.resumePosition, resumeData });
-
-  // Create the fMP4 segmenter. When preroll is active, it includes preroll entries in its sliding window via the compositor, and the pending discontinuity at the
-  // preroll-to-real boundary is always needed.
+  // Create the fMP4 segmenter on the stream's switch to live, decided as it is created. When preroll is active, it includes preroll entries in its sliding window
+  // via the compositor, and the pending discontinuity at the preroll-to-real boundary is always needed.
   const segmenter = createFMP4Segmenter({
 
-    continuity,
-
-    ...((prerollSegmentCount > 0) ? {
-
-      prerollBaseUrl: entry.hls.prerollBaseUrl,
-      prerollSegmentCount,
-      prerollVariant: entry.hls.prerollVariant
-    } : { prerollVariant: null }),
-
-    ...((resumeData || (prerollSegmentCount > 0)) ? { pendingDiscontinuity: true } : {}),
-
+    ...decideCaptureSwitch(entry, resumeData),
     ...buildSegmenterEndHandlers(numericStreamId, channelName, setup.captureSession),
     segmentDuration: entry.settings.segmentDuration,
     streamId: numericStreamId
@@ -2730,20 +2706,15 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
   // mark clears, and a service this stream brings to its limit reads so for every channel's next tune.
   noteStreamEstablished(extractDomain(stream.url));
 
-  // The tune has committed, so a looping placeholder stops at the passes it has begun. This runs in the frame that gave the entry its page, before the native
-  // proxy and the segmenter read the boundary, so a playlist request sees either a tune still looping or a boundary every reader shares.
-  commitPrerollBoundary(stream.hls, now);
-
   // Continue within stream context for consistent logging.
   return runWithStreamContext(
     { channelName: channel?.name, streamId: setup.streamId, url: setup.url },
     async () => {
 
-      // The deferred preroll timer is NOT cancelled here. It continues running until the first real playlist arrives (cancelled in updatePlaylist() in
-      // hlsSegments.ts). This is critical for native streams where the browser setup completes quickly but the native proxy's first poll cycle can take 10-15+
-      // seconds. If we cancelled the timer at setup completion, the client would have no playlist during the proxy's first poll - the preroll timer fires after
-      // PREROLL_DELAY_MS and provides content during that gap. For the capture path, the segmenter produces its first playlist within ~2 seconds of creation, so
-      // the timer is cancelled almost immediately after setup anyway.
+      // The deferred preroll timer is not cancelled here. It runs until the first real playlist arrives (cancelled in updatePlaylist() in hlsSegments.ts), because
+      // setup can complete inside PREROLL_DELAY_MS with live content's first segment still to come after it: a native attempt's manifest probe and its relay's
+      // first poll, or a capture segmenter's first segment. Cancelling it here would leave a client of such a tune with no playlist through that gap. A relay that
+      // follows no placeholder seeded after it starts, one with separate audio or of MPEG-TS segments, disarms it in startNativeProxy() instead.
 
       // Attempt native streaming if a manifest interception handle is available. If native is viable, the capture pipeline is stopped and the proxy takes over.
       let nativeCodec: Nullable<string> = null;

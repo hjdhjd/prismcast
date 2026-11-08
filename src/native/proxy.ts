@@ -4,7 +4,7 @@
  */
 import { LOG, chromeFetch, formatError, resolveUrl, startTimer, timeoutSignal } from "../utils/index.ts";
 import type { MediaContainer, Nullable } from "../types/index.ts";
-import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow } from "../streaming/preroll.ts";
+import { buildPrerollEntries, buildPrerollInitUri, commitPrerollBoundary, computePrerollWindow } from "../streaming/preroll.ts";
 import { decryptSegment, deriveIvFromSequence, fetchDecryptionKey, parseExplicitIv } from "./decrypt.ts";
 import { findNamedInitSegment, pruneNamedInitSegments, storeAudioSegment, storeNamedInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist,
   updateVideoPlaylist } from "../streaming/hlsSegments.ts";
@@ -140,12 +140,9 @@ export interface NativeProxyOptions {
   // Pre-fetched AES-128 decryption key from the coordinator. When provided, the proxy uses this key directly instead of fetching it on the first segment.
   prefetchedKey: Nullable<Buffer>;
 
-  // Number of preroll segments preceding real content. When non-zero, the proxy starts segment numbering at this index to reserve the preroll index range. The
-  // composite playlist behavior (including preroll entries) is determined dynamically by checking stream.hls.prerollStartTime at playlist generation time.
-  prerollSegmentCount?: number;
-
   // The key of the preroll variant for composite playlist construction, which determines the variant URLs and durations used. A caller with no preroll passes null.
-  // The member is required rather than optional so a caller that drops the pass-through is a type error, never a proxy that silently builds no composite.
+  // The member is required rather than optional so a caller that drops the pass-through is a type error, never a proxy that silently builds no composite. A proxy
+  // whose audio is muxed decides the switch from the stream's looping placeholder when it stores its first segment, and numbers its segments past the boundary.
   prerollVariant: Nullable<PrerollVariantKey>;
 
   // Numeric stream ID for segment storage.
@@ -313,7 +310,7 @@ interface SegmentMetadata {
   // Segments preceded by #EXT-X-CUE-OUT in the upstream manifest. Value is the duration string from the tag.
   cueOuts: Map<string, string>;
 
-  // Segments preceded by #EXT-X-DISCONTINUITY in the upstream manifest.
+  // Segments preceded by #EXT-X-DISCONTINUITY in the upstream manifest, and an MPEG-TS relay's first segment after its cut from the stream's placeholder.
   discontinuities: Map<string, boolean>;
 
   // Segment durations from #EXTINF tags.
@@ -322,6 +319,11 @@ interface SegmentMetadata {
   // The served initialization segment name each stored segment requires. Populated only for fMP4 sources; an MPEG-TS relay leaves this empty. The playlist
   // builder reads it to place #EXT-X-MAP references, and the prune path reads it to decide which initializations are still needed.
   mapUris: Map<string, string>;
+
+  // The lowest #EXT-X-VERSION the track's playlists declare, the version a window with no #EXT-X-MAP lists. It starts at the version an MPEG-TS window needs and
+  // takes the placeholder's version once the relay switches from a placeholder its stream listed, so a client reloading the stream's playlist never sees the
+  // playlist's version drop.
+  minimumVersion: number;
 
   // Wall-clock timestamps as ISO strings from #EXT-X-PROGRAM-DATE-TIME. Only present for segments where the upstream manifest provides this tag.
   timestamps: Map<string, string>;
@@ -434,7 +436,7 @@ interface InitTrackingState {
 
 /**
  * Composite playlist discontinuity tracking state. Independent source of truth for DISCONTINUITY-SEQUENCE computation in composite playlists that stitch fMP4 preroll
- * entries with the relayed source's real entries (MPEG-TS or fMP4).
+ * entries with an fMP4 relay's real entries.
  */
 interface CompositePlaylistState {
 
@@ -547,11 +549,13 @@ interface SegmentCommit {
  * One track's binding of the segment pipeline: how it fetches, how it stores, how it names, and where its bookkeeping lives. Built once per track at the
  * proxy's composition root, which is what keeps the pipeline itself free of any branch on track identity - everything that differs between the two tracks is
  * data here. The video track supplies the afterCommit hook carrying the extras only it keeps (the monitor's last-segment readings, the rotation-detect log, and
- * the first-segment timing log); the audio track omits it.
+ * the first-segment timing log), and the beforeCommit hook that decides the switch from the stream's placeholder as its first segment is named and answers
+ * whether that segment opens a discontinuity; the audio track omits them.
  */
 interface SegmentPipelineTrack {
 
   afterCommit?: (commit: SegmentCommit) => void;
+  beforeCommit?: () => boolean;
   countStored: (streamId: number) => number;
   fetchInit: SegmentFetchFn;
   fetchSegment: SegmentPrefetchFn;
@@ -562,7 +566,7 @@ interface SegmentPipelineTrack {
 }
 
 /**
- * Options for building a composite playlist with fMP4 preroll entries and the relayed source's real entries (MPEG-TS or fMP4).
+ * Options for building a composite playlist with fMP4 preroll entries and an fMP4 relay's real entries.
  */
 interface CompositePlaylistOptions {
 
@@ -804,16 +808,16 @@ function buildVariantPlaylist(segmentEntries: string[], metadata: SegmentMetadat
   const entries = segmentEntries.map((filename) => buildEntryFromMetadata(filename, metadata, targetDuration));
 
   // Place the MAP references through the shared chokepoint. Version 7 is required whenever a MAP appears anywhere in the window - as the opening reference or as
-  // a mid-window transition - because EXT-X-MAP is a version 6+ tag; an MPEG-TS window has neither and stays at version 3.
+  // a mid-window transition - because EXT-X-MAP is a version 6+ tag; an MPEG-TS window has neither and declares the track's minimum version.
   const initialMapUri = annotateMapTransitions(entries, metadata);
   const hasTransition = entries.some((entry) => entry.mapUri !== undefined);
-  const version = ((initialMapUri !== null) || hasTransition) ? 7 : 3;
+  const version = ((initialMapUri !== null) || hasTransition) ? 7 : metadata.minimumVersion;
 
   return buildPlaylist({ discontinuitySequence, initialMapUri: initialMapUri ?? undefined, mediaSequence, targetDuration, version }, entries);
 }
 
 /**
- * Creates an empty SegmentMetadata instance with fresh Maps and a zeroed discontinuity counter.
+ * Creates an empty SegmentMetadata instance with fresh Maps, a zeroed discontinuity counter, and the version an MPEG-TS window needs as its minimum.
  * @returns A new SegmentMetadata instance.
  */
 function createSegmentMetadata(): SegmentMetadata {
@@ -826,6 +830,7 @@ function createSegmentMetadata(): SegmentMetadata {
     discontinuities: new Map<string, boolean>(),
     durations: new Map<string, number>(),
     mapUris: new Map<string, string>(),
+    minimumVersion: 3,
     timestamps: new Map<string, string>(),
     totalDiscontinuities: 0
   };
@@ -880,7 +885,7 @@ function storeSegmentMetadata(meta: SegmentMetadata, filename: string, seg: Pars
  * Builds a PlaylistSegmentEntry from a segment's metadata. Translates the per-segment Maps (durations, timestamps, discontinuities, cue markers) into the shared entry
  * type used by the playlist builder. Used by both buildVariantPlaylist() and buildCompositePlaylist() to avoid duplicating the field-by-field metadata lookup.
  *
- * @param filename - The segment filename (e.g., "segmentN.ts" where N starts at prerollSegmentCount).
+ * @param filename - The segment filename (e.g., "segment5.ts").
  * @param metadata - The metadata instance to read from.
  * @param defaultDuration - Fallback duration when the metadata Map has no entry for this filename.
  * @returns A PlaylistSegmentEntry with all applicable metadata fields set.
@@ -1408,6 +1413,9 @@ async function runSegmentPipeline(options: { ctx: ProxyContext; segments: Parsed
       continue;
     }
 
+    // A track that switches from the stream's placeholder decides it as this segment is named, and answers whether the segment opens a discontinuity.
+    const opensDiscontinuity = track.beforeCommit?.() ?? false;
+
     // Name by container. A track holding an initialization is fMP4 and its fragments are .m4s; a track with none is MPEG-TS and keeps .ts.
     const servedInit = getStream(ctx.streamId)?.hls.currentInitNames[track.initTrack] ?? null;
     const filename = track.filenamePrefix + String(tracking.segmentIndex) + ((servedInit !== null) ? ".m4s" : ".ts");
@@ -1416,7 +1424,7 @@ async function runSegmentPipeline(options: { ctx: ProxyContext; segments: Parsed
     track.store(ctx.streamId, filename, outcome.data);
     tracking.fetchedSequences.add(segment.sequence);
     tracking.highWaterSequence = Math.max(tracking.highWaterSequence, segment.sequence);
-    storeSegmentMetadata(tracking.metadata, filename, segment, servedInit);
+    storeSegmentMetadata(tracking.metadata, filename, opensDiscontinuity ? { ...segment, discontinuity: true } : segment, servedInit);
     storedAny = true;
 
     tracking.segmentIndex++;
@@ -1577,11 +1585,11 @@ async function processAudioStream(ctx: ProxyContext, audio: AudioTrackingState, 
 // Composite Playlist Builder.
 
 /**
- * Builds a composite playlist with fMP4 preroll entries and the relayed source's real entries. Uses the same compositor and builder as the capture path's
+ * Builds a composite playlist with fMP4 preroll entries and an fMP4 relay's real entries. Uses the same compositor and builder as the capture path's
  * generatePlaylist(), ensuring identical windowing behavior (the MAX_PREROLL_IN_WINDOW cap in streaming/preroll.ts, progressive falloff). The DISCONTINUITY
  * tag at the preroll-to-real boundary signals the transition between two independently-initialized runs of content, which is spec-compliant per RFC 8216
- * Section 4.3.3.3 - and when the relayed source is itself fMP4, that boundary is also where its own initialization reference is re-emitted. VERSION:7 is used
- * throughout to support EXT-X-MAP, and stays backward-compatible with MPEG-TS entries once preroll falls off the window.
+ * Section 4.3.3.3, and that boundary is also where the relay's own initialization reference is re-emitted. VERSION:7 is used throughout to support EXT-X-MAP.
+ * An MPEG-TS relay never reaches here, because its segments cannot follow the preroll's initialization in one window.
  *
  * @param options - Composite playlist configuration with segment data, preroll settings, and composite tracking state.
  * @returns The formatted composite m3u8 playlist string.
@@ -1613,13 +1621,13 @@ function buildCompositePlaylist(options: CompositePlaylistOptions): string {
     prerollEntries = buildPrerollEntries({ baseUrl: prerollBaseUrl, prerollSegmentCount, startIndex, variant: prerollVariant });
   }
 
-  // Build the relayed source's real entries (MPEG-TS or fMP4) from the video metadata maps via the shared helper.
+  // Build the relay's real entries from the video metadata maps via the shared helper.
   const realEntries = segmentEntries.map((filename) => buildEntryFromMetadata(filename, videoMetadata, targetDuration));
 
   // Mark the preroll-to-real boundary on the first real entry when preroll entries are present in the window. This is a playlist-level concern (the stitching of
   // preroll before real content), not a segment-level property - so it's applied here in the composite builder rather than injected into videoMetadata at segment
-  // storage time. This keeps the metadata clean (upstream discontinuities only) and avoids a stray DISCONTINUITY tag on fast streams where the composite never
-  // activates.
+  // storage time. A seed can fire after the switch, so whether preroll entries precede real content is known only as each playlist is built, and marking it here
+  // avoids a stray DISCONTINUITY tag on fast streams where the composite never activates.
   const firstRealEntry = realEntries[0];
 
   if((prerollEntries.length > 0) && firstRealEntry) {
@@ -1660,13 +1668,13 @@ function buildCompositePlaylist(options: CompositePlaylistOptions): string {
   const discSeq = (composite.baseOffset + composite.discontinuities.size) - windowDiscontinuities;
   const discontinuitySequence = (discSeq > 0) ? discSeq : undefined;
 
-  /* Determine the MAP references. Two initialization regimes can meet in this one window: the fMP4 preroll's own init, and whatever the relayed source needs.
+  /* Determine the MAP references. Two initialization regimes can meet in this one window: the fMP4 preroll's own init, and the fMP4 relay's own.
    *
-   * The real entries are annotated through the same chokepoint the variant playlist uses, which reports the initialization the real content opens with - null
-   * for an MPEG-TS tail, whose segments are self-describing. When preroll occupies the head of the window, the window-level reference must stay the preroll
-   * init, so a non-null real-content initialization is redirected onto the first real entry: the DISCONTINUITY already marked at that boundary invalidates the
-   * preroll MAP per RFC 8216 Section 4.3.3.3, and the redirected reference is what re-establishes codec configuration for the content that follows. Once preroll
-   * has fallen out of the window, the real content's own initialization becomes the window-level reference directly.
+   * The real entries are annotated through the same chokepoint the variant playlist uses, which reports the initialization the real content opens with. When
+   * preroll occupies the head of the window, the window-level reference must stay the preroll init, so a non-null real-content initialization is redirected onto
+   * the first real entry. A MAP holds for every entry after it until the next MAP, so the reference on the first real entry is what re-establishes codec
+   * configuration for the content that follows, and the DISCONTINUITY already marked there marks the new timeline. Once preroll has fallen out of the window, the
+   * real content's own initialization becomes the window-level reference directly.
    */
   const realInitialMapUri = annotateMapTransitions(realEntries, videoMetadata);
   let initialMapUri = (prerollEntries.length > 0) ? buildPrerollInitUri(prerollBaseUrl, prerollVariant) : undefined;
@@ -1706,10 +1714,23 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
   // The key of the preroll variant the stream registered with, or null when no preroll is active. The composite playlist is built only when it is present.
   const prerollVariant = options.prerollVariant;
 
-  // Preroll segment index offset. When preroll is ready (prerollSegmentCount > 0), real segments start numbering after the preroll range (e.g., segmentN.ts where
-  // N = prerollSegmentCount). This offset is unconditional - it reserves the index space for preroll regardless of whether the deferred preroll timer fires.
-  // The composite playlist behavior (including preroll entries) is determined dynamically by checking stream.hls.prerollStartTime at playlist generation time.
-  const prerollSegmentCount = options.prerollSegmentCount ?? 0;
+  /* The preroll segments real content follows, zero until the relay stores its first segment and decides the switch from the stream's looping placeholder then,
+   * after the tune, the manifest probe and the relay's first poll. From the switch, real segments are numbered past the boundary whether or not the deferred
+   * preroll timer has fired, and the composite playlist's preroll entries are included only once it has, by checking stream.hls.prerollStartTime at playlist
+   * generation time. Only a muxed-audio relay follows the placeholder, because the preroll content is muxed video+audio and can't be split into separate
+   * renditions.
+   */
+  const followsPreroll = (prerollVariant !== null) && !hasAudio;
+
+  /* An MPEG-TS relay never shares a window with the placeholder, because its segments carry no initialization to follow the placeholder's fMP4 one with. It cuts
+   * from a placeholder its stream seeded instead: its first segment takes the index one past the boundary, which no playlist lists, so a client's next playlist
+   * skips a number, the kind of skip Channels DVR was logged restarting its reader on rather than reading on under the placeholder's initialization, and that
+   * segment opens a discontinuity, the relay listing its own segments alone from then on at the placeholder's version. Its stream is seeded by then or never,
+   * because its startup disarmed a seed still due before the relay started.
+   */
+  const cutsFromPreroll = container === "ts";
+
+  let prerollSegmentCount = 0;
 
   /* Proxy state. These track segment storage, manifest polling, error thresholds, and playlist generation across the proxy's lifetime. Mutable variables are organized
    * into typed state objects by subsystem (lifecycle, video tracking, audio tracking, composite playlist, statistics) to clarify ownership and interaction boundaries.
@@ -1743,7 +1764,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     lastTargetDuration: 6,
     lastUpstreamMapUri: null,
     metadata: createSegmentMetadata(),
-    segmentIndex: prerollSegmentCount,
+    segmentIndex: 0,
     segmentTracker: { consecutiveFailures: 0, debugLabel: "Segment", label: "segment" },
     swapBaseline: null,
     takenMediaSequence: null,
@@ -1814,6 +1835,36 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
         LOG.debug("native:proxy", "Segment rotated for %s (oldest removed, %s segments retained).", channelName, storedAfter);
       }
+    },
+    beforeCommit: (): boolean => {
+
+      if(!followsPreroll || (prerollSegmentCount > 0)) {
+
+        return false;
+      }
+
+      // The relay's first segment is ready, so a stream still looping its placeholder switches to live here, and this segment and every one after it take the
+      // indices past the boundary, a cut from a seeded placeholder leaving the boundary's own index unlisted and opening a discontinuity on this segment.
+      const stream = getStream(streamId);
+
+      if(!stream) {
+
+        return false;
+      }
+
+      // A stream that listed its placeholder has served playlists at the placeholder's version, the one EXT-X-MAP needs, so the relay's playlists keep it for the
+      // stream's life and a client reloading the stream's playlist never sees the playlist's version drop.
+      if(stream.hls.prerollStartTime !== null) {
+
+        video.metadata.minimumVersion = 7;
+      }
+
+      const cut = cutsFromPreroll && (stream.hls.prerollStartTime !== null);
+
+      prerollSegmentCount = commitPrerollBoundary(stream.hls, ctx.clock.now());
+      video.segmentIndex = prerollSegmentCount + (cut ? 1 : 0);
+
+      return cut;
     },
     countStored: (id: number): number => getStream(id)?.hls.segments.size ?? 0,
     fetchInit: fetchTrackedSegment,
@@ -2213,11 +2264,12 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
   }
 
   /**
-   * Generates playlists from the stored segments. For streams without separate audio, generates a single variant playlist. When preroll is active (muxed audio only),
-   * produces a composite playlist with fMP4 preroll entries and the relayed source's real entries (MPEG-TS or fMP4) bridged by a DISCONTINUITY tag. The preroll
-   * entries use the same fMP4 segments served during the standalone preroll phase, ensuring smooth MEDIA-SEQUENCE progression. For streams with separate audio,
-   * generates the video variant playlist and the master playlist referencing video.m3u8 and audio.m3u8 (no preroll - preroll is muxed and can't be split into
-   * separate renditions); the audio variant playlist is produced separately by generateAudioPlaylist(), which the poll loop calls alongside this function.
+   * Generates playlists from the stored segments. For streams without separate audio, generates a single variant playlist. When preroll is active on an fMP4 relay
+   * with muxed audio, produces a composite playlist with fMP4 preroll entries and the relay's real entries bridged by a DISCONTINUITY tag. The preroll entries use
+   * the same fMP4 segments served during the standalone preroll phase, ensuring smooth MEDIA-SEQUENCE progression. An MPEG-TS relay lists its own segments alone,
+   * its first segment carrying the discontinuity that marks its cut from the placeholder. For streams with separate audio, generates the video variant playlist and
+   * the master playlist referencing video.m3u8 and audio.m3u8 (no preroll - preroll is muxed and can't be split into separate renditions); the audio variant
+   * playlist is produced separately by generateAudioPlaylist(), which the poll loop calls alongside this function.
    *
    * @param targetDuration - The #EXT-X-TARGETDURATION value from the service's manifest.
    */
@@ -2234,12 +2286,11 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     if(!hasAudio) {
 
-      if((prerollSegmentCount > 0) && (stream.hls.prerollStartTime !== null) && stream.hls.prerollBaseUrl && prerollVariant) {
+      if(!cutsFromPreroll && (prerollSegmentCount > 0) && (stream.hls.prerollStartTime !== null) && stream.hls.prerollBaseUrl && prerollVariant) {
 
-        // Composite playlist with fMP4 preroll entries and the relayed source's real entries (MPEG-TS or fMP4). The prerollStartTime check ensures we only
-        // include preroll entries when the deferred timer has fired and the client is actually watching preroll. Without this check, fast native streams (where
-        // real content arrives before the preroll delay) would include unnecessary preroll entries. The compositor handles the sliding window with the
-        // preroll-in-window cap.
+        // Composite playlist with fMP4 preroll entries and the relay's fMP4 entries. The prerollStartTime check ensures we only include preroll entries when the
+        // deferred timer has fired and the client is actually watching preroll. Without this check, fast native streams (where real content arrives before the
+        // preroll delay) would include unnecessary preroll entries. The compositor handles the sliding window with the preroll-in-window cap.
         updatePlaylist(streamId, buildCompositePlaylist({
 
           composite,
@@ -2253,8 +2304,8 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
         }), clock.now());
       } else {
 
-        // No preroll active - standard variant playlist. The segment index may still be offset (starting at prerollSegmentCount) to reserve the index space, but no
-        // preroll entries are included.
+        // No preroll in the window - the relay's own variant playlist. The segment index may still start past the boundary to reserve the index space. An MPEG-TS
+        // relay lists its own segments alone, its first segment carrying the discontinuity that marks its cut from the placeholder.
         updatePlaylist(streamId, buildVariantPlaylist(segmentEntries, video.metadata, "segment", targetDuration), clock.now());
       }
     } else {

@@ -20,8 +20,8 @@
  *   2. Token refresh and audio-only renditions. updateVariantUrl / updateAudioVariantUrl are post-startup tokenization paths driven by higher-layer recovery
  *      code. They are not exercised here; their unit-tier coverage lives elsewhere or warrants a future suite.
  *
- *   3. Composite preroll playlists. prerollSegmentCount > 0 produces a different playlist shape; that path overlaps with the preroll subsystem and is
- *      tested at the preroll boundary.
+ *   3. Composite preroll playlists. A preroll variant on a muxed-audio relay produces a different playlist shape; that path overlaps with the preroll subsystem
+ *      and is tested at the preroll boundary.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { bootStubServer, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
@@ -145,7 +145,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -232,7 +231,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -310,7 +308,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -387,7 +384,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -473,7 +469,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => { errorFired = true; },
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -555,7 +550,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -632,7 +626,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: stub.urlFor("/key"),
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -722,7 +715,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -814,7 +806,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -937,7 +928,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -1071,7 +1061,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (): void => undefined,
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
@@ -1148,7 +1137,6 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       keyUrl: null,
       onError: (message: string): void => { errors.push(message); },
       prefetchedKey: null,
-      prerollSegmentCount: 0,
       prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,

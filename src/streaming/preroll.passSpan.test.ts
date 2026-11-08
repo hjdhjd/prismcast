@@ -2,10 +2,10 @@
  *
  * preroll.passSpan.test.ts: Tests for the startup placeholder's one pass span: a variant stores its longest track's span, the loop moves every track of a later
  * pass by it, and the total through whole passes, the reference the capture's first live track anchors to, is the passes times it. The real-encode row reads it
- * off the encode itself: for every recognized codec it readies a small variant through the production encoder, holds the pass's segment count to its cadence,
- * and reads, through the init and segment routes, where the second pass opens each track against where the first pass ended it. The synthetic rows ready a
- * variant whose video and audio tracks span unequally on the synthetic encoder, and read a later pass's decode times through the segment route and the total
- * through the accessor.
+ * off the encode itself: for every recognized codec it readies a small variant through the production encoder, holds the pass to one segment whose tracks
+ * end within a millisecond of each other, and reads, through the init and segment routes, where the second pass opens each track against where the first pass
+ * ended it. The synthetic rows ready a variant whose video and audio tracks span unequally on the synthetic encoder, and read a later pass's decode times
+ * through the segment route and the total through the accessor.
  *
  * The real-encode row runs in the unit tier on purpose. It is the only guard against an encode whose tracks span unequally, which no synthetic fixture shows,
  * and its encodes take well under a second, far inside the per-test timeout npm test sets; in the integration tier, which counts a skip as a failure, the row
@@ -27,8 +27,8 @@ import assert from "node:assert/strict";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { resolvePrerollFFmpegPath } from "../utils/index.ts";
 
-// The length of one pass of the placeholder in seconds, mirrored from preroll.ts so the real-encode row reads the segment count a pass at its cadence holds.
-const PREROLL_PASS_SEC = 30;
+// The segments one pass of the placeholder holds, mirrored from preroll.ts, which the routes name in every URL and the real-encode row holds the encode to.
+const PASS_SEGMENTS = 1;
 
 // The surface the real-encode row encodes each codec at, small so its encodes stay quick.
 const ENCODE_SURFACE: PixelSize = { height: 90, width: 160 };
@@ -73,8 +73,8 @@ describe("the placeholder's pass span", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const init = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4");
-    const segment = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:segment");
+    const init = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:pass/init.mp4");
+    const segment = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:pass/:segment");
 
     assert.ok(init && segment, "precondition: the init and segment routes are registered");
     initRoute = init;
@@ -93,7 +93,8 @@ describe("the placeholder's pass span", () => {
    */
   function serve(key: PrerollVariantKey, index?: number): Buffer {
 
-    const params = { cadence: String(key.cadence), codec: key.codec, level: key.level, surface: String(key.width) + "x" + String(key.height) };
+    const params = { cadence: String(key.cadence), codec: key.codec, level: key.level, pass: String(PASS_SEGMENTS),
+      surface: String(key.width) + "x" + String(key.height) };
     const request = makeReqRes({ params: (index === undefined) ? params : { ...params, segment: "segment" + String(index) + ".m4s" } });
 
     void ((index === undefined) ? initRoute : segmentRoute).handler(request.req, request.res);
@@ -124,7 +125,7 @@ describe("the placeholder's pass span", () => {
       // With frag_keyframe each segment opens on a keyframe and holds only that one, so the pass's segment count is its keyframe count.
       const count = getPrerollSegmentCount(key);
 
-      assert.equal(count, PREROLL_PASS_SEC / key.cadence, "the " + codec + " pass cuts its keyframes at its cadence alone");
+      assert.equal(count, PASS_SEGMENTS, "the " + codec + " pass holds one segment, its keyframes at its cadence alone");
 
       const tracks = parseInitSegmentTrackInfo(serve(key));
 
@@ -132,6 +133,12 @@ describe("the placeholder's pass span", () => {
 
       const lastOfFirstPass = trackTimes(serve(key, count - 1));
       const firstOfSecondPass = trackTimes(serve(key, count));
+
+      // A pass's tracks end together where the switch to live falls, every segment's end on a pass of one, within a millisecond, far inside one frame or one
+      // audio packet.
+      const endsSec = Array.from(tracks, ([ trackId, { timescale } ]) => Number(lastOfFirstPass.get(trackId)?.end ?? 0n) / timescale);
+
+      assert.ok((Math.max(...endsSec) - Math.min(...endsSec)) <= 0.001, "the " + codec + " pass ends its tracks together, at " + endsSec.join(" and ") + " seconds");
 
       /* Under the one pass span a track whose own span is the shorter cannot open exactly where its first pass ended: its span is a whole number of its own
        * ticks, which the longest span converted to its timescale can pass by a tick. So each track is held at or after its own end and within a millisecond

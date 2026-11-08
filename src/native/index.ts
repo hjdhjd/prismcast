@@ -91,10 +91,6 @@ export interface AttemptNativeStreamingOptions {
   // The browser page (kept alive for token refresh).
   readonly page: Page;
 
-  // Number of preroll segments preceding real content. When non-zero, the proxy starts segment numbering after the preroll range to reserve the index space. The
-  // composite playlist reads the base URL dynamically from the stream's HLS state.
-  readonly prerollSegmentCount?: number;
-
   // The key of the preroll variant the stream registered with, for composite playlist construction. A caller with no preroll passes null. The member is required
   // rather than optional so a caller that drops the pass-through is a type error, never a proxy that silently builds no composite.
   readonly prerollVariant: Nullable<PrerollVariantKey>;
@@ -264,12 +260,8 @@ export async function attemptNativeStreaming(options: AttemptNativeStreamingOpti
   }
 
   // Create the native proxy. The manifest interceptor's underlying CDP session is owned and disposed internally by the interceptor - the proxy holds no session
-  // references. For AES-128 streams, the pre-fetched key is passed so the proxy does not need to fetch it again on the first segment. The preroll segment count
-  // determines the segment index offset (reserving index space for preroll). Streams with separate audio cannot use preroll because the preroll content is muxed
-  // video+audio and can't be split into separate renditions.
-  const hasSeparateAudio = mediaFeed.audioVariantUrl !== null;
-  const proxyPrerollSegmentCount = (!hasSeparateAudio && options.prerollSegmentCount) ? options.prerollSegmentCount : 0;
-
+  // references. For AES-128 streams, the pre-fetched key is passed so the proxy does not need to fetch it again on the first segment. The proxy decides the switch
+  // from the stream's placeholder itself, when it stores its first segment.
   const proxy = createNativeProxy({
 
     audioVariantUrl: mediaFeed.audioVariantUrl,
@@ -280,7 +272,6 @@ export async function attemptNativeStreaming(options: AttemptNativeStreamingOpti
     keyUrl: mediaFeed.keyUrl,
     onError,
     prefetchedKey,
-    prerollSegmentCount: proxyPrerollSegmentCount,
     prerollVariant: options.prerollVariant,
     streamId,
     streamIdStr,

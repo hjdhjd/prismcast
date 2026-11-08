@@ -519,7 +519,7 @@ describe("fMP4 segmenter shared reference position", () => {
   test("anchors the earlier track to the end of the preroll variant it carries, offsetting the other to keep its distance from it", async () => {
 
     /* The variant is readied on the synthetic encoder at a surface other than the preset's, from the video and audio fragments the describe declares, and the
-     * segmenter carries it behind two passes of the preroll's segments, the way a fresh stream's capture segmenter follows a loop whose boundary its tune's commit
+     * segmenter carries it behind two passes of the preroll's segments, the way a fresh stream's capture segmenter follows a loop whose boundary its switch to live
      * rounded up to two passes. The reference is those two passes times the variant's pass span, the audio's 7.6 seconds. The earlier audio's offset is the
      * reference in its timescale minus its first tfdt, and the video's places it its distance past that, so the first real segment's tfdts read the original plus
      * each offset: real content continues from where the preroll's longest track ended rather than from zero, with the capture's own alignment.

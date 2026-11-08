@@ -1231,7 +1231,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           // starts at PTS 0, causing CDVR's remuxer to detect a PTS reset and apply a sentinel pts_offset (1152921504606840.75) that breaks the Apple TV's timeline
           // display. With continuous PTS, the remuxer sees smooth progression and computes a normal offset. This overrides any resume-based reference because the
           // new session's preroll PTS timeline takes precedence over the prior session's timestamps. The offset is the total of the variant the stream registered
-          // with, the one its preroll playlist served: the passes of its loop up to the boundary the tune's commit set, times the variant's pass span, its longest
+          // with, the one its preroll playlist served: the passes of its loop up to the boundary its switch to live set, times the variant's pass span, its longest
           // track's, so the earliest live track opens at or after every placeholder track's end, within half a tick of its own timescale.
           if((state.prerollSegmentCount > 0) && state.prerollVariant) {
 

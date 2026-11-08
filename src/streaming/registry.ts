@@ -152,13 +152,15 @@ export interface HLSState {
   // The base URL for constructing absolute preroll segment URIs in the composite playlist (e.g., "http://192.168.1.100:5589"). Null when no preroll is active.
   prerollBaseUrl: Nullable<string>;
 
-  // True from the arming of a preroll variant until the stream's tune commits, the span in which the standalone preroll playlist loops the variant without limit.
-  // False on a stream that armed no variant and after the commit, when the reveal stops at the boundary the commit set.
+  // True from the arming of a preroll variant until live content's first segment is ready, the span in which the standalone preroll playlist loops the variant
+  // without limit, and false on a stream that armed none. No path to live leaves it true: a capture's segmenter, a native fallback's included, and a relay with
+  // muxed audio end the loop as they decide the switch, whose boundary then limits the reveal, and a relay with separate audio ends it with its first master
+  // playlist, which decides no switch.
   prerollLooping: boolean;
 
-  // Number of preroll segments that precede real content. Zero when no preroll is active. The arming sets it to one pass, the variant's segment count, and the
-  // tune's commit to the passes the placeholder had begun times that count, so real content follows whole passes. The segmenter and the native proxy read it once
-  // the commit has set it, to know which indices in the playlist sliding window are preroll entries vs real entries.
+  // Number of preroll segments that precede real content. Zero until the switch to live is decided, which sets it to the passes the placeholder had begun times
+  // the variant's segment count, so real content follows whole passes. The capture segmenter and the native proxy each take it from the switch they decide, to
+  // know which indices in the playlist sliding window are preroll entries vs real entries.
   prerollSegmentCount: number;
 
   // The epoch millisecond instant the preroll timer fired and the progressive preroll playlist began. Compared against the instant of each playlist poll so the
@@ -166,8 +168,8 @@ export interface HLSState {
   prerollStartTime: Nullable<number>;
 
   // Timer handle for deferred preroll seeding. The timer fires after PREROLL_DELAY_MS; if real content hasn't arrived yet, preroll is seeded and playlistReady is
-  // signaled. Deliberately NOT cancelled in completeStreamSetup() - the timer must survive setup completion for native streams where the proxy's first poll cycle
-  // takes 10-15+ seconds. Every path that invalidates preroll state disarms it through cancelPrerollTimer(), the single disarm point.
+  // signaled. Deliberately not cancelled in completeStreamSetup(), because live content's first segment can follow setup completion past the delay. Every path
+  // that invalidates preroll state disarms it through cancelPrerollTimer(), the single disarm point.
   prerollTimer: Nullable<Disposable>;
 
   // The key of the preroll variant this stream serves, its codec and surface, which determines the variant the standalone preroll playlist and the composite
@@ -658,9 +660,9 @@ export function createHLSState(): HLSState {
 
 /**
  * Disarms a stream's deferred preroll timer and clears the handle. This is the single disarm point for the preroll timer: every path that invalidates preroll state -
- * the first real playlist arriving (updatePlaylist in hlsSegments.ts), a native-mode commit that nulls the preroll fields (startNativeProxy in hls.ts), and stream
- * teardown (terminateStream in lifecycle.ts) - routes through here so the timer can never fire against state that has already moved on. Safe to call when no timer is
- * armed: the handle is already null and the call is a no-op.
+ * the first real playlist arriving (updatePlaylist in hlsSegments.ts), a relay with separate audio or of MPEG-TS segments, whose first playlist replaces a
+ * placeholder not yet seeded (startNativeProxy in hls.ts), and stream teardown (terminateStream in lifecycle.ts) - routes through here so the timer can never fire
+ * against state that has already moved on. Safe to call when no timer is armed: the handle is already null and the call is a no-op.
  * @param hls - The HLS state whose preroll timer to disarm.
  */
 export function cancelPrerollTimer(hls: HLSState): void {

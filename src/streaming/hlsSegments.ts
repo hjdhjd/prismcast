@@ -492,10 +492,14 @@ export function updatePlaylist(streamId: number, content: string, now: number = 
     stream.hls.hasRealPlaylist = true;
     stream.hls.signalPlaylistReady();
 
-    // Cancel the deferred preroll timer now that real content is available. The timer may still be running for native streams where browser setup completed quickly
-    // but the proxy's first poll cycle took longer than the preroll delay (PREROLL_DELAY_MS). Without this, the timer would fire after real content is already
-    // flowing, uselessly seeding preroll state. For streams where the timer already fired (preroll is active), this is a no-op - the timer handle is already null.
+    // Cancel the deferred preroll timer now that real content is available. The timer is still running when real content arrives inside PREROLL_DELAY_MS, and
+    // without this it would fire after real content is already flowing, uselessly seeding preroll state. For streams where the timer already fired (preroll is
+    // active), this is a no-op - the timer handle is already null.
     cancelPrerollTimer(stream.hls);
+
+    // The first real playlist ends a placeholder loop still running. Every path that follows the placeholder ended it when it decided its switch, so the loop runs
+    // this far only on a relay with separate audio, whose master playlist replaces the placeholder with no switch to decide.
+    stream.hls.prerollLooping = false;
 
     const elapsed = ((now - stream.startTime) / 1000).toFixed(3);
 

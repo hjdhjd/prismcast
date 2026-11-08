@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * proxy.map.test.ts: Unit tests for the native proxy's fMP4/CMAF relay - #EXT-X-MAP parsing, initialization-segment fetching and identity, container-true segment
- * naming, and MAP emission in the playlists the proxy publishes. The factory's deterministic getter surface and the extracted pure helpers live in proxy.test.ts;
- * this file drives the polling loop itself.
+ * naming, and MAP emission in the playlists the proxy publishes, beside an MPEG-TS relay's cut from the stream's placeholder. The factory's deterministic getter
+ * surface and the extracted pure helpers live in proxy.test.ts; this file drives the polling loop itself.
  *
  * The loop is drivable here because two ports make it deterministic: NativeProxyOptions.clock virtualizes the polling cadence, and globalThis.fetch is replaced
  * with a URL-routing stub that records every request. Pacing is the one subtlety - a clock whose sleep resolves immediately turns the poll loop into an unbroken
@@ -14,18 +14,21 @@
  */
 import { LOG, TimeLimitError } from "../utils/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, before, describe, test } from "node:test";
+import { computePrerollWindow, computeProgressiveReveal, ensurePrerollVariant, getPrerollSegmentCount } from "./../streaming/preroll.ts";
 import { createNativeProxy, manifestFailureThreshold } from "./proxy.ts";
 import { getNamedInitSegment, getSegment } from "./../streaming/hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./../streaming/registry.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./../streaming/preroll.helpers.ts";
+import { CONFIG } from "../config/index.ts";
 import type { NativeProxyOptions } from "./proxy.ts";
 import type { PrerollVariantKey } from "./../streaming/preroll.ts";
+import type { StreamRegistryEntry } from "./../streaming/registry.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createCipheriv } from "node:crypto";
 import { deriveIvFromSequence } from "./decrypt.ts";
 import { makeRegistryEntry } from "./../streaming/registry.helpers.ts";
-import { presetVariantKey } from "./../streaming/preroll.helpers.ts";
 
 // The URL the harness always polls for the video variant, and the audio variant for the split-track cases.
 const VARIANT_URL = "https://cdn.test/variant.m3u8";
@@ -37,6 +40,15 @@ const SEGMENT_FETCH_TIMEOUT = 10000;
 // The preroll variant the composite rows register their streams with, whose codec, surface, cadence and level the preroll init URL names. Its surface is not the
 // default preset's, because a proxy that read the preset's key in place of the one it carries would otherwise build the same URL and pass.
 const PREROLL_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
+
+// The carried variant holds one two-second segment, so the switch a relay decides at its first segment falls on the reveal's next segment. It is readied before any
+// row registers a stream, because the preroll scheduler holds an encode back while a capture stream is younger than its settle period.
+before(async () => {
+
+  assert.equal(await ensurePrerollVariant(PREROLL_VARIANT, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([2]) })), true,
+    "precondition: the carried variant is ready");
+  assert.equal(getPrerollSegmentCount(PREROLL_VARIANT), 1, "precondition: and holds one segment");
+});
 
 /* A recording fetch stub. Routes are matched by longest URL prefix so a test can register both a manifest and the segments beneath it; anything unmatched
  * answers 404 so an unintended request surfaces as a missing segment rather than a silent pass. Every request URL is appended to calls, which is what the
@@ -891,8 +903,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
 
     entry.hls.prerollBaseUrl = "http://host.test";
-    entry.hls.prerollSegmentCount = 3;
-    entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollLooping = true;
+    entry.hls.prerollStartTime = 0;
     entry.hls.prerollVariant = PREROLL_VARIANT;
 
     registerStream(entry);
@@ -918,7 +930,6 @@ describe("fMP4 relay: composite playlists with preroll", () => {
       keyUrl: null,
       onError: (): void => { /* Unused. */ },
       prefetchedKey: null,
-      prerollSegmentCount: 3,
       prerollVariant: PREROLL_VARIANT,
       streamId: entry.id,
       streamIdStr: "composite-stream",
@@ -934,8 +945,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
 
     const playlist = getStream(entry.id)?.hls.playlist ?? "";
 
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"/, "the window opens with the preroll init");
-    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/segment0\.m4s$/m, "and its preroll entries name the same variant");
+    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/1\/init\.mp4"/, "the window opens with the preroll init");
+    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/1\/segment\d+\.m4s$/m, "and its preroll entries name the same variant");
     assert.match(playlist, /#EXT-X-MAP:URI="init-v0\.mp4"/, "the relay's init is redirected into the window");
     assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 2, "exactly one preroll reference and one redirect - no per-entry stamping");
 
@@ -950,18 +961,12 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     unregisterStream(entry.id);
   });
 
-  test("adds no transition for a TS tail under an fMP4 preroll (T15)", async () => {
+  test("switches the stream's looping placeholder to live as it stores its first segment, at the reveal then, and numbers each later segment after it", async () => {
 
-    /* Today's working case must stay untouched: an MPEG-TS relay under preroll has no initialization of its own, so the composite emits only the preroll
-     * reference and no transition at all.
-     */
     const entry = makeRegistryEntry();
 
-    assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
-
     entry.hls.prerollBaseUrl = "http://host.test";
-    entry.hls.prerollSegmentCount = 3;
-    entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollLooping = true;
     entry.hls.prerollVariant = PREROLL_VARIANT;
 
     registerStream(entry);
@@ -969,49 +974,60 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const { promise: settled, resolve: markSettled } = Promise.withResolvers<void>();
 
+    const clock = new TestClock();
+
     let stopProxy: () => void = (): void => { /* Assigned once the proxy exists. */ };
 
-    const tsBody = manifest([
+    // The first poll lists one segment and the next adds a second, so the relay stores them a cycle apart.
+    const paced = makePacedManifestRoute((cycle) => fmp4Manifest("https://cdn.test/init.cmfv", 100, [ "s100.cmfv", ...((cycle > 1) ? ["s101.cmfv"] : []) ]), 3,
+      () => stopProxy(), markSettled);
 
-      "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:100",
-      "#EXTINF:6.000,", "s100.ts", "#EXTINF:6.000,", "s101.ts"
-    ]);
+    // The instant each segment is fetched, which the relay stores in the same cycle on its virtual clock.
+    const fetchedAt = new Map<string, number>();
 
-    const clock = new TestClock();
-    const paced = makePacedManifestRoute(() => tsBody, 2, () => stopProxy(), markSettled);
+    installFetchRouter({ [VARIANT_URL]: paced.handler, "https://cdn.test/init.cmfv": initRoute("VIDEO-INIT-A"), "https://cdn.test/s1":
+      (url: string): Response | Promise<Response> => {
 
-    installFetchRouter({ [VARIANT_URL]: paced.handler, "https://cdn.test/s1": fragmentRoute });
+        fetchedAt.set(url, clock.now());
 
-    const proxy = createNativeProxy({
+        return fragmentRoute(url);
+      } });
 
-      audioVariantUrl: null,
-      channelName: "composite-ts-channel",
-      clock,
-      container: "ts",
-      encryption: "clear",
-      keyUrl: null,
-      onError: (): void => { /* Unused. */ },
-      prefetchedKey: null,
-      prerollSegmentCount: 3,
-      prerollVariant: PREROLL_VARIANT,
-      streamId: entry.id,
-      streamIdStr: "composite-ts-stream",
-      variantUrl: VARIANT_URL
-    });
+    const proxy = createNativeProxy({ audioVariantUrl: null, channelName: "switch-channel", clock, container: "fmp4", encryption: "clear", keyUrl: null,
+      onError: (): void => { /* Unused. */ }, prefetchedKey: null, prerollVariant: PREROLL_VARIANT, streamId: entry.id, streamIdStr: "switch-stream",
+      variantUrl: VARIANT_URL });
 
     stopProxy = proxy.stop;
+
+    // The stream was seeded thirty seconds before the relay starts, as a slow tune leaves it.
+    const seededAt = clock.now() - 30000;
+
+    entry.hls.prerollStartTime = seededAt;
+
+    assert.equal(entry.hls.prerollLooping, true, "precondition: creating the relay decides nothing");
 
     proxy.start();
 
     await pumpCycles(clock, settled);
     await drain();
 
-    const playlist = getStream(entry.id)?.hls.playlist ?? "";
+    const firstAt = fetchedAt.get("https://cdn.test/s100.cmfv") ?? Number.NaN;
+    const nextAt = fetchedAt.get("https://cdn.test/s101.cmfv") ?? Number.NaN;
+    const revealed = computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: seededAt, variant: PREROLL_VARIANT });
 
-    assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 1, "only the preroll reference is emitted for a TS tail");
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"/, "and it is the preroll init");
-    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/segment0\.m4s$/m, "and its preroll entries name the same variant");
-    assert.ok(Array.from(getStream(entry.id)?.hls.segments.keys() ?? []).every((name) => name.endsWith(".ts")), "TS fragments keep the .ts extension");
+    assert.ok(revealed >= 19, "precondition: the reveal as the first segment is stored is many segments past the initial window");
+    assert.ok(nextAt > firstAt, "precondition: the second segment is stored a cycle later");
+    assert.equal(entry.hls.prerollLooping, false, "the relay's first stored segment decides the switch");
+
+    const boundary = entry.hls.prerollSegmentCount;
+
+    assert.equal(boundary, revealed, "at the reveal as it is stored, with nothing rounded past it");
+    assert.equal(getSegment(entry.id, "segment" + String(boundary) + ".m4s")?.toString(), "fragment:https://cdn.test/s100.cmfv",
+      "the first segment takes the boundary's index");
+    assert.equal(getSegment(entry.id, "segment" + String(boundary + 1) + ".m4s")?.toString(), "fragment:https://cdn.test/s101.cmfv",
+      "and the next one the index after it");
+    assert.match(getStream(entry.id)?.hls.playlist ?? "", new RegExp("^#EXT-X-MEDIA-SEQUENCE:" + String(boundary - 3) + "$", "m"),
+      "the window opening on the three segments revealed last");
 
     proxy.stop();
     unregisterStream(entry.id);
@@ -1033,6 +1049,148 @@ describe("fMP4 relay: composite playlists with preroll", () => {
 
     assert.match(playlist, /#EXT-X-MAP:URI="init-v0\.mp4"/, "the relay's init is the window reference");
     assert.doesNotMatch(playlist, /preroll/, "no preroll reference remains");
+  });
+});
+
+describe("TS relay: the cut from the stream's placeholder", () => {
+
+  afterEach(() => {
+
+    unregisterStream(0);
+  });
+
+  /**
+   * Registers a stream looping the carried placeholder and runs an MPEG-TS relay over it until the paced route's last cycle, recording the instant the relay
+   * fetches its first segment on its virtual clock.
+   * @param bodyForCycle - The manifest the route serves at each cycle, given the registered entry.
+   * @param targetCycles - The cycle the route stops the relay at.
+   * @param seededAgo - How long before the relay starts the placeholder was seeded, or absent for a placeholder never seeded.
+   * @returns The registered entry and the first segment's fetch instant.
+   */
+  async function runTsRelay(bodyForCycle: (cycle: number, entry: StreamRegistryEntry) => string, targetCycles: number,
+    seededAgo?: number): Promise<{ entry: StreamRegistryEntry; firstAt: number }> {
+
+    const entry = makeRegistryEntry();
+
+    entry.hls.prerollBaseUrl = "http://host.test";
+    entry.hls.prerollLooping = true;
+    entry.hls.prerollVariant = PREROLL_VARIANT;
+
+    registerStream(entry);
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const { promise: settled, resolve: markSettled } = Promise.withResolvers<void>();
+
+    const clock = new TestClock();
+    const fetched: number[] = [];
+
+    let stopProxy: () => void = (): void => { /* Assigned once the proxy exists. */ };
+
+    const paced = makePacedManifestRoute((cycle) => bodyForCycle(cycle, entry), targetCycles, () => stopProxy(), markSettled);
+
+    installFetchRouter({ [VARIANT_URL]: paced.handler, "https://cdn.test/s1": (url: string): Response | Promise<Response> => {
+
+      fetched.push(clock.now());
+
+      return fragmentRoute(url);
+    } });
+
+    const proxy = createNativeProxy({ audioVariantUrl: null, channelName: "cut-channel", clock, container: "ts", encryption: "clear", keyUrl: null,
+      onError: (): void => { /* Unused. */ }, prefetchedKey: null, prerollVariant: PREROLL_VARIANT, streamId: entry.id, streamIdStr: "cut-stream",
+      variantUrl: VARIANT_URL });
+
+    stopProxy = proxy.stop;
+
+    if(seededAgo !== undefined) {
+
+      entry.hls.prerollStartTime = clock.now() - seededAgo;
+    }
+
+    proxy.start();
+
+    await pumpCycles(clock, settled);
+    await drain();
+    proxy.stop();
+
+    return { entry, firstAt: fetched[0] ?? Number.NaN };
+  }
+
+  /**
+   * Spells the playlist an MPEG-TS relay lists over the fixtures' six-second segments.
+   * @param first - The index of the window's first segment.
+   * @param count - How many segments the window lists.
+   * @param tags - The version the playlist declares, the discontinuity sequence it reports and the discontinuity its first segment opens, absent for version 3
+   *   and none.
+   * @returns The playlist text.
+   */
+  function relayPlaylist(first: number, count: number, tags: { discontinuitySequence?: number; opens?: boolean; version?: number } = {}): string {
+
+    const lines = [ "#EXTM3U", "#EXT-X-VERSION:" + String(tags.version ?? 3), "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:" + String(first),
+      ...((tags.discontinuitySequence === undefined) ? [] : ["#EXT-X-DISCONTINUITY-SEQUENCE:" + String(tags.discontinuitySequence)]),
+      ...(tags.opens ? ["#EXT-X-DISCONTINUITY"] : []) ];
+
+    for(let index = first; index < (first + count); index++) {
+
+      lines.push("#EXTINF:6.000,", "segment" + String(index) + ".ts");
+    }
+
+    return manifest(lines);
+  }
+
+  test("lists a TS relay's own segments alone after a seeded placeholder whose window would still hold its entries, skipping the boundary's index (T15)",
+    async () => {
+
+      const { entry, firstAt } = await runTsRelay(() => tsManifest(100, [ "s100.ts", "s101.ts" ]), 2, 0);
+      const boundary = entry.hls.prerollSegmentCount;
+
+      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: 0, variant: PREROLL_VARIANT }),
+        "precondition: the relay's first segment decides the switch at the reveal then");
+      assert.ok(computePrerollWindow({ currentSegmentIndex: boundary + 2, maxSegments: CONFIG.hls.maxSegments, prerollSegmentCount: boundary, prerollStartIndex: 0,
+        realSegmentCount: 2 }) < boundary, "precondition: a window shared with the placeholder would open on its entries");
+      assert.equal(entry.hls.prerollLooping, false, "the cut ends the loop");
+      assert.equal(entry.hls.playlist, relayPlaylist(boundary + 1, 2, { opens: true, version: 7 }),
+        "and the relay lists its own segments from one past the boundary under no initialization at the placeholder's version, the first opening a discontinuity");
+
+      unregisterStream(entry.id);
+    });
+
+  test("lists a TS relay's own segments alone after a seeded placeholder when its first take fills the window, counting the cut once its first segment leaves",
+    async () => {
+
+      // The first poll lists a window's worth of segments and the next adds one more, which pushes the relay's first segment out of its window. The route reads
+      // the stream's playlist as each poll begins, so the second poll's reading is what the first one listed.
+      const names = Array.from({ length: CONFIG.hls.maxSegments + 1 }, (_, index) => "s" + String(100 + index) + ".ts");
+      const served: string[] = [];
+      const { entry, firstAt } = await runTsRelay((cycle, registered) => {
+
+        served.push(registered.hls.playlist);
+
+        return tsManifest(100, names.slice(0, CONFIG.hls.maxSegments + ((cycle > 1) ? 1 : 0)));
+      }, 3, 30000);
+      const boundary = entry.hls.prerollSegmentCount;
+
+      assert.equal(boundary, computeProgressiveReveal({ limit: Number.POSITIVE_INFINITY, now: firstAt, prerollStartTime: -30000, variant: PREROLL_VARIANT }),
+        "precondition: the relay's first segment decides the switch at the reveal then");
+      assert.equal(computePrerollWindow({ currentSegmentIndex: boundary + CONFIG.hls.maxSegments, maxSegments: CONFIG.hls.maxSegments,
+        prerollSegmentCount: boundary, prerollStartIndex: 0, realSegmentCount: CONFIG.hls.maxSegments }), boundary,
+      "precondition: a window shared with the placeholder would hold none of its entries");
+      assert.equal(served[1], relayPlaylist(boundary + 1, CONFIG.hls.maxSegments, { opens: true, version: 7 }),
+        "the relay's first playlist lists its own segments from one past the boundary under no initialization, the first opening a discontinuity");
+      assert.equal(entry.hls.playlist, relayPlaylist(boundary + 2, CONFIG.hls.maxSegments, { discontinuitySequence: 1, version: 7 }),
+        "and once that segment leaves the window the discontinuity sequence counts the cut, the placeholder's version held");
+
+      unregisterStream(entry.id);
+    });
+
+  test("numbers a TS relay over a placeholder never seeded from the one-segment switch, opening no discontinuity", async () => {
+
+    const { entry } = await runTsRelay(() => tsManifest(100, [ "s100.ts", "s101.ts" ]), 2);
+
+    assert.equal(entry.hls.prerollStartTime, null, "precondition: the placeholder was never seeded");
+    assert.equal(entry.hls.prerollSegmentCount, 1, "the relay's first segment switches after one placeholder segment");
+    assert.equal(entry.hls.playlist, relayPlaylist(1, 2), "and the relay lists its segments from there at its own version with no discontinuity");
+
+    unregisterStream(entry.id);
   });
 });
 

@@ -33,7 +33,7 @@ import { cleanupIdleStreams, fillPendingEntry, handleHLSSegment } from "../../..
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
-import { ensurePrerollVariant, generatePreroll, getPrerollSegmentCount, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
+import { ensurePrerollVariant, generatePreroll, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, openLoginPage, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, getStreamCount, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
@@ -243,7 +243,6 @@ describe("HLS playlist served from registry-backed state", () => {
     entry.hls.prerollBaseUrl = baseUrl;
     entry.hls.prerollStartTime = Date.now();
     entry.hls.prerollVariant = prerollVariant;
-    entry.hls.prerollSegmentCount = getPrerollSegmentCount(prerollVariant);
     entry.hls.prerollLooping = true;
     entry.hls.resumePosition = resumePosition;
 

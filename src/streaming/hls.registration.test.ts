@@ -30,7 +30,7 @@ import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "../config/services.ts";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
 import { createDeliveredSizeRecorder, createPendingEntry, ensureChannelStream, handleHLSPlaylist, registerPendingStream, validateChannel } from "./hls.ts";
-import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
+import { ensurePrerollVariant, prerollKeyFor } from "./preroll.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
@@ -204,7 +204,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
       assert.notDeepEqual(presetKey, expected, "precondition: the preset's variant is a ready key other than the entry's");
       assert.deepEqual(entry.hls.prerollVariant, expected, "the stream serves the variant at the entry's surface in the entry's codec");
       assert.equal(entry.hls.prerollBaseUrl, "http://" + HOST, "the preroll URLs are built on the request's host");
-      assert.equal(entry.hls.prerollSegmentCount, getPrerollSegmentCount(expected), "the segment count is the chosen variant's");
+      assert.equal(entry.hls.prerollSegmentCount, 0, "no boundary is set until live content's first segment is ready");
       assert.ok(entry.hls.prerollTimer, "and the deferred preroll timer is armed");
     } finally {
 
@@ -375,7 +375,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
       assert.equal(await ensureChannelStream(CHANNEL_KEY, joined.req, joined.res), entry.id, "the request joins the pretuned stream");
       assert.deepEqual(entry.hls.prerollVariant, keyAt(presetSurface(), "h264"), "the request arms the variant at the entry's surface in its codec");
       assert.equal(entry.hls.prerollBaseUrl, "http://" + JOINING_HOST, "on the joining request's host");
-      assert.equal(entry.hls.prerollSegmentCount, FRAGMENT_DURATIONS.length, "with one pass as its count");
+      assert.equal(entry.hls.prerollSegmentCount, 0, "with no boundary set");
       assert.equal(entry.hls.prerollLooping, true, "looping while the tune runs");
       assert.equal(entry.hls.prerollTimer, null, "and seeded at once, with no deferral armed");
       assert.ok(entry.hls.playlist.includes("http://" + JOINING_HOST + "/preroll/"), "the seeded playlist lists the placeholder's segments");
