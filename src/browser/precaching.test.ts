@@ -28,7 +28,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
-  precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
+  precacheService, recordDiscoveryOutcome, requestLoginCheck, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
 import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
@@ -849,6 +849,33 @@ describe("recordDiscoveryOutcome", () => {
       assert.deepEqual(warn.mock.calls.map((call) => format(...call.arguments)), [provider.label + "'s discovery walk exceeded its " +
         formatProseDuration(DISCOVERY_WALK_TIMEOUT, { beforeNoun: true }) + " budget and was stopped."], "the pass warned once, naming the walk's budget");
     });
+  });
+});
+
+describe("requestLoginCheck - a login on a page no provider owns", () => {
+
+  beforeEach(async () => {
+
+    // The store on a clock of its own, so the clear below stamps virtual time and its debounced flush never writes to a real data directory.
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("clears the page's domain's needs-login flag and no other, since no guide read can confirm a site's login", () => {
+
+    // The lookup owns neither domain, and the browser reads as gone, so nothing the check could queue would start a run.
+    markDomainAuthRequired("case-site.test");
+    markDomainAuthRequired("case-other-site.test");
+
+    requestLoginCheck({ service: null, url: "https://www.case-site.test/live" }, { ...defaultPrecachingDeps, clock: new TestClock(BASE_TIME_MS),
+      getProvidersForDomain: (): ProviderModule[] => [], isBrowserConnected: (): boolean => false, isGracefulShutdown: (): boolean => false });
+
+    assert.equal(getDomainAuthState("case-site.test"), null, "the login's page's domain is cleared");
+    assert.equal(getDomainAuthState("case-other-site.test")?.status, "needsLogin", "and another site's flag stands");
   });
 });
 

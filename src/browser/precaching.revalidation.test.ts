@@ -465,7 +465,8 @@ describe("requestLoginCheck", () => {
     assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "clearing the flag");
   });
 
-  test("a login with no provider to check queues nothing and tells nothing, and the run starts for the picks the session held", async () => {
+  test("a login with no provider to check queues nothing and tells nothing and clears its page's domain's needs-login flag, and the run starts for the picks the " +
+    "session held", async () => {
 
     // A flagged domain no registered provider's guide lives on has nothing to check against, but the end of the session still runs the picks it held.
     mockGuideUrls = {};
@@ -490,7 +491,8 @@ describe("requestLoginCheck", () => {
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks, [], "nothing was checked, so the observer heard nothing");
-    assert.equal(getDomainAuthState("orphan-flag.test")?.status, "needsLogin", "the flag stays; only a confirmed read, a validated tune or a dismissal clears it");
+    assert.equal(getDomainAuthState("orphan-flag.test"), null, "the flag is cleared, since no guide read can confirm a login no provider owns and the next tune " +
+      "confirms it or flags it again");
     assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "and the pick the session held was read");
   });
 
@@ -654,7 +656,7 @@ describe("requestLoginCheck", () => {
 
         return deps.getProviderBySlug(slug);
       },
-      getProvidersForDomain: (domain: string): ProviderModule[] => {
+      getProvidersForDomain: (domain: string): readonly ProviderModule[] => {
 
         providerLookups++;
 

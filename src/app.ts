@@ -11,6 +11,8 @@ import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, get
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
 import { applyServiceOrderPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
+import { cleanupIdleStreams, serviceStreamReader } from "./streaming/hls.ts";
+import { clearStreamLimits, setServiceStreamReader } from "./config/demotion.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getBrowserInstance, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown,
   isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup } from "./browser/index.ts";
@@ -31,7 +33,6 @@ import type { ParsedArgs } from "./index.ts";
 import type { StreamOptions } from "morgan";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
 import { claimInstanceSlot } from "./instanceSlot.ts";
-import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
 import { getAllStreams } from "./streaming/registry.ts";
@@ -778,6 +779,10 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // generateChannelRowHtml on the server - and every reactive update flows through this bridge so the client never composes channel row state imperatively.
   installHealthBridge();
 
+  // Hand the demotion memory the stream registry's reader, so a service holding as many streams as it allows reads at its limit and its channels' next tunes try it
+  // last, and the bridge above repaints each row that reads it as the reading turns. Composition-root wiring - the config layer imports no streaming code.
+  setServiceStreamReader(serviceStreamReader);
+
   /* Install the login alert's bridge after the health bridge: it seeds the alert's last view from the health state loaded above, the view a connecting page's
    * snapshot carries, and keeps every open page's alert current as health events change which services need login. Turning a service on or off changes which of
    * them the alert names, so the service list's one observer refreshes the alert as well; the alert reads the running list, which the observer sees already
@@ -811,12 +816,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, the ready observer, with which each launch that yields a
-   * capture-ready browser requests a precache cycle over every enabled service, since a new browser starts with every provider cache empty, asks for its startup
-   * pictures, and arms the session renewal of every provider whose short-lived sign-in needs one, and the capture-restored observer, with which an impairment
-   * cleared in place resumes the requested guide reads the impaired browser held, since no launch follows that clear. Composition-root wiring - the browser
-   * module imports none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the
-   * injected-dependencies parameters of startPrecaching, armSessionRenewal and resumeRequestedReads, and the install precedes the warm-up launch below, the
-   * first thing to reach the adapter.
+   * capture-ready browser forgets the stream limits the last browser learned, requests a precache cycle over every enabled service, since a new browser starts with
+   * every provider cache empty, asks for its startup pictures, and arms the session renewal of every provider whose short-lived sign-in needs one, and the
+   * capture-restored observer, with which an impairment cleared in place resumes the requested guide reads the impaired browser held, since no launch follows
+   * that clear. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The observers' bodies keep their
+   * no-argument signatures apart from the injected-dependencies parameters of startPrecaching, armSessionRenewal and resumeRequestedReads, and the install
+   * precedes the warm-up launch below, the first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -829,6 +834,8 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     },
     readyObserver: (): void => {
 
+      // A new browser holds no stream on any service, so each launch forgets the stream limits the last one learned and learns each again from its screen.
+      clearStreamLimits();
       startPrecaching();
 
       // A launch whose capture codec differs from the last one's needs its startup pictures encoded in the new codec, so each launch asks the scheduler for the

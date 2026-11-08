@@ -19,13 +19,14 @@ import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
 import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, computeProgressiveReveal, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount,
   hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
+import { clearSourceFailure, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getAuthDomainForChannel, getResolvedChannel, getTuneWalk, isChannelAvailableByService, resolveServiceTag } from "../config/services.ts";
+import { getAuthDomainForChannel, getResolvedChannel, isChannelAvailableByService, readTuneWalk, resolveServiceTag, sourceNeedsLogin } from "../config/services.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getProviderBySlug, getProvidersForDomain } from "../browser/channelSelection.ts";
 import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
@@ -38,6 +39,7 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Page } from "puppeteer-core";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
+import type { ServiceStreamReader } from "../config/demotion.ts";
 import type { SourceAttemptStatus } from "./statusEmitter.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
@@ -146,13 +148,14 @@ export interface TuneSource {
 export type TuneSources = readonly [TuneSource, ...TuneSource[]];
 
 /**
- * Result of channel validation. On success, contains the sources the tune walks, in order, each resolved once here. Each attempt's selector write and sign-in
- * guidance read the source it tunes, the success mark the source that played and a failed walk's mark the first source, so a reorder while the tune runs moves
- * none of them. On failure, contains the HTTP error details. The body field carries a plain string (for text error responses) or an object (for JSON error
- * responses), so callers can use typeof to pick res.send() vs res.json().
+ * Result of channel validation. On success, contains the sources the tune walks, in order, each resolved once here, and the channel's first source, the head of its
+ * rank, which the tune's marks file the channel's record under. Each attempt's selector write and sign-in guidance read the source it tunes, the success mark the
+ * source that played and a failed walk's mark the first source it tried, so a reorder while the tune runs moves none of them. On failure, contains the HTTP error
+ * details. The body field carries a plain string (for text error responses) or an object (for JSON error responses), so callers can use typeof to pick res.send() vs
+ * res.json().
  */
 export type ValidateChannelResult =
-  { sources: TuneSources; valid: true } |
+  { firstSource: string; sources: TuneSources; valid: true } |
   { body: Record<string, string> | string; statusCode: number; valid: false };
 
 // Login mode error body used by validateChannel(), handlePlayStream() and a walk login mode stopped, to ensure consistent response format.
@@ -169,9 +172,9 @@ const LOGIN_MODE_BODY: { readonly error: string; readonly message: string } = {
  * This is extracted from ensureChannelStream() so it can be called by both HLS and MPEG-TS code paths without duplicating the validation logic.
  *
  * @param channelName - The channel key to validate.
- * @param profileOverride - The request's profile override, under which the tune tries its first source alone, because a profile chosen for one source's site says
- *   nothing about another's.
- * @returns Validation result with the sources the tune walks on success, or error details on failure.
+ * @param profileOverride - The request's profile override, under which the tune tries the head of the channel's rank alone, because a profile chosen for one
+ *   source's site says nothing about another's.
+ * @returns Validation result with the sources the tune walks and the channel's first source on success, or error details on failure.
  */
 export function validateChannel(channelName: string, profileOverride?: string): ValidateChannelResult {
 
@@ -180,16 +183,18 @@ export function validateChannel(channelName: string, profileOverride?: string): 
     return { body: "Channel is disabled.", statusCode: 404, valid: false };
   }
 
-  /* Read the sources the tune walks, once, so every attempt of the tune and every try of a pretune walks the one list. For a multi-service channel the walk is its
-   * effective order (e.g., "espn-disneyplus" first), cut to its head while no list is saved, and a variant key in the URL walks itself alone while it is eligible
-   * and the head alone while it is not. For a single-service channel it is the canonical key unchanged, and a channel with nothing to walk reads its own key, which
-   * the checks below refuse.
+  /* Read the sources the tune walks and the head of the rank they come from, once, so every attempt of the tune and every try of a pretune walks the one list and
+   * every mark files the channel's record under the one first source. For a multi-service channel the walk is its effective order (e.g., "espn-disneyplus" first)
+   * with every source that probably cannot play moved after the rest, cut to its head while no list is saved, and a variant key in the URL walks itself alone
+   * while it is eligible and the head alone while it is not. For a single-service channel it is the canonical key unchanged, and a channel with nothing to walk
+   * reads its own key, which the checks below refuse. A profile override tries the head of the rank alone.
    */
-  const [ firstSource = channelName, ...laterSources ] = getTuneWalk(channelName);
+  const { first, walk } = readTuneWalk(channelName);
+  const [ firstKey = channelName, ...laterKeys ] = profileOverride ? [first] : walk;
 
   // Get the resolved channel with inheritance applied. For service variants, this merges the variant's properties with inherited properties from the canonical
   // entry (name, stationId).
-  const channel = getResolvedChannel(firstSource);
+  const channel = getResolvedChannel(firstKey);
 
   // Fall back to getAllChannels if the resolved channel doesn't exist (e.g., for ad-hoc streams or non-grouped channels), building that map only then. The name
   // comes from the request URL, so only an own entry of the map is a channel: an inherited name such as constructor answers none.
@@ -220,21 +225,20 @@ export function validateChannel(channelName: string, profileOverride?: string): 
     return { body: LOGIN_MODE_BODY, statusCode: 503, valid: false };
   }
 
-  // The map's own entry, answering in the first source's place, is the one source the tune tries. Otherwise the first source leads every later source that resolves,
-  // and a profile override cuts the walk to the first.
+  // The map's own entry, answering in the first source's place, is the one source the tune tries. Otherwise the first source leads every later source that resolves.
   if(!channel) {
 
-    return { sources: [{ channel: effectiveChannel, key: channelName }], valid: true };
+    return { firstSource: first, sources: [{ channel: effectiveChannel, key: channelName }], valid: true };
   }
 
-  const later = profileOverride ? [] : laterSources.flatMap((key) => {
+  const later = laterKeys.flatMap((key) => {
 
     const resolved = getResolvedChannel(key);
 
     return resolved ? [{ channel: resolved, key }] : [];
   });
 
-  return { sources: [ { channel, key: firstSource }, ...later ], valid: true };
+  return { firstSource: first, sources: [ { channel, key: firstKey }, ...later ], valid: true };
 }
 
 /**
@@ -405,12 +409,12 @@ export async function ensureChannelStream(channelName: string, req: Request, res
     }
 
     const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
-    const { sources } = validation;
-    const pending = registerPendingStream({ channelName, clientAddress, req, sources });
+    const { firstSource, sources } = validation;
+    const pending = registerPendingStream({ channelName, clientAddress, firstSource, req, sources });
 
     // Launch async setup. Errors are caught here to clean up the pending entry and prevent unhandled rejections. No starter waits on this setup, whose client is
     // fed the placeholder and polls, so the walk reads that client through the stamps its polls leave.
-    void completeStreamSetup({ channelName, clientAddress, entry: pending, profileOverride, sources }).catch((error: unknown) => {
+    void completeStreamSetup({ channelName, clientAddress, entry: pending, firstSource, profileOverride, sources }).catch((error: unknown) => {
 
       handleSetupFailure(pending.id, channelName, error);
     });
@@ -419,7 +423,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
   }
 
   // Fallback: no preroll available. Block until the stream is fully set up.
-  return startHLSStream(channelName, validation.sources, req, res);
+  return startHLSStream(channelName, validation, req, res);
 }
 
 /**
@@ -1143,6 +1147,21 @@ export function createTabReplacementHandler(
 
       LOG.warn("Could not establish a replacement capture for this stream: %s.", formatError(error));
 
+      /* A limit screen the fresh tab meets is learned as the walk learns one. PrismCast holds the service's other established streams there, and the stream's own
+       * stuck tab while it is still open, a slot the fresh tab could not take. A close-first round has closed that tab, and one that finds no other stream there
+       * records no held-none mark, as the walk's own reclaim records none, because the slot the closed tab held may not have freed yet.
+       */
+      if(error instanceof StreamLimitError) {
+
+        const domain = extractDomain(url);
+        const held = countHeldStreams(domain, numericStreamId) + ((!closeFirst && (stream.page?.isClosed() === false)) ? 1 : 0);
+
+        if((held > 0) || !closeFirst) {
+
+          recordStreamLimit({ domain, held });
+        }
+      }
+
       return null;
     }
 
@@ -1282,12 +1301,12 @@ export function createDeliveredSizeRecorder({ ask, domain, sourceKey }: Delivere
 // Stream Initialization.
 
 /**
- * What a stream tunes: a channel's sources, in the order validateChannel read them, which the tune walks until one plays, or an ad-hoc URL, which has no channel
- * identity and so no sources and one attempt.
+ * What a stream tunes: a channel's sources, in the order validateChannel read them, which the tune walks until one plays, beside the channel's first source, the head
+ * of its rank, which the tune's marks file the channel's record under, or an ad-hoc URL, which has no channel identity and so no sources, no record and one attempt.
  */
 type StreamTarget =
-  { sources: TuneSources; url?: undefined } |
-  { sources?: undefined; url: string };
+  { firstSource: string; sources: TuneSources; url?: undefined } |
+  { firstSource?: undefined; sources?: undefined; url: string };
 
 /**
  * Returns the URL a target's tune reaches first: its first source's, or the ad-hoc URL.
@@ -1422,6 +1441,9 @@ interface RegisterPendingStreamOptions {
   // Client IP address for Channels DVR API integration.
   readonly clientAddress: Nullable<string>;
 
+  // The channel's first source, the head of its rank, which the tune's marks file the channel's record under.
+  readonly firstSource: string;
+
   // Express request object for deriving the base URL.
   readonly req: Request;
 
@@ -1439,18 +1461,18 @@ interface RegisterPendingStreamOptions {
  * the capture that follows it agree on the surface and the codec. A stream whose exact variant is not ready plays the nearest ready one and asks the scheduler
  * for nothing, so no encode starts beside a tune. Exported for unit-test coverage of that order: the function is synchronous and touches no browser, so its suite
  * drives it directly. Production callers reach it only through ensureChannelStream(), which admits a registration only while some variant is ready.
- * @param options - The channel's key, the client's address, the request, and the sources the tune walks.
+ * @param options - The channel's key, the client's address, the channel's first source, the request, and the sources the tune walks.
  * @returns The registered pending entry, which carries the stream's ids, settings, surface and codec down to its setup.
  */
 export function registerPendingStream(options: RegisterPendingStreamOptions): StreamRegistryEntry {
 
-  const { channelName, clientAddress, req, sources } = options;
+  const { channelName, clientAddress, firstSource, req, sources } = options;
   const numericStreamId = getNextStreamId();
   const streamIdStr = generateStreamId(channelName, sources[0].channel.url);
 
   // Register the pending entry, which decides the stream's surface and codec, then arm the preroll from them. The registration and the arming run in one
   // synchronous frame, so no request can read the entry between them.
-  const entry = createPendingEntry({ channelName, clientAddress, hls: createHLSState(), numericStreamId, preTuned: false, sources, streamIdStr });
+  const entry = createPendingEntry({ channelName, clientAddress, firstSource, hls: createHLSState(), numericStreamId, preTuned: false, sources, streamIdStr });
 
   armPreroll({ entry, req, seed: "deferred" });
 
@@ -1652,6 +1674,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
     clientAddress: options.clientAddress ?? null,
     codec,
     codecString,
+    firstSource: options.firstSource ?? null,
     hls,
     id: numericStreamId,
     identity: makePendingCaptureIdentity(),
@@ -1690,10 +1713,11 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
  * because there is no outer handler. A failure that arrives after the stream's own termination is that termination's consequence and is only noted at debug.
  *
  * The channel's health is marked once, from the attempts the stream recorded, because each attempt's failure was read as it settled. A throw after a source played
- * marks that source, the tuned one, when the throw is a failure that marks. A walk no source played marks its first source, the one the channel's next tune begins
- * with, when any of its attempts failed in a way that marks: a browser refusal or a service's stream limit marks nothing, because the refusal is the browser's
- * state and the limit a busy service, and neither says the channel failed, so a walk whose every failure was one marks no channel. Which failures mark is read
- * through classifyTuneFailure, the one reading of a tune's failure. An ad-hoc stream records no attempt and marks nothing.
+ * marks that source, the tuned one, when the throw is a failure that marks. A walk no source played marks the source it tried first, the head of the channel's
+ * rank unless that source probably could not play and moved to the end of the walk, when any of its attempts failed in a way that marks: a browser refusal or a
+ * service's stream limit marks nothing, because the refusal is the browser's state and the limit a busy service, and neither says the channel failed, so a walk
+ * whose every failure was one marks no channel. Which failures mark is read through classifyTuneFailure, the one reading of a tune's failure. An ad-hoc stream
+ * records no attempt and marks nothing.
  *
  * A browser refusal (isBrowserRefusal) is noted at debug rather than warned about, because the browser's own alarm already told the operator once and a client
  * retries every few seconds for as long as the browser refuses. The entry's recorded status, the termination and the status emit stand for every failure, a
@@ -1732,10 +1756,11 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
   const walkMarks = entry.sourceAttempts.some(({ outcome }) => (outcome !== null) && (outcome.kind !== "played") && outcome.marks);
   const marked = played ? (classifyTuneFailure(error).marks ? played.key : null) : (walkMarks ? first?.key : null);
 
-  // Mark channel health as failed, under the first source the tune began with, naming the source the reading above settled on.
+  // Mark channel health as failed, under the channel's first source when the tune began, the head of its rank, which its entry carries, naming the source the
+  // reading above settled on.
   if(first && marked) {
 
-    markChannelFailure(channelName, { domain: getAuthDomainForChannel(marked), firstSource: first.key, source: marked });
+    markChannelFailure(channelName, { domain: getAuthDomainForChannel(marked), firstSource: entry.firstSource ?? first.key, source: marked });
   }
 
   // Clean up the pending entry.
@@ -2219,15 +2244,15 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
    * inputs the stamp is derived from, the attempt's own. Nothing downstream may build one - setupStream's own channelName is deliberately undefined for ad-hoc
    * streams, and a stamp assembled from a frame holding only part of the binding would silently describe a different stream than the one the attempt reaches.
    *
-   * The effective profile is the query override when one was supplied, otherwise the stored profile: an overridden tune reaches a different stream than the
-   * stored profile would, so the stamp differs and an entry cached under the stored profile re-probes once under the override rather than answering
-   * for a page it never described.
+   * A channel's stamp reads the binding tunedBinding composes, the query override in place of the stored profile when one was supplied: an overridden tune reaches
+   * a different stream than the stored profile would, so the stamp differs and an entry cached under the stored profile re-probes once under the override rather
+   * than answering for a page it never described.
    */
+  const binding = channel ? tunedBinding(channel, profileOverride) : { channelSelector, profile: profileOverride, url };
   const probeIdentity: ProbeCacheIdentity = {
 
     key: channelName,
-    stamp: buildProbeCacheStamp(channel ? { channelSelector: channel.channelSelector, profile: profileOverride ?? channel.profile, url } :
-      { channelSelector, profile: profileOverride, url })
+    stamp: buildProbeCacheStamp({ channelSelector: binding.channelSelector, profile: binding.profile, url })
   };
 
   /* A service declaring that it holds one stream shows a fresh tab its limit screen while the stream's own tab is open, so the stream's tab replacement closes that
@@ -2235,7 +2260,7 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
    * often PrismCast's own stream, which the walk may end once to try the source again. The provider is the one the URL this attempt tunes names, read once here
    * for the stream's whole life should the attempt play.
    */
-  const holdsOneStream = getProvidersForDomain(extractDomain(url))[0]?.streamLimit?.known === 1;
+  const holdsOneStream = readDeclaredStreamLimit(extractDomain(url)) === 1;
 
   // Factory to create the tab replacement handler. Called by setupStream after resolving the profile, allowing the handler to be created with access to all context.
   const tabReplacementFactory: TabReplacementHandlerFactory = (_, streamId, profile) => {
@@ -2269,6 +2294,19 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
   entry.url = url;
 
   return { channel, holdsOneStream, onDeliveredSize, probeIdentity, record, sourceKey: source?.key, startedAt, tabReplacementFactory, tuned, url };
+}
+
+/**
+ * Composes the binding an attempt tunes a source under: the source's channel with the request's profile override in place. The attempt's probe-cache stamp is
+ * built from it, and a recent failure is recorded and cleared under it, so the failure an override meets and the play an override gets each stand for the override
+ * alone and leave the stored binding as it was.
+ * @param channel - The channel the attempt's source resolves to.
+ * @param profileOverride - The request's profile override, when it set one.
+ * @returns The channel the attempt tunes.
+ */
+function tunedBinding(channel: ResolvedChannel, profileOverride?: string): ResolvedChannel {
+
+  return { ...channel, profile: profileOverride ?? channel.profile };
 }
 
 /**
@@ -2384,13 +2422,15 @@ interface PlayedAttempt {
  * A failure is read through classifyTuneFailure, its attempt settled on the stream's record, and the boundaries read before the fallback warning and the next
  * attempt, so a walk a boundary stops writes no fallback line. The walk ends on a failure the reading stops on, the browser's or the capture system's, which the
  * next source would meet as well, on its last source, and at a boundary. It throws its last failure, so a waiting client hears that failure's status, and one
- * login mode stopped throws the answer a request hears while login mode is active.
+ * login mode stopped throws the answer a request hears while login mode is active. A limit or a sign-in wall moves the walk's later sources on that service
+ * behind the rest, since each would meet it too.
  *
  * A one-stream service's limit screen is often PrismCast's own stream there, one a viewer who changed channels left and the idle sweep has not yet reached. So once
  * in a walk, an attempt that meets such a limit ends another stream on that service whose client has left, by the client terms over a window of the stream's own
  * target durations (NO_CLIENT_TARGET_DURATIONS), and the walk tries the same source again before falling back. The retry is no fallback, so it writes no
  * fallback line and lists no failed row, and the stream it ends is chosen before the boundaries are read and ended after them, so a walk a boundary stops ends
- * no other stream.
+ * no other stream. Every other limit the walk meets is recorded with the streams PrismCast held on that service, so the next tunes try the service last while
+ * PrismCast holds as many there.
  *
  * The walk is held to SETUP_CEILING_MS from the stream's start by a one-shot on the clock, armed as the walk begins, in the synchronous frame of the entry's
  * registration on every path. Each attempt's setup is raced against it, and its callback settles that race whether or not the stream is still registered, so a
@@ -2409,7 +2449,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
 
   const { channelName, channelSelector, clickSelector, clickToPlay, clientWaiting, entry, profileOverride } = options;
   const { bitrateMode, codecString, id: numericStreamId, settings, startTime, streamIdStr, surface } = entry;
-  const tries: readonly Nullable<TuneSource>[] = options.sources ?? [null];
+  let tries: readonly Nullable<TuneSource>[] = options.sources ?? [null];
   const displayName = options.sources?.[0].channel.name ?? firstTuneUrl(options);
 
   // Whether the time limit has fired, which the walk reads before anything an attempt answered, whether it found the stream registered and ended it, which the
@@ -2455,11 +2495,11 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
   // slot for it here: the pending entry is counted by then, so a count-based check would double-count this stream against its own slot and could evict a healthy
   // peer at the legitimate boundary. The same-service reclaim below answers a service's own limit, never PrismCast's capacity.
 
-  // The rows of the attempts that failed, as the stream's status lists them ahead of the one that plays, the failure the walk ends on, and whether the walk has
-  // ended a stream on a one-stream service to try a source there again, which it does once.
+  // The rows of the attempts that failed, as the stream's status lists them ahead of the one that plays, the failure the walk ends on, and the domain of the
+  // one-stream service the walk ended a stream on to try a source there again, which it does once, or null before it has.
   let settled: readonly SourceAttemptStatus[] = [];
   let failure: unknown;
-  let reclaimed = false;
+  let reclaimedDomain: Nullable<string> = null;
 
   // The source each attempt tries, which advances only on a fallback, so a source a reclaim freed is tried again first.
   let index = 0;
@@ -2535,14 +2575,56 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
       attempt.record.settledAt = settledAt;
     }
 
+    /* A source that failed for its own reason is tried last by the channel's tunes for a while, so the next tune starts on a source that can play. The failure is
+     * the source's own only when it marks the channel and moves the walk on, so a browser refusal and a capture failure, which stop the walk, and a limit, which
+     * marks nothing, record none. A stream that ended or a walk under login mode met the failure as its ending. A sign-in wall on a tracked source whose domain the
+     * classification marked needs-login is already tried last for that reason, which clears at the login rather than in minutes, while a wall that marked nothing
+     * is recorded like any failure. The failure stands under the binding the attempt tuned, the request's profile override in place.
+     */
+    if(source && (reading.kind === "next") && reading.marks && !signal.aborted && getStream(numericStreamId) && !isLoginModeActive() &&
+      !((reading.reason === "signIn") && sourceNeedsLogin(source.key))) {
+
+      recordSourceFailure({ channel: tunedBinding(source.channel, profileOverride), phrase: reading.phrase, sourceKey: source.key });
+    }
+
+    // The stream a limit on a one-stream service may end, read before the boundaries so the source it frees is the attempt that follows.
+    const limitDomain = (reading.reason === "limit") ? extractDomain(attempt.url) : null;
+    const idle = (source && (limitDomain !== null) && (reclaimedDomain === null) && attempt.holdsOneStream) ?
+      findIdleServiceStream({ domain: limitDomain, now: settledAt }) : undefined;
+
+    /* A limit the walk meets is learned, so the next tunes try that service last while PrismCast holds as many streams there: the memory stores how many streams
+     * PrismCast held on it at the settle, the walk's own entry left out, or a held-none mark when it held none. A limit the walk answers by ending an idle stream
+     * there teaches nothing, the retry being the reading, and after that reclaim a limit with none held on the same service records no mark, because the slot
+     * the ended stream held may not have freed by then.
+     */
+    if((limitDomain !== null) && !idle) {
+
+      const held = countHeldStreams(limitDomain, numericStreamId);
+
+      if((held > 0) || (reclaimedDomain !== limitDomain)) {
+
+        recordStreamLimit({ domain: limitDomain, held });
+      }
+    }
+
     if(!source || (reading.kind === "stop")) {
 
       break;
     }
 
-    // The stream a limit on a one-stream service may end, read before the boundaries so the source it frees is the attempt that follows.
-    const idle = (!reclaimed && attempt.holdsOneStream && (failure instanceof StreamSetupError) && (failure.cause instanceof StreamLimitError)) ?
-      findIdleServiceStream({ domain: extractDomain(attempt.url), now: settledAt }) : undefined;
+    /* A limit and a sign-in wall are the service's, which every later source on the same domain would meet as well, so the walk moves those sources behind the
+     * rest of its tries, in their own order, where they are still tried when nothing else plays. The move takes only the tries after this one, so a reclaim's
+     * retry of this source still comes next, and it runs before the next source is read, so the fallback line names the source the walk tries.
+     */
+    if((limitDomain !== null) || (reading.reason === "signIn")) {
+
+      const domain = extractDomain(attempt.url);
+      const onDomain = (later: Nullable<TuneSource>): boolean => (later !== null) && (extractDomain(later.channel.url) === domain);
+      const later = tries.slice(index + 1);
+
+      tries = [ ...tries.slice(0, index + 1), ...later.filter((entry) => !onDomain(entry)), ...later.filter(onDomain) ];
+    }
+
     const next = idle ? source : tries[index + 1];
 
     if(!next) {
@@ -2571,7 +2653,7 @@ async function walkTuneSources(options: CompleteStreamSetupOptions, signal: Abor
 
       LOG.debug("streaming:setup", "The tune for %s ends idle stream %s to try %s again.", displayName, idle.id, label);
 
-      reclaimed = true;
+      reclaimedDomain = extractDomain(idle.url);
       reclaimStream(idle);
 
       continue;
@@ -2644,6 +2726,10 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
 
   fillPendingEntry({ now, setup, stream });
 
+  // The stream holds a slot on its service from here, so the demotion memory reads that service's streams again: a count past a learned limit drops it, a held-none
+  // mark clears, and a service this stream brings to its limit reads so for every channel's next tune.
+  noteStreamEstablished(extractDomain(stream.url));
+
   // The tune has committed, so a looping placeholder stops at the passes it has begun. This runs in the frame that gave the entry its page, before the native
   // proxy and the segmenter read the boundary, so a playlist request sees either a tune still looping or a boundary every reader shares.
   commitPrerollBoundary(stream.hls, now);
@@ -2699,17 +2785,20 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
       LOG.info("Streaming %s: %s, %s, %s. Tuned in %ss%s.", displayName, setup.serviceName, setup.profileName, pipelineLabel,
         tuneTime, setup.directTune ? " (direct)" : "");
 
-      /* Mark channel health as successful, naming the source that played under its auth domain, read for its attempt. The record stands under the first source
-       * the walk began with, the channel's first source when the tune began, so a later first source reads none of it. Only for channels, the ones a source was
-       * read for. Ad-hoc URL streams have no persistent channel identity. Domain auth is conditionally skipped when the provider module of the service read for
-       * the attempt defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream).
+      /* Mark channel health as successful, naming the source that played under its auth domain, read for its attempt. The record stands under the channel's first
+       * source when the tune began, the head of its rank, which its entry carries, so a later first source reads none of it. Only for channels, the ones a source
+       * was read for. Ad-hoc URL streams have no persistent channel identity. Domain auth is conditionally skipped when the provider module of the service read for
+       * the attempt defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream). The source that played has its recent failure
+       * cleared beside the mark, under the binding it played on with the request's profile override in place, because it just proved that binding can play and a
+       * failure stands only for the binding it failed on: a play under an override leaves the stored binding's failure standing.
        */
       if(channel && tuned) {
 
         const provider = getProviderBySlug(tuned.serviceTag);
         const markAuth = !provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName);
 
-        markChannelSuccess(channelName, { domain: tuned.authDomain, firstSource: options.sources?.[0].key ?? tuned.sourceKey, source: tuned.sourceKey }, markAuth);
+        markChannelSuccess(channelName, { domain: tuned.authDomain, firstSource: options.entry.firstSource ?? tuned.sourceKey, source: tuned.sourceKey }, markAuth);
+        clearSourceFailure({ channel: tunedBinding(channel, options.profileOverride), sourceKey: tuned.sourceKey });
       }
 
       // Record the codec this stream settled on and the hardware mark read above off the capture session the entry holds, with no await between that read and
@@ -2756,19 +2845,20 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
  * initializeStream() for the actual setup. Error responses are sent directly to the client, including HDHomeRun-specific headers for capacity errors.
  *
  * @param channelName - The channel key (canonical key for stream registration and deduplication).
- * @param sources - The sources the tune walks, as validation read them.
+ * @param tune - What validation read: the sources the tune walks and the channel's first source.
  * @param req - Express request object (for profile override and client IP).
  * @param res - Express response object (for error responses).
  * @returns The stream ID if successful, null if an error occurred (error response already sent).
  */
-async function startHLSStream(channelName: string, sources: TuneSources, req: Request, res: Response): Promise<Nullable<number>> {
+async function startHLSStream(channelName: string, { firstSource, sources }: { readonly firstSource: string; readonly sources: TuneSources }, req: Request,
+  res: Response): Promise<Nullable<number>> {
 
   const profileOverride = req.query["profile"] as string | undefined;
   const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
 
   try {
 
-    return await initializeStream({ channelName, clientAddress, clientWaiting: (): boolean => !req.destroyed, profileOverride, sources });
+    return await initializeStream({ channelName, clientAddress, clientWaiting: (): boolean => !req.destroyed, firstSource, profileOverride, sources });
   } catch(error) {
 
     // A StreamSetupError is an expected refusal whose message is already meant for the client, so only an unexpected failure earns an error log here.
@@ -2846,9 +2936,51 @@ function findIdleServiceStream({ domain, now }: { readonly domain: string; reado
 
     const targetDurationSec = (stream.identity.mode === "native") ? stream.identity.nativeProxy.getTargetDuration() : stream.settings.segmentDuration;
 
-    return isEstablishedStream(stream) && (extractDomain(stream.url) === domain) && hasNoClient(stream, now, NO_CLIENT_TARGET_DURATIONS * targetDurationSec * 1000);
+    return holdsServiceSlot(stream, domain) && hasNoClient(stream, now, NO_CLIENT_TARGET_DURATIONS * targetDurationSec * 1000);
   });
 }
+
+/**
+ * Reads whether a stream holds a slot on a domain's service: it is established, holding its page, and the URL its tune opened is on the domain. A stream still
+ * setting up holds no page and so no slot. The reclaim's pick and the held count each read this one test, and the count reads none of the reclaim's client terms,
+ * because a stream holds its slot whether or not its client has left.
+ * @param stream - The stream.
+ * @param domain - The service's domain.
+ * @returns True when the stream holds a slot there.
+ */
+function holdsServiceSlot(stream: StreamRegistryEntry, domain: string): boolean {
+
+  return isEstablishedStream(stream) && (extractDomain(stream.url) === domain);
+}
+
+/**
+ * Reads the streams a domain's service declares an account plays at once: the declaration of the provider whose guide lives on the domain, the provider a tune
+ * there reads its limit screen from. The tune attempt's close-first choice and the demotion memory's declared limit each read it.
+ * @param domain - The service's domain.
+ * @returns The declared limit, or undefined when the service declares none.
+ */
+function readDeclaredStreamLimit(domain: string): number | undefined {
+
+  return getProvidersForDomain(domain)[0]?.streamLimit?.known;
+}
+
+/**
+ * Counts the streams PrismCast holds a slot with on a domain's service. A count at validation leaves nothing out, a tune's own pending entry holding no slot, and
+ * a count a limit hit records leaves out the stream that met it.
+ * @param domain - The service's domain.
+ * @param omitStreamId - The id of a stream the count leaves out, when one is given.
+ * @returns How many streams hold a slot there.
+ */
+function countHeldStreams(domain: string, omitStreamId?: number): number {
+
+  return getAllStreams().filter((stream) => (stream.id !== omitStreamId) && holdsServiceSlot(stream, domain)).length;
+}
+
+/**
+ * The reader of the streams PrismCast holds on each service, which the composition root registers with the demotion memory, so a service holding as many streams
+ * as it allows reads at its limit for every channel's next tune. Exported as one value so the suites that read a service at its limit register this same reader.
+ */
+export const serviceStreamReader: ServiceStreamReader = { declaredLimit: readDeclaredStreamLimit, heldCount: countHeldStreams };
 
 /**
  * Checks for idle streams and terminates them. Called periodically by the idle detection interval.

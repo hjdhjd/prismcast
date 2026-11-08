@@ -62,6 +62,7 @@ const deps: VideoTuneDeps = {
 
   classifyBlockedPage: async (): Promise<never> => { throw new Error("The classifier is not reached without a requested URL."); },
   clock: systemClock,
+  getDomainConfig: (): undefined => undefined,
   getProvidersForDomain: (): never[] => [],
   selectChannel: async (): Promise<ChannelSelectorResult> => {
 

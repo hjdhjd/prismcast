@@ -1,22 +1,24 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services whose login lapsed, and where each check of a login stands,
- * rendered on the server for the status stream and the page.
+ * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
+ * of a login stands, rendered on the server for the status stream and the page.
  */
 import { assertNever, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
-import { getAllServiceTags, isServiceTagEnabled } from "../../config/services.ts";
+import { getAllServiceTags, getAuthDomainForChannel, getServiceDisplayName, isServiceTagEnabled, listChannelSources } from "../../config/services.ts";
 import { getDomainsNeedingLogin, subscribeToHealth } from "../../config/health.ts";
 import { getProviderBySlug, getProvidersForDomain } from "../../browser/channelSelection.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
 import type { Nullable } from "../../types/index.ts";
+import { getChannelListing } from "../../config/userChannels.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
 import { serviceDisplaySpan } from "../components.ts";
 
 /* The login alert names each service the user needs to log in to again: a provider whose domain the health store reads as needing login, among the services the
- * running service list enables, since a service the user has turned off serves no channels. One renderer builds the alert's view, the header badge's text, the
+ * running service list enables, since a service the user has turned off serves no channels, and a site no provider owns whose domain reads so, a channel website
+ * among them, while a channel lists a source on that domain under a tag the running list enables. One renderer builds the alert's view, the header badge's text, the
  * badge menu's rows and the Overview's lines, and the status stream carries the view whole, in the snapshot a connecting page receives and in the loginAlert
  * event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the rows
  * generateChannelRowHtml renders.
@@ -40,8 +42,9 @@ import { serviceDisplaySpan } from "../components.ts";
  */
 interface ServiceDisplay {
 
-  // The service's own domain, the one the service list carries for it and the Services link draws its icon from, never the login domain the health
-  // store keys a needs-login flag by; absent when the service list carries none, and the page then shows the name alone.
+  // The service's own domain, the one the service list carries for it and the Services link draws its icon from, never a provider's login domain the health
+  // store keys a needs-login flag by, though a site's own domain is the one its flag is kept under; absent when the service list carries none, and the page
+  // then shows the name alone.
   readonly domain?: string;
 
   // The icon the service declares, which the page tries before the icons its domain derives; absent when it declares none.
@@ -52,13 +55,17 @@ interface ServiceDisplay {
 }
 
 /**
- * A service the login alert names.
+ * A service the login alert names: a provider's, by its service tag, or a site no provider owns, by the domain its needs-login flag is kept under.
  */
-export interface LoginAlertEntry extends ServiceDisplay {
+export type LoginAlertEntry = ServiceDisplay & ({
 
   // The service tag, a provider's slug, which the alert's buttons carry to the login and the dismissal.
   readonly tag: string;
-}
+} | {
+
+  // The site's domain, the one its needs-login flag is kept under, which names it and draws its icon, and which its Log in opens and its Dismiss carries.
+  readonly domain: string;
+});
 
 /**
  * The login alert as the page shows it: strings the server renders, each empty while the alert names no service. The badge is text with no surrounding
@@ -129,8 +136,32 @@ function readServiceDisplays(): (tag: string) => ServiceDisplay {
 }
 
 /**
+ * Reads the domains a channel lists a source on under a tag the running list enables, Channel Website's always among them, each read as the health store keys a
+ * needs-login flag by. The read walks every channel's sources, so a caller makes it once for all the domains it asks about.
+ * @returns The domains.
+ */
+function readListedDomains(): ReadonlySet<string> {
+
+  const domains = new Set<string>();
+
+  for(const { key } of getChannelListing()) {
+
+    for(const source of listChannelSources(key)) {
+
+      if(isServiceTagEnabled(source.listTag)) {
+
+        domains.add(getAuthDomainForChannel(source.key));
+      }
+    }
+  }
+
+  return domains;
+}
+
+/**
  * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running list enables,
- * each shown as readServiceDisplays shows it.
+ * each shown as readServiceDisplays shows it, and every such domain no provider owns that a channel lists a source on under an enabled tag, a site named by the
+ * name the service list gives its domain and drawn by the domain.
  * @returns The services, sorted by name, and empty when no domain needs login.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
@@ -145,10 +176,27 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
   const serviceOf = readServiceDisplays();
   const entries: LoginAlertEntry[] = [];
+  let listed: Nullable<ReadonlySet<string>> = null;
 
   for(const domain of domains) {
 
-    for(const provider of getProvidersForDomain(domain)) {
+    const providers = getProvidersForDomain(domain);
+
+    // A domain no provider owns is a site's, which the alert names only while a channel could tune a source there, so a site whose channels are gone, edited off
+    // the domain or on a service the user turned off leaves the alert. The channel listing is read only when such a domain needs login, and then once.
+    if(providers.length === 0) {
+
+      listed ??= readListedDomains();
+
+      if(listed.has(domain)) {
+
+        entries.push({ domain, name: getServiceDisplayName("https://" + domain + "/") });
+      }
+
+      continue;
+    }
+
+    for(const provider of providers) {
 
       if(isServiceTagEnabled(provider.slug)) {
 
@@ -163,18 +211,22 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 }
 
 /**
- * Renders a service's Log in and Dismiss buttons, each carrying the service tag its action reads.
+ * Renders a service's Log in and Dismiss buttons. A provider's carry its service tag, whose page the server chooses for the login and whose domain the dismissal
+ * clears; a site's Log in opens the site's home page through the source login action, as a login panel's row for a site's source does, and its Dismiss
+ * carries the site's domain.
  * @param options - The buttons' options.
  * @param options.closesDropdown - Whether the Log in closes the dropdown it sits in, as the badge menu's does, so the login box it opens is not left beneath an
  *   open menu. Dismiss never closes it, so the menu stays open for the next service.
- * @param options.tag - The service tag.
+ * @param options.entry - The service.
  * @returns The buttons' HTML.
  */
-function renderServiceButtons({ closesDropdown, tag }: { closesDropdown: boolean; tag: string }): string {
+function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boolean; entry: LoginAlertEntry }): string {
 
-  const login = serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ACTIONS.startServiceLogin, "data-click-close-dropdown": closesDropdown,
-    "data-service": tag, type: "button" });
-  const dismiss = serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin, "data-service": tag, type: "button" });
+  const login = serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
+    "data-click-close-dropdown": closesDropdown, ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
+    type: "button" });
+  const dismiss = serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
+    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" });
 
   return "<span class=\"login-alert-actions\"><button" + login + ">Log in</button><button" + dismiss + ">Dismiss</button></span>";
 }
@@ -190,10 +242,10 @@ function renderServiceButtons({ closesDropdown, tag }: { closesDropdown: boolean
  */
 function renderServiceRow({ closesDropdown, entry, words }: { closesDropdown: boolean; entry: LoginAlertEntry; words: string }): string {
 
-  const { domain, iconUrl, name, tag } = entry;
+  const { domain, iconUrl, name } = entry;
 
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + words +
-    renderServiceButtons({ closesDropdown, tag }) + "</div>";
+    renderServiceButtons({ closesDropdown, entry }) + "</div>";
 }
 
 /**

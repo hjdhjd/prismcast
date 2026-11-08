@@ -31,6 +31,10 @@ const FIOS_DOMAIN = "verizon.com";
 const FOX_DOMAIN = "fox.com";
 const HULU_DOMAIN = "hulu.com";
 
+// Domains no provider owns, each carrying a builtin domain configuration: Disney+'s and USA Network's channel website.
+const DISNEY_DOMAIN = "disneyplus.com";
+const SITE_DOMAIN = "usanetwork.com";
+
 // The domains and icon URLs the service list carries for Fios TV and Hulu, the ones the Services link draws each service's icon from.
 const FIOS_ICON_URL = "https://tv.verizon.com/favicon.ico";
 const FIOS_SERVICE_DOMAIN = "tv.verizon.com";
@@ -142,6 +146,27 @@ describe("collectLoginAlerts", () => {
 
     assert.deepEqual(collectLoginAlerts(), []);
   });
+
+  test("lists a site no provider owns whose domain needs login while a channel lists a source there, named and drawn by its domain", () => {
+
+    // USA Network's channel website carries no provider, and catalog channels list their own site there under Channel Website, which every list enables.
+    markDomainAuthRequired(SITE_DOMAIN);
+    setServiceOrder(["hulu"]);
+
+    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, name: "USA Network" }], "the site is named by its domain's service name");
+  });
+
+  test("omits a site once no channel lists a source on its domain under a tag the running list enables", () => {
+
+    // The catalog lists Disney+ sources under Disney+'s own tag alone, so the site leaves the alert once the list turns Disney+ off.
+    markDomainAuthRequired(DISNEY_DOMAIN);
+
+    assert.deepEqual(collectLoginAlerts(), [{ domain: DISNEY_DOMAIN, name: "Disney+" }], "with every service enabled, the site is named");
+
+    setServiceOrder(["hulu"]);
+
+    assert.deepEqual(collectLoginAlerts(), [], "and with Disney+ off, it is not");
+  });
 });
 
 describe("renderLoginAlert", () => {
@@ -215,6 +240,23 @@ describe("renderLoginAlert", () => {
         assert.ok(button?.attrs.includes("data-click-action=\"" + action + "\""), "the " + String(button?.label) + " button carries its action");
         assert.ok(button?.attrs.includes("data-service=\"" + tag + "\""), "the " + String(button?.label) + " button carries the service tag");
       }
+    }
+  });
+
+  test("gives a site's line and menu row a Log in opening the site's home page as a source's login does, and a Dismiss carrying its domain", () => {
+
+    const { lines, menu } = renderLoginAlert([{ domain: SITE_DOMAIN, name: "USA Network" }]);
+
+    for(const html of [ lines, menu ]) {
+
+      const [ login, dismiss ] = buttonsOf(html);
+
+      assert.deepEqual([ login?.label, dismiss?.label ], [ "Log in", "Dismiss" ], "the site carries its Log in and Dismiss buttons");
+      assert.ok(login?.attrs.includes("data-click-action=\"" + ACTIONS.startSourceLogin + "\""), "the Log in starts a login at a URL");
+      assert.ok(login?.attrs.includes("data-url=\"https://" + SITE_DOMAIN + "/\""), "the site's home page");
+      assert.ok(dismiss?.attrs.includes("data-click-action=\"" + ACTIONS.dismissServiceLogin + "\""), "the Dismiss dismisses the alert's row");
+      assert.ok(dismiss?.attrs.includes("data-domain=\"" + SITE_DOMAIN + "\""), "carrying the site's domain");
+      assert.ok(!html.includes("data-service="), "and no button carries a service tag");
     }
   });
 
@@ -317,7 +359,7 @@ describe("renderLoginCheck", () => {
     // Fox One's provider is labeled Fox, so a pop-up naming it by the label would read apart from the alert's line for the same service.
     markDomainAuthRequired(FOX_DOMAIN);
 
-    assert.deepEqual(collectLoginAlerts().map(({ name, tag }) => ({ name, tag })), [{ name: "Fox One", tag: "foxone" }],
+    assert.deepEqual(collectLoginAlerts().map((entry) => ({ name: entry.name, tag: ("tag" in entry) ? entry.tag : null })), [{ name: "Fox One", tag: "foxone" }],
       "the alert names the service by its Service Setup name");
     assert.equal(renderLoginCheck({ service: "foxone", state: "checking" }).message, "Checking your Fox One login...", "the pop-up names it the same way");
   });

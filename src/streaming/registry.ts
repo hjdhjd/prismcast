@@ -319,6 +319,10 @@ export interface StreamRegistryEntry {
   // the codec through captureCodecName.
   readonly codecString: string;
 
+  // The channel's first source when the stream's tune began, the head of its rank as validation read it, which the tune's success and failure marks file the
+  // channel's record under, so the record stands under the source every surface reads it against. Null for an ad-hoc URL stream, which has no record.
+  readonly firstSource: Nullable<string>;
+
   // HLS segment storage including init segment, media segments, and playlist.
   hls: HLSState;
 

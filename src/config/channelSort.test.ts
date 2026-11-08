@@ -1,12 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channelSort.test.ts: Unit tests for sort-key computation in channelSort.ts - getChannelSortKey across the primary fields and the profile-field switch, plus
- * sortChannels including the null-name tiebreaker path and its one read of each entry. Service-group construction lives in services.serviceGroups.test.ts;
- * predicates and lookups live in services.test.ts.
+ * sortChannels including the null-name tiebreaker path and its one read of each entry, and the Sources field naming the head of the rank while a tune tries that
+ * source last. Service-group construction lives in services.serviceGroups.test.ts; predicates and lookups live in services.test.ts.
  */
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { buildServiceGroups, getResolvedChannel, getSourceLabel, readTuneWalk, setServiceOrder } from "./services.ts";
 import { getChannelSortKey, sortChannels } from "./channelSort.ts";
+import { recordSourceFailure, resetSourceDemotion } from "./demotion.ts";
+import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
 
@@ -229,5 +232,34 @@ describe("sortChannels: tiebreaker null-name path", () => {
      */
     assert.deepEqual(sortedKeys([ { channel: a, key: "test-a" }, { channel: b, key: "alpha-key" } ], "channelNumber", "asc"), [ "alpha-key", "test-a" ],
       "name='zzz' sorts after key='alpha-key' in the tiebreaker");
+  });
+});
+
+describe("getChannelSortKey: the Sources field under a demoted head", () => {
+
+  beforeEach(() => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+    resetSourceDemotion();
+  });
+
+  afterEach(() => {
+
+    setServiceOrder([]);
+    buildServiceGroups({});
+    resetSourceDemotion();
+  });
+
+  test("names the head of the rank though it failed recently, so a sort never follows a transient state", () => {
+
+    const channel = getResolvedChannel("cnn");
+
+    assert.ok(channel, "precondition: the catalog holds cnn");
+    recordSourceFailure({ channel, phrase: "did not find the channel", sourceKey: "cnn" });
+
+    assert.equal(readTuneWalk("cnn").walk[0], "cnn-hulu", "precondition: a tune starts past the head");
+    assert.equal(getChannelSortKey(channel, "cnn", "service"), getSourceLabel("cnn")?.toLowerCase(), "the key names the website, the head of the rank");
+    assert.notEqual(getChannelSortKey(channel, "cnn", "service"), getSourceLabel("cnn-hulu")?.toLowerCase(), "rather than the source a tune tries first");
   });
 });

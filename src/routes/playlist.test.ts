@@ -7,7 +7,7 @@
  */
 import { after, before, describe, test } from "node:test";
 import { generatePlaylistContent, resolveBaseUrl, setupPlaylistEndpoint } from "./playlist.ts";
-import { getChannelServiceLabel, getSourceLabel, getTuneWalk } from "../config/services.ts";
+import { getChannelServiceLabel, getEffectiveOrder, getSourceLabel } from "../config/services.ts";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
@@ -310,7 +310,7 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
   test("sorts by Sources in the order of each channel's first source name, the channel name ascending within a name whatever the direction", async () => {
 
-    // The first name each channel's Sources cell shows: the label of the walk's head, the channel's own label for a head its list does not name.
+    // The label of the head of each channel's rank, the channel's own label for a head its list does not name.
     const channels = getAllChannels();
     const readOrder = async (direction: string): Promise<{ name: string; source: string }[]> => {
 
@@ -322,7 +322,7 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
         const key = match[1] ?? "";
         const channel = channels[key];
-        const first = getTuneWalk(key)[0];
+        const first = getEffectiveOrder(key)[0];
 
         assert.ok(channel, "precondition: the playlist names a channel the map holds");
 

@@ -123,6 +123,7 @@ function makeDeps(clock: TestClock): VideoTuneDeps {
       return classifyResult;
     },
     clock,
+    getDomainConfig: (): undefined => undefined,
     getProvidersForDomain: (): ProviderModule[] => [],
     selectChannel: async (): Promise<ChannelSelectorResult> => ({ success: true }),
     startOverlayHandling: async (_page, _profile, options): Promise<void> => {

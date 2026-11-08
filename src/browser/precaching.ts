@@ -7,13 +7,13 @@ import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule, Resolved
 import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal,
   withEvaluateBound } from "../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
+import { clearDomainAuthRequirement, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
 import { getProviderBySlug, getProviderSlugs, getProvidersForDomain, getStrategyPreparer, isProviderInUse, providerNeedsLogin,
   resolveProviderAuthDomain } from "./channelSelection.ts";
 import { getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
-import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -871,8 +871,10 @@ function answerQueuedChecksUnconfirmed(deps: PrecachingDeps): void {
  * The login-end observer, which app.ts composes, calls it. Each provider is queued as a check at the next order, which the run takes ahead of every pick, a
  * provider already queued keeping its place and, for a check, its announcement; that order is the check's identity and is recorded as the provider's newest
  * check, so every earlier check of the provider answers nothing more. Then the run starts when it can, which also runs the picks the login session held. A
- * browser that is gone or impaired answers every queued check unconfirmed at once instead. Returns at once during a graceful shutdown. Apart from that answer,
- * it tells the login check observer nothing itself: the run tells it as each check starts and as it answers.
+ * browser that is gone or impaired answers every queued check unconfirmed at once instead. A session whose page no provider owns, a site's login, queues no
+ * check and clears its page's domain's needs-login flag instead, because no guide read can confirm a site's login and the site's next tune confirms it or flags it
+ * again. Returns at once during a graceful shutdown. Apart from that answer, it tells the login check observer nothing itself: the run tells it as each check
+ * starts and as it answers.
  * @param session - The ended session: the service tag it was opened for, or null, and its URL.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
@@ -884,8 +886,15 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
   }
 
   const named = (service === null) ? undefined : deps.getProviderBySlug(service);
+  const domain = extractDomain(url);
+  const providers = named ? [named] : deps.getProvidersForDomain(domain);
 
-  for(const provider of named ? [named] : deps.getProvidersForDomain(extractDomain(url))) {
+  if(providers.length === 0) {
+
+    clearDomainAuthRequirement(domain);
+  }
+
+  for(const provider of providers) {
 
     const queued = requestedReads.get(provider.slug);
     const order = ++readOrder;

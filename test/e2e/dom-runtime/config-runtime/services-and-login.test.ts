@@ -20,6 +20,7 @@ const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { checkThrowingSetupClosesPage } = await import("../../../helpers/dom.helpers.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
+const { renderLoginAlert } = await import("../../../../src/routes/root/loginAlert.ts");
 
 // The counts a row's list save answers with in its patch, and the summary line's text for each count once the patch applies, keyed by the element's id.
 const PATCH_COUNTS = { disabled: 3, enabled: 4, predefined: 5, total: 7, user: 2 };
@@ -1106,6 +1107,23 @@ describe("config.ts: window.login", () => {
         [ "/auth/done", null ] ],
       "each click posts what its method posts, with the data attribute its control carries");
     assert.equal(getDisplay(ctx, "login-modal"), "none", "and Done hid the modal the starts showed");
+  });
+
+  test("a site row's Dismiss, as the server renders it, posts the site's domain", async () => {
+
+    // A site no provider owns carries its domain rather than a service tag, so its Dismiss reaches the dismissal with the domain the flag is kept under.
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"site-alert\">' + " +
+      JSON.stringify(renderLoginAlert([{ domain: "usanetwork.com", name: "USA Network" }]).lines) + " + '</div>');");
+    ctx.evaluate("document.querySelector('#site-alert [data-click-action=\"" + ACTIONS.dismissServiceLogin + "\"]').click();");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map(({ body, url }) => [ url, (body === undefined) ? null : JSON.parse(body) as unknown ]),
+      [[ "/auth/dismiss", { domain: "usanetwork.com" } ]], "the dismissal names the site's domain alone");
   });
 });
 

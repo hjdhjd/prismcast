@@ -600,7 +600,8 @@ export function generateApiReferenceContent(): string {
     "<td class=\"endpoint\"><a href=\"/playlist\"><code>GET /playlist</code></a></td>",
     "<td>M3U playlist of all channels in Channels DVR format. Use this URL when adding PrismCast as a custom channel source. " +
     "Optional query parameters: " +
-    "<code>?service=</code> keeps the channels whose next tune would try one of these services first. It does not change which service a tune uses. " +
+    "<code>?service=</code> keeps the channels whose first source in your order is one of these services, ahead of any source PrismCast tries last because it " +
+    "cannot play right now. It does not change which service a tune uses. " +
     "Examples: <code>?service=yttv</code>, <code>?service=yttv,sling</code>, <code>?service=-hulu</code>. " +
     "<code>?sort=</code> overrides sort field (<code>name</code>, <code>key</code>, <code>channelNumber</code>, <code>service</code>," +
     "<code>profile</code>, <code>stationId</code>, <code>channelSelector</code>). " +
@@ -784,7 +785,8 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/dismiss</code></td>",
-    "<td>Dismiss a service's login alert. Body: <code>{ \"service\": \"tag\" }</code></td>",
+    "<td>Dismiss a service's login alert. Body: <code>{ \"service\": \"tag\" }</code>, or <code>{ \"domain\": \"domain\" }</code> for a site no provider owns, such " +
+      "as a channel website.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/auth/status\"><code>GET /auth/status</code></a></td>",

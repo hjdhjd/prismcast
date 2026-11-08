@@ -6,10 +6,11 @@
  * place as a hidden order input and its switch as a box valued by the source's key, and a save reads the whole form. Every panel stays in the document, so what the user
  * types on one tab is there when the other saves.
  */
-import { NEW_CUSTOM_SOURCE, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows, getResolvedChannel,
-  getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasOwnOrder, hasPredefinedSuffix,
-  listChannelSources } from "../../../config/services.ts";
-import type { ServiceMeta, SourceRow } from "../../../config/services.ts";
+import type { DemotionReason, ServiceMeta, SourceRow } from "../../../config/services.ts";
+import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
+import { NEW_CUSTOM_SOURCE, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows, getDemotionReasons,
+  getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading, getUnlistedSources, hasOwnOrder,
+  hasPredefinedSuffix, listChannelSources, readTuneWalk } from "../../../config/services.ts";
 import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
   resolveChannelRowInputs } from "./table.ts";
 import { generateBadge, generateRowGrip, serviceDisplaySpan } from "../../components.ts";
@@ -38,6 +39,16 @@ const SOURCE_CHIPS: Readonly<Record<SourceLogin["status"], { readonly label: str
   notVerified: { label: "Not yet verified", variant: "tag" },
   untracked: { label: "Your URL", variant: "tag" },
   verified: { label: "Verified", variant: "next-stream" }
+};
+
+// The reasons a tune tries a source last that its row names with a chip of their own. A login the source needs has its chip already, the login chip's "Needs login".
+type DemotionChipReason = Exclude<DemotionReason, "needsLogin">;
+
+// What a source's row calls each reason a tune tries it last that has a chip of its own.
+const DEMOTION_CHIPS: Readonly<Record<DemotionChipReason, { readonly label: string; readonly variant: "restart" }>> = {
+
+  atLimit: { label: "At stream limit", variant: "restart" },
+  failedRecently: { label: "Failed recently", variant: "restart" }
 };
 
 /**
@@ -108,14 +119,17 @@ function resetValueOf(customizations: ChannelCustomizations["customizations"] | 
 }
 
 /**
- * Words what a source's row says beneath its name. A channel the user added has one source and the foot of the tab says so, which leaves its row nothing to add.
+ * Words what a source's row says beneath its name about the source itself. A channel the user added has one source and the foot of the tab says so, which leaves its
+ * row nothing to add. A source a tune tries last until the user logs in says so in place of the plain login sentence.
  * @param options - The row's options.
  * @param options.isOriginal - Whether the row is the original a custom source sits beside, which cannot change here.
  * @param options.login - The source's login.
+ * @param options.reasons - Why a tune tries the source last, empty with no list saved.
  * @param options.source - The source.
  * @returns The sentence, empty when the row has none.
  */
-function sourceDetail({ isOriginal, login, source }: { readonly isOriginal: boolean; readonly login: SourceLogin; readonly source: SourceRow }): string {
+function sourceDetail({ isOriginal, login, reasons, source }: { readonly isOriginal: boolean; readonly login: SourceLogin; readonly reasons: readonly DemotionReason[];
+  readonly source: SourceRow; }): string {
 
   if(isOriginal) {
 
@@ -126,7 +140,7 @@ function sourceDetail({ isOriginal, login, source }: { readonly isOriginal: bool
 
     case "needsLogin": {
 
-      return "Log in from this channel's login icon.";
+      return reasons.includes("needsLogin") ? "Tried last until you log in from this channel's login icon." : "Log in from this channel's login icon.";
     }
 
     case "notVerified": {
@@ -142,6 +156,31 @@ function sourceDetail({ isOriginal, login, source }: { readonly isOriginal: bool
     case "verified": {
 
       return "Verified " + formatTimeAgo(login.timestamp) + ".";
+    }
+  }
+}
+
+/**
+ * Words why a tune tries a source last, for a reason its row names with a chip of its own.
+ * @param reason - The reason.
+ * @param sourceKey - The source's key, whose recent failure names the phrase and whose service's reading names how long a limit holds it back.
+ * @returns The sentence, empty when the memory holds no failure for the source.
+ */
+function demotionDetail(reason: DemotionChipReason, sourceKey: string): string {
+
+  switch(reason) {
+
+    case "atLimit": {
+
+      return (getStreamLimitReading(sourceKey) === "heldNone") ? "Tried last for " + String(HELD_NONE_MS / 60000) + " minutes after it showed its stream limit " +
+        "while PrismCast held no stream on it." : "Tried last while PrismCast holds as many streams on it as it allows at once.";
+    }
+
+    case "failedRecently": {
+
+      const phrase = getRecentFailurePhrase(sourceKey);
+
+      return (phrase === null) ? "" : "Tried last for " + String(RECENT_FAILURE_MS / 60000) + " minutes because its last try failed: it " + phrase + ".";
     }
   }
 }
@@ -204,14 +243,16 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
  * @param options.canonicalKey - The channel's key.
  * @param options.channelName - The channel's name, for the box's label.
  * @param options.defaultRank - The place the row takes with no order of its own.
+ * @param options.hasList - Whether a service list is saved, the one case a tune walks past its head and so moves a source last.
  * @param options.profiles - The profiles for the dropdown.
  * @param options.rank - The row's place, counted from one.
  * @param options.serviceMeta - What the service list knows of each service.
  * @param options.source - The source.
  * @returns The row's HTML.
  */
-function generateSourceRow({ canonicalKey, channelName, defaultRank, profiles, rank, serviceMeta, source }: { readonly canonicalKey: string; readonly channelName: string;
-  readonly defaultRank: number; readonly profiles: readonly ProfileInfo[]; readonly rank: number; readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
+function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, profiles, rank, serviceMeta, source }: { readonly canonicalKey: string;
+  readonly channelName: string; readonly defaultRank: number; readonly hasList: boolean; readonly profiles: readonly ProfileInfo[]; readonly rank: number;
+  readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
 }): string {
 
   const safeKey = escapeHtml(source.key);
@@ -222,13 +263,19 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, profiles, r
   // A custom source reads as tracked by nothing, and the row of one not yet saved holds no entry for the read to find.
   const login: SourceLogin = source.custom ? { status: "untracked" } : describeSourceLogin(source.key);
   const chip = SOURCE_CHIPS[login.status];
-  const detail = sourceDetail({ isOriginal, login, source });
+
+  // Why a tune tries the source after every other source, as of this request, so the row's chips, its words and the page's recompute of Next Tune Tries agree with
+  // the walk the server worded. A switched-off row carries its reasons too, so switching it on names it where the walk would try it.
+  const reasons = (hasList && (source.key !== NEW_CUSTOM_SOURCE.key)) ? getDemotionReasons(source.key) : [];
+  const chipReasons = reasons.filter((reason): reason is DemotionChipReason => (reason !== "needsLogin"));
+  const details = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)) ];
+  const detail = details.filter((line) => (line !== "")).join(" ");
   const info = serviceMeta.get(source.tag);
   const settingsId = "edit-settings-" + safeKey;
 
   return [
     "<li class=\"source-row" + (source.off ? " source-row-off" : "") + "\" data-source-key=\"" + safeKey + "\" data-default-rank=\"" + String(defaultRank) +
-      "\" data-label=\"" + safeLabel + "\">",
+      "\" data-label=\"" + safeLabel + "\"" + ((reasons.length > 0) ? " data-demoted" : "") + ">",
     "<input type=\"hidden\" name=\"order\" value=\"" + safeKey + "\">",
 
     // The removal a press of Remove Source enables, so the form's own serialization sees it. A row not yet saved has nothing to remove, and the page takes the row away.
@@ -241,6 +288,7 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, profiles, r
     "<div class=\"source-row-text\"><div class=\"source-row-name\">",
     serviceDisplaySpan(source.label, info?.domain ?? getAuthDomainForChannel(source.key), info?.iconUrl, true),
     ...((chip.label === source.label) ? [] : [generateBadge(chip.label, { variant: chip.variant })]),
+    ...chipReasons.map((reason) => generateBadge(DEMOTION_CHIPS[reason].label, { variant: DEMOTION_CHIPS[reason].variant })),
     "</div>" + ((detail === "") ? "" : "<div class=\"source-row-detail\">" + escapeHtml(detail) + "</div>") + "</div>",
     "<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for " + safeLabel +
       "\" aria-expanded=\"false\" aria-controls=\"" + settingsId + "\" data-click-action=\"" + ACTIONS.toggleSourceSettings + "\">" + ICON_EDIT + "</button>",
@@ -308,15 +356,17 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   // the list's order. Only Reset clears it, so the page's mode line has to know.
   const holdsHiddenChoice = hasOwnOrder(choice) && (inDefaultPlace ||
     [ ...(choice?.first ?? []), ...(choice?.off ?? []) ].some((sourceKey) => !listedKeys.has(sourceKey)));
-  const walk = getTuneWalk(key);
+  const { first, walk } = readTuneWalk(key);
 
-  // The walk's names are the Sources cell's, so the summary and the Next Tune Tries line name each source as the table row does.
+  // The walk's names are the Sources cell's, so the summary and the Next Tune Tries line name each source as the table row does, and the record is read against
+  // the head of the rank, as the row's is.
   const words = sourcesViewWords({ following: !hasOwnOrder(choice), labels: walk.map((sourceKey) => getSourceLabel(sourceKey) ?? getChannelServiceLabel(channel)),
     rowCount: rows.length });
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
-  const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key, walk[0] ?? key) });
+  const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key, first) });
   const serviceMeta = getServiceMeta();
   const footLine = sourcesFootLine(key, name);
+  const hasList = getServiceOrder().length > 0;
 
   // A channel holds one custom source, read from every source it lists rather than the rows, so a custom source on a service the list leaves out holds the place and the
   // foot line names it. A channel the user added has no original for one to sit beside.
@@ -358,7 +408,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     // The form carries what the shell around it shows and asks, and what the page reads as it derives the Sources tab from its rows.
     "<form id=\"edit-channel-form-" + escapedKey + "\" class=\"channel-editor-form\" novalidate data-submit-action=\"" + ACTIONS.submitChannelFormEdit +
       "\" data-submit-prevent-default data-channel-name=\"" + safeName + "\" data-editor-title=\"Edit " + safeName + "\" data-editor-tab=\"details\" data-has-list=\"" +
-      String(getServiceOrder().length > 0) + "\" data-holds-hidden-choice=\"" + String(holdsHiddenChoice) + "\">",
+      String(hasList) + "\" data-holds-hidden-choice=\"" + String(holdsHiddenChoice) + "\">",
     "<input type=\"hidden\" name=\"action\" value=\"edit\">",
     "<input type=\"hidden\" name=\"key\" value=\"" + escapedKey + "\">",
     "<input type=\"hidden\" name=\"reset\" value=\"\">",
@@ -387,7 +437,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     "<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-sources\" id=\"edit-panel-sources\" aria-labelledby=\"edit-tab-sources\">",
     "<p class=\"source-mode\">" + escapeHtml(words.mode) + "</p>",
     "<ol class=\"source-rows\">",
-    ...rows.map((source, index) => generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: defaultRanks.get(source.key) ?? index, profiles,
+    ...rows.map((source, index) => generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles,
       rank: index + 1, serviceMeta, source })),
     "</ol>",
     "<div class=\"source-rows-status service-list-status\" role=\"status\"></div>",
@@ -397,7 +447,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
       // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
       // placed.
       "<template class=\"source-custom-template\">",
-      generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: -1, profiles, rank: 1, serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
+      generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles, rank: 1, serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
       "</template>"
     ] : []),
     "<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">" + escapeHtml(words.nextTune) +

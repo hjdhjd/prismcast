@@ -175,8 +175,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/restart-now", requestPath: "/config/restart-now" },
 
   /* Auth - auth.ts. A login body without channel, service or url trips the "Either channel, service or url must be provided." validation, and a dismissal body
-   * without a service trips "A service must be provided.", each at the entry of its handler. Safe to exercise: the login short-circuits before startLoginMode is
-   * called, and the dismissal before any health state is touched.
+   * without a service or a domain trips "A service or a domain must be provided.", each at the entry of its handler. Safe to exercise: the login short-circuits
+   * before startLoginMode is called, and the dismissal before any health state is touched.
    */
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/auth/login", requestPath: "/auth/login" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/auth/dismiss", requestPath: "/auth/dismiss" },

@@ -4,8 +4,10 @@
  * one registration, one reservation and one stop signal across its attempts, each attempt reading its own source for everything its setup is handed, and every step
  * after setup returns reading the source that played. The walk ends on a failure the next source would meet as well, on its last source, and at a boundary between
  * attempts: the stream ended, login mode, a shutdown, or no client left. A limit on a service that holds one stream ends, once in a walk, PrismCast's own stream
- * there whose client has left, and the walk tries that source again. And the walk is held to a time limit from the stream's start, a one-shot on the injected
- * clock that fires the stream's stop signal and ends the stream as failed, which never outlives the walk.
+ * there whose client has left, and the walk tries that source again, while a service holding as many of PrismCast's streams as it allows is tried after the rest
+ * and every other limit a walk meets is learned. And the walk is held to a time limit from the stream's start, a one-shot on the injected clock that fires the
+ * stream's stop signal and ends the stream as failed, which never outlives the walk. A source whose failure is its own, one that marks the channel and moves the
+ * walk on, is tried last by the channel's next tunes until it plays under the binding it failed on, and every row starts with that memory empty.
  *
  * Most rows drive the real registration, walk, segmenter attachment and marks through initializeStream and completeStreamSetup, with the setup collaborator, the
  * clock, the native coordinator and the tab replacement's collaborators substituted at their InitializeStreamDeps port, so no Chrome is involved: the substituted
@@ -19,29 +21,36 @@ import { BrowserUnavailableError, CaptureLaunchError, setGracefulShutdown } from
 import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { CreatePageWithCaptureDeps, StreamSetupOptions, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { InitializeStreamDeps, TuneSources } from "./hls.ts";
-import { LOG, TimeLimitError, getAbortController, getAbortSignal, resolvePrerollFFmpegPath, unregisterAbortController } from "../utils/index.ts";
+import { LOG, TimeLimitError, extractDomain, getAbortController, getAbortSignal, resolvePrerollFFmpegPath,
+  unregisterAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import { PageClosedRetriesExhaustedError, StreamSetupError, labelTuneSource, setupStream } from "./setup.ts";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makePlayedSetupResult } from "../testing.helpers.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
-import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, validateChannel } from "./hls.ts";
+import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, serviceStreamReader,
+  validateChannel } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { flushHealthStateNow, getChannelHealth, getDomainAuthState, getLearnedSize, listDeliveredSizeSources, loadHealthState,
+import { flushHealthStateNow, getChannelHealth, getDomainAuthState, getLearnedSize, listDeliveredSizeSources, loadHealthState, markDomainAuthRequired,
   subscribeToHealth } from "../config/health.ts";
-import { getAuthDomainForChannel, getResolvedChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
+import { getAuthDomainForChannel, getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, isUntrackedSource, setChannelSources,
+  setServiceOrder } from "../config/services.ts";
 import { getStream, getStreamCount, registerStream, unregisterStream } from "./registry.ts";
+import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import { readDemotionKeys, readStreamLimit, recordSourceFailure, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
+import type { DemotionEvent } from "../config/demotion.ts";
 import type { Express } from "express";
 import type { ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
+import { TuneFailureError } from "../browser/tuneFailure.ts";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "../hdhr/channelMap.ts";
 import { buildProbeCacheStamp } from "../native/probe.ts";
@@ -50,13 +59,24 @@ import { getStreamStatus } from "./statusEmitter.ts";
 import { getTunerStates } from "../hdhr/tunerState.ts";
 import { handleMpegTsStream } from "./mpegts.ts";
 import { initializeDataDir } from "../config/paths.ts";
-import { initializeUserChannels } from "../config/userChannels.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { resolveProfile } from "../config/profiles.ts";
 import { setupStreamsEndpoint } from "../routes/streams.ts";
+
+// Every row starts with an empty demotion memory and leaves one, because a source a row's walk fails is tried last by every later tune in the process, which would
+// move the next row's walk. A describe whose rows read the memory's window puts it on the walk's clock as well.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  resetSourceDemotion();
+});
 
 // The channel the scripted rows tune. With the row's list saved its walk is its own website, then Hulu, then YouTube TV.
 const CHANNEL = "abc";
@@ -189,6 +209,11 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     await initializeUserChannels();
     await loadHealthState(null, new TestClock(1700000000000));
     setServiceOrder(LIST);
+
+    // The memory reads the walk's clock, so a row that advances the walk's time moves a recent failure's window with it, and it reads the streams PrismCast holds
+    // on each service through the production reader the composition root registers, so a service at its limit is tried last as it is in production.
+    resetSourceDemotion(clock);
+    setServiceStreamReader(serviceStreamReader);
   });
 
   afterEach(async () => {
@@ -235,7 +260,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     try {
 
       return { streamId: await initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: options.clientWaiting,
-        profileOverride: options.profileOverride, sources: validation.sources }, makeDeps(answers, clock)) };
+        firstSource: validation.firstSource, profileOverride: options.profileOverride, sources: validation.sources }, makeDeps(answers, clock)) };
     } catch(error) {
 
       return { error };
@@ -319,7 +344,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         unregisterManagedPage: (): void => { /* A failed replacement releases no page. */ }
       }
     };
-    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, deps);
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources }, deps);
     const [ first, second ] = handed;
 
     assert.ok(getStream(streamId ?? 0) && first && second?.onTabReplacementFactory, "precondition: the walk's second source played");
@@ -354,7 +379,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => ({ ...(await scripted.setupStream(options, onCircuitBreak)),
         manifestInterception: { promise: Promise.withResolvers<null>().promise } as unknown as ManifestInterceptorHandle })
     };
-    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, deps);
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources }, deps);
     const [ first, second ] = handed;
 
     assert.ok(getStream(streamId ?? 0) && first && second, "precondition: the walk's second source played");
@@ -394,8 +419,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     // The callback each attempt's setup is handed, in order. The setup that plays answers with a result its stream's termination can end.
     const callbacks: ((reason: string) => void)[] = [];
     const scripted = makeDeps([unplayed()], clock);
-    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, { ...scripted,
-      setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      { ...scripted, setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
 
         callbacks.push(onCircuitBreak);
 
@@ -437,13 +462,13 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     // The first tune holds in its setup, and each later request is made in the same frame, so a lookup that ran ahead of the registration would start a tune of
     // its own.
-    const first = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true, sources: validation.sources },
-      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options): Promise<StreamSetupResult> => {
+    const first = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true, firstSource: validation.firstSource,
+      sources: validation.sources }, { ...makeAfterSetupDeps(clock), clock, setupStream: async (options): Promise<StreamSetupResult> => {
 
-        handed.push(options);
+      handed.push(options);
 
-        return held.promise;
-      } }).catch((error: unknown) => error);
+      return held.promise;
+    } }).catch((error: unknown) => error);
     const blocking = makeReqRes({ ip: "192.168.1.70", params: { name: CHANNEL } });
     const mpegTs = makeReqRes({ ip: "192.168.1.71", params: { name: CHANNEL } });
     const joined = ensureChannelStream(CHANNEL, blocking.req, blocking.res);
@@ -701,7 +726,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    await initializeStream({ channelName: CHANNEL, clientAddress: null, preTuned: true, sources: validation.sources },
+    await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, preTuned: true, sources: validation.sources },
       makeDeps([{ answer: unplayed(), during: staleStamp }], clock));
 
     assert.equal(handed.length, 2, "the pretune tries its next source");
@@ -747,7 +772,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    await initializeStream({ channelName: CHANNEL, clientAddress: null, preTuned: true, sources: validation.sources }, makeDeps([ {
+    await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, preTuned: true, sources: validation.sources }, makeDeps([ {
 
       answer: unplayed(),
       during: async (options): Promise<void> => {
@@ -767,7 +792,13 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     await tune([unplayed()], { profileOverride: "fullscreenApi" });
 
+    const [attempt] = handed;
+    const website = getResolvedChannel(CHANNEL);
+
     assert.equal(handed.length, 1, "a profile chosen for one source's site says nothing about another's");
+    assert.ok(attempt && website, "precondition: the website was tried");
+    assert.equal(attempt.probeIdentity.stamp, buildProbeCacheStamp({ channelSelector: website.channelSelector, profile: "fullscreenApi", url: website.url }),
+      "under the probe stamp of the binding the override tunes");
   });
 
   test("the sources are read once, so a list saved during an attempt moves no later attempt", async () => {
@@ -775,6 +806,203 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     await tune([{ answer: unplayed(), during: (): void => { setServiceOrder([ "yttv", "hulu" ]); } }]);
 
     assert.equal(handed[1]?.sourceKey, "abc-hulu", "the second attempt is the second source the walk read at validation");
+  });
+
+  /**
+   * Reads the sources the channel's next tune walks, as a route's validation reads them.
+   * @returns The source keys in the order the tune tries them.
+   */
+  function nextWalk(): string[] {
+
+    const validation = validateChannel(CHANNEL);
+
+    assert.ok(validation.valid, "precondition: the channel validates");
+
+    return validation.sources.map(({ key }) => key);
+  }
+
+  /**
+   * Records a recent failure of a source under the binding a tune of it reads, as a walk that failed it would.
+   * @param sourceKey - The source's key.
+   */
+  function failRecently(sourceKey: string): void {
+
+    const channel = getResolvedChannel(sourceKey);
+
+    assert.ok(channel, "precondition: the source resolves");
+    recordSourceFailure({ channel, phrase: "did not start playing", sourceKey });
+  }
+
+  test("a source that fails for its own reason is tried last by the next tune, so a fallback that played on Hulu starts the next tune there", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    await tune([ unplayed(), "play" ]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), "did not start playing", "the source that failed is remembered with its phrase");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "the next tune tries Hulu first and the failed website after every other source");
+
+    const validation = validateChannel(CHANNEL);
+
+    assert.ok(validation.valid, "precondition: the channel validates");
+    assert.equal(validation.firstSource, CHANNEL, "while the head of the rank stays the website");
+  });
+
+  test("a source that plays has its recent failure cleared, while the sources that failed before it are tried last", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    failRecently(CHANNEL);
+
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "precondition: the website is tried last");
+
+    await tune([ unplayed(), unplayed(), "play" ]);
+
+    assert.equal(handed[2]?.sourceKey, CHANNEL, "the website played last");
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "and its failure is cleared");
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ], "so the next tune starts on it again, the two that failed after it in their own order");
+  });
+
+  test("a source that failed under its stored binding and then plays under a profile override is still tried last by the next ordinary tune", async () => {
+
+    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "fullscreenApi", "precondition: the override names another profile than the stored one");
+    failRecently(CHANNEL);
+
+    await tune(["play"], { profileOverride: "fullscreenApi" });
+
+    assert.equal(handed[0]?.sourceKey, CHANNEL, "precondition: the override tuned the head of the rank, which played");
+    assert.equal(getRecentFailurePhrase(CHANNEL), "did not start playing", "the play under the override says nothing of the stored binding, whose failure stands");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "so the next tune without the override still tries the website last");
+  });
+
+  test("a browser refusal records no recent failure, so the next tune starts where this one did", async () => {
+
+    await tune([failedWith(new BrowserUnavailableError(5), 503)]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the refusal is the browser's");
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ]);
+  });
+
+  test("a capture failure records no recent failure, since the next source meets the same browser", async () => {
+
+    await tune([failedWith(new CaptureLaunchError("Capture system verification failed."), 503)]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the capture failure is the browser's");
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ]);
+  });
+
+  test("a stream limit records no recent failure, since the service is busy rather than the source failing, and is tried last for its limit instead", async () => {
+
+    await tune([ failedWith(new StreamLimitError("Stub TV"), 503), "play" ]);
+
+    assert.equal(handed.length, 2, "precondition: the limit fell back");
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the limit records no recent failure");
+    assert.deepEqual(getDemotionReasons(CHANNEL), ["atLimit"], "the limit, met with no stream held there, holds the source back for its service alone");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ]);
+  });
+
+  test("a failure of a stream terminated during its attempt records no recent failure, the ending being the stream's", async () => {
+
+    await tune([{ answer: unplayed(), during: (options): void => { terminateStream(options.numericStreamId, CHANNEL, "test stop"); } }]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the failure was the termination's");
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ]);
+  });
+
+  test("a failure under login mode records no recent failure, since a login may be what the source was showing", async () => {
+
+    await tune([{ answer: unplayed(), during: async (): Promise<void> => { await beginLoginMode(); } }]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the failure met login mode");
+
+    clearLoginState();
+
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ]);
+  });
+
+  test("a sign-in wall whose domain the attempt marked records no recent failure, the source tried last until the login instead", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const wall = failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: ABC.com needs you to log in (a login form is present)."));
+
+    await tune([ { answer: wall, during: (): void => { markDomainAuthRequired(getAuthDomainForChannel(CHANNEL)); } }, "play" ]);
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the wall's mark holds the source, so no failure is recorded");
+    assert.deepEqual(getDemotionReasons(CHANNEL), ["needsLogin"], "it is held back for its login alone");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "and the next tune tries it last");
+  });
+
+  test("a sign-in wall on a tracked source that marked nothing is tried last as a recent failure", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    await tune([ failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: ABC.com needs you to log in (a login form is present).")), "play" ]);
+
+    assert.equal(getDomainAuthState(getAuthDomainForChannel(CHANNEL)), null, "precondition: the wall marked no domain");
+    assert.deepEqual(getDemotionReasons(CHANNEL), ["failedRecently"], "the wall is recorded as the source's own failure");
+    assert.equal(getRecentFailurePhrase(CHANNEL), "needs login", "named by its phrase");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ]);
+  });
+
+  test("a sign-in wall on a source no login is tracked for is tried last as a recent failure, though it marked its domain", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.mine-site.test/live" };
+    });
+
+    const validation = validateChannel("mine");
+    const domain = getAuthDomainForChannel("mine");
+    const wall = failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: Mine needs you to log in (a login form is present)."));
+
+    assert.ok(validation.valid && isUntrackedSource("mine"), "precondition: the user's own channel on its website validates, with no login tracked for it");
+
+    await assert.rejects(initializeStream({ channelName: "mine", clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      makeDeps([{ answer: wall, during: (): void => { markDomainAuthRequired(domain); } }], clock)), StreamSetupError);
+
+    assert.equal(getDomainAuthState(domain)?.status, "needsLogin", "precondition: the wall marked its domain");
+    assert.deepEqual(getDemotionReasons("mine"), ["failedRecently"], "no login reason holds the source, so the wall is recorded as its own failure");
+    deleteChannelStreamId("mine");
+  });
+
+  test("a failure under a profile override stands for the override alone, so the next ordinary tune starts where it would have", async () => {
+
+    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "fullscreenApi", "precondition: the override names another profile than the stored one");
+
+    await tune([unplayed()], { profileOverride: "fullscreenApi" });
+
+    assert.equal(getRecentFailurePhrase(CHANNEL), null, "the stored binding reads no failure");
+    assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ], "and the next tune without the override starts on the website");
+  });
+
+  test("under a demoted head the marks file under the head of the rank, so the channel's record stands", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    failRecently(CHANNEL);
+
+    await tune(["play"]);
+
+    assert.equal(handed[0]?.sourceKey, "abc-hulu", "precondition: the tune started past the demoted head");
+
+    const played = getChannelHealth(CHANNEL, CHANNEL);
+
+    assert.deepEqual({ source: played?.source, status: played?.status }, { source: "abc-hulu", status: "success" },
+      "the success files under the website, the head of the rank, naming Hulu");
+
+    const ended = getChannelStreamId(CHANNEL);
+
+    assert.ok(ended !== undefined, "precondition: the tune's stream is registered");
+    terminateStream(ended, CHANNEL, "test stop");
+    handed = [];
+
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "precondition: the website is still tried last");
+
+    await tune([ unplayed(), unplayed(), unplayed() ]);
+
+    assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.status, "failed", "a walk that fails files under the head of the rank too");
+    assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.source, "abc-hulu", "naming the source it tried first");
   });
 
   test("a throw after the source that played returned marks that source, under the first source", async () => {
@@ -793,7 +1021,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         result;
     } };
 
-    await assert.rejects(initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, composed), /The page is gone/);
+    await assert.rejects(initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources }, composed),
+      /The page is gone/);
 
     assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.status, "failed", "the tune failed");
     assert.equal(getChannelHealth(CHANNEL, CHANNEL)?.source, "abc-hulu", "naming the source that played, as a tune that plays and then fails always has");
@@ -862,7 +1091,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.ok(validation.valid, "precondition: the channel validates");
     assert.deepEqual(validation.sources.map(({ key }) => key), [ "amcthrillers-yttv", "amcthrillers" ], "precondition: YouTube TV, then Sling");
 
-    const streamId = await initializeStream({ channelName: "amcthrillers", clientAddress: null, sources: validation.sources }, makeDeps([unplayed()], clock));
+    const streamId = await initializeStream({ channelName: "amcthrillers", clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      makeDeps([unplayed()], clock));
 
     try {
 
@@ -882,8 +1112,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, { ...makeAfterSetupDeps(clock), clock,
-      setupStream: async (options) => {
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options) => {
 
         handed.push(options);
         terminateStream(options.numericStreamId, CHANNEL, "test stop");
@@ -913,8 +1143,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     t.after(unsubscribe);
 
-    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, { ...makeAfterSetupDeps(clock), clock,
-      setupStream: async (options): Promise<StreamSetupResult> => {
+    const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      { ...makeAfterSetupDeps(clock), clock, setupStream: async (options): Promise<StreamSetupResult> => {
 
         handed.push(options);
 
@@ -935,10 +1165,15 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.equal(memoryReads.mock.callCount(), 1, "and the one system status its end emits");
   });
 
-  /* The same-service reclaim. DirecTV declares that an account holds one stream, so a reclaim row walks DirecTV, then Hulu, and registers another stream for the
-   * walk to find at the limit, by default an established capture stream on DirecTV's domain whose last request is the given age.
+  /* The same-service reclaim. DirecTV declares that an account holds one stream, and a reclaim row ranks DirecTV first, then Hulu, and registers another stream on
+   * DirecTV's domain for the walk to find at the limit, by default an established capture stream whose last request is the given age. The registered reader counts
+   * that stream when the row's tune validates, so DirecTV is at its limit and the walk tries Hulu and the website first: each answers a failure, and DirecTV, tried
+   * last, meets the limit, where the reclaim runs.
    */
   const DIRECTV_URL = "https://stream.directv.com";
+
+  // DirecTV's domain, which the memory keys the service's limit by.
+  const DIRECTV_DOMAIN = extractDomain(DIRECTV_URL);
 
   // How long ago a stream a viewer left made its last request: past the reclaim's window at the default segment duration, and inside the idle window, so the
   // idle sweep has not ended it yet.
@@ -957,9 +1192,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
   }
 
   /**
-   * Saves the walk a reclaim row tunes: DirecTV first, then Hulu.
+   * Saves the order a reclaim row ranks: DirecTV first, then Hulu.
    */
-  function walkDirecTVFirst(): void {
+  function rankDirecTVFirst(): void {
 
     setChannelSources({ [CHANNEL]: { first: [ "abc-directv", "abc-hulu" ] } });
     setServiceOrder([ "directv", "hulu" ]);
@@ -992,53 +1227,184 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     return info.mock.calls.filter((call) => call.arguments[0] === "Reclaiming idle stream %s (%s) to free capacity.").map((call) => call.arguments[1]);
   }
 
+  // The sources a reclaim row's walk tries ahead of DirecTV, and the fallback lines it writes as each fails and it moves on, the last of them to DirecTV.
+  const AHEAD_OF_DIRECTV = [ "abc-hulu", "abc" ];
+  const FALLBACKS_TO_DIRECTV = [ [ "Falling back to %s for %s: %s %s.", "ABC.com", "ABC", "Hulu", "did not start playing" ],
+    [ "Falling back to %s for %s: %s %s.", labelTuneSource({ url: DIRECTV_URL }, "abc-directv"), "ABC", "ABC.com", "did not start playing" ] ];
+
+  /**
+   * Builds the failures the sources a reclaim row's walk tries ahead of DirecTV answer, one each.
+   * @returns The failures.
+   */
+  function failAhead(): StreamSetupError[] {
+
+    return AHEAD_OF_DIRECTV.map(() => unplayed());
+  }
+
+  test("a DirecTV-first tune beside an idle DirecTV stream starts on Hulu, since PrismCast holds DirecTV's one stream, and ends no stream", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+
+    rankDirecTVFirst();
+
+    const peer = registerPeer(LEFT_MS);
+
+    await tune(["play"]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), ["abc-hulu"], "the tune starts on Hulu, DirecTV tried last while its one stream is held");
+    assert.ok(getStream(peer.id), "with the idle stream still running");
+    assert.deepEqual(reclaimLines(info), [], "and no reclaim line");
+  });
+
+  test("a DirecTV-first tune beside a DirecTV stream still setting up starts on DirecTV, since a pending stream holds no slot", async () => {
+
+    rankDirecTVFirst();
+    registerPeer(LEFT_MS, { page: null });
+
+    await tune(["play"]);
+
+    assert.equal(handed[0]?.sourceKey, "abc-directv", "a stream with no page yet is not counted, so DirecTV is not at its limit");
+  });
+
+  test("an ad-hoc tune that meets a service's limit with no stream held there sends that service last for a channel's next tune", async () => {
+
+    rankDirecTVFirst();
+
+    await assert.rejects(initializeStream({ channelName: "play-walktest", clientAddress: null, url: DIRECTV_URL + "/watch/adhoc" }, makeDeps([atLimit()], clock)),
+      StreamSetupError);
+
+    assert.equal(handed.length, 1, "precondition: the tune made its one attempt");
+    assert.equal(handed[0]?.sourceKey, undefined, "precondition: the tune was ad-hoc");
+    assert.equal(readStreamLimit(DIRECTV_DOMAIN), "heldNone", "the limit is learned as a held-none mark");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc", "abc-directv" ], "so a DirecTV-first channel's next tune tries DirecTV last");
+  });
+
+  test("a limit on another service after a reclaim, with no stream held there, records that service's held-none mark", async (t) => {
+
+    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
+    registerPeer(LEFT_MS);
+    failRecently("abc-hulu");
+
+    assert.deepEqual(nextWalk(), [ "abc", "abc-directv", "abc-hulu" ], "precondition: DirecTV and the failed Hulu are tried last, in their rank order");
+
+    await tune([ unplayed(), atLimit(), unplayed(), failedWith(new StreamLimitError("Hulu"), 503) ]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc", "abc-directv", "abc-directv", "abc-hulu" ], "precondition: Hulu's limit follows the reclaim");
+    assert.equal(readStreamLimit(extractDomain("https://www.hulu.com/live")), "heldNone", "Hulu, holding no stream of PrismCast's, is tried last for its window");
+    assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "while DirecTV, whose limit the reclaim answered, records nothing");
+  });
+
+  test("a stream that plays on DirecTV sends DirecTV last for the next tune until it ends, its establishment and its end each publishing the turn", async () => {
+
+    rankDirecTVFirst();
+
+    const events: DemotionEvent[] = [];
+    const unsubscribe = subscribeToDemotion((event) => { events.push(event); });
+
+    try {
+
+      const { streamId } = await tune(["play"]);
+
+      assert.equal(handed[0]?.sourceKey, "abc-directv", "precondition: with no stream held there the tune starts on DirecTV, which plays");
+      assert.deepEqual(events, [{ domain: DIRECTV_DOMAIN }], "the establishment turns DirecTV's reading on");
+      assert.deepEqual(nextWalk(), [ "abc-hulu", "abc", "abc-directv" ], "so a channel change starts on the next source");
+
+      terminateStream(streamId ?? 0, CHANNEL, "test stop");
+
+      assert.deepEqual(events, [ { domain: DIRECTV_DOMAIN }, { domain: DIRECTV_DOMAIN } ], "and the stream's end turns it off");
+      assert.deepEqual(nextWalk(), [ "abc-directv", "abc-hulu", "abc" ], "so the next tune starts on DirecTV again");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
   test("a limit on a one-stream service ends PrismCast's own idle stream there and tries the same source again, with no fallback line", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    walkDirecTVFirst();
+    rankDirecTVFirst();
 
     const peer = registerPeer(LEFT_MS);
-    const { streamId } = await tune([atLimit()]);
+    const { streamId } = await tune([ ...failAhead(), atLimit() ]);
     const entry = getStream(streamId ?? 0);
 
     assert.ok(entry, "the retried source played");
-    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-directv" ], "DirecTV is tried again rather than Hulu");
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv", "abc-directv" ], "DirecTV, tried last, is tried again");
     assert.equal(getStream(peer.id), undefined, "after the stream holding it is ended");
     assert.deepEqual(reclaimLines(info), [peer.id], "with the reclaim's one line");
-    assert.deepEqual(fallbackLines(warn), [], "and the retry is no fallback, so it writes no fallback line");
-    assert.deepEqual(handed[1]?.settledAttempts, [], "and lists no failed row");
-    assert.deepEqual(entry.sourceAttempts.map(({ key, outcome }) => ({ key, kind: outcome?.kind })), [ { key: "abc-directv", kind: "next" },
-      { key: "abc-directv", kind: "played" } ], "while the stream records each attempt");
+    assert.deepEqual(fallbackLines(warn), FALLBACKS_TO_DIRECTV, "and the retry is no fallback, so the fallback lines are the walk's moves to DirecTV");
+    assert.deepEqual(handed[3]?.settledAttempts, handed[2]?.settledAttempts, "and the retry lists no failed row of its own");
+    assert.deepEqual(entry.sourceAttempts.map(({ key, outcome }) => ({ key, kind: outcome?.kind })), [ { key: "abc-hulu", kind: "next" },
+      { key: "abc", kind: "next" }, { key: "abc-directv", kind: "next" }, { key: "abc-directv", kind: "played" } ], "while the stream records each attempt");
+
+    terminateStream(entry.id, CHANNEL, "test stop");
+
+    assert.deepEqual(readDemotionKeys().domains, [], "and the limit the reclaim answered recorded nothing, so with its stream ended nothing is held for DirecTV");
   });
 
-  test("a second limit after a reclaim moves the walk on, ending no other stream", async (t) => {
+  test("a second limit after a reclaim ends the walk on that limit, ending no other stream", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    walkDirecTVFirst();
+    rankDirecTVFirst();
 
     const first = registerPeer(LEFT_MS);
     const second = registerPeer(LEFT_MS);
+    const { error } = await tune([ ...failAhead(), atLimit(), atLimit() ]);
 
-    await tune([ atLimit(), atLimit() ]);
-
-    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-directv", "abc-hulu" ], "DirecTV is tried twice, then Hulu");
+    assert.ok(error instanceof StreamSetupError, "the walk ends on the second limit, DirecTV being its last source");
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv", "abc-directv" ], "DirecTV is tried twice, after the rest");
     assert.equal(getStream(first.id), undefined, "the first limit ends one stream");
     assert.ok(getStream(second.id), "and the second ends none, a walk reclaiming once");
     assert.deepEqual(reclaimLines(info), [first.id]);
-    assert.deepEqual(fallbackLines(warn), [[ "Falling back to %s for %s: %s %s.", "Hulu", "ABC", labelTuneSource({ url: DIRECTV_URL }, "abc-directv"),
-      "is at its stream limit" ]], "the second limit falls back as any limit does");
+    assert.deepEqual(fallbackLines(warn), FALLBACKS_TO_DIRECTV, "the fallback lines are the walk's moves to DirecTV, and the second limit writes none");
   });
 
-  test("a limit ends no stream with a client, still setting up or on another service, and falls back", async (t) => {
+  test("a second limit after a reclaim with no stream left there records no held-none mark, since the ended stream's slot may not have freed yet", async (t) => {
+
+    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
+    registerPeer(LEFT_MS);
+
+    const { error } = await tune([ ...failAhead(), atLimit(), atLimit() ]);
+
+    assert.ok(error instanceof StreamSetupError, "precondition: the walk ends on the second limit");
+    assert.equal(handed.length, AHEAD_OF_DIRECTV.length + 2, "precondition: DirecTV was tried again after the reclaim");
+    assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "no held-none mark sends DirecTV last for the next tunes");
+    assert.deepEqual(readDemotionKeys().domains, [], "and the memory holds nothing for it");
+  });
+
+  test("a limit met beside a stream with its client records the one stream PrismCast held there as the service's learned limit", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
+
+    const peer = registerPeer(0);
+
+    await tune([ ...failAhead(), atLimit() ]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv" ], "precondition: DirecTV, tried last, meets its limit");
+    assert.ok(getStream(peer.id), "and the stream with its client runs on");
+    assert.equal(readStreamLimit(DIRECTV_DOMAIN), "full", "the one stream PrismCast holds there reaches the limit it learned");
+
+    terminateStream(peer.id, "test-peer", "test stop");
+
+    assert.equal(readStreamLimit(DIRECTV_DOMAIN), null, "with that stream ended DirecTV reads below its limit");
+    assert.deepEqual(readDemotionKeys().domains, [DIRECTV_DOMAIN], "while the memory keeps the limit it learned");
+  });
+
+  test("a limit ends no stream with a client, still setting up or on another service, the walk ending on it as its last source", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);
 
     t.mock.method(LOG, "warn", () => undefined);
-    walkDirecTVFirst();
+    rankDirecTVFirst();
 
     const peers = {
 
@@ -1049,9 +1415,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       preTuned: registerPeer(LEFT_MS, { preTuned: true })
     };
 
-    await tune([atLimit()]);
+    await tune([ ...failAhead(), atLimit() ]);
 
-    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu" ], "the limit falls back to Hulu");
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv" ], "DirecTV, tried last, meets the limit");
     assert.deepEqual(Object.entries(peers).filter(([ , peer ]) => !getStream(peer.id)).map(([name]) => name), [], "with every other stream still running");
     assert.deepEqual(reclaimLines(info), [], "and no reclaim line");
   });
@@ -1065,22 +1431,23 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     const directv = registerPeer(LEFT_MS);
     const hulu = registerPeer(LEFT_MS, { url: "https://www.hulu.com/live" });
 
-    await tune([ unplayed(), failedWith(new StreamLimitError("Hulu"), 503) ]);
+    await tune([ failedWith(new StreamLimitError("Hulu"), 503), unplayed(), unplayed(), unplayed() ]);
 
-    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc-yttv" ], "each failure falls back");
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-hulu", "abc-yttv", "abc", "abc-directv" ], "each failure falls back, DirecTV tried last");
     assert.ok(getStream(directv.id) && getStream(hulu.id), "with the stream left on each service still running");
   });
 
   test("a stream whose last request is a millisecond inside the reclaim's window is kept, and one a whole window old is ended", async (t) => {
 
     t.mock.method(LOG, "info", () => undefined);
-    walkDirecTVFirst();
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
 
     const windowMs = WINDOW_DURATIONS * makeStreamSettings().segmentDuration * 1000;
     const inside = registerPeer(windowMs - 1);
     const past = registerPeer(windowMs);
 
-    await tune([atLimit()]);
+    await tune([ ...failAhead(), atLimit() ]);
 
     assert.ok(getStream(inside.id), "a request inside the window is a client that stayed");
     assert.equal(getStream(past.id), undefined, "and none for the whole window is one that left");
@@ -1089,7 +1456,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
   test("a native stream's window is measured in its proxy's target durations", async (t) => {
 
     t.mock.method(LOG, "info", () => undefined);
-    walkDirecTVFirst();
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
 
     // A proxy whose manifest's target duration is longer than the capture segment duration, so its window reaches past a capture stream's.
     const targetDurationSec = makeStreamSettings().segmentDuration * 3;
@@ -1099,22 +1467,104 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     const inside = registerPeer(windowMs - 1, { identity });
     const past = registerPeer(windowMs, { identity });
 
-    await tune([atLimit()]);
+    await tune([ ...failAhead(), atLimit() ]);
 
     assert.ok(getStream(inside.id), "a native stream idle a millisecond inside its proxy's window keeps its client, though a capture stream that idle would not");
     assert.equal(getStream(past.id), undefined, "and one idle for the whole window is ended");
   });
 
-  test("a walk a boundary stops at a limit ends no other stream", async () => {
+  test("a walk a boundary stops at a limit ends no other stream", async (t) => {
 
-    walkDirecTVFirst();
+    t.mock.method(LOG, "warn", () => undefined);
+    rankDirecTVFirst();
 
     const peer = registerPeer(LEFT_MS);
-    const { error } = await tune([{ answer: atLimit(), during: (options): void => { terminateStream(options.numericStreamId, CHANNEL, "test stop"); } }]);
+    const { error } = await tune([ ...failAhead(),
+      { answer: atLimit(), during: (options): void => { terminateStream(options.numericStreamId, CHANNEL, "test stop"); } } ]);
 
     assert.ok(error instanceof StreamSetupError, "the walk ends at the limit with the stream gone");
-    assert.equal(handed.length, 1, "with no retry");
+    assert.equal(handed.length, AHEAD_OF_DIRECTV.length + 1, "with no retry of DirecTV, where the limit met it");
     assert.ok(getStream(peer.id), "and the stream it would have ended still running");
+  });
+
+  /**
+   * Writes a second DirecTV source for the channel, a user variant on another DirecTV URL, which the groups keep as a source of its own because its binding differs
+   * from the catalog variant's, and ranks the channel's sources in the given order.
+   * @param first - The sources the channel names first.
+   */
+  async function addSecondDirecTV(first: readonly string[]): Promise<void> {
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-mine"] = { canonicalKey: CHANNEL, url: DIRECTV_URL + "/watch/abc" };
+    });
+    setChannelSources({ [CHANNEL]: { first: [...first] } });
+    setServiceOrder([ "directv", "hulu" ]);
+  }
+
+  test("a limit moves the walk's later source on the same service behind the rest, so its fallback line names the source the walk tries", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+    assert.deepEqual(nextWalk(), [ "abc-directv", "abc-mine", "abc-hulu", "abc" ], "precondition: the second DirecTV source follows the first");
+
+    await tune([ atLimit(), unplayed(), "play" ]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc" ],
+      "the walk tries Hulu and the website ahead of the second DirecTV source");
+    assert.equal(fallbackLines(warn)[0]?.[1], "Hulu", "and the limit's fallback line names Hulu");
+  });
+
+  test("a sign-in wall moves the walk's later source on the same service behind the rest", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+    const wall = failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: DirecTV needs you to log in (a login form is present)."));
+
+    await tune([ wall, unplayed(), "play" ]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc-directv", "abc-hulu", "abc" ],
+      "the walk tries Hulu and the website ahead of the second DirecTV source");
+  });
+
+  test("a limit a reclaim answers still retries its own source next, the later source on that service moved behind the rest", async (t) => {
+
+    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+    await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+    registerPeer(LEFT_MS);
+    failRecently("abc-hulu");
+
+    assert.deepEqual(nextWalk(), [ "abc", "abc-directv", "abc-mine", "abc-hulu" ], "precondition: DirecTV and the failed Hulu are tried last, in their rank order");
+
+    await tune([ unplayed(), atLimit(), "play" ]);
+
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ "abc", "abc-directv", "abc-directv" ], "the reclaim's retry of DirecTV comes next and plays");
+  });
+
+  test("a second limit after a reclaim moves the walk on to the second DirecTV source, ending no other stream", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    await addSecondDirecTV([ "abc-directv", "abc-mine", "abc-hulu" ]);
+
+    const first = registerPeer(LEFT_MS);
+    const second = registerPeer(LEFT_MS);
+
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc", "abc-directv", "abc-mine" ], "precondition: the DirecTV sources are tried last, in their rank order");
+
+    const { streamId } = await tune([ ...failAhead(), atLimit(), atLimit(), "play" ]);
+
+    assert.ok(getStream(streamId ?? 0), "the walk plays on the source after the second limit");
+    assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [ ...AHEAD_OF_DIRECTV, "abc-directv", "abc-directv", "abc-mine" ],
+      "DirecTV is tried again, then the second DirecTV source");
+    assert.deepEqual(reclaimLines(info), [first.id], "the first limit ends one stream");
+    assert.ok(getStream(second.id), "and the second ends none");
+    assert.equal(fallbackLines(warn).at(-1)?.[4], "is at its stream limit", "the move past the second limit is a fallback naming the limit");
   });
 
   test("a tune at the concurrent stream limit hands no setup, and one a slot below it walks every attempt on its one reservation", async (t) => {
@@ -1230,8 +1680,8 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const outcome = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true, sources: validation.sources }, deps).then(
-      (streamId) => ({ streamId }),
+    const outcome = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => true, firstSource: validation.firstSource,
+      sources: validation.sources }, deps).then((streamId) => ({ streamId }),
       (error: unknown) => ({ error }));
     const deadline = clock.nextDeadline;
 
@@ -1462,8 +1912,8 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const outcome = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => waiting, sources: validation.sources },
-      makeHeldDeps(held)).catch((error: unknown) => error);
+    const outcome = initializeStream({ channelName: CHANNEL, clientAddress: null, clientWaiting: (): boolean => waiting, firstSource: validation.firstSource,
+      sources: validation.sources }, makeHeldDeps(held)).catch((error: unknown) => error);
 
     await flushMicrotasks();
 
@@ -1488,9 +1938,10 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
     assert.ok(validation.valid, "precondition: the channel validates");
 
     const { req } = makeReqRes({ ip: "192.168.1.71", params: { name: CHANNEL } });
-    const entry: StreamRegistryEntry = registerPendingStream({ channelName: CHANNEL, clientAddress: null, req, sources: validation.sources });
-    const outcome = completeStreamSetup({ channelName: CHANNEL, clientAddress: null, entry, sources: validation.sources }, makeHeldDeps(held)).catch(
-      (error: unknown) => error);
+    const entry: StreamRegistryEntry = registerPendingStream({ channelName: CHANNEL, clientAddress: null, firstSource: validation.firstSource, req,
+      sources: validation.sources });
+    const outcome = completeStreamSetup({ channelName: CHANNEL, clientAddress: null, entry, firstSource: validation.firstSource, sources: validation.sources },
+      makeHeldDeps(held)).catch((error: unknown) => error);
 
     assert.equal(clock.pending, 1, "the limit is armed before the setup's first await");
 
@@ -1633,7 +2084,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
 
     const verdicts: unknown[] = [];
     const boundary = makeBoundary({ failing: ["first.example.test"] }, verdicts);
-    const streamId = await initializeStream({ channelName: "walk-test", clientAddress: null, sources: SOURCES },
+    const streamId = await initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", sources: SOURCES },
       { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onCircuitBreak) => setupStream(options, onCircuitBreak, boundary) });
 
     try {
@@ -1669,8 +2120,8 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     let handedSignal: AbortSignal | undefined;
     let answered = false;
 
-    const outcome = initializeStream({ channelName: "walk-test", clientAddress: null, sources: GUIDED_SOURCES }, { ...makeAfterSetupDeps(clock), clock,
-      setupStream: async (options, onCircuitBreak) => {
+    const outcome = initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", sources: GUIDED_SOURCES }, { ...makeAfterSetupDeps(clock),
+      clock, setupStream: async (options, onCircuitBreak) => {
 
         handedId = options.streamId;
         handedSignal = options.signal;
@@ -1725,7 +2176,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     const refused: TuneSources = [{ channel: { ...FIRST, url: "ftp://first.example.test/live" }, key: "walk-test" }];
     const profiles: ResolvedSiteProfile[] = [];
 
-    await assert.rejects(initializeStream({ channelName: "walk-test", clientAddress: null, profileOverride: "fullscreenApi", sources: refused },
+    await assert.rejects(initializeStream({ channelName: "walk-test", clientAddress: null, firstSource: "walk-test", profileOverride: "fullscreenApi", sources: refused },
       { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onCircuitBreak): Promise<StreamSetupResult> => {
 
         const factory = options.onTabReplacementFactory;

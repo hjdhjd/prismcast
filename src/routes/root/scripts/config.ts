@@ -990,8 +990,10 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     /* Derive everything the Sources tab shows from its rows: each row's number, the words on the tab, the Details summary and Next Tune Tries, and whether the channel
-     * still follows the list, which also decides Reset's state. A tune walks only its head with no list saved, because no list means no fallback. Rows at the places they
-     * take by default read as following unless the channel holds a choice they cannot show, which only Reset clears.
+     * still follows the list, which also decides Reset's state. A tune walks only its head with no list saved, because no list means no fallback. With a list saved, a
+     * row the server marked data-demoted, a source that probably cannot play, is named after the rest, each part in its rows' order, as the walk tries
+     * them, so a move or a switch keeps the walk the server worded. Rows at the places they take by default read as following unless the channel holds a choice they
+     * cannot show, which only Reset clears.
      */
     "  function refreshSourcesView(form) {",
     "    const rows = sourceRowsOf(form);",
@@ -1004,7 +1006,8 @@ export function generateConfigSubtabScript(): string {
     "    const inDefaultPlace = (onRows.length === rows.length) && ranks.every((rank, index) => (index === 0) || (ranks[index - 1] < rank));",
     "    const resetAsked = form.querySelector('[name=\"reset\"]').value === 'true';",
     "    const following = inDefaultPlace && (resetAsked || (form.dataset.holdsHiddenChoice !== 'true'));",
-    "    const labels = onRows.map((row) => row.dataset.label);",
+    "    const ahead = onRows.filter((row) => !row.hasAttribute('data-demoted'));",
+    "    const labels = [ ...ahead, ...onRows.filter((row) => row.hasAttribute('data-demoted')) ].map((row) => row.dataset.label);",
     "    const words = sourcesViewWords({ following, labels: (form.dataset.hasList === 'true') ? labels : labels.slice(0, 1), rowCount: rows.length });",
     "    form.querySelector('#edit-tab-sources').textContent = words.tab;",
     "    form.querySelector('.sources-summary-walk').textContent = words.summary;",
@@ -2351,12 +2354,22 @@ export function generateConfigSubtabScript(): string {
     "      return this._start({ url }, opener);",
     "    },",
 
-    // Dismiss a service's login alert, from the alert's Dismiss. The alert itself updates over the status stream once the server clears the service's flag, so
-    // a dismissal that lands shows nothing of its own and only a failure toasts.
+    // Dismiss a service's login alert row, from the alert's Dismiss.
     "    async dismiss(service) {",
+    "      return this._dismiss({ service });",
+    "    },",
+
+    // Dismiss the login alert row of a site no provider owns, by the domain its Dismiss carries.
+    "    async dismissSite(domain) {",
+    "      return this._dismiss({ domain });",
+    "    },",
+
+    // Dismiss the alert row the body names, a service or a site. The alert itself updates over the status stream once the server clears the flag, so a dismissal
+    // that lands shows nothing of its own and only a failure toasts.
+    "    async _dismiss(body) {",
     "      try {",
     "        const res = await fetch('/auth/dismiss', {",
-    "          body: JSON.stringify({ service }),",
+    "          body: JSON.stringify(body),",
     "          headers: { 'Content-Type': 'application/json' },",
     "          method: 'POST'",
     "        });",
@@ -2515,7 +2528,8 @@ export function generateConfigSubtabScript(): string {
     "  });",
     "  window.registerAction('" + ACTIONS.copyStreamUrl + "', (target) => copyStreamUrl(target.dataset.protocol, target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.deleteChannel + "', (target) => deleteChannel(target.dataset.channelKey));",
-    "  window.registerAction('" + ACTIONS.dismissServiceLogin + "', (target) => login.dismiss(target.dataset.service));",
+    "  window.registerAction('" + ACTIONS.dismissServiceLogin + "', (target) => (target.dataset.service ? login.dismiss(target.dataset.service) : " +
+      "login.dismissSite(target.dataset.domain)));",
     "  window.registerAction('" + ACTIONS.endLogin + "', () => login.end());",
     "  window.registerAction('" + ACTIONS.exportChannels + "', () => exportChannels());",
     "  window.registerAction('" + ACTIONS.exportConfig + "', () => exportConfig());",

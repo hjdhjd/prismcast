@@ -2,7 +2,8 @@
  *
  * setup.tuneFailure.test.ts: Unit tests for classifyTuneFailure, the one reading a walk over a channel's sources takes of a source's failed tune. Each row hands
  * the reading a setup failure shaped as setupStream raises it, a StreamSetupError carrying the establishment's failure as its cause, or a failure setupStream did
- * not shape, and reads its answers: whether the walk stops, whether the failure marks the channel, and the phrase that follows the source's label.
+ * not shape, and reads its answers: whether the walk stops, whether the failure marks the channel, the phrase that follows the source's label, and the failure the
+ * phrase was read from.
  */
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError } from "../browser/index.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
@@ -31,7 +32,8 @@ describe("classifyTuneFailure - the failures that end the walk", () => {
 
     for(const failure of [ new TypeError("Cannot read properties of undefined (reading 'page')"), "a thrown string" ]) {
 
-      assert.deepEqual(classifyTuneFailure(failure), { kind: "stop", marks: true, phrase: "did not start playing" }, "an untyped failure stands as the error it is");
+      assert.deepEqual(classifyTuneFailure(failure), { kind: "stop", marks: true, phrase: "did not start playing", reason: "unplayed" },
+        "an untyped failure stands as the error it is");
     }
   });
 
@@ -42,7 +44,8 @@ describe("classifyTuneFailure - the failures that end the walk", () => {
 
     for(const refusal of refusals) {
 
-      assert.deepEqual(classifyTuneFailure(setupFailure(refusal, 503)), { kind: "stop", marks: false, phrase: "did not start playing" }, refusal.name);
+      assert.deepEqual(classifyTuneFailure(setupFailure(refusal, 503)), { kind: "stop", marks: false, phrase: "did not start playing", reason: "unplayed" },
+        refusal.name);
     }
   });
 
@@ -54,7 +57,8 @@ describe("classifyTuneFailure - the failures that end the walk", () => {
 
     for(const failure of failures) {
 
-      assert.deepEqual(classifyTuneFailure(setupFailure(failure, 503)), { kind: "stop", marks: true, phrase: "did not start playing" }, failure.message);
+      assert.deepEqual(classifyTuneFailure(setupFailure(failure, 503)), { kind: "stop", marks: true, phrase: "did not start playing", reason: "unplayed" },
+        failure.message);
     }
   });
 
@@ -71,6 +75,7 @@ describe("classifyTuneFailure - the failures that try the next source", () => {
 
   test("each reason a source's page shows tries the next source, marks the channel and is named by its own phrase", () => {
 
+    // Each failure's reason is the kind its page showed, so a playback wall, whose phrase is the wall's own, reads as refused.
     const reasons: [ TuneFailureError, string ][] = [
       [ new TuneFailureError({ kind: "signIn" }, "Tune failed: Stub TV needs you to log in (a login form is present)."), "needs login" ],
       [ new TuneFailureError({ kind: "refused", wall: "plays this channel only on the account's home network" }, "Tune failed: Stub TV plays this channel only " +
@@ -82,20 +87,22 @@ describe("classifyTuneFailure - the failures that try the next source", () => {
 
     for(const [ failure, phrase ] of reasons) {
 
-      assert.deepEqual(classifyTuneFailure(setupFailure(failure)), { kind: "next", marks: true, phrase }, failure.reason.kind);
+      assert.deepEqual(classifyTuneFailure(setupFailure(failure)), { kind: "next", marks: true, phrase, reason: failure.reason.kind }, failure.reason.kind);
     }
   });
 
   test("a service's stream limit tries the next source and marks nothing, because the service is busy rather than the channel failing", () => {
 
-    assert.deepEqual(classifyTuneFailure(setupFailure(new StreamLimitError("Stub TV"), 503)), { kind: "next", marks: false, phrase: "is at its stream limit" });
+    assert.deepEqual(classifyTuneFailure(setupFailure(new StreamLimitError("Stub TV"), 503)), { kind: "next", marks: false, phrase: "is at its stream limit",
+      reason: "limit" });
   });
 
   test("a profile selection screen the pass could not answer tries the next source, named by the screen", () => {
 
     const screen = new ProfilePickerError("Stub TV's profile selection screen stayed open after its first profile was chosen.");
 
-    assert.deepEqual(classifyTuneFailure(setupFailure(screen)), { kind: "next", marks: true, phrase: "stayed on its profile selection screen" });
+    assert.deepEqual(classifyTuneFailure(setupFailure(screen)), { kind: "next", marks: true, phrase: "stayed on its profile selection screen",
+      reason: "profilePicker" });
   });
 
   test("the tune check and an invalid URL try the next source, each named by the status setupStream raises it with", () => {
@@ -103,15 +110,17 @@ describe("classifyTuneFailure - the failures that try the next source", () => {
     const verification = new StreamSetupError("Tune verification failed: the manifest named another channel.", 502, "Tune verification failed for Stub.");
     const invalid = new StreamSetupError("Invalid URL: Invalid URL format.", 400, "Invalid URL format.");
 
-    assert.deepEqual(classifyTuneFailure(verification), { kind: "next", marks: true, phrase: "failed tune verification" }, "the 502 tune check");
-    assert.deepEqual(classifyTuneFailure(invalid), { kind: "next", marks: true, phrase: "has an invalid URL" }, "the 400 bad URL");
+    assert.deepEqual(classifyTuneFailure(verification), { kind: "next", marks: true, phrase: "failed tune verification", reason: "verification" },
+      "the 502 tune check");
+    assert.deepEqual(classifyTuneFailure(invalid), { kind: "next", marks: true, phrase: "has an invalid URL", reason: "invalidUrl" }, "the 400 bad URL");
   });
 
   test("any other establishment failure tries the next source, named as one that did not start playing", () => {
 
     for(const failure of [ new Error("Waiting for selector `video` failed: Waiting failed: 30000ms exceeded"), new Error("The site returned an unexpected page.") ]) {
 
-      assert.deepEqual(classifyTuneFailure(setupFailure(failure)), { kind: "next", marks: true, phrase: "did not start playing" }, failure.message);
+      assert.deepEqual(classifyTuneFailure(setupFailure(failure)), { kind: "next", marks: true, phrase: "did not start playing", reason: "unplayed" },
+        failure.message);
     }
   });
 });

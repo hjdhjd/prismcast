@@ -16,7 +16,8 @@ const { EDIT_FORM_REQUEST, excludeFromHdhr, holdRequests, installFetchSpy, insta
   rowTop, settled, setupConfigRuntime, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
-const { setServiceOrder } = await import("../../../../src/config/services.ts");
+const { getResolvedChannel, setServiceOrder } = await import("../../../../src/config/services.ts");
+const { recordSourceFailure } = await import("../../../../src/config/demotion.ts");
 
 const FORM = "document.getElementById('edit-channel-form-abc')";
 
@@ -404,6 +405,33 @@ describe("the rows the tab derives from", () => {
       assert.deepEqual(ctx.evaluateJson("Array.from(" + FORM + ".querySelectorAll('.source-row'), (each) => each.style.transform)"), [ "", "", "" ],
         "the rows take no transform");
       assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "a move holds in the form until Save");
+    });
+  });
+
+  test("a row a tune tries last stays named last in Next Tune Tries after a move, as the walk the server worded tries it", async () => {
+
+    await withList([ "direct", "hulu", "cox" ], async (ctx) => {
+
+      // The website failed recently, so the server marks its row data-demoted and names it last; the boot's reset empties the memory for the next row.
+      const website = getResolvedChannel("abc");
+
+      assert.ok(website, "precondition: the catalog holds abc");
+      recordSourceFailure({ channel: website, phrase: "did not find the channel", sourceKey: "abc" });
+
+      await openEditForm(ctx, "abc");
+      ctx.evaluate("document.getElementById('edit-tab-sources').click();");
+      installHoldRig(ctx);
+
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → Cox Contour TV → ABC.com", "precondition: the server names the website last");
+
+      pointerEvent(ctx, "pointerdown", rowTop(2), { target: grip("abc-cox") });
+      pointerEvent(ctx, "pointermove", rowTop(0));
+      ctx.evaluate("window.harnessRunFrame();");
+      pointerEvent(ctx, "pointerup", rowTop(0));
+
+      assert.deepEqual(rowKeys(ctx), [ "abc-cox", "abc", "abc-hulu" ], "the rows take the move");
+      assert.equal(sourcesWords(ctx).nextTune, "Cox Contour TV → Hulu → ABC.com", "and Next Tune Tries still names the website last");
+      assert.equal(sourcesWords(ctx).summary, "Cox Contour TV, then Hulu, then ABC.com", "as the summary does");
     });
   });
 

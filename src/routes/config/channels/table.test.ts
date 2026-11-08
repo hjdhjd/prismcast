@@ -11,7 +11,7 @@ import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChann
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getAuthDomainForChannel, getSourceLabel } from "../../../config/services.ts";
+import { getAuthDomainForChannel, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
 import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
@@ -25,6 +25,7 @@ import { generateChannelEditor } from "./editor.ts";
 import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
+import { resetSourceDemotion } from "../../../config/demotion.ts";
 
 describe("OPTIONAL_COLUMNS", () => {
 
@@ -202,7 +203,7 @@ describe("buildChannelTablePatch", () => {
 
 describe("login icon tri-state rendering", () => {
 
-  /* The login icon reads the login panel's answer for the source the channel's record names, or with none standing for the source the next tune tries first. On a source
+  /* The login icon reads the login panel's answer for the source the channel's record names, or with none standing for the head of the channel's rank. On a source
    * a service stands behind it renders one of three domain auth states: verified (health-success, green), needs-login (health-failed, red), or unknown (no color class).
    * We render through buildChannelTablePatch - the same primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The
    * predefined "abc" channel resolves to the abc.com auth domain, which is what the domain marks below key on.
@@ -222,10 +223,13 @@ describe("login icon tri-state rendering", () => {
     clock = new TestClock(1700000000000);
 
     await loadHealthState(null, clock);
+    resetSourceDemotion(clock);
   });
 
   afterEach(async () => {
 
+    setServiceOrder([]);
+    resetSourceDemotion();
     await rm(dir, { force: true, recursive: true });
   });
 
@@ -344,6 +348,25 @@ describe("login icon tri-state rendering", () => {
     });
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "and stays retired when the first source returns");
+  });
+
+  test("a demoted head's row names the head in its login icon and Sources sort and reads the record filed under it, while the cell names the walk", () => {
+
+    // The website needs a login, so with the list saved a tune tries Hulu and YouTube TV first and the website last, the head of the rank all the same.
+    setServiceOrder([ "hulu", "yttv" ]);
+    markDomainAuthRequired("abc.com");
+
+    const demoted = renderAbcRow();
+    const sortValue = /<td data-sort-value="([^"]*)"><button type="button" class="sources-cell"/.exec(demoted)?.[1];
+
+    assert.match(demoted, /aria-label="Sources for ABC: Hulu, YouTube TV, ABC\.com"/, "the cell names the walk, the website last");
+    assert.match(demoted, /class="btn-icon btn-icon-login health-failed" title="Click to log in to this channel&#39;s sources\. ABC\.com needs login /,
+      "the login icon reads the head of the rank with no record standing");
+    assert.equal(sortValue, getSourceLabel("abc")?.toLowerCase(), "and the Sources sort names the head");
+
+    markChannelSuccess("abc", { domain: "hulu.com", firstSource: "abc", source: "abc-hulu" }, false);
+
+    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via Hulu /, "the record filed under the head stands");
   });
 
   test("a record whose source the channel does not name retires, so neither icon reads it", async () => {

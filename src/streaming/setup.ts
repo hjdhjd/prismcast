@@ -396,9 +396,18 @@ export function isBrowserRefusal(error: unknown): boolean {
   return [ BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError ].some((refusal) => error.cause instanceof refusal);
 }
 
+// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit and a
+// profile selection screen, and the failures setupStream raises with no page to read.
+type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "profilePicker" | "unplayed" | "verification";
+
+/**
+ * What a failed tune's phrase was read from: a failure the phrase table names, or "refused" for a playback wall, whose phrase is the wall's own declared reason.
+ */
+export type TuneFailureKey = TuneFailurePhraseKey | "refused";
+
 /**
  * How a walk over a channel's sources reads one source's failed tune: whether the walk ends on it or tries the next source, whether it marks the channel's health,
- * and the phrase that follows the source's label wherever the failure is named.
+ * the phrase that follows the source's label wherever the failure is named, and the failure the phrase was read from.
  */
 export interface TuneFailureReading {
 
@@ -410,11 +419,10 @@ export interface TuneFailureReading {
 
   // The phrase that follows the source's label, as in "Hulu did not find the channel".
   readonly phrase: string;
-}
 
-// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit and a
-// profile selection screen, and the failures setupStream raises with no page to read.
-type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "profilePicker" | "unplayed" | "verification";
+  // The failure the phrase was read from, as in "notFound", which tells a sign-in wall from the rest whatever its phrase reads.
+  readonly reason: TuneFailureKey;
+}
 
 // The phrase that follows a source's label for each failure a tune can name, and "did not start playing" for a failure none of them names.
 const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>> = {
@@ -431,46 +439,56 @@ const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>> = {
 };
 
 /**
- * Names a failed tune by the phrase that follows its source's label: what the source's page showed where the failure carries it, a playback wall by its own
- * declared reason, and the tune check and an invalid URL by the status setupStream raises each with, which carry no cause and which no other failure it raises
- * answers with.
- * @param error - The setup failure.
- * @returns The phrase.
+ * Names a failure the phrase table holds, with the key it was read from.
+ * @param reason - The failure's key in the phrase table.
+ * @returns The phrase and its key.
  */
-function tuneFailurePhrase(error: StreamSetupError): string {
+function namedTuneFailure(reason: TuneFailurePhraseKey): Pick<TuneFailureReading, "phrase" | "reason"> {
+
+  return { phrase: TUNE_FAILURE_PHRASES[reason], reason };
+}
+
+/**
+ * Names a failed tune by the phrase that follows its source's label, with the failure the phrase was read from: what the source's page showed where the failure
+ * carries it, a playback wall by its own declared reason, and the tune check and an invalid URL by the status setupStream raises each with, which carry no cause
+ * and which no other failure it raises answers with.
+ * @param error - The setup failure.
+ * @returns The phrase and its key.
+ */
+function tuneFailurePhrase(error: StreamSetupError): Pick<TuneFailureReading, "phrase" | "reason"> {
 
   const { cause } = error;
 
   if(cause instanceof TuneFailureError) {
 
-    return (cause.reason.kind === "refused") ? cause.reason.wall : TUNE_FAILURE_PHRASES[cause.reason.kind];
+    return (cause.reason.kind === "refused") ? { phrase: cause.reason.wall, reason: "refused" } : namedTuneFailure(cause.reason.kind);
   }
 
   if(cause instanceof StreamLimitError) {
 
-    return TUNE_FAILURE_PHRASES.limit;
+    return namedTuneFailure("limit");
   }
 
   if(cause instanceof ProfilePickerError) {
 
-    return TUNE_FAILURE_PHRASES.profilePicker;
+    return namedTuneFailure("profilePicker");
   }
 
   switch(error.statusCode) {
 
     case 400: {
 
-      return TUNE_FAILURE_PHRASES.invalidUrl;
+      return namedTuneFailure("invalidUrl");
     }
 
     case 502: {
 
-      return TUNE_FAILURE_PHRASES.verification;
+      return namedTuneFailure("verification");
     }
 
     default: {
 
-      return TUNE_FAILURE_PHRASES.unplayed;
+      return namedTuneFailure("unplayed");
     }
   }
 }
@@ -488,7 +506,7 @@ export function classifyTuneFailure(error: unknown): TuneFailureReading {
 
   if(!(error instanceof StreamSetupError)) {
 
-    return { kind: "stop", marks: true, phrase: TUNE_FAILURE_PHRASES.unplayed };
+    return { kind: "stop", marks: true, ...namedTuneFailure("unplayed") };
   }
 
   const { cause } = error;
@@ -496,7 +514,7 @@ export function classifyTuneFailure(error: unknown): TuneFailureReading {
   const captureFailed = [ CaptureDeadlineError, CaptureLaunchError, CaptureTurnTimeoutError, PageClosedRetriesExhaustedError ].some((type) => cause instanceof type) ||
     formatError(cause).includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
 
-  return { kind: (refused || captureFailed) ? "stop" : "next", marks: !refused && !(cause instanceof StreamLimitError), phrase: tuneFailurePhrase(error) };
+  return { kind: (refused || captureFailed) ? "stop" : "next", marks: !refused && !(cause instanceof StreamLimitError), ...tuneFailurePhrase(error) };
 }
 
 /**
@@ -1489,8 +1507,8 @@ const defaultEstablishChannelPlaybackDeps: EstablishChannelPlaybackDeps = { init
 export interface EstablishChannelPlaybackOptions {
 
   // Options forwarded to playback initialization; each path supplies its own (the tune threads firstTune, persistResolution and skipChannelSelection, the
-  // refresh supplies only requestedUrl). A first tune's option arrives without its bound, which the composition completes, because the function that applies the
-  // bound is the one that states it.
+  // refresh supplies requestedUrl and playableVideoOptional). A first tune's option arrives without its bound, which the composition completes, because the
+  // function that applies the bound is the one that states it.
   initOptions: Omit<InitializePlaybackOptions, "firstTune"> & { readonly firstTune?: Omit<FirstTuneReload, "boundMs"> };
 
   // Performs the caller's navigation policy in full - the tune wraps its retry ladder here, the refresh navigates single-attempt. The composition awaits this

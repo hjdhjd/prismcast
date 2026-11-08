@@ -17,7 +17,19 @@ import { StreamSetupError } from "./setup.ts";
 import assert from "node:assert/strict";
 import { handleSetupFailure } from "./hls.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
+import { resetSourceDemotion } from "../config/demotion.ts";
 import { storeNamedInitSegment } from "./hlsSegments.ts";
+
+// Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  resetSourceDemotion();
+});
 
 describe("handleMpegTsStream", () => {
 

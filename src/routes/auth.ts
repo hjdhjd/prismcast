@@ -26,17 +26,20 @@ import { getDomainConfig } from "../config/profiles.ts";
  *
  * During login mode, new stream requests are blocked to prevent interference.
  *
- * A service flagged as needing login stays flagged until a confirmed login, so POST /auth/dismiss gives the user the other way out: it dismisses the service's
- * login alert by clearing the flag on the provider's domain without a login, and a later tune, guide read or session renewal that finds the login page flags it
- * again.
+ * A service or a site flagged as needing login stays flagged until a confirmed login, so POST /auth/dismiss gives the user the other way out: it dismisses the
+ * alert's row without a login by clearing the flag, on the provider's domain for a service and on the site's own domain for a site no provider owns, and a later
+ * tune, guide read or session renewal that finds the login page flags it again.
  */
 
 /**
- * Request body for POST /auth/dismiss, as the client's JSON carries it. Its field reads as unknown, and the route reads it through readTextField.
+ * Request body for POST /auth/dismiss, as the client's JSON carries it. Each field reads as unknown, and the route reads each through readTextField.
  */
 interface DismissRequest {
 
-  // The service tag whose login alert to dismiss (e.g., "fios"), a provider's slug.
+  // The domain of a site no provider owns whose login alert row to dismiss (e.g., "example.com"), read when the body carries no service.
+  domain?: unknown;
+
+  // The service tag whose login alert row to dismiss (e.g., "fios"), a provider's slug.
   service?: unknown;
 }
 
@@ -184,13 +187,15 @@ export function setupAuthEndpoint(app: Express): void {
   });
 
   /**
-   * POST /auth/dismiss - Dismiss a service's login alert.
+   * POST /auth/dismiss - Dismiss a service's or a site's login alert row.
    *
    * Request body:
    * - service: The service tag (e.g., "fios") of the provider whose needs-login flag to clear
+   * - domain: The domain (e.g., "example.com") of a site no provider owns whose needs-login flag to clear, read when no service is given
    *
-   * The flag lives on the registrable domain of the provider's guide page, so that is the domain cleared. A provider whose domain is not flagged answers success
-   * with nothing to clear, and a tag no provider has as its slug answers not found, since only a provider's domain is ever flagged.
+   * A provider's flag lives on the registrable domain of its guide page, so that is the domain a service's dismissal clears, and a tag no provider has as its
+   * slug answers not found, since a tag names no domain of its own. A site's flag lives on its own domain, which the dismissal clears as given. A domain that is
+   * not flagged answers success with nothing to clear.
    */
   app.post("/auth/dismiss", (req: Request, res: Response): void => {
 
@@ -201,12 +206,24 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
-    // The service is read through readTextField as the login's is, so a value that is not a string answers the required sentence.
+    // Each field is read through readTextField as the login's are, so a value that is not a string reads as absent, and a body naming neither answers the
+    // required sentence.
     const service = readTextField(body.service);
 
     if(!service) {
 
-      sendValidationError(res, "A service must be provided.");
+      const domain = readTextField(body.domain);
+
+      if(!domain) {
+
+        sendValidationError(res, "A service or a domain must be provided.");
+
+        return;
+      }
+
+      clearDomainAuthRequirement(domain);
+
+      sendSuccess(res);
 
       return;
     }

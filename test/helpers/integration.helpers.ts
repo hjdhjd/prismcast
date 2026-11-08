@@ -49,6 +49,7 @@ import { loadHealthState } from "../../src/config/health.ts";
 import { loadProviderLineups } from "../../src/config/providerLineups.ts";
 import os from "node:os";
 import path from "node:path";
+import { resetSourceDemotion } from "../../src/config/demotion.ts";
 import { setupRoutes } from "../../src/routes/index.ts";
 
 /**
@@ -260,6 +261,9 @@ export async function initializePersistence(ctx: IntegrationContext): Promise<vo
   await initializeUserChannels();
   await loadHealthState(getDefinedSourceKeys());
   await loadProviderLineups();
+
+  // The demotion memory lives in the process alone, so a boot forgets every recent failure as a restart does, and no earlier suite's failures move this one's walks.
+  resetSourceDemotion();
 }
 
 /**

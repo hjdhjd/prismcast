@@ -7,10 +7,10 @@
  * row opens lives here as well, because it reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the
  * list's icons.
  */
-import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta,
-  getServiceOrder, getSourceLabel, getTuneWalk, listChannelSources } from "../../../config/services.ts";
+import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
+  getSourceLabel, getTuneWalk, isUntrackedSource, listChannelSources } from "../../../config/services.ts";
 import { generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
-import { getChannelListing, isPredefinedChannel, isVisibleChannel } from "../../../config/userChannels.ts";
+import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { getProviderBySlug, resolveProviderAuthDomain } from "../../../browser/channelSelection.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -293,11 +293,8 @@ export type SourceLogin = { readonly status: "needsLogin" | "verified"; readonly
  */
 export function describeSourceLogin(sourceKey: string): SourceLogin {
 
-  const canonicalKey = getCanonicalKey(sourceKey);
-  const source = listChannelSources(canonicalKey).find(({ key }) => (key === sourceKey));
-  const isOwnChannel = (sourceKey === canonicalKey) && !isPredefinedChannel(canonicalKey);
-
-  if(source?.custom || (isOwnChannel && (source?.tag === "direct"))) {
+  // The one test of a source no login is tracked for, which the tune walk's demotion reads as well, so a source this panel calls untracked never demotes for a login.
+  if(isUntrackedSource(sourceKey)) {
 
     return { status: "untracked" };
   }

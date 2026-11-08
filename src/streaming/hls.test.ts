@@ -46,6 +46,18 @@ import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { resetSourceDemotion } from "../config/demotion.ts";
+
+// Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  resetSourceDemotion();
+});
 
 describe("validateChannel", () => {
 
@@ -125,6 +137,7 @@ describe("validateChannel", () => {
     assert.equal(result.valid, true);
     assert.deepEqual(result.sources.map((source) => source.key), ["abc"], "no list saved -> the head alone, the canonical key");
     assert.ok(result.sources[0].channel, "resolved channel surfaced");
+    assert.equal(result.firstSource, "abc", "beside the head of the rank, the first source the channel's record is filed under");
   });
 
   test("answers every source the walk names, each resolved under its own key, and the head alone while no list is saved", () => {
@@ -137,6 +150,7 @@ describe("validateChannel", () => {
 
       assert.equal(unlisted.valid, true);
       assert.deepEqual(unlisted.sources.map((source) => source.key), ["cnn"], "no list means no fallback, whatever sources the channel has");
+      assert.equal(unlisted.firstSource, "cnn", "beside the head of the rank");
 
       setServiceOrder([ "direct", "hulu" ]);
 
@@ -145,6 +159,7 @@ describe("validateChannel", () => {
       assert.equal(listed.valid, true);
       assert.deepEqual(listed.sources.map((source) => source.key), [ "cnn", "cnn-hulu" ], "a saved list walks every source it holds, in rank order");
       assert.equal(listed.sources[1]?.channel.url, PREDEFINED_CHANNELS["cnn-hulu"]?.url, "each source resolves under its own key");
+      assert.equal(listed.firstSource, "cnn", "beside the head of the rank");
     } finally {
 
       setServiceOrder([]);
@@ -152,7 +167,7 @@ describe("validateChannel", () => {
     }
   });
 
-  test("a profile override tunes the walk's first source alone", () => {
+  test("a profile override tunes the head of the rank alone", () => {
 
     buildServiceGroups(PREDEFINED_CHANNELS);
     setServiceOrder([ "direct", "hulu" ]);
@@ -163,6 +178,7 @@ describe("validateChannel", () => {
 
       assert.equal(overridden.valid, true);
       assert.deepEqual(overridden.sources.map((source) => source.key), ["cnn"], "a profile chosen for one source's site tries that source alone");
+      assert.equal(overridden.firstSource, "cnn", "which is the head of the rank the answer carries beside it");
     } finally {
 
       setServiceOrder([]);
@@ -185,6 +201,7 @@ describe("validateChannel", () => {
 
       assert.equal(result.valid, true, "the channel validates");
       assert.equal(result.sources[0].key, "abc", "the first source is the canonical");
+      assert.equal(result.firstSource, "abc", "and so is the head of the rank");
       assert.ok(result.sources[0].channel, "the channel is populated");
       assert.equal(warnSpy.mock.callCount(), 0, "nothing warns");
     } finally {
@@ -204,6 +221,7 @@ describe("validateChannel", () => {
       assert.equal(variant.valid, true);
       assert.deepEqual(variant.sources.map((source) => source.key), ["cnn-yttv"], "the variant key answers itself");
       assert.equal(variant.sources[0].channel.url, PREDEFINED_CHANNELS["cnn-yttv"]?.url, "the tune reads the variant's own URL");
+      assert.equal(variant.firstSource, "cnn-yttv", "as the head of its rank");
 
       setServiceOrder([ "direct", "hulu", "yttv" ]);
 
@@ -211,6 +229,7 @@ describe("validateChannel", () => {
 
       assert.equal(listed.valid, true);
       assert.deepEqual(listed.sources.map((source) => source.key), ["cnn-yttv"], "a URL naming an eligible source tunes it alone, whatever follows it");
+      assert.equal(listed.firstSource, "cnn-yttv", "as the head of its rank");
 
       setServiceOrder([ "direct", "hulu" ]);
 
@@ -218,6 +237,7 @@ describe("validateChannel", () => {
 
       assert.equal(filtered.valid, true);
       assert.deepEqual(filtered.sources.map((source) => source.key), ["cnn"], "a variant off the list gives way to the channel's head alone");
+      assert.equal(filtered.firstSource, "cnn", "which is the head of the rank");
     } finally {
 
       setServiceOrder([]);

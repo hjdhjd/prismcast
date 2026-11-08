@@ -10,6 +10,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
 import assert from "node:assert/strict";
+import { resetSourceDemotion } from "../config/demotion.ts";
 import { validateChannel } from "./hls.ts";
 
 // Minimal login-page stub. startLoginMode opens a page and calls goto, on and off against it, none of which needs real behavior here; the stub mirrors the
@@ -35,14 +36,17 @@ function makeStubBrowser(): Browser {
 
 beforeEach(() => {
 
-  // Start each test from a clean login state so one test's login mode cannot leak into the next; also cancels any pending 15-minute login timeout.
+  // Start each test from a clean login state so one test's login mode cannot leak into the next; also cancels any pending 15-minute login timeout. The demotion
+  // memory starts empty as well, since a recent failure moves the walk a validation reads.
   clearLoginState();
+  resetSourceDemotion();
 });
 
 afterEach(() => {
 
-  // Clear state and cancel the login timeout so the 15-minute timer does not hold the runner open.
+  // Clear state and cancel the login timeout so the 15-minute timer does not hold the runner open, and leave the demotion memory empty with no expiry armed.
   clearLoginState();
+  resetSourceDemotion();
 });
 
 describe("validateChannel - login mode 503 branch", () => {

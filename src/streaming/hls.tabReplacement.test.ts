@@ -16,7 +16,9 @@ import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from ".
 import { LOG, registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import type { ResolvedEncoder, VideoClock } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { createTabReplacementHandler, serviceStreamReader } from "./hls.ts";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
+import { readDemotionKeys, readStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureStream } from "../browser/index.ts";
@@ -24,12 +26,12 @@ import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
+import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
-import { createTabReplacementHandler } from "./hls.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -168,6 +170,8 @@ let streamTermination: AbortController;
 
 beforeEach(() => {
 
+  // Every row starts with an empty demotion memory, because a limit a row's replacement meets is learned for every later tune in the process.
+  resetSourceDemotion();
   outgoingIndex = 100;
   outgoing = makeOutgoingSegmenter(() => outgoingIndex);
   oldSession = makeRecordingSession();
@@ -190,6 +194,7 @@ afterEach(() => {
 
   unregisterAbortController(entry.streamIdStr);
   unregisterStream(entry.id);
+  resetSourceDemotion();
 });
 
 // The page-call bound withEvaluateBound arms when its caller names none, a copy of the evaluate wrapper's default, which a close-first release's close lapses at.
@@ -757,6 +762,39 @@ describe("createTabReplacementHandler: on a service holding one stream, the repl
 
     assert.equal(await handler(), null, "the handler answers that there is nothing to replace");
     assert.equal(establishments, 0, "and tunes no fresh tab");
+  });
+});
+
+describe("createTabReplacementHandler: a limit screen the fresh tab meets is learned", () => {
+
+  // The domain of the URL every row's handler replaces on, which the stream's entry is given so the registry counts it there.
+  const DOMAIN = "replacement.test";
+
+  beforeEach(() => {
+
+    entry.url = "https://replacement.test/watch";
+    setServiceStreamReader(serviceStreamReader);
+  });
+
+  test("a replacement that builds before its swap counts its own stuck tab, still open, as a stream held there", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => { throw new StreamLimitError("Replacement TV"); });
+
+    assert.equal(await handler(), null, "the replacement misses");
+    assert.equal(readStreamLimit(DOMAIN), "full", "and the service's learned limit is the one stream the stuck tab holds, which PrismCast still holds");
+  });
+
+  test("a close-first round meeting the limit with no other stream there records no held-none mark, the closed tab's slot perhaps still held", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => { throw new StreamLimitError("Replacement TV"); }, { closeFirst: true });
+
+    assert.equal(await handler(), null, "the replacement misses");
+    assert.equal(readStreamLimit(DOMAIN), null, "and no mark sends the service last for the next tunes");
+    assert.deepEqual(readDemotionKeys().domains, [], "the memory holding nothing for it");
   });
 });
 

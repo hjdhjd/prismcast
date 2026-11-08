@@ -21,6 +21,7 @@ import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { coxProvider } from "./tuning/cox.ts";
 import { getDomainAuthState } from "../config/health.ts";
+import { getDomainConfig } from "../config/profiles.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
@@ -86,6 +87,7 @@ const deps: VideoTuneDeps = {
     return classifyResult();
   },
   clock: systemClock,
+  getDomainConfig,
   getProvidersForDomain: (): ProviderModule[] => mockDomainProviders,
   selectChannel: async (): Promise<ChannelSelectorResult> => mockSelectResult,
 
@@ -240,8 +242,9 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
   test("reports a wall on an unregistered domain without marking and without the remedy sentence", async () => {
 
-    /* Traced path: the authWall no-provider arm in diagnoseBlockedTune - no markDomainAuthRequired, no remedy sentence, an enriched error naming the domain and
-     * the evidence only. An ad-hoc /play or custom-channel domain has no channel-table row to point at, and an unmarked entry would have no clearing path.
+    /* Traced path: the authWall arm for a domain that neither a provider nor a domain configuration carries, as a stub domain is - no markDomainAuthRequired,
+     * no remedy sentence, an enriched error naming the domain and the evidence only. An ad-hoc /play or custom-channel domain has no login alert row or login
+     * icon to read a mark, and an unmarked entry would have no clearing path.
      */
     mockSelectResult = { reason: "Station code FBN not found.", success: false };
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-b.test/login", kind: "authWall" });
@@ -258,6 +261,33 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     assert.equal(getDomainAuthState("stub-b.test"), null, "no needs-sign-in mark lands without a registered provider");
     assert.equal(classifyCalls[0]?.indicators, undefined, "no indicators exist to forward without a provider match");
+  });
+
+  test("marks a site's domain that a domain configuration carries, warning once and naming the site, when no provider owns it", async (t) => {
+
+    /* Traced path: the authWall arm for a site no provider owns. USA Network's channel website carries a builtin domain configuration and no provider, so the
+     * wall marks its domain, which the login alert then lists, and the warning and the error name the site as the service list does, with the remedy sentence.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockSelectResult = { reason: "Station code FBN not found.", success: false };
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at usanetwork.com/signin", kind: "authWall" });
+
+    await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.usanetwork.com/live" }, deps), (error: unknown) => {
+
+      assert.ok(error instanceof TuneFailureError, "the enriched failure is typed");
+      assert.deepEqual(error.reason, { kind: "signIn" }, "as a sign-in wall");
+      assert.equal(error.message, "Tune failed: USA Network needs you to log in (a login form is present at usanetwork.com/signin). Log in from the alert at " +
+        "the top of PrismCast's web page, or from this channel's login icon in the channel table.", "the error names the site, the evidence, and the remedy");
+
+      return true;
+    });
+
+    const warnLines = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("needs you to log in"));
+
+    assert.equal(getDomainAuthState("usanetwork.com")?.status, "needsLogin", "the wall sighting marks the site's domain needs-sign-in");
+    assert.equal(warnLines.length, 1, "the wall is reported at WARN once");
+    assert.equal(warnLines[0]?.arguments[1], "USA Network", "naming the site");
   });
 
   test("surfaces the standing consent guidance text, character-identical, when a consent overlay blocks the page", async () => {

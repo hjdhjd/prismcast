@@ -3,8 +3,8 @@
  * lifecycle.ts: Stream lifecycle management for PrismCast.
  */
 import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
-import { LOG, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
-import { cancelPrerollTimer, getCaptureVideoRate, getStream, unregisterStream } from "./registry.ts";
+import { LOG, extractDomain, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
+import { cancelPrerollTimer, getCaptureVideoRate, getStream, isEstablishedStream, unregisterStream } from "./registry.ts";
 import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./fmp4Segmenter.ts";
 import { isGracefulShutdown, restartBrowserIfImpairedAndIdle, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -18,6 +18,7 @@ import { drainPrerollEncodes } from "./preroll.ts";
 import { emitStreamRemoved } from "./statusEmitter.ts";
 import { format } from "node:util";
 import { formatRecoveryMetricsSummary } from "./recovery.ts";
+import { noteStreamEnded } from "../config/demotion.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module provides the authoritative stream termination logic. All code paths that need to terminate a stream should call terminateStream() from this module. This
@@ -195,6 +196,9 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   const videoRate = streamInfo ? getCaptureVideoRate(streamInfo) : null;
   const requestedFrameRate = streamInfo?.settings.frameRate ?? null;
 
+  // The service the stream holds a slot on, read with the rest of the snapshot while the entry is whole. A stream still setting up holds no page and so no slot.
+  const heldDomain = (streamInfo && isEstablishedStream(streamInfo)) ? extractDomain(streamInfo.url) : null;
+
   // Dispose the stream's owned resources (abort, monitor, preroll timer, pipeline, page) in teardown order.
   if(streamInfo) {
 
@@ -216,6 +220,13 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   }
 
   unregisterStream(streamId);
+
+  // With the entry gone the stream's service counts one stream fewer, so the demotion memory reads that service's streams again and a service the stream held at its
+  // limit reads below it for every channel's next tune. The note follows the unregister because a count that still holds the ending stream would never move.
+  if(heldDomain !== null) {
+
+    noteStreamEnded(heldDomain);
+  }
 
   /* With the stream's resources gone, the window settles against the visibility policy, which reads only whether a login is on screen. It lives here rather
    * than at each caller for the same reason the rest of this cleanup does: every termination path arrives here, and a policy trigger any one of them could forget

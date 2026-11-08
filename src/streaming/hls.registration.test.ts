@@ -48,9 +48,21 @@ import { flushMicrotasks } from "../testing.helpers.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
+import { resetSourceDemotion } from "../config/demotion.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+
+// Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  resetSourceDemotion();
+});
 
 // The predefined channel every channel row registers, the host its stubbed request names, and the host a request joining a pretuned stream names.
 const CHANNEL_KEY = "abc";
@@ -96,7 +108,8 @@ function register(): StreamRegistryEntry {
 
   assert.ok(validation.valid, "precondition: the channel validates");
 
-  return registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
+  return registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource, req: makeReqRes({ headers: { host: HOST } }).req,
+    sources: validation.sources });
 }
 
 /**
@@ -109,8 +122,8 @@ function registerPretuned(): StreamRegistryEntry {
 
   assert.ok(validation.valid, "precondition: the channel validates");
 
-  return createPendingEntry({ channelName: CHANNEL_KEY, clientAddress: null, hls: createHLSState(), numericStreamId: getNextStreamId(), preTuned: true,
-    sources: validation.sources, streamIdStr: "registration-pretune" });
+  return createPendingEntry({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource, hls: createHLSState(),
+    numericStreamId: getNextStreamId(), preTuned: true, sources: validation.sources, streamIdStr: "registration-pretune" });
 }
 
 /**

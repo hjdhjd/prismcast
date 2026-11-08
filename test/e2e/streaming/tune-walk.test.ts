@@ -16,6 +16,7 @@ import { after, before, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { enablePredefinedChannels, getAllChannels } from "../../../src/config/userChannels.ts";
 import { getChannelStreamId, setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
+import { getDemotionReasons, mutateServiceOrder } from "../../../src/config/services.ts";
 import { getStreamCount, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "../../../src/streaming/preroll.helpers.ts";
 import { CONFIG } from "../../../src/config/index.ts";
@@ -25,7 +26,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { generatePreroll } from "../../../src/streaming/preroll.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
-import { mutateServiceOrder } from "../../../src/config/services.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
 // The channel every walking row tunes. With the rows' list saved its walk names its own website, then Hulu, then YouTube TV.
@@ -272,7 +272,7 @@ describe("a tune's walk on the placeholder route", () => {
     });
   }
 
-  test("the placeholder route polled again after a failed walk walks again from the head", async (t) => {
+  test("the placeholder route polled again after a failed walk walks again from the head, with every source failed recently", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
@@ -298,6 +298,8 @@ describe("a tune's walk on the placeholder route", () => {
 
     assert.deepEqual(answers, [ "first 500 Failed to start stream.", "second 500 Failed to start stream." ], "each poll hears the failure its walk ended on");
     assert.deepEqual(movedPast, [ "ABC.com", "Hulu", "ABC.com", "Hulu" ], "the second poll walks again, moving past the head first as the first poll's walk did");
+    assert.deepEqual([ CHANNEL, "abc-hulu", "abc-yttv" ].map((sourceKey) => getDemotionReasons(sourceKey)),
+      [ ["failedRecently"], ["failedRecently"], ["failedRecently"] ], "though every source the walks tried failed recently, the demoted part keeping its rank order");
     assert.equal(getChannelStreamId(CHANNEL), undefined, "and nothing is left registered under the channel");
   });
 });

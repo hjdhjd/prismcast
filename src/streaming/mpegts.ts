@@ -102,6 +102,7 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
       channelName,
       clientAddress: req.ip ?? req.socket.remoteAddress ?? null,
       clientWaiting: (): boolean => !req.destroyed,
+      firstSource: validation.firstSource,
       mpegTsClient: true,
       profileOverride,
       sources: validation.sources

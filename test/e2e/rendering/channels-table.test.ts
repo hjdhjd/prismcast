@@ -12,6 +12,7 @@
  * A describe below reads the landing page's other wide tables, the reference tables and the profiles table, each in the shared scroll box the channel table's
  * wrapper is the precedent for.
  */
+import { HELD_NONE_MS, RECENT_FAILURE_MS, recordSourceFailure, recordStreamLimit, setServiceStreamReader } from "../../../src/config/demotion.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson } from "../../helpers/integration.helpers.ts";
 import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { describe, test } from "node:test";
@@ -19,7 +20,7 @@ import { describeSourceLogin, generateLoginPanel, generateServicesLink } from ".
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getUserChannelsFilePath,
   mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
-import { getAuthDomainForChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
+import { getAuthDomainForChannel, getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
   setServiceOrder } from "../../../src/config/services.ts";
 import { markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../src/config/health.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
@@ -379,6 +380,30 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
       assert.equal(listCnn(0).length, 1, "precondition: no list walks the head alone");
       assert.ok(cnnCell().includes("class=\"provider-display\""), "the head is named");
       assert.doesNotMatch(cnnCell(), /sources-cell-more|sources-cell-icons/, "and nothing follows it");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("with a list saved a source that probably cannot play moves to the end of the run, the cell naming first the source a tune tries first", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    try {
+
+      const ranked = listCnn(5);
+
+      markDomainAuthRequired(getAuthDomainForChannel(ranked[0] ?? ""));
+
+      const walk = getTuneWalk("cnn");
+      const labels = walk.map((sourceKey) => escapeHtml(getSourceLabel(sourceKey) ?? ""));
+
+      assert.deepEqual(walk, [ ...ranked.slice(1), ranked[0] ], "precondition: the head of the rank needs a login and moves to the end of the walk");
+      assert.ok(cnnCell().includes("<span class=\"sources-cell-icons\">" + walk.slice(1).map(iconOf).join("") + "</span>"), "the run follows the walk, the head last");
+      assert.ok(cnnCell().includes("aria-label=\"Sources for CNN: " + labels.join(", ") + "\""), "and the label names the walk in its order");
     } finally {
 
       setServiceOrder([]);
@@ -1050,6 +1075,78 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
     assert.match(original, /name="profile:cnn:predefined" disabled/);
     assert.match(original, /name="channelSelector:cnn:predefined"[^>]* disabled/);
     assert.equal(original.includes("View profile reference"), false, "a field that takes nothing needs no guide to filling it");
+  });
+
+  test("with a list saved each row a tune tries last says why and carries data-demoted, and Next Tune Tries names those rows after the rest", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const website = getResolvedChannel("abc");
+
+    assert.ok(website, "precondition: the catalog holds abc");
+    recordSourceFailure({ channel: website, phrase: "did not find the channel", sourceKey: "abc" });
+    markDomainAuthRequired(getAuthDomainForChannel("abc-hulu"));
+
+    const noList = generateChannelEditor("abc", getProfiles());
+
+    assert.doesNotMatch(noList, /data-demoted|Failed recently|Tried last/, "with no list saved a tune tries its head alone, so no row is tried last");
+
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+
+    try {
+
+      const editor = generateChannelEditor("abc", getProfiles());
+      const failed = rowOf(editor, "abc");
+      const login = rowOf(editor, "abc-hulu");
+      const plays = rowOf(editor, "abc-yttv");
+
+      assert.match(failed, /data-demoted/);
+      assert.match(failed, />Failed recently<\/span>/, "a recent failure has a chip of its own");
+      assert.ok(failed.includes("Tried last for " + String(RECENT_FAILURE_MS / 60000) + " minutes because its last try failed: it did not find the channel."),
+        "and a detail naming the window and the failure's phrase");
+      assert.match(login, /data-demoted/);
+      assert.match(login, />Needs login<\/span>/, "a login the source needs reads the login chip");
+      assert.ok(login.includes("Tried last until you log in from this channel&#39;s login icon."), "with the detail saying it is tried last until then");
+      assert.doesNotMatch(plays, /data-demoted|Tried last/, "a source nothing holds back says nothing of it");
+      assert.ok(editor.includes("source-next-tune-walk\">YouTube TV → ABC.com → Hulu<"), "Next Tune Tries names the held-back rows last, in their order");
+      assert.ok(editor.includes("sources-summary-walk\">YouTube TV, then ABC.com, then Hulu<"), "as the summary does");
+    } finally {
+
+      setServiceOrder([]);
+    }
+  });
+
+  test("a row on a service at its stream limit reads At stream limit, its detail naming a held-none mark's window or the streams PrismCast holds there", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The reader stands in for the stream registry, holding one stream on every service a limit is known for, which the learned limit below reaches.
+    setServiceStreamReader({ declaredLimit: (): undefined => undefined, heldCount: (): number => 1 });
+    recordStreamLimit({ domain: getAuthDomainForChannel("abc-hulu"), held: 0 });
+    recordStreamLimit({ domain: getAuthDomainForChannel("abc-yttv"), held: 1 });
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+
+    try {
+
+      const editor = generateChannelEditor("abc", getProfiles());
+      const marked = rowOf(editor, "abc-hulu");
+      const full = rowOf(editor, "abc-yttv");
+
+      assert.match(marked, /data-demoted/);
+      assert.match(marked, />At stream limit<\/span>/, "a service at its limit has a chip of its own");
+      assert.ok(marked.includes("Tried last for " + String(HELD_NONE_MS / 60000) + " minutes after it showed its stream limit while PrismCast held no stream on it."),
+        "and a held-none mark's detail names its window");
+      assert.match(full, />At stream limit<\/span>/);
+      assert.ok(full.includes("Tried last while PrismCast holds as many streams on it as it allows at once."), "and a learned limit's detail names the streams held");
+      assert.ok(editor.includes("source-next-tune-walk\">ABC.com → Hulu → YouTube TV<"), "Next Tune Tries names the services at their limit last, in their order");
+    } finally {
+
+      setServiceOrder([]);
+    }
   });
 
   test("a row marks only what its own entry holds: a variant shows nothing for the canonical's change, and a custom or user-keyed row nothing at all", async () => {

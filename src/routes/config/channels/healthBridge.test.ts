@@ -2,12 +2,14 @@
  *
  * healthBridge.test.ts: Tests for the reactive bridge that translates health/auth state changes into channel table patches over SSE. The bridge enforces the
  * single-source-of-truth rule for channel row presentation - server renders, client applies. These tests assert the routing behavior, the affected-keys
- * resolution, the reach of the domain fan-out across rows the listing hides, the snapshot-time catch-up patch, and the unsubscribe contract.
+ * resolution, the reach of the domain fan-out across rows the listing hides and across every source a row's walk names, the demotion memory's patches, the
+ * snapshot-time catch-up patch, and the unsubscribe contract.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildSnapshotChannelPatch, installHealthBridge, resolveAffectedKeys } from "./healthBridge.ts";
+import { clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../../../config/demotion.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels } from "../../../config/userChannels.ts";
-import { getAuthDomainForChannel, mutateServiceOrder, setChannelSources } from "../../../config/services.ts";
+import { getAuthDomainForChannel, getResolvedChannel, mutateServiceOrder, readTuneWalk, setChannelSources, setServiceOrder } from "../../../config/services.ts";
 import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -16,6 +18,30 @@ import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
+
+// Every row starts with no list saved and an empty demotion memory and leaves them so, because each moves which sources a row's walk names.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  setServiceOrder([]);
+  resetSourceDemotion();
+});
+
+/**
+ * Records a recent failure of a source under the binding a tune of it reads, as a walk that failed it would.
+ * @param sourceKey - The source's key.
+ */
+function failRecently(sourceKey: string): void {
+
+  const channel = getResolvedChannel(sourceKey);
+
+  assert.ok(channel, "precondition: the source resolves");
+  recordSourceFailure({ channel, phrase: "did not find the channel", sourceKey });
+}
 
 describe("resolveAffectedKeys", () => {
 
@@ -87,6 +113,53 @@ describe("resolveAffectedKeys", () => {
 
       setChannelSources({});
     }
+  });
+
+  test("includes a row whose walk holds a later source on the event's domain, since a login there moves that source in the row's Sources cell", () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+
+    const later = getAuthDomainForChannel("abc-yttv");
+    const event = { channelKey: "", domain: later, status: "needsLogin", timestamp: 0 } as const;
+
+    assert.notEqual(getAuthDomainForChannel("abc"), later, "precondition: the head of the rank is on another domain");
+    assert.ok(resolveAffectedKeys(event).includes("abc"), "the row naming the later source is re-rendered");
+  });
+
+  test("reads which sources a row's walk holds without reading any source's reasons, since the walk orders those same sources", () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+
+    let declaredReads = 0;
+
+    setServiceStreamReader({ declaredLimit: (): undefined => { declaredReads++; }, heldCount: (): number => 0 });
+    readTuneWalk("abc");
+
+    assert.ok(declaredReads > 0, "precondition: reading the walk asks the registered reader for each source's limit");
+
+    declaredReads = 0;
+
+    const later = getAuthDomainForChannel("abc-yttv");
+
+    assert.ok(resolveAffectedKeys({ channelKey: "", domain: later, status: "needsLogin", timestamp: 0 }).includes("abc"),
+      "the row naming the later source is re-rendered");
+    assert.equal(declaredReads, 0, "and finding it asked no source's limit");
+  });
+
+  test("includes a row under a demoted head whose record, filed under the head of its rank, names a source on the event's domain the walk does not hold", () => {
+
+    // YouTube TV leaves the list after the tune that played there, so only the record names it, and the website's recent failure moves the head of the walk.
+    setServiceOrder(["hulu"]);
+    failRecently("abc");
+
+    const played = getAuthDomainForChannel("abc-yttv");
+    const event = { channelKey: "", domain: played, status: "needsLogin", timestamp: 0 } as const;
+
+    assert.deepEqual(readTuneWalk("abc").walk, [ "abc-hulu", "abc" ], "precondition: the walk starts past the head and holds no YouTube TV source");
+
+    markChannelSuccess("abc", { domain: played, firstSource: "abc", source: "abc-yttv" });
+
+    assert.ok(resolveAffectedKeys(event).includes("abc"), "the record read under the head of the rank names the event's domain");
   });
 });
 
@@ -202,6 +275,60 @@ describe("installHealthBridge", () => {
       unsubscribeStatus();
     }
   });
+
+  test("emits one patch of a source's channel for each change of the demotion memory, and none once torn down", () => {
+
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+    const rowKeys = (data: unknown): string[] => (data as { rows: { key: string }[] }).rows.map(({ key }) => key);
+    const patchedKeys = (): string[][] => captured.filter((e) => e.event === "channelUpdate").map((e) => rowKeys(e.data));
+
+    try {
+
+      const channel = getResolvedChannel("abc-hulu");
+
+      assert.ok(channel, "precondition: the source resolves");
+      failRecently("abc-hulu");
+      clearSourceFailure({ channel, sourceKey: "abc-hulu" });
+
+      assert.deepEqual(patchedKeys(), [ ["abc"], ["abc"] ], "the record and the clear each patch the source's channel alone");
+
+      unsubscribeBridge();
+      failRecently("abc-hulu");
+
+      assert.equal(patchedKeys().length, 2, "and a torn-down bridge patches nothing more");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
+
+  test("emits one patch of every channel whose row reads a domain when that service's at-limit reading turns", () => {
+
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+    const rowKeys = (data: unknown): string[] => (data as { rows: { key: string }[] }).rows.map(({ key }) => key);
+
+    try {
+
+      setServiceOrder(["hulu"]);
+      recordStreamLimit({ domain: "hulu.com", held: 0 });
+
+      const patches = captured.filter((e) => e.event === "channelUpdate").map((e) => rowKeys(e.data));
+      const reading = resolveAffectedKeys({ channelKey: "", domain: "hulu.com", status: "needsLogin", timestamp: 0 });
+
+      assert.equal(patches.length, 1, "the reading's turn patches once");
+      assert.ok(patches[0]?.includes("abc"), "covering a channel whose walk holds a Hulu source");
+      assert.deepEqual(patches[0]?.toSorted(), reading.toSorted(), "and exactly the channels whose row reads the domain");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
 });
 
 describe("buildSnapshotChannelPatch", () => {
@@ -255,6 +382,21 @@ describe("buildSnapshotChannelPatch", () => {
     assert.deepEqual(Object.keys(row).toSorted(), [ "action", "displayRow", "key" ], "the row carries no field beside its action, key and display row");
     assert.ok(row.displayRow.includes("id=\"display-row-nbc\""), "the row's HTML is nbc's display row");
     assert.equal(row.displayRow.includes("edit-channel-form-"), false, "the row's HTML holds no edit form");
+  });
+
+  test("covers the channel of every source the demotion memory holds a failure for, which a page that missed the change would show in its old order", () => {
+
+    failRecently("abc-hulu");
+
+    assert.deepEqual(buildSnapshotChannelPatch().rows.map(({ key }) => key), ["abc"], "the snapshot patch covers the failed source's channel");
+  });
+
+  test("covers every channel whose row reads a domain the demotion memory holds a stream limit for, which the health store holds nothing for", () => {
+
+    setServiceOrder(["hulu"]);
+    recordStreamLimit({ domain: "hulu.com", held: 0 });
+
+    assert.ok(buildSnapshotChannelPatch().rows.some(({ key }) => (key === "abc")), "the snapshot patch covers a channel whose walk holds a Hulu source");
   });
 });
 

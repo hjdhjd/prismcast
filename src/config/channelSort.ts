@@ -4,7 +4,7 @@
  */
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { getChannelEffectiveTags, getEffectiveHdhrEnabled } from "./userChannels.ts";
-import { getChannelServiceLabel, getSourceLabel, getTuneWalk } from "./services.ts";
+import { getChannelServiceLabel, getEffectiveOrder, getSourceLabel } from "./services.ts";
 import { getProfileForChannel } from "./profiles.ts";
 
 /* Every surface that orders channels - the server-rendered config table, the client re-sort it feeds, the M3U playlist, and the bulk-selection endpoint - reads the
@@ -39,20 +39,34 @@ export function isChannelSortField(value: string): value is ChannelSortField {
 }
 
 /**
+ * Keys a channel for the Sources sort by the label of the head of its rank, handed by the caller, so a table row that has ranked its channel already ranks it no
+ * second time. A custom source or a :predefined original keys by the group's label the Sources cell names it with, and a source its channel's list gives no label
+ * keys by the channel's own, as the cell falls back. A channel with no source to rank names none, so it keys as a channel with no tags does, after every row naming
+ * one in an ascending sort.
+ * @param channel - The listing's channel, whose label a source its list gives none keys by.
+ * @param head - The head of the channel's rank, or undefined when the channel has no eligible source.
+ * @returns A lowercase string suitable for comparison-based sorting.
+ */
+export function getSourcesSortKey(channel: ResolvedChannel, head: string | undefined): string {
+
+  return (head === undefined) ? "zz" : (getSourceLabel(head) ?? getChannelServiceLabel(channel)).toLowerCase();
+}
+
+/**
  * Extracts a sortable string value from a channel for the specified sort field. Channel numbers are zero-padded to 6 digits for correct numeric ordering within a
- * string comparison. Sources values use the first name the row's Sources cell shows for human-meaningful sort order. This is the single source of truth for channel
- * sort key extraction, read by the keyed sort and by the table's rendered sort values.
- * @param channel - The channel every key reads: the listing's channel, whose binding is its first source's.
- * @param key - The canonical channel key. Used for key-based sorting and to read the walk the Sources key names the head of.
+ * string comparison. Sources values use the label of the head of the channel's rank for human-meaningful sort order, so a sort follows the order the user set. This is
+ * the single source of truth for channel sort key extraction, read by the keyed sort and by the table's rendered sort values.
+ * @param channel - The channel every key reads: the listing's channel, whose binding is the head of its rank.
+ * @param key - The canonical channel key. Used for key-based sorting and to read the rank the Sources key names the head of.
  * @param field - The sort field to extract.
  * @returns A lowercase string suitable for comparison-based sorting.
  */
 export function getChannelSortKey(channel: ResolvedChannel, key: string, field: ChannelSortField): string {
 
-  // Every caller holds the listing's channel, whose binding is already its first source's, so the keys read from it reflect the source the next tune tries without
-  // resolving it again. The Sources key alone ranks the channel's sources, to name the first source as its cell does, and a sort reads each entry's key once, so a sort
-  // by Sources ranks once per row. For identity fields (name, stationId, channelNumber), the flattener eagerly sets these on all entries, so the values are the same
-  // whichever source the listing holds.
+  // Every caller holds the listing's channel, whose binding is already the head of its rank, so the keys read from it reflect that source without resolving it again.
+  // The Sources key alone ranks the channel's sources, to name the head as its row's sort value does, and a sort reads each entry's key once, so a sort by Sources ranks
+  // once per row. For identity fields (name, stationId, channelNumber), the flattener eagerly sets these on all entries, so the values are the same whichever source
+  // the listing holds.
   const effective = channel;
 
   switch(field) {
@@ -110,12 +124,8 @@ export function getChannelSortKey(channel: ResolvedChannel, key: string, field: 
 
     case "service": {
 
-      // The first name the row's Sources cell shows: the label of the first source the next tune walks, so a custom source or a :predefined original keys by the
-      // group's label the cell names it with, and a source its channel's list gives no label keys by the channel's own, as the cell falls back. A channel with nothing
-      // to walk names no source, so it keys as a channel with no tags does, after every row naming one in an ascending sort.
-      const first = getTuneWalk(key)[0];
-
-      return (first === undefined) ? "zz" : (getSourceLabel(first) ?? getChannelServiceLabel(effective)).toLowerCase();
+      // The label of the head of the channel's rank, read from the rank alone, so a sort ranks each channel once and asks nothing more of its sources.
+      return getSourcesSortKey(effective, getEffectiveOrder(key)[0]);
     }
 
     case "stationId": {

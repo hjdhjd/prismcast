@@ -4,10 +4,10 @@
  * GET /auth/status. The login flow requires a real Chrome browser to actually authenticate; without one, startLoginMode() returns success=false with "Browser is
  * not connected." We cover the paths that can be exercised as written in a unit test: the request validation (channel, service and url missing or not text), the
  * unknown-channel and unknown-service 404s, the channel taken ahead of a service posted beside it, the login-when-disconnected 409 by URL and by service, the noop
- * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's login alert against a health store on a test clock, and the always-on
- * getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain its service list
- * page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries into its session
- * through the login-end observer.
+ * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's or a site's login alert against a health store on a test clock, and
+ * the always-on getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain
+ * its service list page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries into
+ * its session through the login-end observer.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -281,8 +281,9 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
   // The reference instant the store's clock starts at, so a row's expected timestamps read as that instant rather than an absolute epoch.
   const BASE_TIME_MS = 1700000000000;
 
-  // The registrable domain of the Fios provider's guide page, the key its needs-login flag is recorded under.
+  // The registrable domain of the Fios provider's guide page, the key its needs-login flag is recorded under, and the domain of a site no provider owns.
   const FIOS_DOMAIN = "verizon.com";
+  const SITE_DOMAIN = "usanetwork.com";
 
   let dispose: () => Promise<void>;
 
@@ -315,7 +316,7 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
     assert.equal(status, 400);
     assert.equal(body.success, false);
-    assert.equal(body.error, "A service must be provided.");
+    assert.equal(body.error, "A service or a domain must be provided.");
   });
 
   // The service is read as text, so a value of another type answers as no service does, rather than missing every provider's slug as not found.
@@ -326,13 +327,23 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
       const { body, status } = await postDismiss({ service });
 
       assert.equal(status, 400);
-      assert.equal(body.error, "A service must be provided.");
+      assert.equal(body.error, "A service or a domain must be provided.");
     });
   }
 
+  test("returns 400 with the required sentence when the domain is not text and no service is given", async () => {
+
+    // The domain is read as text as the service is, so a value of another type clears nothing and answers the required sentence.
+    const { body, status } = await postDismiss({ domain: 7 });
+
+    assert.equal(status, 400);
+    assert.equal(body.error, "A service or a domain must be provided.");
+  });
+
   test("returns 404 for a service tag no provider module has as its slug", async () => {
 
-    // Disney+ is a service the service list knows, but no provider module carries it, so it has no guide page and its domain is never flagged.
+    // Disney+ is a service the service list knows, but no provider module carries it, so its tag names no guide page whose domain a dismissal by service could
+    // clear; a flag on Disney+'s own domain is dismissed by that domain.
     const { body, status } = await postDismiss({ service: "disneyplus" });
 
     assert.equal(status, 404);
@@ -357,6 +368,30 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
       assert.equal(getDomainAuthState(FIOS_DOMAIN), null, "the needs-login flag is cleared");
       assert.equal(captured.length, 1, "exactly one health event");
       assert.equal(captured[0]?.domain, FIOS_DOMAIN, "the event names the provider's domain");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("clears a flagged site's domain, given as the domain, back to unknown with one health event", async () => {
+
+    // A site no provider owns is dismissed by the domain its flag is kept under, which the alert's Dismiss carries for it.
+    const captured: HealthEvent[] = [];
+
+    markDomainAuthRequired(SITE_DOMAIN);
+
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      const { body, status } = await postDismiss({ domain: SITE_DOMAIN });
+
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      assert.equal(getDomainAuthState(SITE_DOMAIN), null, "the needs-login flag is cleared");
+      assert.equal(captured.length, 1, "exactly one health event");
+      assert.equal(captured[0]?.domain, SITE_DOMAIN, "the event names the site's domain");
     } finally {
 
       unsubscribe();

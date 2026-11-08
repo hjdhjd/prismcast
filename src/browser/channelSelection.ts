@@ -74,6 +74,10 @@ const strategies: Record<string, ChannelStrategyEntry> = Object.fromEntries([
   [ "tileClick", tileClickStrategy ]
 ]) as Record<string, ChannelStrategyEntry>;
 
+// The provider modules by the auth domain each files its marks under, derived once from the registry as the strategy dispatch is. The registry is fixed at import
+// and no guide URL changes after it, so the index holds for the life of the process and a domain-level read costs one lookup.
+const providersByDomain: ReadonlyMap<string, readonly ProviderModule[]> = Map.groupBy(providerModules, (provider) => resolveProviderAuthDomain(provider));
+
 // Register provider module profiles with the profile resolution system. This happens at module evaluation time so profiles are available before any startup
 // code runs. Providers that define a profile and profileName have their profile registered via the setter in sites.ts, avoiding circular dependencies.
 for(const provider of providerModules) {
@@ -313,11 +317,11 @@ export function getProviderGuideUrls(): Record<string, string> {
  * observation (a sign-in wall sighting, the login check after a login window closes) to the providers it applies to. Guide URLs and login URLs on the same
  * service extract to the same registrable domain, so callers pass extractDomain() of whichever URL they hold, and each provider is matched by its own auth domain.
  * @param domain - The registrable domain to match (as produced by extractDomain(), e.g., "sling.com").
- * @returns Array of matching provider modules, empty when no registered provider's guide lives on the domain.
+ * @returns The matching provider modules in registry order, the index's own list and so read-only, empty when no registered provider's guide lives on the domain.
  */
-export function getProvidersForDomain(domain: string): ProviderModule[] {
+export function getProvidersForDomain(domain: string): readonly ProviderModule[] {
 
-  return providerModules.filter((p) => resolveProviderAuthDomain(p) === domain);
+  return providersByDomain.get(domain) ?? [];
 }
 
 /**

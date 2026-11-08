@@ -11,12 +11,12 @@ import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap,
-  getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, hasOwnOrder, resolvePredefinedVariant } from "../../../config/services.ts";
+  getServiceMeta, getServiceTagForChannel, getSourceLabel, hasOwnOrder, readTuneWalk, resolvePredefinedVariant } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
-import { getChannelSortKey, sortChannels } from "../../../config/channelSort.ts";
+import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
@@ -866,10 +866,10 @@ export function resolveChannelRowInputs(key: string, entry?: ChannelListingEntry
 export type ChannelRecord = NonNullable<ReturnType<typeof getChannelHealth>> & { readonly label: string };
 
 /**
- * Reads the record a channel's health and login icons describe: its last tune's, standing while the channel's first source is the one that tune began with. A record
- * whose source the channel does not name, a source deleted or its channel's sources rewritten, is retired, because no label could say where it played.
+ * Reads the record a channel's health and login icons describe: its last tune's, standing while the channel's first source is the one it was when that tune began.
+ * A record whose source the channel does not name, a source deleted or its channel's sources rewritten, is retired, because no label could say where it played.
  * @param key - The channel key.
- * @param firstSource - The channel's first source, the head of what its next tune walks.
+ * @param firstSource - The channel's first source, the head of the channel's order.
  * @returns The record with its source's label, or null when none stands.
  */
 export function readChannelRecord(key: string, firstSource: string): Nullable<ChannelRecord> {
@@ -994,15 +994,16 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const isPredefined = isPredefinedChannel(key);
   const isDisabled = isPredefinedChannelDisabled(key);
 
-  // What the next tune walks, the one rank this row reads. Asking why a channel has nothing to walk ranks again, so only such a row pays for it.
-  const walk = getTuneWalk(key);
+  // What the next tune walks and the head of the rank it walks from, the one rank this row reads. Asking why a channel has nothing to walk ranks again, so only such a
+  // row pays for it.
+  const { first, walk } = readTuneWalk(key);
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
 
-  // The first source's domain, which the Sources cell's first icon reads.
+  // The domain of the first source the next tune tries, which the Sources cell's first icon reads.
   const authDomain = getAuthDomainForChannel(walk[0] ?? key);
 
-  // The record the login and health icons describe, read against the first source the next tune tries.
-  const record = readChannelRecord(key, walk[0] ?? key);
+  // The record the login and health icons describe, read against the head of the channel's rank, the first source its marks file it under.
+  const record = readChannelRecord(key, first);
 
   // A channel's name, as its row and the labels of its row's controls read it.
   const safeName = escapeHtml(channel.name ?? key);
@@ -1049,9 +1050,9 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   displayLines.push("<td data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "name")) + "\"" + logoAttr +
     "><span class=\"channel-name-cell\">" + safeName + "</span></td>");
 
-  // Sources column: what the next tune tries, in the button that opens the channel's sources. The sort reads the first source's label, whatever the cell says of the
-  // rest.
-  displayLines.push("<td data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "service")) + "\">" +
+  // Sources column: what the next tune tries, in the button that opens the channel's sources. The sort value is the label of the head of the channel's rank, the row's
+  // own read, so the row ranks once, and a channel with nothing to walk hands none.
+  displayLines.push("<td data-sort-value=\"" + escapeHtml(getSourcesSortKey(channel, (walk.length > 0) ? first : undefined)) + "\">" +
     generateSourcesCell({ authDomain, channel, key, safeName, serviceMeta, walk }) + "</td>");
 
   // Optional columns: Number, HDHR, Station ID, Profile, Selector - every optional column except Tags is rendered here individually; Tags is rendered
@@ -1117,12 +1118,12 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     "data-click-action=\"" + ACTIONS.showEditForm + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_EDIT + "</button>");
 
   // Position 2: Login for enabled channels, placeholder for disabled predefined. The icon opens the panel listing each of the channel's sources, and it reads the
-  // panel's answer for the source the channel's record names, or with no record standing for the source the next tune tries first, so the two agree: green verified,
-  // red needs login, neutral not yet verified, and neutral with no state named for a URL with no service behind it. Its .dropdown wrapper is what the outside closer
-  // leaves open, as the copy menu's is.
+  // panel's answer for the source the channel's record names, or with no record standing for the head of the channel's rank, the source the user ranked first even
+  // while a tune tries it last, so the two agree: green verified, red needs login, neutral not yet verified, and neutral with no state named for a URL with no
+  // service behind it. Its .dropdown wrapper is what the outside closer leaves open, as the copy menu's is.
   if(!isDisabled) {
 
-    const loginSource = record?.source ?? walk[0] ?? key;
+    const loginSource = record?.source ?? first;
     const login = describeSourceLogin(loginSource);
     const loginColorClass = (login.status === "verified") ? " health-success" : (login.status === "needsLogin") ? " health-failed" : "";
 

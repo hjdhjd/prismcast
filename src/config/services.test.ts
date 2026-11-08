@@ -14,8 +14,8 @@ import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrder
   getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
   getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
   getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix, isChannelAvailableByService,
-  isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources, resolveChannelAuthDomain, resolvePredefinedVariant,
-  setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
+  isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain,
+  resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
@@ -1233,6 +1233,27 @@ describe("a channel's source order", () => {
       assert.deepEqual(getTuneWalk("chan-sling"), ["chan-yttv"], "a URL naming a source the list leaves out tunes the head alone");
       assert.deepEqual(getTuneWalk("chan"), [ "chan-yttv", "chan" ], "and the canonical key walks the whole order");
     });
+
+    test("readTuneWalk answers the walk beside the head of the rank, the head getFirstSource reads, with a list, with none, for a variant key and with nothing to walk",
+      () => {
+
+        // With no list the walk is cut to its head, and the head is still the rank's.
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan", walk: ["chan"] }, "no list: the head alone, which is the rank's");
+        assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
+
+        setServiceOrder([ "direct", "yttv", "hulu" ]);
+
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan-yttv", walk: [ "chan-yttv", "chan" ] }, "a list: the whole order, led by the rank's head");
+        assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
+        assert.deepEqual(readTuneWalk("chan-sling"), { first: "chan-yttv", walk: ["chan-yttv"] }, "a variant key the list leaves out: the head of the rank alone");
+        assert.equal(readTuneWalk("chan-sling").first, getFirstSource("chan-sling"), "the head getFirstSource reads");
+        assert.deepEqual(readTuneWalk("chan-yttv"), { first: "chan-yttv", walk: ["chan-yttv"] }, "an eligible variant key: itself alone, its own head");
+
+        setChannelSources({ chan: { off: [ "chan", "chan-yttv" ] } });
+
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan", walk: [] }, "nothing to walk: the key itself as the head");
+        assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
+      });
   });
 
   describe("getChannelAvailability", () => {

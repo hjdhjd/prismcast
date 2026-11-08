@@ -4,17 +4,20 @@
  * to stream-id lookup index (channelToStreamId), the in-flight termination guard set (terminationInitiated), and the authoritative terminateStream() function that
  * tears down every resource associated with a stream. The terminateStream tests focus on the contract: safe repeated calls, registry removal, channel-mapping
  * cleanup, preroll-timer cancellation, the abort controller the stream's registration registered signaled and released, the capture stream's destroy ahead of
- * segmenter.stop(), and "terminated" event emission.
+ * segmenter.stop(), "terminated" event emission, and the note of the service an established stream held a slot on, made once the registry has let it go.
  */
 import type { FMP4SegmenterResult, KeyframeStats } from "./fmp4Segmenter.ts";
 import { LOG, getAbortController } from "../utils/index.ts";
 import type { VideoClock, VideoRate } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
+import { createPendingEntry, serviceStreamReader } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { noteStreamEstablished, readStreamLimit, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureStream } from "../browser/index.ts";
+import type { DemotionEvent } from "../config/demotion.ts";
 import { EventEmitter } from "node:events";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
@@ -24,7 +27,6 @@ import { VIDEO_RATE_EVENT } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { capturingLog } from "../testing.helpers.ts";
 import { createCaptureSession } from "./captureSession.ts";
-import { createPendingEntry } from "./hls.ts";
 import { createRecoveryMetrics } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
@@ -177,13 +179,16 @@ describe("terminateStream", () => {
 
   beforeEach(() => {
 
-    // We disable graceful shutdown by default so the page-close branch executes if reached. Tests that need graceful shutdown enable it explicitly.
+    // We disable graceful shutdown by default so the page-close branch executes if reached. Tests that need graceful shutdown enable it explicitly. Every row
+    // starts with an empty demotion memory, because a termination notes the service its stream held a slot on.
     setGracefulShutdown(false);
+    resetSourceDemotion();
   });
 
   afterEach(() => {
 
     setGracefulShutdown(false);
+    resetSourceDemotion();
   });
 
   test("removes the stream from the registry", () => {
@@ -490,6 +495,33 @@ describe("terminateStream", () => {
     terminateStream(entry.id, entry.channelName ?? "", "test");
 
     assert.equal(closeCalled, true, "page.close called when not in graceful shutdown");
+  });
+
+  test("ends an established stream holding its service at its limit and turns that reading off with one event, noted once the registry has let it go", () => {
+
+    const page = { close: async (): Promise<void> => undefined, isClosed: (): boolean => false } as unknown as StreamRegistryEntry["page"];
+    const entry = makeRegistryEntry({ page, url: "https://stream.directv.com" });
+    const domain = "directv.com";
+    const events: DemotionEvent[] = [];
+
+    setServiceStreamReader(serviceStreamReader);
+    registerStream(entry);
+    noteStreamEstablished(domain);
+
+    assert.equal(readStreamLimit(domain), "full", "precondition: the stream holds the service's one declared stream");
+
+    const unsubscribe = subscribeToDemotion((event) => { events.push(event); });
+
+    try {
+
+      terminateStream(entry.id, entry.channelName ?? "", "test");
+    } finally {
+
+      unsubscribe();
+    }
+
+    assert.equal(readStreamLimit(domain), null, "the ended stream holds no slot, so the service reads below its limit");
+    assert.deepEqual(events, [{ domain }], "and the reading's turn publishes once");
   });
 
   test("skips closing the page during graceful shutdown (avoid 'Target closed' error)", () => {

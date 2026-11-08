@@ -29,7 +29,19 @@ import { initializeDataDir } from "../config/paths.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
 import os from "node:os";
 import path from "node:path";
+import { resetSourceDemotion } from "../config/demotion.ts";
 import { systemClock } from "homebridge-plugin-utils";
+
+// Every row starts with an empty demotion memory and leaves one, because a source a row's tune fails is tried last by every later tune in the process.
+beforeEach(() => {
+
+  resetSourceDemotion();
+});
+
+afterEach(() => {
+
+  resetSourceDemotion();
+});
 
 // What each row's setups were handed, and the unwinding each one owes.
 let handed: StreamSetupOptions[] = [];
@@ -155,7 +167,8 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     await moments.afterValidation?.();
 
-    const streamId = await initializeStream({ channelName, clientAddress: null, sources: validation.sources }, makeDeps(moments.duringSetup));
+    const streamId = await initializeStream({ channelName, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+      makeDeps(moments.duringSetup));
 
     assert.notEqual(streamId, null, "the tune completes");
 

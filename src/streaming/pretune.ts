@@ -337,6 +337,7 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
 
         channelName: channelId,
         clientAddress: null,
+        firstSource: validation.firstSource,
         preTuned: true,
         sources: validation.sources
       });

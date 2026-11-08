@@ -8,8 +8,11 @@ import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
+import { readSourceFailure, readStreamLimit } from "./demotion.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import type { ProcessWriteResult } from "./index.ts";
+import type { StreamLimitReading } from "./demotion.ts";
+import { getDomainAuthState } from "./health.ts";
 import { getDomainConfig } from "./profiles.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
 import { writeProcessFields } from "./index.ts";
@@ -191,9 +194,10 @@ export function getAuthDomainForChannel(key: string): string {
 }
 
 /**
- * Returns the auth domain a channel resolves to under its current service order: the domain of the source getFirstSource names for the canonical key. A tune's
- * health mark and its delivered-size records are filed under the source that tune reached, with that source's own domain read through getAuthDomainForChannel, so
- * this read answers only where the channel's next tune begins.
+ * Returns the auth domain of the head of a channel's rank under its current service order: the domain of the source getFirstSource names for the canonical key,
+ * read before any source that probably cannot play moves to the end of the walk. A tune's health mark and its delivered-size records are filed under the source
+ * that tune reached, with that source's own domain read through getAuthDomainForChannel, so this read answers the domain of the source the user ranked first, which
+ * a tune passes over while that source cannot play.
  * @param canonicalKey - The canonical channel key.
  * @returns The auth domain of the selected service variant, or empty string if the channel or its URL cannot be resolved.
  */
@@ -1253,17 +1257,168 @@ export function getUnlistedSources(canonicalKey: string): readonly SourceEntry[]
 }
 
 /**
- * Gets the sources a tune of this key walks, in order: its effective order, cut to its head while no list is saved, because no list means no fallback, and cut to its
- * head for a variant key, because a URL naming a source tunes that source alone while it is eligible and the head of the rank alone while it is not. This is the one
- * read of what a tune walks, for every surface that names what follows the first source.
+ * Why a tune tries a source after every other source: its service is at its stream limit, it failed for its own reason within RECENT_FAILURE_MS, or its domain
+ * needs a login.
+ */
+export type DemotionReason = "atLimit" | "failedRecently" | "needsLogin";
+
+/**
+ * Reads whether a source is one no login is tracked for: a channel's custom source, or a channel the user added on Channel Website, each a URL the user typed. The
+ * login panel reads such a source as untracked, and no login state of its domain demotes it, so the panel, the source's chip and the order agree.
+ * @param sourceKey - The source's key.
+ * @returns True when no login is tracked for the source.
+ */
+export function isUntrackedSource(sourceKey: string): boolean {
+
+  const canonicalKey = getCanonicalKey(sourceKey);
+  const source = listSources(canonicalKey).find(({ key }) => (key === sourceKey));
+
+  if(source?.custom) {
+
+    return true;
+  }
+
+  return (sourceKey === canonicalKey) && !Object.hasOwn(PREDEFINED_CHANNELS, canonicalKey) && (source?.tag === "direct");
+}
+
+/**
+ * Reads whether a tracked source's domain needs a login, the reason a tune tries the source last until the user logs in. The domain's state is read first, because
+ * almost no domain needs a login and the untracked test walks the channel's sources.
+ * @param sourceKey - The source's key.
+ * @returns True when the source's domain reads needs-login and a login is tracked for it.
+ */
+export function sourceNeedsLogin(sourceKey: string): boolean {
+
+  return (getDomainAuthState(getAuthDomainForChannel(sourceKey))?.status === "needsLogin") && !isUntrackedSource(sourceKey);
+}
+
+/**
+ * Reads a source's recent failure under the binding a tune of the source reads, so a failure the user's edit of the source answered reads as none.
+ * @param sourceKey - The source's key.
+ * @returns The phrase the failure reads, as in "did not find the channel", or null when the source has not failed recently.
+ */
+export function getRecentFailurePhrase(sourceKey: string): Nullable<string> {
+
+  const channel = getResolvedChannel(sourceKey);
+
+  return channel ? readSourceFailure(sourceKey, channel) : null;
+}
+
+/**
+ * Reads whether a source's service is at its stream limit, and why, under the domain of the URL a tune of the source opens, which the registry counts a stream's
+ * service by and the health bridge patches a row by.
+ * @param sourceKey - The source's key.
+ * @returns Why the service is at its limit, or null when it is not.
+ */
+export function getStreamLimitReading(sourceKey: string): Nullable<StreamLimitReading> {
+
+  return readStreamLimit(getAuthDomainForChannel(sourceKey));
+}
+
+/**
+ * Reads why a tune tries a source after every other source.
+ * @param sourceKey - The source's key.
+ * @returns Each reason that holds, empty when nothing holds the source back.
+ */
+export function getDemotionReasons(sourceKey: string): DemotionReason[] {
+
+  const reasons: DemotionReason[] = [];
+
+  if(getStreamLimitReading(sourceKey) !== null) {
+
+    reasons.push("atLimit");
+  }
+
+  if(getRecentFailurePhrase(sourceKey) !== null) {
+
+    reasons.push("failedRecently");
+  }
+
+  if(sourceNeedsLogin(sourceKey)) {
+
+    reasons.push("needsLogin");
+  }
+
+  return reasons;
+}
+
+/**
+ * The sources a tune of a key may try, beside the head of the rank they come from, in rank order.
+ */
+export interface TuneCut {
+
+  // The head of the channel's rank, or the key itself when the channel has no eligible source.
+  readonly first: string;
+
+  // The source keys a tune of the key may try, in rank order, empty when the channel has no eligible source.
+  readonly sources: readonly string[];
+}
+
+/**
+ * Reads the sources a tune of this key may try and the head of the rank they come from, ranking once: the effective order, cut to its head while no list is saved,
+ * because no list means no fallback, and cut to its head for a variant key, because a URL naming a source tunes that source alone while it is eligible and the head of
+ * the rank alone while it is not. This is the one statement of the cut. The walk orders these same sources, so a reader asking only which sources a tune may try
+ * reads them here and reads no source's reasons.
+ * @param key - The canonical channel key or a variant key.
+ * @returns The head of the rank and the sources.
+ */
+export function readTuneCut(key: string): TuneCut {
+
+  const order = getEffectiveOrder(key);
+
+  return { first: order[0] ?? key, sources: ((serviceOrder.length === 0) || isServiceVariant(key)) ? order.slice(0, 1) : order };
+}
+
+/**
+ * What a tune of a key walks, beside the head of the rank it walks from, read from the one rank.
+ */
+export interface TuneWalk {
+
+  // The head of the channel's rank, which its record, its login icon and its Sources sort read, or the key itself when the channel has no eligible source.
+  readonly first: string;
+
+  // The source keys a tune of the key walks, in order, every source that probably cannot play after the rest, empty when the channel has no eligible
+  // source.
+  readonly walk: readonly string[];
+}
+
+/**
+ * Reads what a tune of this key walks and the head of the rank it walks from: the sources readTuneCut answers, every source that probably cannot play moved after the
+ * rest, each part in its rank order, so such a source is still tried when nothing else plays and takes its place again once its reason clears. The head stays the rank's
+ * own, because a reason is transient and the channel's record, login icon and Sources sort read the source the user ranked. This is the one read of what a tune walks,
+ * and a surface that reads a channel's walk and its record takes them here, so the record is read under the head of the same rank the walk came from.
+ * @param key - The canonical channel key or a variant key.
+ * @returns The head of the rank and the walk.
+ */
+export function readTuneWalk(key: string): TuneWalk {
+
+  const { first, sources } = readTuneCut(key);
+
+  // A walk of one source is the same whatever holds that source back, so it reads no reason.
+  if(sources.length < 2) {
+
+    return { first, walk: sources };
+  }
+
+  const ahead: string[] = [];
+  const demoted: string[] = [];
+
+  for(const sourceKey of sources) {
+
+    ((getDemotionReasons(sourceKey).length === 0) ? ahead : demoted).push(sourceKey);
+  }
+
+  return { first, walk: [ ...ahead, ...demoted ] };
+}
+
+/**
+ * Gets the sources a tune of this key walks, in order, for every surface that names what follows the first source and reads no record: the walk readTuneWalk answers.
  * @param key - The canonical channel key or a variant key.
  * @returns The source keys in order, empty when the channel has no eligible source.
  */
 export function getTuneWalk(key: string): readonly string[] {
 
-  const order = getEffectiveOrder(key);
-
-  return ((serviceOrder.length === 0) || isServiceVariant(key)) ? order.slice(0, 1) : order;
+  return readTuneWalk(key).walk;
 }
 
 /**
@@ -1313,8 +1468,9 @@ export function shortestFirst(order: readonly string[], sources: readonly Source
 }
 
 /**
- * Gets the sources a tune of this key walks, in order: every eligible source of the channel, ranked. A variant key answers itself first when it is eligible, so a URL
- * naming a source tunes that source.
+ * Gets a channel's rank: every eligible source of the channel, in the order the list and the channel's own order give them, read before any source that probably
+ * cannot play moves to the end of the walk, which readTuneWalk applies. A variant key answers itself first when it is eligible, so a URL naming a source tunes that
+ * source.
  * @param key - The canonical channel key or a variant key.
  * @returns The source keys in order, empty when the channel has no eligible source.
  */
@@ -1333,7 +1489,8 @@ export function getEffectiveOrder(key: string): readonly string[] {
 }
 
 /**
- * Gets the source the next tune of this key tries first.
+ * Gets the head of a channel's rank, the source the user ranked first, which the channel's record and the playlist's service filter read: the source a tune tries
+ * first unless that source probably cannot play.
  * @param key - The canonical channel key or a variant key.
  * @returns The head of the effective order, or the key itself when the channel has no eligible source.
  */

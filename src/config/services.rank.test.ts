@@ -2,14 +2,22 @@
  *
  * services.rank.test.ts: The effective order a tune walks, read over the real catalog, so a row's input is a channel a user holds and its answer is what that user's next
  * tune tries. The service list and the channel's named sources are set directly, because the store's lifecycle has its own rows in test/e2e/persistence, and a row with a
- * user override builds the groups over a copy of the catalog carrying it, as the merged map does.
+ * user override builds the groups over a copy of the catalog carrying it, as the merged map does. The walk's last describe reads the sources that probably cannot
+ * play, each moved after the rest, with the health store on a test clock and the demotion memory emptied for every row, a service at its stream limit read through
+ * the production stream reader its rows register.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, findServiceEntries, findServiceEntry, getChannelServiceTags, getEffectiveOrder, getFirstSource, getServiceGroup, getServiceTagForChannel,
-  getSourceListTag, hasAlternativeService, isChannelAvailableByService, setChannelSources, setServiceOrder } from "./services.ts";
+import { buildServiceGroups, findServiceEntries, findServiceEntry, getAuthDomainForChannel, getChannelServiceTags, getDemotionReasons, getEffectiveOrder,
+  getFirstSource, getResolvedChannel, getServiceGroup, getServiceTagForChannel, getSourceListTag, hasAlternativeService, isChannelAvailableByService, readTuneWalk,
+  setChannelSources, setServiceOrder } from "./services.ts";
+import { recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ResolvedChannelMap } from "../types/index.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { markDomainAuthRequired } from "./health.ts";
+import { serviceStreamReader } from "../streaming/hls.ts";
+import { useHealthStoreOnClock } from "./health.helpers.ts";
 
 // The catalog's amcthrillers on sling, with its yttv variant, and a user override of it on another service's URL.
 const OVERRIDE_URL = "https://www.hulu.com/live";
@@ -42,6 +50,7 @@ beforeEach(() => {
   setServiceOrder([]);
   setChannelSources({});
   buildServiceGroups(PREDEFINED_CHANNELS);
+  resetSourceDemotion();
 });
 
 afterEach(() => {
@@ -49,6 +58,7 @@ afterEach(() => {
   setServiceOrder([]);
   setChannelSources({});
   buildServiceGroups({});
+  resetSourceDemotion();
 });
 
 describe("the effective order under a list not chosen", () => {
@@ -381,5 +391,113 @@ describe("a copy of a source the group holds", () => {
     buildOver({ "amcthrillers-own": { ...catalog, canonicalKey: "amcthrillers", channelSelector: "Own Spelling" } });
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => variant.key), [ "amcthrillers", "amcthrillers-own", "amcthrillers-yttv" ]);
+  });
+});
+
+describe("the walk with sources that probably cannot play", () => {
+
+  let disposeHealthStore: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    // The health store on a clock of its own, so a needs-login mark stamps virtual time and its debounced flush never writes to a real data directory.
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock(1700000000000));
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  /**
+   * Records a recent failure of a source under the binding a tune of it reads, as a walk that failed it would.
+   * @param sourceKey - The source's key.
+   */
+  function failRecently(sourceKey: string): void {
+
+    const channel = getResolvedChannel(sourceKey);
+
+    assert.ok(channel, "precondition: the source resolves");
+    recordSourceFailure({ channel, phrase: "did not find the channel", sourceKey });
+  }
+
+  test("moves a source whose domain needs login and one that failed recently after the rest, each part in its rank order", () => {
+
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+    failRecently("cnn-hulu");
+
+    assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", walk: [ "cnn-yttv", "cnn", "cnn-hulu" ] }, "the head of the rank stays the website, tried after YouTube TV");
+    assert.deepEqual(getDemotionReasons("cnn"), ["needsLogin"]);
+    assert.deepEqual(getDemotionReasons("cnn-hulu"), ["failedRecently"]);
+    assert.deepEqual(getDemotionReasons("cnn-yttv"), []);
+  });
+
+  test("leaves the rank and its head unmoved, so the record, the filter and the bindings read the source the user ranked first", () => {
+
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+
+    assert.deepEqual(getEffectiveOrder("cnn"), [ "cnn", "cnn-hulu", "cnn-yttv" ]);
+    assert.equal(getFirstSource("cnn"), "cnn");
+  });
+
+  test("moves nothing with no list saved or for a variant key, each walking its head alone", () => {
+
+    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+    failRecently("cnn-hulu");
+
+    assert.deepEqual(readTuneWalk("cnn").walk, ["cnn"], "with no list the walk is its head alone, though the head needs a login");
+
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+
+    assert.deepEqual(readTuneWalk("cnn-hulu").walk, ["cnn-hulu"], "a URL naming a source tunes that source, though it failed recently");
+  });
+
+  test("never moves an untracked source for its domain's login, and moves it when it failed recently", () => {
+
+    overrideAmcThrillers();
+    setServiceOrder([ "direct", "sling", "hulu" ]);
+    markDomainAuthRequired(getAuthDomainForChannel("amcthrillers"));
+
+    assert.deepEqual(getDemotionReasons("amcthrillers"), [], "the custom source's login is tracked by nothing");
+    assert.deepEqual(readTuneWalk("amcthrillers").walk, [ "amcthrillers", "amcthrillers:predefined" ], "so it stays first");
+
+    failRecently("amcthrillers");
+
+    assert.deepEqual(readTuneWalk("amcthrillers").walk, [ "amcthrillers:predefined", "amcthrillers" ], "while its own failure moves it last");
+  });
+
+  describe("a service at its stream limit, with the production stream reader registered", () => {
+
+    beforeEach(() => {
+
+      setServiceStreamReader(serviceStreamReader);
+    });
+
+    test("moves a source on a domain a held-none mark holds after the rest, which needs no stream registered", () => {
+
+      setServiceOrder([ "direct", "hulu", "yttv" ]);
+      recordStreamLimit({ domain: getAuthDomainForChannel("cnn-hulu"), held: 0 });
+
+      assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", walk: [ "cnn", "cnn-yttv", "cnn-hulu" ] }, "Hulu is tried last, the head of the rank unmoved");
+      assert.deepEqual(getDemotionReasons("cnn-hulu"), ["atLimit"]);
+    });
+
+    test("asks the held count only for a domain a limit is known for, so a service with none costs no read of the registry", () => {
+
+      const asked: string[] = [];
+
+      setServiceStreamReader({ ...serviceStreamReader, heldCount: (domain, omitStreamId): number => {
+
+        asked.push(domain);
+
+        return serviceStreamReader.heldCount(domain, omitStreamId);
+      } });
+      setServiceOrder([ "direct", "directv", "hulu" ]);
+
+      assert.deepEqual(readTuneWalk("abc").walk, [ "abc", "abc-directv", "abc-hulu" ], "with no stream held nothing moves");
+      assert.deepEqual(asked, [getAuthDomainForChannel("abc-directv")], "and the count is asked once, for the one service that declares a limit");
+    });
   });
 });
