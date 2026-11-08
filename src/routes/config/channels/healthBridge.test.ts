@@ -3,14 +3,16 @@
  * healthBridge.test.ts: Tests for the reactive bridge that translates health/auth state changes into channel table patches over SSE. The bridge enforces the
  * single-source-of-truth rule for channel row presentation - server renders, client applies. These tests assert the routing behavior, the affected-keys
  * resolution, the reach of the domain fan-out across rows the listing hides and across every source a row's walk names, the demotion memory's patches, the
- * snapshot-time catch-up patch, and the unsubscribe contract.
+ * snapshot-time catch-up patch, the changes naming a source no channel lists, and the unsubscribe contract.
  */
+import type { HealthEvent, MarkedTune } from "../../../config/health.ts";
+import { RECENT_FAILURE_MS, clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../../../config/demotion.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildSnapshotChannelPatch, installHealthBridge, resolveAffectedKeys } from "./healthBridge.ts";
-import { clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../../../config/demotion.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels } from "../../../config/userChannels.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels, mutateChannels,
+  removeUserChannel } from "../../../config/userChannels.ts";
+import { flushHealthStateNow, loadHealthState, markDomainAuth, markSourceFailed, markSourcePlayed, subscribeToHealth } from "../../../config/health.ts";
 import { getAuthDomainForChannel, getResolvedChannel, mutateServiceOrder, readTuneWalk, setChannelSources, setServiceOrder } from "../../../config/services.ts";
-import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
@@ -18,6 +20,9 @@ import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
+
+// How long a failure holds its source in a lower band, a copy of the health store's window, which the module does not export.
+const BAND_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 // Every row starts with no list saved and an empty demotion memory and leaves them so, because each moves which sources a row's walk names.
 beforeEach(() => {
@@ -41,6 +46,30 @@ function failRecently(sourceKey: string): void {
 
   assert.ok(channel, "precondition: the source resolves");
   recordSourceFailure({ channel, phrase: "did not find the channel", sourceKey });
+}
+
+/**
+ * Builds what a tune of a source names in its result: the source's channel and auth domain as a tune of it resolves them.
+ * @param sourceKey - The source's key.
+ * @returns The marked tune.
+ */
+function tuneOfSource(sourceKey: string): MarkedTune {
+
+  const channel = getResolvedChannel(sourceKey);
+
+  assert.ok(channel, "precondition: the source resolves");
+
+  return { channel, domain: getAuthDomainForChannel(sourceKey), source: sourceKey };
+}
+
+/**
+ * Reads the row keys of each channelUpdate a status subscriber captured.
+ * @param captured - The captured status events.
+ * @returns Each patch's row keys, in emission order.
+ */
+function patchedKeys(captured: readonly { event: string; data: unknown }[]): string[][] {
+
+  return captured.filter((entry) => entry.event === "channelUpdate").map((entry) => (entry.data as { rows: { key: string }[] }).rows.map(({ key }) => key));
 }
 
 describe("resolveAffectedKeys", () => {
@@ -106,7 +135,7 @@ describe("resolveAffectedKeys", () => {
       assert.notEqual(getAuthDomainForChannel("abc-hulu"), played, "precondition: the first source is on another domain");
       assert.equal(resolveAffectedKeys(event).includes("abc"), false, "precondition: with no record standing, the row reads nothing of that domain");
 
-      markChannelSuccess("abc", { domain: played, firstSource: "abc-hulu", source: "abc-yttv" });
+      markSourcePlayed("abc", tuneOfSource("abc-yttv"), false);
 
       assert.ok(resolveAffectedKeys(event).includes("abc"), "the row whose record names a source on the domain is re-rendered");
     } finally {
@@ -146,7 +175,7 @@ describe("resolveAffectedKeys", () => {
     assert.equal(declaredReads, 0, "and finding it asked no source's limit");
   });
 
-  test("includes a row under a demoted head whose record, filed under the head of its rank, names a source on the event's domain the walk does not hold", () => {
+  test("includes a row under a demoted head whose record, the source it last tuned, names a source on the event's domain the walk does not hold", () => {
 
     // YouTube TV leaves the list after the tune that played there, so only the record names it, and the website's recent failure moves the head of the walk.
     setServiceOrder(["hulu"]);
@@ -157,9 +186,9 @@ describe("resolveAffectedKeys", () => {
 
     assert.deepEqual(readTuneWalk("abc").walk, [ "abc-hulu", "abc" ], "precondition: the walk starts past the head and holds no YouTube TV source");
 
-    markChannelSuccess("abc", { domain: played, firstSource: "abc", source: "abc-yttv" });
+    markSourcePlayed("abc", tuneOfSource("abc-yttv"), false);
 
-    assert.ok(resolveAffectedKeys(event).includes("abc"), "the record read under the head of the rank names the event's domain");
+    assert.ok(resolveAffectedKeys(event).includes("abc"), "the record, the source the channel last tuned, names the event's domain");
   });
 });
 
@@ -191,7 +220,7 @@ describe("installHealthBridge", () => {
 
     try {
 
-      markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
+      markSourcePlayed("nbc", tuneOfSource("nbc"));
 
       const channelUpdates = captured.filter((e) => e.event === "channelUpdate");
 
@@ -217,7 +246,7 @@ describe("installHealthBridge", () => {
 
     try {
 
-      markChannelFailure("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
+      markSourceFailed("nbc", tuneOfSource("nbc"), "failed");
 
       const channelUpdates = captured.filter((e) => e.event === "channelUpdate");
 
@@ -258,14 +287,14 @@ describe("installHealthBridge", () => {
     const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
     const unsubscribeBridge = installHealthBridge();
 
-    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
+    markSourcePlayed("nbc", tuneOfSource("nbc"));
     unsubscribeBridge();
 
     const beforeUnsubscribe = captured.filter((e) => e.event === "channelUpdate").length;
 
     try {
 
-      markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
+      markSourcePlayed("abc", tuneOfSource("abc"));
 
       const afterUnsubscribe = captured.filter((e) => e.event === "channelUpdate").length;
 
@@ -276,13 +305,118 @@ describe("installHealthBridge", () => {
     }
   });
 
+  test("a result patches its source's channel alone, another channel on the service untouched, while a play that verifies the domain sweeps the service", () => {
+
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      setServiceOrder(["hulu"]);
+
+      const service = resolveAffectedKeys({ channelKey: "", domain: "hulu.com", status: "needsLogin", timestamp: 0 });
+
+      assert.ok(service.includes("abc") && (service.length > 1), "precondition: channels besides ABC read the Hulu domain");
+
+      markSourceFailed("abc", tuneOfSource("abc-hulu"), "failed");
+      markSourcePlayed("abc", tuneOfSource("abc-hulu"), false);
+
+      assert.deepEqual(patchedKeys(captured), [ ["abc"], ["abc"] ], "a failure and a play that verifies nothing each patch the source's channel alone");
+
+      markSourcePlayed("abc", tuneOfSource("abc-hulu"));
+
+      assert.deepEqual(patchedKeys(captured)[2]?.toSorted(), service.toSorted(), "a play that verifies the domain patches every channel reading it");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
+
+  test("a change naming a source whose channel was deleted while PrismCast runs patches no row and throws nothing, where its channel's row patched before", async () => {
+
+    const clock = new TestClock();
+    const captured: { event: string; data: unknown }[] = [];
+    const key = "bridge-deleted-channel";
+    const tune: MarkedTune = { channel: { url: "https://www.bridge-deleted.test/live" }, domain: "bridge-deleted.test", source: key };
+
+    resetSourceDemotion(clock);
+    await mutateChannels((data) => { data.channels[key] = { name: "Bridge Deleted", url: tune.channel.url }; });
+
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      markSourceFailed(key, tune, "failed");
+
+      assert.deepEqual(patchedKeys(captured), [[key]], "precondition: while the channel stands, its source's result patches its row");
+
+      await mutateChannels((data) => { removeUserChannel(data.channels, key); });
+
+      captured.length = 0;
+      markSourceFailed(key, tune, "failed");
+      recordSourceFailure({ channel: tune.channel, phrase: "did not find the channel", sourceKey: key });
+
+      assert.deepEqual(patchedKeys(captured), [], "a result and a recent failure naming the deleted channel's source patch no row");
+      assert.equal(buildSnapshotChannelPatch().rows.some((row) => row.key === key), false, "and the snapshot carries no row for it");
+
+      clock.advance(RECENT_FAILURE_MS);
+
+      assert.deepEqual(patchedKeys(captured), [], "nor does the recent failure's expiry");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
+
+  test("a band's lapse naming a source whose channel was deleted while PrismCast runs patches no row and throws nothing, though the lapse fires", async () => {
+
+    const clock = new TestClock();
+    const captured: { event: string; data: unknown }[] = [];
+    const lapses: HealthEvent[] = [];
+    const key = "bridge-lapsed-channel";
+    const tune: MarkedTune = { channel: { url: "https://www.bridge-lapsed.test/live" }, domain: "bridge-lapsed.test", source: key };
+
+    // The store on the row's clock, so the row moves the source's band window.
+    await loadHealthState(null, clock);
+    await mutateChannels((data) => { data.channels[key] = { name: "Bridge Lapsed", url: tune.channel.url }; });
+
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeHealth = subscribeToHealth((event) => { if((event.source === key) && (event.status === undefined)) { lapses.push(event); } });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      markSourceFailed(key, tune, "failed");
+
+      assert.deepEqual(patchedKeys(captured), [[key]], "precondition: while the channel stands, its source's result patches its row");
+
+      await mutateChannels((data) => { removeUserChannel(data.channels, key); });
+
+      captured.length = 0;
+
+      assert.doesNotThrow(() => { clock.advance(BAND_WINDOW_MS); }, "the lapse fires and throws nothing");
+      assert.equal(lapses.length, 1, "precondition: the source's lapse fired once its failure left the window");
+      assert.deepEqual(patchedKeys(captured), [], "and its change naming the deleted channel's source patches no row");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeHealth();
+      unsubscribeStatus();
+
+      // The advance fired the store's debounced write on the row's clock, so the row lands it before the data directory goes.
+      await flushHealthStateNow();
+    }
+  });
+
   test("emits one patch of a source's channel for each change of the demotion memory, and none once torn down", () => {
 
     const captured: { event: string; data: unknown }[] = [];
     const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
     const unsubscribeBridge = installHealthBridge();
-    const rowKeys = (data: unknown): string[] => (data as { rows: { key: string }[] }).rows.map(({ key }) => key);
-    const patchedKeys = (): string[][] => captured.filter((e) => e.event === "channelUpdate").map((e) => rowKeys(e.data));
 
     try {
 
@@ -292,12 +426,12 @@ describe("installHealthBridge", () => {
       failRecently("abc-hulu");
       clearSourceFailure({ channel, sourceKey: "abc-hulu" });
 
-      assert.deepEqual(patchedKeys(), [ ["abc"], ["abc"] ], "the record and the clear each patch the source's channel alone");
+      assert.deepEqual(patchedKeys(captured), [ ["abc"], ["abc"] ], "the record and the clear each patch the source's channel alone");
 
       unsubscribeBridge();
       failRecently("abc-hulu");
 
-      assert.equal(patchedKeys().length, 2, "and a torn-down bridge patches nothing more");
+      assert.equal(patchedKeys(captured).length, 2, "and a torn-down bridge patches nothing more");
     } finally {
 
       unsubscribeBridge();
@@ -360,21 +494,21 @@ describe("buildSnapshotChannelPatch", () => {
     assert.deepEqual(patch.rows, [], "no rows when no health state");
   });
 
-  test("returns a patch covering every channel touched by the in-memory health state (channel entries + domain siblings)", () => {
+  test("returns a patch covering every channel touched by the in-memory health state (the channels of sources holding results + domain siblings)", () => {
 
-    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
+    markSourcePlayed("nbc", tuneOfSource("nbc-hulu"), false);
     markDomainAuth("abc.com");
 
     const patch = buildSnapshotChannelPatch();
 
-    assert.ok(patch.rows.length >= 1, "snapshot patch covers at least the explicitly-recorded channel");
-    assert.ok(patch.rows.some((r) => r.key === "nbc"), "snapshot patch covers the recorded channelKey");
+    assert.ok(patch.rows.length >= 1, "snapshot patch covers at least the channel of the source holding a result");
+    assert.ok(patch.rows.some((r) => r.key === "nbc"), "snapshot patch covers the channel of the source holding a result");
   });
 
   test("the snapshot patch carries display rows and no edit form", () => {
 
     // The snapshot reaches every page that connects, so its rows carry display rows only, and the server builds a channel's edit form when the user opens Edit.
-    markChannelSuccess("nbc", { domain: "nbc.com", firstSource: "nbc", source: "nbc" });
+    markSourcePlayed("nbc", tuneOfSource("nbc"));
 
     const row = buildSnapshotChannelPatch().rows.find((r) => r.key === "nbc");
 

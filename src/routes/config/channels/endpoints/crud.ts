@@ -8,7 +8,8 @@
  * Endpoints:
  *   POST   /config/channels                  - Create a new user channel.
  *   GET    /config/channels/:key/edit-form   - The channel's edit form, built when the user opens Edit.
- *   PUT    /config/channels/:key             - Save a channel: its identity fields, each source's binding, its order and its switches in one write.
+ *   PUT    /config/channels/:key             - Save a channel: its identity fields, each source's binding, its order, its switches and its automatic-ranking choice
+ *                                               in one write.
  *   DELETE /config/channels/:key             - Delete a user channel.
  *   POST   /config/channels/:key/revert      - Revert a predefined channel's changes, keeping every source the user added.
  *   PATCH  /config/channels/:key             - Partial update (inline cell edits: channelNumber, stationId, hdhrEnabled, tags).
@@ -71,6 +72,12 @@ const UNLISTED_SOURCE_MESSAGE = "Each source must be one of the channel's source
 
 // The sentence a write of a channel's sources answers when what it names has changed since the page asking read it.
 const SOURCES_CHANGED_MESSAGE = "This channel's sources changed. Open its editor again.";
+
+// The sentence a write of a channel's sources answers for an automatic-ranking choice that is neither a boolean nor null.
+export const RANKING_CHOICE_MESSAGE = "automaticRanking must be true, false or null.";
+
+// A channel's automatic-ranking choice as a body carries it: true or false to set it, null to follow the Services tab, and absent to keep what is stored.
+export const isRankingChoice = (value: unknown): value is boolean | null | undefined => (value === undefined) || (value === null) || (typeof value === "boolean");
 
 // The sentence a channel write answers for a field the page always posts as text.
 const NON_TEXT_FIELD_MESSAGE = "Each channel field must be text.";
@@ -361,6 +368,9 @@ interface SourceRow extends ChannelBindingValues {
 // What a save's body asks of a channel's sources. A field it leaves out keeps what is stored, and a source with no row stands as it is.
 interface SourcesWrite {
 
+  // The channel's automatic-ranking choice, null to follow the Services tab, absent to keep what is stored.
+  readonly automaticRanking?: boolean | null;
+
   // The sources to switch off.
   readonly off?: readonly string[];
 
@@ -385,7 +395,7 @@ interface SourcesWrite {
  */
 function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly error: string } | SourcesWrite {
 
-  const { off, order, remove, reset, sources } = body;
+  const { automaticRanking, off, order, remove, reset, sources } = body;
 
   for(const [ field, value ] of [ [ "off", off ], [ "order", order ], [ "remove", remove ], [ "sources", sources ] ] as const) {
 
@@ -398,6 +408,11 @@ function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly e
   if((reset !== undefined) && (typeof reset !== "boolean")) {
 
     return { error: "reset must be true or false." };
+  }
+
+  if(!isRankingChoice(automaticRanking)) {
+
+    return { error: RANKING_CHOICE_MESSAGE };
   }
 
   const rows: SourceRow[] = [];
@@ -423,8 +438,8 @@ function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly e
     });
   }
 
-  return { ...(off ? { off: off as string[] } : {}), ...(order ? { order: order as string[] } : {}), remove: (remove as string[] | undefined) ?? [],
-    reset: reset === true, rows };
+  return { ...((automaticRanking === undefined) ? {} : { automaticRanking }), ...(off ? { off: off as string[] } : {}), ...(order ? { order: order as string[] } : {}),
+    remove: (remove as string[] | undefined) ?? [], reset: reset === true, rows };
 }
 
 /**
@@ -751,12 +766,12 @@ function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, ta
 
   renameSourceNames(data, key, renames);
 
-  if(write.off || write.order || write.reset) {
+  if(write.off || write.order || write.reset || (write.automaticRanking !== undefined)) {
 
-    const { off, order, reset } = write;
+    const { automaticRanking, off, order, reset } = write;
 
-    applySourceOrder(data, key, { ...(off ? { off: renamedSourceKeys(off, renames) } : {}), ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset,
-      sources });
+    applySourceOrder(data, key, { ...((automaticRanking === undefined) ? {} : { automaticRanking }), ...(off ? { off: renamedSourceKeys(off, renames) } : {}),
+      ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset, sources });
   }
 
   dropSourceNames(data, key, listed.map((source) => source.key).filter((sourceKey) => !sources.some((source) => source.key === sourceKey)));
@@ -858,9 +873,10 @@ export function registerCrudRoutes(app: Express): void {
     sendSuccess(res, { data: { editor } });
   }));
 
-  /* PUT /config/channels/:key - Save a channel: its identity fields at the top of the body, one row per source it writes under sources, and its order and switches, in
-   * one write, so a save never lands half of itself. A source with no row stands as it is, and the channel's own binding with no row stands as stored. A body writing
-   * nothing answers so with no write. The route takes any of a channel's keys, as its sources route does, because a save is of the channel.
+  /* PUT /config/channels/:key - Save a channel: its identity fields at the top of the body, one row per source it writes under sources, and its order, switches and
+   * automatic-ranking choice, in one write, so a save never lands half of itself. A source with no row stands as it is, and the channel's own binding with no row
+   * stands as stored. A body writing nothing answers so with no write. The route takes any of a channel's keys, as its sources route does, because a save is of the
+   * channel.
    */
   app.put("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
@@ -962,7 +978,8 @@ export function registerCrudRoutes(app: Express): void {
     const binding = customRow ?? ownRow ?? catalog ?? resolved;
     const values: ChannelFormValues = { ...formValues, channelSelector: binding?.channelSelector ?? "", profile: binding?.profile ?? "", url: binding?.url ?? "" };
 
-    // Nothing changed when the channel's values, every row and the order all read as they stand. An unknown row reads as changed, and the write decides what it means.
+    // Nothing changed when the channel's values, every row, the order and the automatic-ranking choice all read as they stand. An unknown row reads as changed, and
+    // the write decides what it means.
     const changedRows = write.rows.filter((row) => {
 
       const source = getResolvedChannel(row.key);
@@ -970,10 +987,12 @@ export function registerCrudRoutes(app: Express): void {
       return (row.key !== key) && (row.key !== CUSTOM_SOURCE_TOKEN) && !(source && bindingMatches(source, row));
     });
     const choice = getChannelSource(key);
-    const nextChoice = readSourceOrderWrite(choice, { ...names, reset: write.reset, sources: listed });
-    const orderStands = isDeepStrictEqual(nextChoice.first ?? [], choice?.first ?? []) && isDeepStrictEqual(new Set(nextChoice.off), new Set(choice?.off));
+    const nextChoice = readSourceOrderWrite(choice, { ...names, ...((write.automaticRanking === undefined) ? {} : { automaticRanking: write.automaticRanking }),
+      reset: write.reset, sources: listed });
+    const choiceStands = isDeepStrictEqual(nextChoice.first ?? [], choice?.first ?? []) && isDeepStrictEqual(new Set(nextChoice.off), new Set(choice?.off)) &&
+      (nextChoice.automaticRanking === choice?.automaticRanking);
 
-    if(resolved && channelMatches(resolved, values, tags) && (changedRows.length === 0) && orderStands && !customRow && (write.remove.length === 0)) {
+    if(resolved && channelMatches(resolved, values, tags) && (changedRows.length === 0) && choiceStands && !customRow && (write.remove.length === 0)) {
 
       sendSuccess(res, { data: { key }, message: "No changes to save." });
 

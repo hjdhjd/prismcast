@@ -9,7 +9,7 @@ import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSor
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getChannelSources, getFirstSource, getResolvedChannel, hasPredefinedSuffix,
+import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel, hasPredefinedSuffix,
   isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, pruneChoice, rankListedSources, setChannelSources,
   shortestFirst, wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
@@ -229,6 +229,9 @@ export function promoteSource(data: ChannelsFileData, canonicalKey: string, sour
 // What a write of a channel's own order changes, for applySourceOrder.
 export interface SourceOrderWrite {
 
+  // The channel's automatic-ranking choice: true or false to set it, null to clear it so the channel follows the Services tab, and absent to keep what is stored.
+  readonly automaticRanking?: boolean | null;
+
   // The sources to switch off, leaving the stored switches when absent.
   readonly off?: readonly string[];
 
@@ -246,12 +249,13 @@ export interface SourceOrderWrite {
  * Reads what a write of a channel's own order and switches leaves of its choice. The order is stored as the shortest `first` that reproduces it, so a channel following
  * the list stores nothing and a service checked later still moves through the rest. The rank reads the caller's entries, which the write has just left, so a changed URL
  * names nothing on its own. A source the running list leaves out cannot take a place in the order, so a stored name of one stands beside what is asked, ready for the
- * service's return, and only a reset clears it. The channel's automatic-ranking choice stands in every case.
+ * service's return, and only a reset clears it. The channel's automatic-ranking choice stands unless the write sets or clears it, so no reset of an order touches it.
  * @param stored - The choice the channel holds.
  * @param write - What the write changes, and the channel's entries.
  * @returns The choice the write leaves.
  */
-export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | undefined, { off, order, reset = false, sources }: SourceOrderWrite): ChannelSourceChoice {
+export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | undefined, { automaticRanking, off, order, reset = false, sources }: SourceOrderWrite):
+ChannelSourceChoice {
 
   const storedFirst = reset ? [] : (stored?.first ?? []);
   const storedOff = reset ? [] : (stored?.off ?? []);
@@ -259,10 +263,11 @@ export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | und
   const first = order ? [ ...shortestFirst(rankListedSources(sources, order).map((source) => source.key), sources), ...storedFirst.filter((key) => unlisted.has(key)) ] :
     storedFirst;
   const switchedOff = off ? [...new Set([ ...off, ...storedOff.filter((key) => unlisted.has(key)) ])] : storedOff;
+  const ranking = (automaticRanking === undefined) ? stored?.automaticRanking : (automaticRanking ?? undefined);
 
   return {
 
-    ...((stored?.automaticRanking === undefined) ? {} : { automaticRanking: stored.automaticRanking }),
+    ...((ranking === undefined) ? {} : { automaticRanking: ranking }),
     ...((first.length > 0) ? { first } : {}),
     ...((switchedOff.length > 0) ? { off: switchedOff } : {})
   };
@@ -2170,13 +2175,28 @@ export function getDefinedChannelKeys(): ReadonlySet<string> {
 
 /**
  * Returns every source key the defined channels list: each listed channel's sources, disabled channels included, its service variants, its original and its custom
- * sources among them. This is the set the boot's delivered-size sweep keeps, because sizes are learned per source: a disabled channel or a source switched off is
- * still defined and may play again, so its learned sizes survive, while a deleted channel's or a removed source's go with it.
+ * sources among them. This is the set the boot's health sweep keeps, because sizes are learned and results recorded per source: a disabled channel or a source
+ * switched off is still defined and may play again, so its learned sizes and results survive, while a deleted channel's or a removed source's go with it.
  * @returns The defined source keys.
  */
 export function getDefinedSourceKeys(): ReadonlySet<string> {
 
   return new Set(getChannelListing().flatMap((entry) => listChannelSources(entry.key).map(({ key }) => key)));
+}
+
+/**
+ * Answers whether the defined channels list a source, the one rule getDefinedSourceKeys reads as a set, read here for one key: the set is what the load's eviction
+ * reads, and this the health bridge, for each source an event or a snapshot names. The listing is read first, because listChannelSources answers a key no channel
+ * lists as a one-entry list of that key: the channel the source's canonical key names is one the listing holds, every predefined and user channel by its canonical
+ * key, and that channel's sources hold the key. A source whose channel was deleted, or which was removed from its channel, while PrismCast runs reads false.
+ * @param sourceKey - The source's key: a canonical key, a variant key or a :predefined key.
+ * @returns True when a defined channel lists the source.
+ */
+export function isDefinedSource(sourceKey: string): boolean {
+
+  const key = getCanonicalKey(sourceKey);
+
+  return (isPredefinedChannel(key) || isUserChannel(key)) && listChannelSources(key).some((source) => source.key === sourceKey);
 }
 
 /**

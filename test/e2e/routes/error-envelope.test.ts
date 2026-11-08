@@ -147,6 +147,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     requestPath: "/config/channels/test-key/sources" },
   { body: { services: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/service-order", requestPath: "/config/service-order" },
+  { body: { enabled: "on" }, expectedField: "error", expectedStatus: 400, method: "POST",
+    registeredPath: "/config/automatic-ranking", requestPath: "/config/automatic-ranking" },
 
   // Tags - tags.ts.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
@@ -663,6 +665,7 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/channels/restore-sources", requestPath: "/config/channels/restore-sources" },
   { method: "PUT", registeredPath: "/config/channels/:key/sources", requestPath: "/config/channels/test-key/sources" },
   { method: "POST", registeredPath: "/config/service-order", requestPath: "/config/service-order" },
+  { method: "POST", registeredPath: "/config/automatic-ranking", requestPath: "/config/automatic-ranking" },
 
   // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
   { method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },

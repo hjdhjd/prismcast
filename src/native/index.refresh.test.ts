@@ -1290,8 +1290,8 @@ describe("refreshNativeManifest", () => {
   test("hands the streaming layer the refreshed feed's quality facts", async () => {
 
     /* A refresh re-runs selection, so the rung of the ladder it lands on can differ from the one the tune bound. The native layer does not write the registry -
-     * it reports upward through this callback, exactly as it reports proxy errors - and the caller's closure records the bandwidth, codec, and resolution the
-     * stream is now actually serving.
+     * it reports upward through this callback, exactly as it reports proxy errors - and the caller's closure records the bandwidth, codec, frame rate and
+     * resolution the stream is now actually serving.
      */
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 600;
     const masterUrl = "https://cdn.test/quality-master.m3u8?exp=" + String(expirySeconds);
@@ -1301,7 +1301,7 @@ describe("refreshNativeManifest", () => {
 
       "https://cdn.test/quality-master.m3u8": () => new Response([
         "#EXTM3U",
-        "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"",
+        "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,FRAME-RATE=59.940,CODECS=\"avc1.640028,mp4a.40.2\"",
         "quality-variant.m3u8?exp=" + String(expirySeconds),
         ""
       ].join("\n"), { status: 200 }),
@@ -1333,7 +1333,7 @@ describe("refreshNativeManifest", () => {
 
     assert.equal(result, true, "the direct-fetch refresh succeeds");
     assert.equal(applied.length, 1, "the quality report fires exactly once for one applied feed");
-    assert.deepEqual(applied[0], { bandwidth: 5000000, codec: "H264", resolution: "1920x1080" }, "carrying the bound variant's declared quality");
+    assert.deepEqual(applied[0], { bandwidth: 5000000, codec: "H264", frameRate: 59.94, resolution: "1920x1080" }, "carrying the bound variant's declared quality");
   });
 
   test("keeps a refresh successful when the quality report throws", async () => {
@@ -1498,7 +1498,7 @@ describe("refreshNativeManifest", () => {
     const second = await secondCycleReported;
 
     assert.equal(applied.length, 2, "the fired timer's cycle reports too");
-    assert.deepEqual(second, { bandwidth: 2000000, codec: null, resolution: null }, "carrying the second cycle's own feed");
+    assert.deepEqual(second, { bandwidth: 2000000, codec: null, frameRate: null, resolution: null }, "carrying the second cycle's own feed");
   });
 
   test("shares one attempt between concurrent callers and gives both its real outcome", async () => {

@@ -276,7 +276,7 @@ describe("generateSelect", () => {
     });
 
     assert.match(html, /<label for="mode">Mode<\/label>/);
-    assert.match(html, /<select id="mode" name="mode">/);
+    assert.match(html, /<select class="form-select" id="mode" name="mode">/);
     assert.match(html, /<option value="fast">Fast<\/option>/);
     assert.match(html, /<option value="safe" selected>Safe<\/option>/);
     assert.match(html, /<\/select>/);
@@ -320,7 +320,7 @@ describe("generateSelect", () => {
 
     const html = generateSelect("Mode", { id: "m", name: "m", options: [] });
 
-    assert.match(html, /<select id="m" name="m">/);
+    assert.match(html, /<select class="form-select" id="m" name="m">/);
     assert.match(html, /<\/select>/);
     assert.doesNotMatch(html, /<option/);
   });

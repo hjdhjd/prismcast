@@ -267,6 +267,9 @@ export interface MediaFeed {
   // Classified encryption type.
   encryption: EncryptionType;
 
+  // Frame rate from the #EXT-X-STREAM-INF FRAME-RATE attribute in frames a second (e.g., 59.94). Null when the attribute is absent.
+  frameRate: Nullable<number>;
+
   // AES-128 key URL if encryption is "aes128". Null otherwise.
   keyUrl: Nullable<string>;
 
@@ -467,7 +470,8 @@ export async function probeManifest(playlistUrl: string, identity: ProbeCacheIde
 
     LOG.debug("native:probe", "Probe cache hit for %s: drm.", identity.key);
 
-    return { audioVariantUrl: null, bandwidth: 0, bestVariantUrl: "", codec: null, container: null, encryption: "drm", keyUrl: null, resolution: null };
+    return { audioVariantUrl: null, bandwidth: 0, bestVariantUrl: "", codec: null, container: null, encryption: "drm", frameRate: null, keyUrl: null,
+      resolution: null };
   }
 
   const elapsed = startTimer(clock);
@@ -614,6 +618,9 @@ interface ResolvedMedia {
   // classified it, which is every resolution that ran without a pipeline shape to compare against.
   container: Nullable<MediaContainer>;
 
+  // Frame rate from the master's FRAME-RATE attribute. Always null for media-only feeds, which carry no variant declaration to read it from.
+  frameRate: Nullable<number>;
+
   // The media playlist body. classifyEncryption() walks this for #EXT-X-KEY tags; for master-derived feeds this is the chosen variant's body, for media-only
   // feeds this is the input playlist itself.
   mediaBody: string;
@@ -740,6 +747,7 @@ async function resolveMasterPlaylist(masterBody: string, masterUrl: string, maxV
       bandwidth: variant.bandwidth,
       codec: variant.codec,
       container,
+      frameRate: variant.frameRate,
       mediaBody: variantBody,
       mediaUrl: variant.url,
       resolution: variant.resolution,
@@ -798,6 +806,7 @@ async function resolveMediaPlaylist(mediaBody: string, mediaUrl: string, clock: 
     bandwidth: 0,
     codec: inferred.codec,
     container,
+    frameRate: null,
     mediaBody,
     mediaUrl,
     resolution: null,
@@ -820,6 +829,9 @@ interface VariantSelection {
 
   // Video codec from the CODECS attribute (e.g., "H264", "HEVC", "AV1"), or null when the attribute is absent or the codec is unrecognized.
   codec: Nullable<string>;
+
+  // Frame rate from the FRAME-RATE attribute in frames a second, or null when absent.
+  frameRate: Nullable<number>;
 
   // Video resolution from the RESOLUTION attribute (e.g., "1920x1080"), or null when absent.
   resolution: Nullable<string>;
@@ -859,6 +871,10 @@ function selectVariants(masterBody: string, masterUrl: string): VariantSelection
     // Parse RESOLUTION attribute (e.g., RESOLUTION=1920x1080).
     const resolution: Nullable<string> = /RESOLUTION=(\d+x\d+)/.exec(line)?.[1] ?? null;
 
+    // Parse FRAME-RATE attribute, a decimal number of frames a second (e.g., FRAME-RATE=59.940).
+    const declaredRate = /FRAME-RATE=(\d+(?:\.\d+)?)/.exec(line)?.[1];
+    const frameRate: Nullable<number> = (declaredRate === undefined) ? null : Number(declaredRate);
+
     // Parse the AUDIO attribute, which names the rendition group holding this variant's audio. Its absence means the audio is muxed into the variant's segments.
     const audioGroupId: Nullable<string> = /AUDIO="([^"]+)"/.exec(line)?.[1] ?? null;
 
@@ -891,7 +907,7 @@ function selectVariants(masterBody: string, masterUrl: string): VariantSelection
       continue;
     }
 
-    variants.push({ audioGroupId, bandwidth, codec, resolution, url });
+    variants.push({ audioGroupId, bandwidth, codec, frameRate, resolution, url });
   }
 
   LOG.debug("native:probe", "Found %s variant(s) with bandwidths: %s.", variants.length, variants.map((variant) => variant.bandwidth).join(", "));
@@ -1045,6 +1061,7 @@ async function classifyEncryption(resolved: ResolvedMedia, channelKey: string, c
     // pipeline shape hands its result across, so no body is scanned twice.
     container: (encryption === "drm") ? null : (resolved.container ?? classifyContainer(resolved.mediaBody)),
     encryption,
+    frameRate: resolved.frameRate,
     keyUrl,
     resolution: resolved.resolution
   };

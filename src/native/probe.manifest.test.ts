@@ -280,6 +280,32 @@ describe("probeManifest", () => {
     assert.equal(result.bandwidth, 4000000, "highest bandwidth variant chosen");
     assert.equal(result.resolution, "1920x1080", "resolution from the chosen variant");
     assert.equal(result.bestVariantUrl, "https://cdn.test/high.m3u8", "URL from the chosen variant");
+    assert.equal(result.frameRate, null, "and no frame rate, since the variant declares none");
+  });
+
+  test("reads the bound variant's FRAME-RATE beside its RESOLUTION, a decimal rate kept as declared", async () => {
+
+    // The variant the walk binds declares its rate, and the one below it another, so a rate read off any variant but the bound one fails here.
+    const masterUrl = "https://cdn.test/rate-master.m3u8";
+
+    makeFetchRouter({
+
+      [masterUrl]: () => new Response([
+        "#EXTM3U",
+        "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,FRAME-RATE=29.970",
+        "low.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,FRAME-RATE=59.940",
+        "high.m3u8",
+        ""
+      ].join("\n"), { status: 200 }),
+      "https://cdn.test/high.m3u8": () => new Response("#EXTM3U\n#EXTINF:2,\nseg.ts\n", { status: 200 })
+    });
+
+    const result = await probeManifest(masterUrl, PROBE_IDENTITY);
+
+    assert.ok(result, "probe resolved");
+    assert.equal(result.resolution, "1920x1080", "the bound variant's resolution");
+    assert.equal(result.frameRate, 59.94, "beside its frame rate");
   });
 
   test("returns null when the master manifest fetch fails (HTTP 500)", async () => {

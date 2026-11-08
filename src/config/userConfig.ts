@@ -823,6 +823,9 @@ export interface UserStreamingConfig {
  */
 export interface UserChannelsConfig {
 
+  // Whether automatic ranking orders each channel's sources, for every channel that follows the Services tab.
+  automaticRanking?: boolean;
+
   // Sort direction for the channels table.
   channelSortDirection?: string;
 
@@ -1635,6 +1638,7 @@ export const DEFAULTS: Config = {
 
   channels: {
 
+    automaticRanking: false,
     channelSortDirection: "asc",
     channelSortField: "name",
     disabledPredefined: [],
@@ -2461,6 +2465,7 @@ export type ProcessField =
  */
 const PROCESS_FIELD_TABLE = {
 
+  "channels.automaticRanking": { kind: "state", reactivity: "live" },
   "channels.channelSortDirection": { kind: "state", reactivity: "live" },
   "channels.channelSortField": { kind: "state", reactivity: "live" },
   "channels.disabledPredefined": { kind: "state", reactivity: "live" },

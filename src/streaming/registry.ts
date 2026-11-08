@@ -246,6 +246,9 @@ export interface NativeStreamIdentity {
   // Container format of the upstream segments the proxy is relaying. Null on a feed the DRM path abandoned.
   readonly nativeContainer: Nullable<MediaContainer>;
 
+  // Frame rate from the service's HLS manifest in frames a second. Null when the FRAME-RATE attribute is absent.
+  readonly nativeFrameRate: Nullable<number>;
+
   // The native HLS proxy for streams that bypass screen capture. Never null: a native identity that had lost its proxy would leave health checking a permanent
   // no-op, so the type makes that state unrepresentable rather than guarding against it at every read.
   readonly nativeProxy: NativeProxy;
@@ -276,8 +279,8 @@ export type StreamIdentity = CaptureStreamIdentity | NativeStreamIdentity;
 
 /**
  * How one source's attempt settled: it played, it failed as a walk over the channel's sources reads the failure, which says whether the walk tries the next source,
- * whether the failure marks the channel's health, and the phrase that names it after the source's label, or it played and then failed mid-stream, the stream
- * moving to another source, with the phrase that names how it stopped playing.
+ * whether the failure counts against the source or is excused, and the phrase that names it after the source's label, or it played and then failed mid-stream, the
+ * stream moving to another source, with the phrase that names how it stopped playing.
  */
 export type SourceAttemptOutcome = { readonly kind: "failedMidStream"; readonly phrase: string } | { readonly kind: "played" } | TuneFailureReading;
 
@@ -356,10 +359,6 @@ export interface StreamRegistryEntry {
    * source, a tune with fallback off or a profile override, and every stream until its setup completes.
    */
   failover: Nullable<StreamFailover>;
-
-  // The channel's first source when the stream's tune began, the head of its rank as validation read it, which the tune's success and failure marks file the
-  // channel's record under, so the record stands under the source every surface reads it against. Null for an ad-hoc URL stream, which has no record.
-  readonly firstSource: Nullable<string>;
 
   // HLS segment storage including init segment, media segments, and playlist.
   hls: HLSState;
@@ -659,7 +658,8 @@ export function applyNativeQualityRefresh(entry: StreamRegistryEntry, refreshed:
     return;
   }
 
-  entry.identity = { ...identity, captureCodec: refreshed.codec, nativeBandwidth: refreshed.bandwidth, nativeResolution: refreshed.resolution };
+  entry.identity = { ...identity, captureCodec: refreshed.codec, nativeBandwidth: refreshed.bandwidth, nativeFrameRate: refreshed.frameRate,
+    nativeResolution: refreshed.resolution };
 }
 
 /**

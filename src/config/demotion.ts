@@ -180,6 +180,17 @@ export function setServiceStreamReader(reader: ServiceStreamReader): void {
 }
 
 /**
+ * Reads the streams a domain's service declares an account plays at once, through the registered stream reader. A learned limit is left out, because each
+ * Chrome launch learns it again from the limit screen, while a declaration is the service's own and stands.
+ * @param domain - The service's domain.
+ * @returns The declared limit, or undefined when the service declares none or no reader is registered.
+ */
+export function readDeclaredStreamLimit(domain: string): number | undefined {
+
+  return streamReader?.declaredLimit(domain);
+}
+
+/**
  * Reads whether a domain's service is at its stream limit, and why. A held-none mark reads at once. Otherwise the service reads at its limit while PrismCast holds as
  * many streams there as its learned limit, or else its declared one, allows at once, so the reading follows the count up and down while the limit stays learned. The
  * held count is asked only for a domain a limit is known for, so a service with none costs no read of the registry.

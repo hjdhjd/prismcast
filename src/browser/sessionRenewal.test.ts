@@ -431,7 +431,7 @@ describe("session renewal - the lifecycle table", () => {
     assert.equal(acquisitions, 0, "the attempt tuning the provider skips the cycle");
     assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "and re-arms it the re-arm delay out");
 
-    tuning.outcome = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" };
+    tuning.outcome = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" };
     tuning.settledAt = clock.now();
     expiryAnswers = [nextFire() + LEAD_MS + 600000];
 

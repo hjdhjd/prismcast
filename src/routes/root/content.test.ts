@@ -380,7 +380,7 @@ describe("the page's words for the service list and channel sources", () => {
 
     const api = generateApiReferenceContent();
 
-    for(const route of [ "POST /config/service-order", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel",
+    for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel",
       "POST /config/channels/reset-sources", "POST /config/channels/restore-sources", "POST /config/channels/services-prompt-closed" ]) {
 
       assert.ok(api.includes("<td class=\"endpoint\"><code>" + route + "</code></td>"), "a row names " + route);
@@ -395,7 +395,17 @@ describe("the page's words for the service list and channel sources", () => {
     assert.ok(text.includes("?fallback=off tunes each listed channel from the first source in your order alone, with no fallback to another source, so a channel " +
       "whose first source cannot play fails at once with the reason. The playlist lists the same channels with or without it."));
     assert.ok(text.includes("?tag= keeps the channels with any of the listed tags, or leaves them out when each starts with -."));
-    assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, reset and remove."));
+    assert.ok(text.includes("Turn automatic ranking on or off for every channel that follows it. Body: { \"enabled\": true }. Refused until your service order is " +
+      "saved. Returns a channel table patch of every row whose order moved."), "the switch's row says what it does and when it is refused");
+    assert.ok(api.indexOf("<code>POST /config/automatic-ranking</code></td>") > api.indexOf("<code>POST /config/service-order</code></td>"),
+      "the switch's row follows the list's");
+
+    const sourcesRow = "<td>Save a channel's whole source order, its switches and its automatic-ranking choice. Body: <code>{ \"automaticRanking\": true, " +
+      "\"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>automaticRanking</code> is <code>true</code> or <code>false</code> for the " +
+      "channel's own choice, or <code>null</code> to follow the Services tab. A field the body leaves out keeps what is stored.</td>";
+
+    assert.ok(api.includes(sourcesRow), "the sources route's row names the automatic-ranking choice, its example carrying it");
+    assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, automaticRanking, reset and remove."));
     assert.ok(text.includes("serviceWarning when the new channel's service isn't on your list."));
     assert.ok(text.includes("each channel's source order and switches as a JSON file download."), "the export names the orders");
     assert.ok(text.includes("replacing all existing user channels, and their source orders when the file holds them."), "and the import");

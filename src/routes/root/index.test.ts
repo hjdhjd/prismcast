@@ -386,6 +386,8 @@ describe("setupRootEndpoint", () => {
     // Sanity: both sets should be non-trivial (the page renders many actions and the scripts register many handlers).
     assert.ok(emitted.size > 30, "should emit many actions as triggers (sanity check); got " + String(emitted.size));
     assert.ok(registered.size > 30, "should register many action handlers (sanity check); got " + String(registered.size));
+    assert.ok(emitted.has(ACTIONS.saveAutomaticRanking) && registered.has(ACTIONS.saveAutomaticRanking),
+      "the Services tab's automatic-ranking switch emits its action, and the configuration script registers it");
 
     const orphanEmissions = Array.from(emitted).filter((name) => !registered.has(name)).toSorted();
 

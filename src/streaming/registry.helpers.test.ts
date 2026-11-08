@@ -87,7 +87,6 @@ describe("makeRegistryEntry", () => {
     assert.deepEqual(entry.identity, { captureCodec: null, captureSession: null, hardwareAccelerated: false, mode: "capture" });
     assert.equal(entry.channelName, null);
     assert.equal(entry.clientAddress, null);
-    assert.equal(entry.firstSource, null, "a stream with no channel files no record under a first source");
     assert.equal(entry.monitor, null);
     assert.equal(entry.mpegTsClientCount, 0);
     assert.equal(entry.page, null);

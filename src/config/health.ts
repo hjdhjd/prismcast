@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.ts: Channel health, domain authentication, and delivered-size state persistence for PrismCast.
+ * health.ts: Source health, domain authentication, and delivered-size state persistence for PrismCast.
  */
-import { LOG, isPlainObject } from "../utils/index.ts";
-import type { Nullable, PixelSize } from "../types/index.ts";
+import { LOG, isPlainObject, runOutsideStreamContext } from "../utils/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { largerSize, pixelArea, sameSize } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -11,15 +11,34 @@ import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
+import { tuningOf } from "./channelIdentity.ts";
 
 /* This module tracks these kinds of observed state, each with a lifetime rule of its own:
  *
- * 1. Channel health - did the last tune attempt for a specific channel succeed or fail, and which source did it reach? Each channel's health is independent, and
- *    each record names the source its tune reached and the channel's first source when that tune began. A record stands while the channel's first source is still
- *    that one: a read under another first source deletes it, so a first source that moves away and comes back finds no record from before the move.
+ * 1. Source health - how each source's recent attempts ended, kept per source key as a short history of results. A result is played, failed (the attempt failed
+ *    before a play for the source's own reason), ended (a play ended mid-stream for the source's own reason), or excused: the tune failed on the source in a way
+ *    the counting rule reads as no fault of the source - a browser refusal, a stream limit, a capture failure among them - which a channel's health icon reads as
+ *    a failed tune and no count of the source's failures reads. An entry holds one excused result at most, a newer one replacing it, so excused failures never
+ *    crowd the counted results out. A channel's health is read from its sources: the newest played, failed or excused result among them, the source last tuned.
  *
- *    Downgrade note: an older binary reading a v4 health file reads each record by the domain it still carries, and a record such a binary writes names no
- *    source, so its first read here deletes it.
+ *    An entry stands for the binding and the domain its results were recorded under, the binding being the source's URL, channel selector and profile as tuningOf
+ *    composes them, the value the demotion memory composes for a recent failure. A result under another binding or domain replaces the entry, and a read under
+ *    another reads none and deletes it, so a source the user edits, or whose URL moves to another service, starts afresh.
+ *
+ *    A source's band, which automatic ranking orders a channel's sources by first, is read from its results under that binding and domain: the failed and ended
+ *    results newer than its newest play and younger than BAND_WINDOW_MS, an excused result passed over. None reads healthy, one shaky, and more than one
+ *    failing, so a play clears the band at once and a failure lowers it for BAND_WINDOW_MS, across restarts, since the results persist. Each source holds one
+ *    lapse one-shot, armed on the store's clock at the next moment its band or its results move with no write, a failure leaving the window or a result reaching
+ *    HEALTH_TTL, which drops the source's aged results and publishes its change, so a row ordered by the band repaints when the band lifts.
+ *
+ *    An entry also remembers how the source's last establishment delivered its picture: relayed natively from the service's own HLS, with the size, frame rate
+ *    and bandwidth its manifest declares, or captured, with the frame rate its page delivered over the stream's first minute, a capture's size being its learned
+ *    size (3). Each establishment replaces the delivery, a capture keeping the rate an earlier capture measured until its own first minute measures one, and a
+ *    delivery stays when the results beside it age out, because how a source delivers does not age the way a tune's outcome does. A delivery that moves what
+ *    it records publishes the source's change, because automatic ranking orders the channel table's Sources cell by it.
+ *
+ *    Downgrade note: an older binary reading a v5 health file finds no channel records, reads every channel as never tuned, and writes the file back without the
+ *    per-source results, so the tunes after an upgrade record them again.
  *
  * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
  *    on any channel from a domain, a validated channel discovery for the domain's service, or a session renewal that finds the login live turns the entire domain
@@ -40,22 +59,93 @@ import { getHealthFilePath } from "./paths.ts";
  *
  * 3. Delivered sizes - the width and height each of a source's recent healthy streams delivered, learned on one domain. The largest record is the source's
  *    learned size, which the capture-surface resolver fits the capture to. A delivered size is an observation about the source rather than a tune verdict, so the
- *    records live in a map of their own: a mark replaces a channel's tune status whole and the TTL expires it, and the records outlive the mark and the TTL
- *    alike. No TTL applies, because the size a site delivers does not age the way a sign-in does. Boundedness comes from the keys instead: the load drops the
- *    records of a source the defined source keys lack, a stream on a different domain replaces the records it finds, and each entry holds at most
- *    DELIVERED_SIZE_HISTORY records. No health event is emitted for them, because the channel table shows nothing of them.
+ *    records live in a map of their own: a source's results age out at the TTL, and the records outlive the TTL. No TTL applies, because the size a site delivers
+ *    does not age the way a sign-in does. Boundedness comes from the keys instead: the load drops the records of a source the defined source keys lack, a stream
+ *    on a different domain replaces the records it finds, and each entry holds at most DELIVERED_SIZE_HISTORY records. A record or a raise that moves the
+ *    learned size publishes the source's change, because a capture's learned size is the size automatic ranking reads for it, and one that leaves the learned
+ *    size standing publishes nothing.
  *
  *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
  *    streams learn them again.
  *
- * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired channel health and
- * domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the write
- * chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally drop the single stale key they touch.
+ * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired results and domain
+ * auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the write chokepoint
+ * (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single key they touch.
  */
 
 // Types.
 
 type HealthStatus = "failed" | "success";
+
+/**
+ * How one attempt of a source ended, as the source's results keep it: it played, it failed before a play for the source's own reason, it ended a play
+ * mid-stream for the source's own reason, or it failed in a way the counting rule excuses.
+ */
+export type SourceOutcome = "ended" | "excused" | "failed" | "played";
+
+/**
+ * A source's health band, read from its failures since its newest play inside BAND_WINDOW_MS: healthy with none, shaky with one, failing with more.
+ */
+export type SourceBand = "failing" | "healthy" | "shaky";
+
+/**
+ * What a source's band reads under the binding and domain a tune of it reads: the band, the failures that set it, each failed or ended result written after the
+ * source's newest play inside BAND_WINDOW_MS, and how long the newest of them holds the source below healthy.
+ */
+export interface SourceBandReading {
+
+  // The band the failures set.
+  readonly band: SourceBand;
+
+  // The failures the band counts.
+  readonly failures: number;
+
+  // How long the newest failure the band counts holds the source below healthy, in milliseconds, zero when the band reads healthy.
+  readonly heldMs: number;
+}
+
+// The binding inputs a result is recorded and read under: the source's URL, channel selector and profile, which tuningOf composes into one comparable value.
+type SourceBinding = Pick<ResolvedChannel, "channelSelector" | "profile" | "url">;
+
+/**
+ * What a source's entry is read and written under: the source's channel, whose binding tuningOf composes, and its auth domain.
+ */
+export interface SourceRead {
+
+  // The source's channel as a tune of it resolves it, a request's profile override in place for a write the override's tune makes.
+  readonly channel: SourceBinding;
+
+  // The source's auth domain.
+  readonly domain: string;
+}
+
+/**
+ * How a source's last establishment delivered its picture: relayed natively from the service's own HLS, or captured from the page.
+ */
+export interface SourceDelivery {
+
+  // Unix millisecond timestamp of the establishment that recorded it.
+  readonly at: number;
+
+  // A relay's declared bandwidth in bits per second, or null for a relay that declares none and for a capture, whose bitrate is PrismCast's own encoder setting.
+  readonly bandwidth: Nullable<number>;
+
+  // The frame rate: a relay's declared rate, or the rate a capture's page delivered over a stream's first minute, null until known.
+  readonly frameRate: Nullable<number>;
+
+  // How the establishment delivered.
+  readonly mode: "capture" | "native";
+
+  // A relay's declared size, or null for a relay that declares none. A capture keeps none here, because its size is the source's learned size, which
+  // readSourceDelivery answers in its place.
+  readonly size: Nullable<PixelSize>;
+}
+
+/**
+ * What an establishment records of its delivery: a capture's mode alone, its size and frame rate learned once its first minute closes, or a relay's mode with
+ * the facts its manifest declares.
+ */
+export type EstablishedDelivery = { readonly mode: "capture" } | (Omit<SourceDelivery, "at" | "mode"> & { readonly mode: "native" });
 
 /**
  * Authentication status for a domain. "verified" means success evidence exists within the TTL window; "needsLogin" means a confirmed provider auth wall was observed
@@ -76,27 +166,45 @@ export interface DomainAuthEntry {
 }
 
 /**
- * What a tune's health mark names: the source the tune reached, the channel's first source when the tune began, and the auth domain of the source it reached.
+ * What a result names: the channel the attempt tuned the source as, its auth domain, and the source.
  */
 export interface MarkedTune {
 
-  // The auth domain of the source the tune reached, which the mark's event names and a success may verify.
+  // The source's channel as the attempt tuned it, a request's profile override in place, whose binding the result is recorded under.
+  channel: SourceBinding;
+
+  // The auth domain of the source tuned, which the entry is kept under and a play may verify.
   domain: string;
 
-  // The channel's first source when the tune began. The record stands while the channel's first source is this one.
-  firstSource: string;
-
-  // The key of the source the tune reached, which the record describes.
+  // The key of the source tuned, which the result describes.
   source: string;
 }
 
-interface ChannelHealthEntry extends MarkedTune {
+// One result of a source.
+interface SourceResult {
 
-  // Whether the last tune succeeded or failed.
-  status: HealthStatus;
+  // Unix millisecond timestamp of when the attempt ended, for TTL expiry and for the newest result's read.
+  at: number;
 
-  // Unix millisecond timestamp for TTL expiry.
-  timestamp: number;
+  // How the attempt ended.
+  outcome: SourceOutcome;
+}
+
+// A source's entry: the binding and domain its results and its delivery were recorded under, the results, and the delivery.
+interface SourceHealthEntry {
+
+  // The binding the entry was recorded under, as tuningOf composes it. An entry the schema 5 step converted names none until its next write, and reads as
+  // current under any binding.
+  binding?: string;
+
+  // How the source's last establishment under the binding and domain delivered, absent until one has.
+  delivery?: SourceDelivery;
+
+  // The auth domain the entry was recorded under.
+  domain: string;
+
+  // The source's recent results, oldest first, at most SOURCE_RESULT_HISTORY of them and at most one excused, empty for an entry holding a delivery alone.
+  results: SourceResult[];
 }
 
 interface DeliveredSizeEntry {
@@ -111,8 +219,6 @@ interface DeliveredSizeEntry {
 
 interface HealthState {
 
-  channels: Record<string, ChannelHealthEntry>;
-
   // The delivered-size records, keyed by source key. They carry no timestamp, so no TTL reaches them.
   deliveredSizes: Record<string, DeliveredSizeEntry>;
 
@@ -124,16 +230,32 @@ interface HealthState {
 
   // Schema version. Managed by the file store framework's migration runner. Files predating this field are treated as version 1.
   schemaVersion: number;
+
+  // Each source's entry, keyed by source key.
+  sources: Record<string, SourceHealthEntry>;
 }
 
+// The per-channel record map a file older than schema 5 holds, which the parser hands through for the schema steps to read and the schema 5 step converts.
+type LegacyHealthState = HealthState & { channels?: Record<string, unknown> };
+
 /**
- * Event payload emitted when channel health or domain auth state changes.
+ * Event payload emitted when a source's results or a domain's auth state change.
  */
 export interface HealthEvent {
 
+  // The channel whose tune the result belongs to, or empty for a change no channel's tune made.
   channelKey: string;
+
+  // The domain whose auth state the change moved, or empty when it moved none.
   domain: string;
-  status: HealthStatus | "needsLogin";
+
+  // The source whose state the change moved: the result it records, its band or results at a lapse, or its delivery or learned size. Absent for a change
+  // only a domain's auth state took.
+  source?: string;
+
+  // What the change recorded: a tune's status for a result, a domain's for an auth change, and absent for a change of a source that records neither, a lapse,
+  // a delivery or a learned size.
+  status?: HealthStatus | "needsLogin";
   timestamp: number;
 }
 
@@ -142,11 +264,13 @@ export interface HealthEvent {
  */
 export interface HealthSnapshot {
 
-  channels: Record<string, { domain: string; status: HealthStatus; timestamp: number }>;
   domains: Record<string, DomainAuthEntry>;
+
+  // Each source's newest result, with the domain its entry is kept under.
+  sources: Record<string, { at: number; domain: string; outcome: SourceOutcome }>;
 }
 
-// Health event emitter. Fires on every domain auth or channel health mutation so SSE clients receive real-time indicator updates.
+// Health event emitter. Fires on every domain auth or source result mutation so SSE clients receive real-time indicator updates.
 const healthEmitter = new EventEmitter();
 
 // Each production subscriber holds one listener for the life of the process. We still lift the cap from Node's default of 10 to 100 as headroom for the test
@@ -158,6 +282,12 @@ healthEmitter.setMaxListeners(100);
 // Entries older than 7 days are pruned at load time.
 const HEALTH_TTL = 7 * 24 * 60 * 60 * 1000;
 
+/* How long a failure holds its source in a lower band. A source still broken fails the one try it gets once its failures leave the window and is held for
+ * another window, so it is retried at this pace with no retry interval or doubling of its own, and a source that failed once in a passing outage takes its place
+ * again within the window. The window is shorter than HEALTH_TTL, so every result a band reads is one no prune has shed.
+ */
+const BAND_WINDOW_MS = 2 * 60 * 60 * 1000;
+
 // Debounce interval for writes to health.json.
 const FLUSH_DELAY = 2000;
 
@@ -168,6 +298,13 @@ const FLUSH_TIMER_KEY = "flush";
  * lower it, and a site that moves to a lower tier lowers it once that many consecutive streams have delivered the smaller size.
  */
 const DELIVERED_SIZE_HISTORY = 3;
+
+// How many recent results a source keeps: enough history for its health to read a pattern of failures rather than a single one, and few enough that a source which
+// starts playing again sheds its old failures within a handful of tunes.
+const SOURCE_RESULT_HISTORY = 5;
+
+// Every outcome a result can hold, which the load reads a hand-edited result against.
+const SOURCE_OUTCOMES: readonly SourceOutcome[] = [ "ended", "excused", "failed", "played" ];
 
 // Returns true if the given timestamp is older than HEALTH_TTL. The instant is the caller's, read once per operation, so a prune or a load compares every entry
 // against one reading rather than against a clock that moves underneath the loop.
@@ -233,12 +370,97 @@ const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> =
   return { domain, sizes: sizes.map(copySize) };
 };
 
+// Returns true when a value is a result the store keeps: an instant and one of the outcomes.
+const isSourceResult = (value: unknown): value is SourceResult => isPlainObject(value) && Number.isFinite(value["at"]) &&
+  SOURCE_OUTCOMES.includes(value["outcome"] as SourceOutcome);
+
+// Returns true when a value is a frame rate or a bandwidth a delivery can hold: a finite number above zero.
+const isDeliveryRate = (value: unknown): value is number => Number.isFinite(value) && ((value as number) > 0);
+
+/* Builds a delivery in exactly the shape the store keeps: a rate or a bandwidth above zero, or null, a size the delivered-size test accepts, or null, and no size
+ * for a capture, whose size is its learned size. The record verbs and the load build through this one rule, so a delivery the verbs write is one the next
+ * load keeps, and a relay that declares a zero bandwidth, as a manifest with no BANDWIDTH attribute reads, records that bandwidth as unknown.
+ */
+const buildDelivery = ({ at, bandwidth, frameRate, mode, size }: { readonly at: number; readonly bandwidth: unknown; readonly frameRate: unknown;
+  readonly mode: SourceDelivery["mode"]; readonly size: unknown; }): SourceDelivery => ({
+
+  at,
+  bandwidth: isDeliveryRate(bandwidth) ? bandwidth : null,
+  frameRate: isDeliveryRate(frameRate) ? frameRate : null,
+  mode,
+  size: ((mode === "native") && isDeliveredSize(size)) ? copySize(size) : null
+});
+
+// Adopts a persisted delivery at the load boundary, or null when it names no instant or no mode, which leaves the entry's results standing without it.
+const adoptSourceDelivery = (value: unknown): Nullable<SourceDelivery> => {
+
+  if(!isPlainObject(value) || !Number.isFinite(value["at"]) || ((value["mode"] !== "capture") && (value["mode"] !== "native"))) {
+
+    return null;
+  }
+
+  return buildDelivery({ at: value["at"] as number, bandwidth: value["bandwidth"], frameRate: value["frameRate"], mode: value["mode"], size: value["size"] });
+};
+
+/* Adopts a persisted source entry at the load boundary, in exactly the shape the store writes, or null when nothing of it can stand: a domain that is not a string,
+ * a binding that is neither absent nor a string, or neither a result that is well formed and inside the TTL nor a well-formed delivery. health.json is
+ * hand-editable, so each result is adopted on its own, a malformed or expired one dropped and the rest kept in their written order, the newest
+ * SOURCE_RESULT_HISTORY of them, and a malformed delivery is dropped while the results stand.
+ */
+const adoptSourceHealthEntry = (value: unknown, now: number): Nullable<SourceHealthEntry> => {
+
+  if(!isPlainObject(value)) {
+
+    return null;
+  }
+
+  const binding = value["binding"];
+  const domain = value["domain"];
+  const results = value["results"];
+
+  if((typeof domain !== "string") || ((binding !== undefined) && (typeof binding !== "string")) || !Array.isArray(results)) {
+
+    return null;
+  }
+
+  const kept = results.filter(isSourceResult).filter(({ at }) => !isHealthExpired(at, now)).map(({ at, outcome }) => ({ at, outcome }))
+    .slice(-SOURCE_RESULT_HISTORY);
+  const delivery = adoptSourceDelivery(value["delivery"]);
+
+  if((kept.length === 0) && !delivery) {
+
+    return null;
+  }
+
+  return { ...((typeof binding === "string") ? { binding } : {}), ...(delivery ? { delivery } : {}), domain, results: kept };
+};
+
+// Returns true when an entry stands for a binding and a domain: its own domain, and its own binding or none, the converted entry's case.
+const isCurrentEntry = (entry: SourceHealthEntry, binding: string, domain: string): boolean => (entry.domain === domain) &&
+  ((entry.binding === undefined) || (entry.binding === binding));
+
+/* The failures a source's band counts, oldest first: each failed or ended result written after the newest play and younger than BAND_WINDOW_MS. A play clears
+ * every failure before it, and an excused result counts against no source, so the band passes it over.
+ */
+function readBandFailures(results: readonly SourceResult[], now: number): SourceResult[] {
+
+  return results.slice(results.findLastIndex(({ outcome }) => (outcome === "played")) + 1)
+    .filter(({ at, outcome }) => ((outcome === "ended") || (outcome === "failed")) && ((now - at) < BAND_WINDOW_MS));
+}
+
+// Returns true when a delivery holds the same facts as another, their instants aside, so a delivery that repeats what it records publishes nothing.
+const sameDelivery = (a: SourceDelivery | undefined, b: SourceDelivery): boolean => (a?.mode === b.mode) && (a.bandwidth === b.bandwidth) &&
+  (a.frameRate === b.frameRate) && ((a.size && b.size) ? sameSize(a.size, b.size) : (a.size === b.size));
+
 // In-memory state.
 
 /* The maps below are the store, and loadHealthState is what establishes it: the maps are hydrated there, and the clock and the registry under them are set
  * there too, so one call decides where every stamp, every expiry test, and the flush debounce take their time from.
+ *
+ * Each source's entry, keyed by source key. Every write replaces an entry with a new object rather than changing the one it finds, so a write already copying the
+ * map never reads an entry in the middle of a change.
  */
-const channelHealth = new Map<string, ChannelHealthEntry>();
+const sourceHealth = new Map<string, SourceHealthEntry>();
 
 // Domain authentication state. The unknown state is the absence of an entry; verified and needs-sign-in are entry-valued per DomainAuthEntry.
 const domainAuth = new Map<string, DomainAuthEntry>();
@@ -248,6 +470,20 @@ const domainAuth = new Map<string, DomainAuthEntry>();
  * own reads move its records.
  */
 const deliveredSizes = new Map<string, DeliveredSizeEntry>();
+
+/* Each source's lapse one-shot, keyed by source key, armed at the next moment the source's band or results move with no write. A write arms its source's again,
+ * the removal of a source's entry disposes it, and a load disposes every one before it reads.
+ */
+const sourceLapses = new Map<string, Disposable>();
+
+/* The order results were written in this process, which the newest result's read takes where results carry one instant: a time limit's cut settles every
+ * attempt it cut at one instant, and the attempt it cut last is the one its channel last tuned. The order lives in memory alone, so a result the load reads holds
+ * none and orders by its instant, ahead of any result written since at that instant.
+ */
+const writeOrder = new WeakMap<SourceResult, number>();
+
+// How many results this process has written, the next result's place in the write order.
+let resultWrites = 0;
 
 // The clock every stamp and every expiry test in this module reads. loadHealthState sets it, so a test's load puts the whole store on its own clock.
 let healthClock: Clock = systemClock;
@@ -262,11 +498,11 @@ let healthTimers = new TimerRegistry();
 let healthStateLoaded = false;
 
 /* The change version and the persisted version, which let the shutdown flush skip a write when nothing changed since the last write landed. The change version counts the
- * changes the maps have taken: every arm of the debounce bumps it, every mark, delivered-size record and first-source retire arms one, and the load bumps it too, because
- * the load re-derives the file in memory. The prune and the other read-path deletions arm nothing, so they reach disk with the next write, each deleting an entry the
- * next load or read deletes again. The persisted version is the change version the last landed write read as it copied the maps, and null until a write has landed, so a
- * flush before any write reaches the load gate rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the shutdown flush
- * retries the write.
+ * changes the maps have taken: every arm of the debounce bumps it, every result, delivery, domain auth change and delivered-size record arms one, and the load
+ * bumps it too, because the load re-derives the file in memory. The prune and the read-path deletions arm nothing, so they reach disk with the next write, each
+ * deleting an entry the next load or read deletes again. The persisted version is the change version the last landed write read as it copied the maps, and null
+ * until a write has landed, so a flush before any write reaches the load gate rather than skipping on a comparison. A failed write never advances it, so the
+ * versions stay apart and the shutdown flush retries the write.
  */
 let healthVersion = 0;
 let persistedVersion: Nullable<number> = null;
@@ -276,22 +512,23 @@ let persistedVersion: Nullable<number> = null;
  */
 let pendingWrite: Promise<boolean> = Promise.resolve(false);
 
-/* Drops every expired entry from the channel health and domain auth maps so they stay bounded for the life of the process. Without this they would only ever
- * grow - read paths only delete the single stale key they touch, never the untouched remainder, so a channel tuned once and never revisited would linger forever. We run
- * this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
- * process that stops mutating still sheds its expired state. The delivered-size map carries no timestamp and is bounded by its keys instead, so the prune leaves
- * it alone.
+// Returns true when a result is newer than another: the later instant, and at one instant the later write.
+const isNewerResult = (result: SourceResult, than: SourceResult): boolean => (result.at > than.at) ||
+  ((result.at === than.at) && ((writeOrder.get(result) ?? 0) > (writeOrder.get(than) ?? 0)));
+
+/* Drops every expired result and domain auth entry so the maps stay bounded for the life of the process. Without this they would only ever grow - read paths only
+ * skip or delete the stale state of the single key they touch, never the untouched remainder, so a source tuned once and never revisited would linger forever. We
+ * run this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
+ * process that stops mutating still sheds its expired state. A source left with no result and no delivery drops whole, and one holding a delivery keeps it. The
+ * delivered-size map carries no timestamp and is bounded by its keys instead, so the prune leaves it alone.
  */
 const pruneExpiredEntries = (): void => {
 
   const now = healthClock.now();
 
-  for(const [ key, entry ] of channelHealth) {
+  for(const [ key, entry ] of sourceHealth) {
 
-    if(isHealthExpired(entry.timestamp, now)) {
-
-      channelHealth.delete(key);
-    }
+    shedAgedResults(key, entry, now);
   }
 
   for(const [ key, entry ] of domainAuth) {
@@ -312,8 +549,33 @@ const pruneExpiredEntries = (): void => {
  *   2 - Status-bearing domain auth. Each domain value becomes { status, timestamp } so a domain can carry the needs-sign-in state alongside verified.
  *   3 - Delivered-size records. A top-level deliveredSizes map holds the sizes each source's recent healthy streams delivered, beside channels and domains.
  *   4 - Source-naming channel records. Each channel record names the source its tune reached and the channel's first source when that tune began.
+ *   5 - Per-source results. A top-level sources map holds each source's recent results under the binding and domain they were recorded under, in place of the
+ *       per-channel records, each of which becomes a result of the source it names.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 4;
+const CURRENT_HEALTH_SCHEMA_VERSION = 5;
+
+/**
+ * Reads a v4 channel record as the result it becomes on the source it names, or null when the record cannot say where or when its tune ended: a source, domain or
+ * status that is not a string, or a timestamp that is not a number.
+ * @param record - The persisted channel record.
+ * @returns The source, its domain, and the result, or null.
+ */
+function readLegacyRecord(record: unknown): Nullable<{ domain: string; result: SourceResult; source: string }> {
+
+  if(!isPlainObject(record)) {
+
+    return null;
+  }
+
+  const { domain, source, status, timestamp } = record;
+
+  if((typeof domain !== "string") || (typeof source !== "string") || (typeof status !== "string") || !Number.isFinite(timestamp)) {
+
+    return null;
+  }
+
+  return { domain, result: { at: timestamp as number, outcome: (status === "success") ? "played" : "failed" }, source };
+}
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_HEALTH_SCHEMA_VERSION, stamping the
  * new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -356,24 +618,49 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       /* Cast to the pre-migration shape: a v3 record names only its domain. A record that names no source cannot say where its tune played, so the step drops it
        * and the channel reads as never tuned until its next tune records one.
        */
-      const channels = data.channels as Record<string, Nullable<Partial<ChannelHealthEntry>>>;
+      const legacy = data as LegacyHealthState;
+      const named = Object.entries(legacy.channels ?? {}).filter(([ , entry ]) => isPlainObject(entry) && (typeof entry["source"] === "string"));
 
-      data.channels = Object.fromEntries(Object.entries(channels).filter(([ , entry ]) => (typeof entry?.source === "string"))) as Record<string, ChannelHealthEntry>;
+      legacy.channels = Object.fromEntries(named);
     },
     description: "Drop channel records that name no source"
+  },
+
+  5: {
+
+    apply: (data: HealthState): void => {
+
+      /* Cast to the pre-migration shape: a v4 file keys a record by channel, each naming the source its tune reached. Each record becomes one result on the source it
+       * names, played for a success and failed otherwise, at its timestamp. Records naming one source merge in time order under the newest record's domain, cut to
+       * the newest SOURCE_RESULT_HISTORY, so no evidence is lost on upgrade. A converted entry names no binding until its next write, which stamps the one it
+       * tunes under.
+       */
+      const legacy = data as LegacyHealthState;
+      const records = Object.values(legacy.channels ?? {}).flatMap((record) => readLegacyRecord(record) ?? []);
+      const sources: Record<string, SourceHealthEntry> = {};
+
+      for(const { domain, result, source } of records.toSorted((left, right) => left.result.at - right.result.at)) {
+
+        sources[source] = { domain, results: [ ...(sources[source]?.results ?? []), result ].slice(-SOURCE_RESULT_HISTORY) };
+      }
+
+      delete legacy.channels;
+      data.sources = sources;
+    },
+    description: "Keep each channel record as a result of the source it names"
   }
 };
 
 /* Transactional store for health.json. The parser tolerates the absence of any top-level data field so older files (and partial writes from prior versions
  * predating those keys) load cleanly. Legacy bare-number domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2
- * migration is what transforms them. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted unconditionally since the runtime
- * always populates them on every flush.
+ * migration is what transforms them - and so does a file's per-channel record map, which the schema steps read. The beforeWrite hook emits framework metadata
+ * alongside the data; data fields are emitted unconditionally since the runtime always populates them on every flush.
  */
 const healthStore = createFileStore<HealthState>({
 
   beforeWrite: (data: HealthState): unknown => {
 
-    const output: Record<string, unknown> = { channels: data.channels, deliveredSizes: data.deliveredSizes, domains: data.domains, schemaVersion: data.schemaVersion };
+    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, domains: data.domains, schemaVersion: data.schemaVersion, sources: data.sources };
 
     if(data.migrationsApplied.length > 0) {
 
@@ -383,7 +670,7 @@ const healthStore = createFileStore<HealthState>({
     return output;
   },
   currentSchemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
-  defaultValue: (): HealthState => ({ channels: {}, deliveredSizes: {}, domains: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION }),
+  defaultValue: (): HealthState => ({ deliveredSizes: {}, domains: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION, sources: {} }),
   getSchemaVersion: (data: HealthState): number => data.schemaVersion,
   label: "health state",
   migrations: healthMigrations,
@@ -391,7 +678,7 @@ const healthStore = createFileStore<HealthState>({
 
     // The domains field is typed as a value union here rather than as the current entry shape: v1 files hold bare numbers, and the migration (which runs after
     // parse) is what converts them. Parse must hand those values through unmodified or the migration would have nothing to transform.
-    const parsed = JSON.parse(raw) as Partial<Omit<HealthState, "domains">> & { domains?: Record<string, number | DomainAuthEntry> };
+    const parsed = JSON.parse(raw) as Partial<Omit<LegacyHealthState, "domains">> & { domains?: Record<string, number | DomainAuthEntry> };
 
     let schemaVersion = 1;
 
@@ -413,14 +700,22 @@ const healthStore = createFileStore<HealthState>({
       }
     }
 
-    return {
+    const state: LegacyHealthState = {
 
-      channels: parsed.channels ?? {},
       deliveredSizes: parsed.deliveredSizes ?? {},
       domains: (parsed.domains ?? {}) as Record<string, DomainAuthEntry>,
       migrationsApplied,
-      schemaVersion
+      schemaVersion,
+      sources: parsed.sources ?? {}
     };
+
+    // A file older than schema 5 keys its records by channel, and the schema steps read them, so the map is handed through for them alone.
+    if(isPlainObject(parsed.channels)) {
+
+      state.channels = parsed.channels;
+    }
+
+    return state;
   },
   path: getHealthFilePath,
   recordMigration: (data: HealthState, description: string): void => {
@@ -431,35 +726,44 @@ const healthStore = createFileStore<HealthState>({
 });
 
 /**
- * Loads the health state from health.json into memory. Expired entries are pruned during loading, and so are the delivered-size records of every source the
- * defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence - writeHealthState serializes the in-memory maps only once
- * this function has hydrated them from disk.
+ * Loads the health state from health.json into memory. Expired results and domain auth entries are pruned during loading, and so are the entries and the
+ * delivered-size records of every source the defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence -
+ * writeHealthState serializes the in-memory maps only once this function has hydrated them from disk.
  * @param definedSourceKeys - A caller passes every source key the defined channels list, disabled channels and their service variants included, to evict the
- *   delivered-size records of removed channels and sources at load, and an explicit null to keep every entry. The parameter takes no default, so a caller that
- *   omits the sweep is a type error.
+ *   entries and the delivered-size records of removed channels and sources at load, and an explicit null to keep every entry. The parameter takes no default, so
+ *   a caller that omits the sweep is a type error.
  * @param clock - The clock every stamp and expiry test reads and the flush debounce arms on; defaults to the system clock.
  */
 export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<string>>, clock: Clock = systemClock): Promise<void> {
 
-  /* A load is the store's one establishment, so it retires whatever debounce the previous registry held and puts the store on the caller's clock. A flush armed
-   * before the load would otherwise fire afterwards and rewrite the state the load just read.
+  /* A load is the store's one establishment, so it retires whatever debounce the previous registry held and every lapse one-shot, and puts the store on the
+   * caller's clock. A flush armed before the load would otherwise fire afterwards and rewrite the state the load just read, and a lapse would fire on the clock
+   * the store left.
    */
   healthTimers.dispose();
+  disposeSourceLapses();
   healthClock = clock;
   healthTimers = new TimerRegistry({ clock });
 
   const result = await healthStore.read();
   const now = clock.now();
 
-  channelHealth.clear();
+  // A source the defined keys lack takes its entry and its records with it, which is the eviction its deletion, or its channel's, earns.
+  const isDefined = (key: string): boolean => (definedSourceKeys === null) || definedSourceKeys.has(key);
+
+  // A write made while the file was read armed a lapse for the entry it wrote, so the lapses go with the entries the load replaces.
+  disposeSourceLapses();
+  sourceHealth.clear();
   deliveredSizes.clear();
   domainAuth.clear();
 
-  for(const [ key, entry ] of Object.entries(result.data.channels)) {
+  for(const [ key, value ] of Object.entries(result.data.sources)) {
 
-    if(!isHealthExpired(entry.timestamp, now)) {
+    const entry = isDefined(key) ? adoptSourceHealthEntry(value, now) : null;
 
-      channelHealth.set(key, entry);
+    if(entry) {
+
+      sourceHealth.set(key, entry);
     }
   }
 
@@ -477,18 +781,18 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 
   for(const [ key, value ] of Object.entries(result.data.deliveredSizes)) {
 
-    // A source the defined keys lack takes its records with it, which is the eviction its deletion, or its channel's, earns.
-    if((definedSourceKeys !== null) && !definedSourceKeys.has(key)) {
-
-      continue;
-    }
-
-    const entry = adoptDeliveredSizeEntry(value);
+    const entry = isDefined(key) ? adoptDeliveredSizeEntry(value) : null;
 
     if(entry) {
 
       deliveredSizes.set(key, entry);
     }
+  }
+
+  // Each source the load kept holds its lapse from here, on the caller's clock, so a band read from the persisted results lifts on time across a restart.
+  for(const key of sourceHealth.keys()) {
+
+    armSourceLapse(key);
   }
 
   /* The maps hold what health.json describes from here on, so the write chokepoint may persist them. They hold it in the form the load derives, with expired,
@@ -497,12 +801,12 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   healthStateLoaded = true;
   healthVersion++;
 
-  const channelCount = channelHealth.size;
+  const sourceCount = sourceHealth.size;
   const domainCount = domainAuth.size;
 
-  if((channelCount > 0) || (domainCount > 0)) {
+  if((sourceCount > 0) || (domainCount > 0)) {
 
-    LOG.info("Loaded health state for %d channels and %d domains.", channelCount, domainCount);
+    LOG.info("Loaded health state for %d sources and %d domains.", sourceCount, domainCount);
   }
 }
 
@@ -526,7 +830,8 @@ async function writeHealthState(): Promise<boolean> {
   }
 
   // Shed expired entries before serializing so the on-disk record never carries stale state and the in-memory maps stay bounded across the process lifetime. This is
-  // the periodic chokepoint - every mark* mutation schedules a flush through here, so pruning at this point keeps both memory and disk free of expired entries.
+  // the periodic chokepoint - every write of a result or a domain schedules a flush through here, so pruning at this point keeps both memory and disk free of
+  // expired entries.
   pruneExpiredEntries();
 
   /* The callback reads the change version in the same synchronous stretch that copies the maps, so the version this write records is exactly the state it
@@ -537,9 +842,9 @@ async function writeHealthState(): Promise<boolean> {
   await healthStore.mutate((state) => {
 
     writtenVersion = healthVersion;
-    state.channels = Object.fromEntries(channelHealth);
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.domains = Object.fromEntries(domainAuth);
+    state.sources = Object.fromEntries(sourceHealth);
   });
 
   persistedVersion = writtenVersion;
@@ -549,10 +854,10 @@ async function writeHealthState(): Promise<boolean> {
 
 /**
  * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
- * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every mark, delivered-size record
- * and first-source retire arms through here, so the arm is where the change version is bumped; the prune and the other read-path deletions arm nothing and reach
- * disk with the next write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's serialization queue
- * runs it behind any write still in flight.
+ * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every result, delivery, domain
+ * auth change and delivered-size record arms through here, so the arm is where the change version is bumped; the prune and the read-path deletions arm nothing
+ * and reach disk with the next write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's
+ * serialization queue runs it behind any write still in flight.
  */
 function flushHealthState(): void {
 
@@ -600,19 +905,145 @@ export async function flushHealthStateNow(): Promise<boolean> {
   return pendingWrite;
 }
 
-// Write chokepoints. Every domain auth transition flows through one of two private mutators below (verified, removal) or the inline needs-sign-in write in
-// markDomainAuthRequired, so the entry shape and the flush-plus-emit sequence for each transition are written in exactly one place.
+// Write chokepoints. Every result flows through appendSourceResult, every write of a source's entry through writeSourceEntry and every removal through
+// dropSourceEntry, and every domain auth transition through one of the private mutators below (verified, removal) or the inline needs-sign-in write in
+// markDomainAuthRequired, so the entry shape and the flush-plus-emit sequence for each transition are written once.
+
+/* Publishes a change of a source that records no result and moves no domain - a lapse, a delivery or a learned size - which the health bridge turns into a patch
+ * of the source's channel, because each moves what automatic ranking reads of the source.
+ */
+function publishSourceChange(sourceKey: string): void {
+
+  healthEmitter.emit("healthChanged", { channelKey: "", domain: "", source: sourceKey, timestamp: healthClock.now() } satisfies HealthEvent);
+}
+
+// Disposes every source's lapse one-shot, as a load does when it replaces the entries they watch.
+function disposeSourceLapses(): void {
+
+  for(const lapse of sourceLapses.values()) {
+
+    lapse[Symbol.dispose]();
+  }
+
+  sourceLapses.clear();
+}
+
+// Removes a source's entry and disposes its lapse one-shot, the one removal every path that drops an entry takes, so no lapse outlives the entry it watches.
+function dropSourceEntry(sourceKey: string): void {
+
+  sourceHealth.delete(sourceKey);
+  sourceLapses.get(sourceKey)?.[Symbol.dispose]();
+  sourceLapses.delete(sourceKey);
+}
+
+/* Drops a source's results past HEALTH_TTL, and its entry when neither a result nor a delivery is left. The prune and a lapse share it, and neither arms a flush,
+ * so the drop reaches disk with the next write.
+ */
+function shedAgedResults(sourceKey: string, entry: SourceHealthEntry, now: number): void {
+
+  const kept = entry.results.filter(({ at }) => !isHealthExpired(at, now));
+
+  if((kept.length === 0) && !entry.delivery) {
+
+    dropSourceEntry(sourceKey);
+  } else if(kept.length < entry.results.length) {
+
+    sourceHealth.set(sourceKey, { ...entry, results: kept });
+  }
+}
+
+/**
+ * Arms a source's lapse one-shot at the next moment its band or its results move with no write: the oldest failure its band counts turning BAND_WINDOW_MS old,
+ * or its oldest result turning HEALTH_TTL old, whichever comes first, disposing the one it replaces. A source with neither holds none. The one-shot is armed on
+ * the store's clock outside the stream context of the write that arms it, as the demotion memory arms its expiries, because publishing a lapse is the process's
+ * work and no stream's, and none holds the process open.
+ * @param sourceKey - The source's key.
+ */
+function armSourceLapse(sourceKey: string): void {
+
+  sourceLapses.get(sourceKey)?.[Symbol.dispose]();
+  sourceLapses.delete(sourceKey);
+
+  const results = sourceHealth.get(sourceKey)?.results ?? [];
+  const clock = healthClock;
+  const now = clock.now();
+  const [failure] = readBandFailures(results, now);
+  const [oldest] = results;
+  const moments = [ ...(failure ? [failure.at + BAND_WINDOW_MS] : []), ...(oldest ? [oldest.at + HEALTH_TTL] : []) ];
+
+  if(moments.length === 0) {
+
+    return;
+  }
+
+  sourceLapses.set(sourceKey, runOutsideStreamContext(() => clock.schedule(() => { lapseSource(sourceKey); }, Math.max(Math.min(...moments) - now, 0),
+    { unref: true })));
+}
+
+/**
+ * Fires a source's lapse: drops the source's aged results, publishes its change and arms its next lapse. The fire reads the store alone, so a source no channel
+ * lists any more, its channel or the source removed while PrismCast runs, drops and publishes as any other, and its event patches no row.
+ * @param sourceKey - The source's key.
+ */
+function lapseSource(sourceKey: string): void {
+
+  sourceLapses.delete(sourceKey);
+
+  const entry = sourceHealth.get(sourceKey);
+
+  if(entry) {
+
+    shedAgedResults(sourceKey, entry, healthClock.now());
+  }
+
+  publishSourceChange(sourceKey);
+  armSourceLapse(sourceKey);
+}
+
+// Writes a source's entry and arms its lapse one-shot again, the one write every result and delivery takes, so the lapse reads the entry as written.
+function writeSourceEntry(sourceKey: string, entry: SourceHealthEntry): void {
+
+  sourceHealth.set(sourceKey, entry);
+  armSourceLapse(sourceKey);
+}
+
+/* Reads the entry a write of a source finds standing for the binding and domain it writes under: the source's entry when it was recorded under them or names no
+ * binding, the schema 5 step's conversion, and null when it was recorded under others, whose results and delivery describe the source as it stood before, so the
+ * write replaces the entry rather than adding to it.
+ */
+function currentEntryFor(sourceKey: string, binding: string, domain: string): Nullable<SourceHealthEntry> {
+
+  const entry = sourceHealth.get(sourceKey);
+
+  return (entry && isCurrentEntry(entry, binding, domain)) ? entry : null;
+}
+
+/* Appends one result to a source's entry, the one write every result takes. The entry keeps its newest SOURCE_RESULT_HISTORY results, and an excused result first
+ * removes the entry's earlier one, so excused failures never crowd the counted results out. The delivery standing beside the results stays, and an entry the
+ * schema 5 step converted takes the binding the write reads.
+ */
+function appendSourceResult({ channel, domain, source }: MarkedTune, outcome: SourceOutcome, at: number): void {
+
+  const binding = tuningOf(channel);
+  const current = currentEntryFor(source, binding, domain);
+  const kept = (current?.results ?? []).filter((result) => (outcome !== "excused") || (result.outcome !== "excused"));
+  const result: SourceResult = { at, outcome };
+
+  resultWrites++;
+  writeOrder.set(result, resultWrites);
+  writeSourceEntry(source, { binding, ...(current?.delivery ? { delivery: current.delivery } : {}), domain, results: [ ...kept, result ].slice(-SOURCE_RESULT_HISTORY) });
+}
 
 /* Sets a domain's auth entry to verified, schedules a flush, and emits the change event. The single write chokepoint for the verified transition - both
- * markChannelSuccess's markAuth path (channel-scoped event) and markDomainAuth (domain-scoped event with an empty channelKey) flow through here, so each caller
- * produces exactly one event and the entry it describes is constructed in exactly one place.
+ * markSourcePlayed's markAuth path (an event naming the source and its channel) and markDomainAuth (a domain-scoped event with an empty channelKey) flow through here,
+ * so each caller produces exactly one event and the entry it describes is constructed in exactly one place.
  */
-function setDomainVerified(channelKey: string, domain: string, timestamp: number): void {
+function setDomainVerified(event: Omit<HealthEvent, "status">): void {
 
-  domainAuth.set(domain, { status: "verified", timestamp });
+  domainAuth.set(event.domain, { status: "verified", timestamp: event.timestamp });
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey, domain, status: "success", timestamp } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { ...event, status: "success" } satisfies HealthEvent);
 }
 
 /* Removes a domain's auth entry, returning the domain to the unknown state, then schedules a flush and emits the change event. The single deletion chokepoint. The
@@ -631,29 +1062,47 @@ function removeDomainAuth(domain: string): void {
 // Public API.
 
 /**
- * Records a successful tune for a channel. Sets the channel's health to "success", naming the source the tune reached, and optionally marks that source's domain as
- * verified (authenticated). Triggers a debounced flush. The markAuth parameter allows callers to skip domain auth marking when a successful tune does not prove paid
- * access (e.g., Sling Freestream channels succeed without a subscription).
- * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param tune - The source the tune reached, the channel's first source when the tune began, and the reached source's auth domain.
+ * Records that an attempt of a source played: a played result in the source's entry under the binding the attempt tuned, and optionally the source's domain marked
+ * verified (authenticated). Triggers a debounced flush and emits one event naming the source, its domain set when the play verified it. The markAuth parameter
+ * allows callers to skip domain auth marking when a successful tune does not prove paid access (e.g., Sling Freestream channels succeed without a subscription).
+ * @param channelKey - The channel key (canonical key, e.g., "nbc") whose tune the play belongs to.
+ * @param tune - The channel the attempt tuned the source as, the source's auth domain, and the source's key.
  * @param markAuth - Whether to also mark the domain as authenticated (default: true).
  */
-export function markChannelSuccess(channelKey: string, { domain, firstSource, source }: MarkedTune, markAuth = true): void {
+export function markSourcePlayed(channelKey: string, { channel, domain, source }: MarkedTune, markAuth = true): void {
 
   const now = healthClock.now();
 
-  channelHealth.set(channelKey, { domain, firstSource, source, status: "success", timestamp: now });
+  appendSourceResult({ channel, domain, source }, "played", now);
 
-  // The verified write chokepoint emits the channel-scoped success event on our behalf, so both paths produce exactly one event per call with the same payload.
+  // The verified write chokepoint emits the event on our behalf, naming the source and the domain it verified, so both paths produce exactly one event per call.
   if(markAuth) {
 
-    setDomainVerified(channelKey, domain, now);
+    setDomainVerified({ channelKey, domain, source, timestamp: now });
 
     return;
   }
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey, domain, status: "success", timestamp: now } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey, domain: "", source, status: "success", timestamp: now } satisfies HealthEvent);
+}
+
+/**
+ * Records that an attempt of a source failed: a failed result for a tune's failure that is the source's own, an ended result for a play the source's own failure
+ * ended mid-stream, or an excused result for a tune's failure the counting rule excuses, in the source's entry under the binding the attempt tuned. Does not
+ * affect domain auth - a single failure doesn't prove the domain is unauthenticated. Triggers a debounced flush and emits one event naming the source.
+ * @param channelKey - The channel key (canonical key, e.g., "nbc") whose tune or stream the failure belongs to.
+ * @param tune - The channel the attempt tuned the source as, the source's auth domain, and the source's key.
+ * @param outcome - How the attempt ended.
+ */
+export function markSourceFailed(channelKey: string, { channel, domain, source }: MarkedTune, outcome: Exclude<SourceOutcome, "played">): void {
+
+  const now = healthClock.now();
+
+  appendSourceResult({ channel, domain, source }, outcome, now);
+
+  flushHealthState();
+  healthEmitter.emit("healthChanged", { channelKey, domain: "", source, status: "failed", timestamp: now } satisfies HealthEvent);
 }
 
 /**
@@ -663,7 +1112,7 @@ export function markChannelSuccess(channelKey: string, { domain, firstSource, so
  */
 export function markDomainAuth(domain: string): void {
 
-  setDomainVerified("", domain, healthClock.now());
+  setDomainVerified({ channelKey: "", domain, timestamp: healthClock.now() });
 }
 
 /**
@@ -699,60 +1148,60 @@ export function clearDomainAuthRequirement(domain: string): void {
 }
 
 /**
- * Records a failed tune for a channel. Sets the channel's health to "failed", naming the source the tune tried. Does not affect domain auth - a single channel
- * failure doesn't prove the domain is unauthenticated. Triggers a debounced flush.
- * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param tune - The source the tune tried, the channel's first source when the tune began, and the tried source's auth domain.
+ * Reads a source's entry under the binding and domain a read of the source reads, composed as a write composes its own, so the binding is composed only for a
+ * source the store holds. An entry kept under another binding or domain describes the source as it stood before an edit, so the read deletes it and answers
+ * none, as getLearnedSize deletes, the deletion reaching disk with the next write rather than arming one. An entry the schema 5 step converted reads as current.
+ * @param sourceKey - The source's key.
+ * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @param read.channel - The source's channel, whose binding the read composes.
+ * @param read.domain - The source's auth domain.
+ * @returns The entry, or null when the source holds none under the binding and domain.
  */
-export function markChannelFailure(channelKey: string, { domain, firstSource, source }: MarkedTune): void {
+function readCurrentEntry(sourceKey: string, { channel, domain }: SourceRead): Nullable<SourceHealthEntry> {
 
-  const now = healthClock.now();
-
-  channelHealth.set(channelKey, { domain, firstSource, source, status: "failed", timestamp: now });
-
-  flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey, domain, status: "failed", timestamp: now } satisfies HealthEvent);
-}
-
-/**
- * Returns a channel's record: its last tune's status and time, and the source that tune reached. The record stands while the channel's first source is the one
- * the tune began with, so a record that is stale (older than 7 days) or whose tune began on another first source reads as none.
- * @param channelKey - The channel key (canonical key, e.g., "nbc").
- * @param firstSource - The channel's current first source.
- * @returns The record, or null if none stands.
- */
-export function getChannelHealth(channelKey: string, firstSource: string): Nullable<{ source: string; status: HealthStatus; timestamp: number }> {
-
-  const entry = channelHealth.get(channelKey);
+  const entry = sourceHealth.get(sourceKey);
 
   if(!entry) {
 
     return null;
   }
 
-  /* A stale record is deleted here as well as read as none, so a key that is read but never re-marked does not linger in memory. This read path touches exactly
-   * one key, so we prune just that key rather than paying for a full-map scan, and the deletion arms no write, because the next load expires the same record.
-   */
-  if(isHealthExpired(entry.timestamp, healthClock.now())) {
+  if(!isCurrentEntry(entry, tuningOf(channel), domain)) {
 
-    channelHealth.delete(channelKey);
+    dropSourceEntry(sourceKey);
 
     return null;
   }
 
-  /* A record whose tune began on another first source is retired: deleted, read as none, and the debounced write armed, so a first source that comes back finds
-   * no record from before it moved away, after a restart too. The load reads no first source and cannot tell such a record from a current one, so the deletion
-   * reaches disk on its own write rather than waiting for one some other change arms.
-   */
-  if(entry.firstSource !== firstSource) {
+  return entry;
+}
 
-    channelHealth.delete(channelKey);
-    flushHealthState();
+/**
+ * Reads what a channel's last tune did: the newest played, failed or excused result among its sources, the source last tuned, an excused result reading as a
+ * failed tune, since the tune failed though the failure counts against no source. An ended result is a play's mid-stream end rather than a tune's, so the read
+ * passes over it, and over a result past HEALTH_TTL, which the next write or snapshot prunes. Each source is read under its own binding and domain, and an entry
+ * kept under another is deleted as the read finds it.
+ * @param sources - Each of the channel's sources: its channel as a tune of it resolves it, its auth domain, and its key.
+ * @returns The source the newest result describes, the tune's status, and when it ended, or null when no source holds such a result.
+ */
+export function readChannelTune(sources: readonly { readonly channel: SourceBinding; readonly domain: string; readonly sourceKey: string }[]):
+Nullable<{ source: string; status: HealthStatus; timestamp: number }> {
 
-    return null;
+  const now = healthClock.now();
+
+  let newest: Nullable<{ result: SourceResult; source: string }> = null;
+
+  for(const { channel, domain, sourceKey } of sources) {
+
+    const result = readCurrentEntry(sourceKey, { channel, domain })?.results.findLast(({ at, outcome }) => (outcome !== "ended") && !isHealthExpired(at, now));
+
+    if(result && (!newest || isNewerResult(result, newest.result))) {
+
+      newest = { result, source: sourceKey };
+    }
   }
 
-  return { source: entry.source, status: entry.status, timestamp: entry.timestamp };
+  return newest ? { source: newest.source, status: (newest.result.outcome === "played") ? "success" : "failed", timestamp: newest.result.at } : null;
 }
 
 /**
@@ -796,11 +1245,12 @@ export function getDomainsNeedingLogin(): string[] {
  * Opens a delivered-size record for a new healthy stream on a source: the size is appended to the source's records, the oldest record beyond
  * DELIVERED_SIZE_HISTORY is dropped, and a flush is armed. Records learned on another domain are replaced rather than appended to, because a source whose URL
  * moved to another domain delivers from another service. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb
- * accepts only what the next load keeps. Emits no health event and leaves the channel's tune status untouched.
+ * accepts only what the next load keeps. The source's results stay untouched.
  *
  * The verb reports the source's learned size on this domain when the record changed it in width or height, and null when the learned size stands as it was or
- * the size is refused. The report follows the learned size because the capture surface reads it, so a stream that repeats a size below it, or alternates between
- * sizes below it, changes nothing PrismCast does and reports nothing. A record lowers the learned size when it drops the older record that held it.
+ * the size is refused, and a record that changed it publishes the source's change, since a capture's learned size is the size automatic ranking reads for it.
+ * The report follows the learned size because the capture surface reads it, so a stream that repeats a size below it, or alternates between sizes below it,
+ * changes nothing PrismCast does and reports nothing. A record lowers the learned size when it drops the older record that held it.
  * @param sourceKey - The key of the source the stream tuned.
  * @param domain - The auth domain the stream was delivered from.
  * @param size - The size the stream delivered.
@@ -822,18 +1272,25 @@ export function recordDeliveredSize(sourceKey: string, domain: string, size: Pix
   flushHealthState();
 
   // With no record on this domain the source has no learned size there, so the first record on a domain moves the learned size to that record.
-  return movedLearnedSize(kept, sizes);
+  const learned = movedLearnedSize(kept, sizes);
+
+  if(learned) {
+
+    publishSourceChange(sourceKey);
+  }
+
+  return learned;
 }
 
 /**
  * Raises the newest delivered-size record of a source to the larger of itself and the size by pixel area, so a stream whose source steps up after its first
  * frames is remembered at its best. A raise never lowers a record. With no record on the domain - no entry, or one learned on another domain - the size opens a
  * record as recordDeliveredSize does. A flush is armed only when the record changes, so a raise at a size the record already covers re-arms nothing and cannot hold
- * back the debounced write the marks around it armed. Emits no health event and leaves the channel's tune status untouched.
+ * back the debounced write the results around it armed. The source's results stay untouched.
  *
- * The verb reports as recordDeliveredSize does, for the same reason: the source's learned size on this domain when the raise changed it in width or height, and
- * null when the learned size stands as it was or the size is refused. A raise that lifts the newest record past the learned size moves it, while one that stays
- * at or below an older record's size leaves it where it stood.
+ * The verb reports and publishes as recordDeliveredSize does, for the same reasons: the source's learned size on this domain when the raise changed it in width
+ * or height, and null when the learned size stands as it was or the size is refused. A raise that lifts the newest record past the learned size moves it, while
+ * one that stays at or below an older record's size leaves it where it stood.
  * @param sourceKey - The key of the source the stream tuned.
  * @param domain - The auth domain the stream is delivered from.
  * @param size - The size the stream delivers.
@@ -861,7 +1318,14 @@ export function raiseDeliveredSize(sourceKey: string, domain: string, size: Pixe
 
   flushHealthState();
 
-  return movedLearnedSize(entry.sizes, sizes);
+  const learned = movedLearnedSize(entry.sizes, sizes);
+
+  if(learned) {
+
+    publishSourceChange(sourceKey);
+  }
+
+  return learned;
 }
 
 /**
@@ -906,8 +1370,102 @@ export function listDeliveredSizeSources(): readonly string[] {
 }
 
 /**
- * Returns a snapshot of current health state for SSE initial payloads. Stale entries (older than HEALTH_TTL) are excluded.
- * @returns Snapshot with channel health and domain auth maps.
+ * Records how an establishment of a source delivers its picture, in the source's entry under the binding and domain the establishment tuned: a relay's mode with
+ * the size, frame rate and bandwidth its manifest declares, or a capture's mode, which keeps the frame rate an earlier capture of the entry measured until this
+ * stream's first minute measures one, because a capture's rate, like its learned size, is a fact of the source that a new stream has yet to measure. The
+ * delivery replaces an entry recorded under another binding or domain, as a result does, and the results beside a current entry's delivery stay. A rate or a
+ * bandwidth that is not above zero records as unknown. Arms a flush, and publishes the source's change when the delivery moved what it records.
+ * @param sourceKey - The key of the source the establishment tuned.
+ * @param read - The channel the establishment tuned the source as, the request's profile override in place, and the source's auth domain.
+ * @param delivery - How the establishment delivers.
+ */
+export function recordSourceDelivery(sourceKey: string, { channel, domain }: SourceRead, delivery: EstablishedDelivery): void {
+
+  const binding = tuningOf(channel);
+  const current = currentEntryFor(sourceKey, binding, domain);
+  const at = healthClock.now();
+  const measured = (current?.delivery?.mode === "capture") ? current.delivery.frameRate : null;
+  const recorded = (delivery.mode === "native") ? buildDelivery({ ...delivery, at }) :
+    buildDelivery({ at, bandwidth: null, frameRate: measured, mode: "capture", size: null });
+
+  writeSourceEntry(sourceKey, { binding, delivery: recorded, domain, results: current?.results ?? [] });
+
+  flushHealthState();
+
+  if(!sameDelivery(current?.delivery, recorded)) {
+
+    publishSourceChange(sourceKey);
+  }
+}
+
+/**
+ * Records the frame rate a capture of a source delivered, which the stream's first minute measures, into the capture delivery the source's establishment
+ * recorded under the binding and domain the stream tuned. A source whose delivery there is a relay's keeps the rate its manifest declares, so a relay that falls
+ * back to capture mid-stream leaves the delivery its establishment recorded, and a source with no delivery there, a stream a switch moved to it among them,
+ * records none, since only an establishment records a delivery. A rate that is not above zero, or the rate the delivery already holds, changes nothing and arms
+ * no flush. A rate that moves the delivery arms a flush and publishes the source's change.
+ * @param sourceKey - The key of the source the stream tuned.
+ * @param read - The channel the stream tuned the source as, the request's profile override in place, and the source's auth domain.
+ * @param frameRate - The frame rate the page delivered.
+ */
+export function recordDeliveredFrameRate(sourceKey: string, { channel, domain }: SourceRead, frameRate: number): void {
+
+  const current = currentEntryFor(sourceKey, tuningOf(channel), domain);
+
+  if((current?.delivery?.mode !== "capture") || !isDeliveryRate(frameRate) || (current.delivery.frameRate === frameRate)) {
+
+    return;
+  }
+
+  writeSourceEntry(sourceKey, { ...current, delivery: { ...current.delivery, frameRate } });
+
+  flushHealthState();
+  publishSourceChange(sourceKey);
+}
+
+/**
+ * Reads how a source's last establishment under the binding and domain a tune of it reads delivered its picture, a capture's size answered as the source's learned
+ * size on the domain, null until its first minute has learned one. An entry kept under another binding or domain is deleted as readChannelTune deletes it, so a
+ * source the user edited reads as never established until it establishes again.
+ * @param sourceKey - The source's key.
+ * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @returns The delivery, or null when the source has not established under the binding and domain.
+ */
+export function readSourceDelivery(sourceKey: string, read: SourceRead): Nullable<SourceDelivery> {
+
+  const delivery = readCurrentEntry(sourceKey, read)?.delivery;
+
+  if(!delivery) {
+
+    return null;
+  }
+
+  return (delivery.mode === "capture") ? { ...delivery, size: getLearnedSize(sourceKey, read.domain) } : delivery;
+}
+
+/**
+ * Reads a source's band under the binding and domain a tune of it reads, on the store's clock, with the failures that set it and how long the newest of them
+ * holds it: healthy with no failed or ended result written after its newest play inside BAND_WINDOW_MS, shaky with one, and failing with more, an excused
+ * result passed over. A result past HEALTH_TTL is past the window too, so the band reads none. An entry kept under another binding or domain is deleted as
+ * readChannelTune deletes it, so a source the user edited reads healthy.
+ * @param sourceKey - The source's key.
+ * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @returns The band, its failures and its hold.
+ */
+export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandReading {
+
+  const now = healthClock.now();
+  const failures = readBandFailures(readCurrentEntry(sourceKey, read)?.results ?? [], now);
+  const newest = failures.at(-1);
+
+  return { band: (failures.length === 0) ? "healthy" : ((failures.length === 1) ? "shaky" : "failing"), failures: failures.length,
+    heldMs: newest ? (newest.at + BAND_WINDOW_MS - now) : 0 };
+}
+
+/**
+ * Returns a snapshot of current health state for SSE initial payloads: each source's newest result and every domain's auth entry. Stale entries (older than
+ * HEALTH_TTL) are excluded.
+ * @returns Snapshot with the source and domain auth maps.
  */
 export function getHealthSnapshot(): HealthSnapshot {
 
@@ -915,25 +1473,31 @@ export function getHealthSnapshot(): HealthSnapshot {
   // stale state on the next SSE client connection, which is when snapshots are taken.
   pruneExpiredEntries();
 
-  const channels: Record<string, { domain: string; status: HealthStatus; timestamp: number }> = {};
   const domains: Record<string, DomainAuthEntry> = {};
-
-  for(const [ key, entry ] of channelHealth) {
-
-    channels[key] = { domain: entry.domain, status: entry.status, timestamp: entry.timestamp };
-  }
+  const sources: HealthSnapshot["sources"] = {};
 
   for(const [ domainKey, entry ] of domainAuth) {
 
     domains[domainKey] = { status: entry.status, timestamp: entry.timestamp };
   }
 
-  return { channels, domains };
+  // An entry's results are in written order, so the last is its newest, and an entry holding a delivery alone has no result to name.
+  for(const [ key, { domain, results } ] of sourceHealth) {
+
+    const newest = results.at(-1);
+
+    if(newest) {
+
+      sources[key] = { at: newest.at, domain, outcome: newest.outcome };
+    }
+  }
+
+  return { domains, sources };
 }
 
 /**
  * Subscribes a callback to receive health change events. Returns an unsubscribe function. Follows the same pattern as subscribeToStatus in statusEmitter.ts.
- * @param callback - Function to call when channel health or domain auth changes.
+ * @param callback - Function to call when a source's results or a domain's auth state change.
  * @returns A function to unsubscribe the callback.
  */
 export function subscribeToHealth(callback: (event: HealthEvent) => void): () => void {

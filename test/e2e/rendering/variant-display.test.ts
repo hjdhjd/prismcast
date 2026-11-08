@@ -13,7 +13,8 @@
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getAuthDomainForChannel, getChannelServiceLabel, getServiceGroup, getServiceMeta, mutateServiceOrder } from "../../../src/config/services.ts";
+import { getAuthDomainForChannel, getChannelServiceLabel, getServiceGroup, getServiceMeta, mutateAutomaticRanking,
+  mutateServiceOrder } from "../../../src/config/services.ts";
 import { getChannelListing, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import assert from "node:assert/strict";
@@ -43,6 +44,9 @@ interface SourcesCell {
 
   // Whether the cell carries the Own order badge.
   ownOrder: boolean;
+
+  // Whether the cell carries the Ranked automatically badge.
+  ranked: boolean;
 }
 
 /**
@@ -67,7 +71,8 @@ function readCell(displayRow: string): SourcesCell {
     name: span?.[2] ?? null,
     next: Array.from(html.matchAll(/<span class="provider-display"[^>]* data-logo-only>([^<]*)<\/span>/g), (match) => match[1] ?? ""),
     none: html.includes("<em class=\"no-provider-label\">No available sources</em>"),
-    ownOrder: html.includes("<span class=\"badge badge-next-stream\">Own order</span>")
+    ownOrder: html.includes("<span class=\"badge badge-next-stream\">Own order</span>"),
+    ranked: html.includes("<span class=\"badge badge-tag\">Ranked automatically</span>")
   };
 }
 
@@ -226,6 +231,71 @@ describe("the Sources cell reads the channel's own choices and the tag the list 
 
     assert.ok(html.includes("data-click-action=\"" + ACTIONS.openChannelSources + "\""), "the button takes the action the health panel's Open Sources takes");
     assert.ok(html.includes("data-channel-key=\"abcnews\""), "and names its channel");
+  });
+});
+
+describe("the Sources cell marks a channel whose sources are ranked automatically", () => {
+
+  /* Each row turns the Services tab's switch through its process write and turns it back off in a finally, since the configuration outlives the context, as the
+   * list does.
+   */
+  test("with ranking on, a walk of several sources carries the badge, and a walk of one source or no list carries none", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    try {
+
+      await mutateServiceOrder([ "hulu", "yttv" ]);
+
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).ranked, false, "ranking off marks nothing");
+
+      await mutateAutomaticRanking(true);
+
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).ranked, true, "a walk of several sources is ranked");
+
+      await mutateServiceOrder(["hulu"]);
+
+      assert.deepEqual(readCell(generateChannelRowHtml("abcnews")).next, [], "precondition: the walk holds one source");
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).ranked, false, "a walk of one source has nothing to order");
+
+      await mutateServiceOrder([]);
+
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).ranked, false, "with no list the walk is the head alone");
+    } finally {
+
+      await mutateAutomaticRanking(false);
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a channel's own choice marks the cell whichever way the switch reads", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    try {
+
+      await mutateServiceOrder([ "hulu", "yttv" ]);
+      await mutateChannels((data) => {
+
+        data.channelSources["abcnews"] = { automaticRanking: true };
+        data.channelSources["cnn"] = { automaticRanking: false };
+      });
+
+      assert.equal(readCell(generateChannelRowHtml("abcnews")).ranked, true, "a channel ranking for itself with the switch off");
+
+      await mutateAutomaticRanking(true);
+
+      assert.equal(readCell(generateChannelRowHtml("cnn")).ranked, false, "a channel turning it off for itself with the switch on");
+      assert.equal(readCell(generateChannelRowHtml("cnn")).ownOrder, false, "and a choice alone is no order of its own");
+    } finally {
+
+      await mutateAutomaticRanking(false);
+      await mutateServiceOrder([]);
+    }
   });
 });
 

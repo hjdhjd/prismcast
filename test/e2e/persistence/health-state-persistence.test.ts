@@ -10,12 +10,23 @@
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush, writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { flushHealthStateNow, getChannelHealth, getDomainAuthState, getHealthSnapshot, getLearnedSize, loadHealthState, markChannelSuccess,
-  markDomainAuth } from "../../../src/config/health.ts";
+import { flushHealthStateNow, getDomainAuthState, getHealthSnapshot, getLearnedSize, loadHealthState, markDomainAuth, markSourcePlayed,
+  readChannelTune } from "../../../src/config/health.ts";
 import { LOG } from "../../../src/utils/index.ts";
 import assert from "node:assert/strict";
 import { getDefinedSourceKeys } from "../../../src/config/userChannels.ts";
 import { readFile } from "node:fs/promises";
+
+/**
+ * Reads a channel's tune over one source on a domain, tuned as the rows' marks tune it, so a result a row wrote, or one an older file's record became, reads.
+ * @param source - The source's key.
+ * @param domain - The source's auth domain.
+ * @returns The channel's tune, or null when none stands.
+ */
+function tuneOf(source: string, domain: string): ReturnType<typeof readChannelTune> {
+
+  return readChannelTune([{ channel: { url: "https://" + domain + "/live" }, domain, sourceKey: source }]);
+}
 
 describe("loadHealthState - parser branches over hand-edited / corrupt content", () => {
 
@@ -37,7 +48,7 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
 
     await loadHealthState(null);
 
-    assert.equal(getChannelHealth("test-load-channel", "test-load-channel")?.status, "success", "channel state loaded from disk");
+    assert.equal(tuneOf("test-load-channel", "load.test")?.status, "success", "the record loaded from disk as its source's result");
 
     // The v1 bare-number domain value is migrated to the entry shape at read time, preserving the original timestamp as a verified entry.
     assert.deepEqual(getDomainAuthState("load.test"), { status: "verified", timestamp: now }, "domain auth state loaded from disk in the migrated entry shape");
@@ -131,7 +142,7 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
      */
     const snapshot = getHealthSnapshot();
 
-    assert.equal(typeof snapshot.channels, "object", "channels object present after load with no channels in file");
+    assert.equal(typeof snapshot.sources, "object", "sources object present after load with no channels in file");
     assert.equal(typeof snapshot.domains, "object", "domains object present after load with no domains in file");
   });
 
@@ -159,8 +170,8 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
 
     await loadHealthState(null);
 
-    assert.equal(getChannelHealth("stale-ttl-channel", "stale-ttl-channel"), null, "stale channel pruned at load");
-    assert.equal(getChannelHealth("fresh-ttl-channel", "fresh-ttl-channel")?.status, "success", "fresh channel survives load");
+    assert.equal(tuneOf("stale-ttl-channel", "stale.test"), null, "stale result pruned at load");
+    assert.equal(tuneOf("fresh-ttl-channel", "fresh.test")?.status, "success", "fresh result survives load");
     assert.equal(getDomainAuthState("stale.test"), null, "stale domain auth pruned at load");
     assert.deepEqual(getDomainAuthState("fresh.test"), { status: "verified", timestamp: now }, "fresh domain auth survives load");
   });
@@ -217,9 +228,9 @@ describe("flushHealthState - debounced write contract", () => {
 
     /* Fire several mark calls in rapid succession. Each schedules / re-schedules the debounce timer; only the last firing produces a write.
      */
-    markChannelSuccess("debounce-test-1", { domain: "debounce.test", firstSource: "debounce-test-1", source: "debounce-test-1" });
-    markChannelSuccess("debounce-test-2", { domain: "debounce.test", firstSource: "debounce-test-2", source: "debounce-test-2" });
-    markChannelSuccess("debounce-test-3", { domain: "debounce.test", firstSource: "debounce-test-3", source: "debounce-test-3" });
+    markSourcePlayed("debounce-test-1", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-1" });
+    markSourcePlayed("debounce-test-2", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-2" });
+    markSourcePlayed("debounce-test-3", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-3" });
     markDomainAuth("debounce.test");
 
     await waitForHealthFlush();
@@ -229,14 +240,14 @@ describe("flushHealthState - debounced write contract", () => {
      * also surface as the wrong content (a stale write missing later updates).
      */
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
-      channels?: Record<string, unknown>;
       domains?: Record<string, unknown>;
+      sources?: Record<string, unknown>;
     };
 
-    assert.ok(persisted.channels, "channels block present in flushed file");
-    assert.ok(persisted.channels["debounce-test-1"], "first mark in burst persisted");
-    assert.ok(persisted.channels["debounce-test-2"], "second mark in burst persisted");
-    assert.ok(persisted.channels["debounce-test-3"], "third mark in burst persisted");
+    assert.ok(persisted.sources, "sources block present in flushed file");
+    assert.ok(persisted.sources["debounce-test-1"], "first mark in burst persisted");
+    assert.ok(persisted.sources["debounce-test-2"], "second mark in burst persisted");
+    assert.ok(persisted.sources["debounce-test-3"], "third mark in burst persisted");
     assert.ok(persisted.domains?.["debounce.test"], "domain auth from the same burst persisted");
   });
 
@@ -251,7 +262,7 @@ describe("flushHealthState - debounced write contract", () => {
     // Hydrate the health store first - persistence is gated on the initial load.
     await loadHealthState(null);
 
-    markChannelSuccess("emit-test-channel", { domain: "emit.test", firstSource: "emit-test-channel", source: "emit-test-channel" });
+    markSourcePlayed("emit-test-channel", { channel: { url: "https://emit.test/live" }, domain: "emit.test", source: "emit-test-channel" });
 
     await waitForHealthFlush();
 
@@ -272,52 +283,57 @@ describe("flushHealthState - debounced write contract", () => {
     // Hydrate the health store first - persistence is gated on the initial load.
     await loadHealthState(null);
 
-    markChannelSuccess("shutdown-flush-channel", { domain: "shutdown.test", firstSource: "shutdown-flush-channel", source: "shutdown-flush-channel" });
+    markSourcePlayed("shutdown-flush-channel", { channel: { url: "https://shutdown.test/live" }, domain: "shutdown.test", source: "shutdown-flush-channel" });
 
     // No waitForHealthFlush(): flushHealthStateNow must drain the pending debounce and write synchronously-awaitable.
     await flushHealthStateNow();
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
-      channels?: Record<string, unknown>;
       domains?: Record<string, unknown>;
+      sources?: Record<string, unknown>;
     };
 
-    assert.ok(persisted.channels?.["shutdown-flush-channel"], "the pending channel mark was flushed to disk immediately by flushHealthStateNow");
+    assert.ok(persisted.sources?.["shutdown-flush-channel"], "the pending source mark was flushed to disk immediately by flushHealthStateNow");
     assert.ok(persisted.domains?.["shutdown.test"], "the pending domain auth was flushed to disk immediately by flushHealthStateNow");
   });
 });
 
-describe("getChannelHealth - a record a first-source move retired, across a restart", () => {
+describe("loadHealthState - a v4 file's channel records, across a restart", () => {
 
-  test("a record read under another first source leaves health.json, so a reload finds none once its first source returns", async () => {
+  test("a v4 file's record loads as a result of the source it names, the first flush writes it as such, and a reload reads it again", async () => {
 
-    /* The mark's own write lands first, so the file holds the record before the read. The shutdown flush writes only when a change was armed since the last write
-     * landed, so the retire reaches disk only when it arms a write of its own, and a file still holding the record would load it back with its first source, which
-     * a read under the returned first source answers.
+    /* The schema 5 step converts each channel record in memory at read time into a result of the source it names, so a channel tuned before the upgrade keeps its
+     * health icon, and the flush that follows the load writes the per-source form, which the next load reads as it stands.
      */
     await using ctx = await createIntegrationContext();
 
-    const readChannels = async (): Promise<Record<string, unknown>> => {
+    const now = Date.now();
 
-      const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { channels?: Record<string, unknown> };
+    await writePersistedJson(ctx, "health.json", {
 
-      return persisted.channels ?? {};
-    };
-
-    // Hydrate the health store first - persistence is gated on the initial load.
-    await loadHealthState(null);
-
-    markChannelSuccess("retired-channel", { domain: "retired.test", firstSource: "retired-channel", source: "retired-channel" });
-
-    assert.equal(await flushHealthStateNow(), true, "precondition: the mark's write lands");
-    assert.ok((await readChannels())["retired-channel"], "precondition: the file holds the record");
-    assert.equal(getChannelHealth("retired-channel", "retired-channel-yttv"), null, "a read under another first source retires the record");
-    assert.equal(await flushHealthStateNow(), true, "the retire armed a write, which the shutdown flush lands");
-    assert.equal((await readChannels())["retired-channel"], undefined, "and health.json holds no record for the channel");
+      channels: { "upgraded-channel": { domain: "upgraded.test", firstSource: "upgraded-channel", source: "upgraded-channel-hulu", status: "success",
+        timestamp: now } },
+      deliveredSizes: {},
+      domains: {},
+      schemaVersion: 4
+    });
 
     await loadHealthState(null);
 
-    assert.equal(getChannelHealth("retired-channel", "retired-channel"), null, "the reloaded store holds no record for the first source that returned");
+    assert.equal(tuneOf("upgraded-channel-hulu", "upgraded.test")?.status, "success", "the record is a played result on the source it names");
+    assert.equal(await flushHealthStateNow(), true, "the load's form is written");
+
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { channels?: unknown; schemaVersion: number;
+      sources: Record<string, unknown>; };
+
+    assert.equal(persisted.schemaVersion, 5, "stamped with the current version");
+    assert.equal(persisted.channels, undefined, "with no channel record left");
+    assert.deepEqual(persisted.sources["upgraded-channel-hulu"], { domain: "upgraded.test", results: [{ at: now, outcome: "played" }] },
+      "and the result in its place");
+
+    await loadHealthState(null);
+
+    assert.equal(tuneOf("upgraded-channel-hulu", "upgraded.test")?.timestamp, now, "a reload reads the result again");
   });
 });
 
@@ -348,10 +364,10 @@ describe("health schema migration matrix", () => {
     }
   });
 
-  test("the first flush after a v1 read persists the current shape: entry-valued domains, the delivered-size map, schemaVersion 4, and the audit trail", async () => {
+  test("the first flush after a v1 read persists the current shape: entry-valued domains, the delivered-size map, schemaVersion 5, and the audit trail", async () => {
 
     /* The migrations run in memory at read time; persistence happens on the next write. We load a v1 file, flush, and read the raw file back: domains must be
-     * entry-shaped, the delivered-size map present, schemaVersion stamped 4, and migrationsApplied must carry each migration's description (the beforeWrite hook
+     * entry-shaped, the delivered-size map present, schemaVersion stamped 5, and migrationsApplied must carry each migration's description (the beforeWrite hook
      * emits it once non-empty).
      */
     await using ctx = await createIntegrationContext();
@@ -372,16 +388,17 @@ describe("health schema migration matrix", () => {
 
     assert.deepEqual(persisted.domains["readback.test"], { status: "verified", timestamp: now }, "on-disk domain value is entry-shaped after the migration flush");
     assert.deepEqual(persisted.deliveredSizes, {}, "the delivered-size map is written, empty for a file that predates it");
-    assert.equal(persisted.schemaVersion, 4, "schemaVersion stamped to 4");
+    assert.equal(persisted.schemaVersion, 5, "schemaVersion stamped to 5");
     assert.ok(persisted.migrationsApplied?.some((entry) => entry.includes("domain auth")), "the domain auth migration is in the audit trail");
     assert.ok(persisted.migrationsApplied?.some((entry) => entry.includes("delivered-size")), "and so is the delivered-size migration");
     assert.ok(persisted.migrationsApplied?.some((entry) => entry.includes("name no source")), "and so is the step that drops records naming no source");
+    assert.ok(persisted.migrationsApplied?.some((entry) => entry.includes("result of the source")), "and the step that keeps each record as a result");
   });
 
   test("a v3 file's record naming no source is dropped at load and absent from the first flush, while one naming its source stands throughout", async () => {
 
     /* The source step runs in memory at read time. A record from before records named their source cannot say where its tune played, so the channel reads as never
-     * tuned until its next tune, and the flush that follows the load writes the map without it.
+     * tuned until its next tune, and the flush that follows the load writes the per-source map without it.
      */
     await using ctx = await createIntegrationContext();
 
@@ -401,15 +418,15 @@ describe("health schema migration matrix", () => {
 
     await loadHealthState(null);
 
-    assert.equal(getHealthSnapshot().channels["sourceless-channel"], undefined, "the record naming no source is dropped at load");
-    assert.equal(getChannelHealth("named-channel", "named-channel")?.source, "named-channel", "and the record naming its source stands");
+    assert.deepEqual(Object.keys(getHealthSnapshot().sources), ["named-channel"], "the record naming no source is dropped at load");
+    assert.equal(tuneOf("named-channel", "named.test")?.source, "named-channel", "and the record naming its source stands as its result");
 
     await flushHealthStateNow();
 
-    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { channels: Record<string, unknown>; schemaVersion: number };
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { schemaVersion: number; sources: Record<string, unknown> };
 
-    assert.deepEqual(Object.keys(persisted.channels), ["named-channel"], "the flush writes the map without the dropped record");
-    assert.equal(persisted.schemaVersion, 4, "stamped with the current version");
+    assert.deepEqual(Object.keys(persisted.sources), ["named-channel"], "the flush writes the map without the dropped record");
+    assert.equal(persisted.schemaVersion, 5, "stamped with the current version");
   });
 
   test("a v2 file takes only the steps past its own and keeps each domain status and the needsLogin TTL exemption at load", async () => {
@@ -420,7 +437,7 @@ describe("health schema migration matrix", () => {
      * entry too.
      *
      * The seeded file carries no audit trail, like a file first written at schema version 2, so the trail the flush writes back holds exactly the migrations
-     * this load applied: the delivered-size migration and the source step alone, where a runner that misread the stamp would add the domain auth conversion.
+     * this load applied: the delivered-size migration and the source steps alone, where a runner that misread the stamp would add the domain auth conversion.
      */
     await using ctx = await createIntegrationContext();
 
@@ -450,10 +467,11 @@ describe("health schema migration matrix", () => {
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { migrationsApplied?: string[]; schemaVersion: number };
 
-    assert.equal(persisted.schemaVersion, 4, "schemaVersion stamped to 4");
-    assert.equal(persisted.migrationsApplied?.length, 2, "the trail holds two migrations, so the domain auth conversion did not run on a version-2 file");
+    assert.equal(persisted.schemaVersion, 5, "schemaVersion stamped to 5");
+    assert.equal(persisted.migrationsApplied?.length, 3, "the trail holds the steps past version 2, so the domain auth conversion did not run on a version-2 file");
     assert.ok(persisted.migrationsApplied[0]?.includes("delivered-size"), "the first is the delivered-size one");
-    assert.ok(persisted.migrationsApplied[1]?.includes("name no source"), "and the second the step that drops records naming no source");
+    assert.ok(persisted.migrationsApplied[1]?.includes("name no source"), "then the step that drops records naming no source");
+    assert.ok(persisted.migrationsApplied[2]?.includes("result of the source"), "and the step that keeps each record as a result of its source");
   });
 
   test("a v2-stamped file holding mixed bare-number and entry values loads both (tolerance for writes from an older binary)", async () => {
@@ -554,15 +572,15 @@ describe("loadHealthState - the recovery an operator sees", () => {
     // Hydrate the health store first - persistence is gated on the initial load.
     await loadHealthState(null);
 
-    /* Seed a valid main by issuing a real mark + flush (markChannelSuccess + waitForHealthFlush). A second mark + flush then rotates that valid main into .bak
+    /* Seed a valid main by issuing a real mark + flush (markSourcePlayed + waitForHealthFlush). A second mark + flush then rotates that valid main into .bak
      * via the framework's pre-write rotation. Finally corrupt main and re-load so the framework recovers from .bak.
      */
-    markChannelSuccess("recovery-banner-channel", { domain: "recovery.test", firstSource: "recovery-banner-channel", source: "recovery-banner-channel" });
+    markSourcePlayed("recovery-banner-channel", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel" });
     await waitForHealthFlush();
 
     /* At this point health.json exists. Trigger another write so the framework rotates the previous main into .bak.
      */
-    markChannelSuccess("recovery-banner-channel-2", { domain: "recovery.test", firstSource: "recovery-banner-channel-2", source: "recovery-banner-channel-2" });
+    markSourcePlayed("recovery-banner-channel-2", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel-2" });
     await waitForHealthFlush();
 
     /* Now corrupt main; .bak still has the previous valid content.

@@ -605,17 +605,18 @@ describe("getTotalSegmentMemory", () => {
 
 describe("applyNativeQualityRefresh", () => {
 
-  test("a native entry's three quality members update in one within-variant replacement", () => {
+  test("a native entry's quality members update in one within-variant replacement", () => {
 
     const entry = makeRegistryEntry({ identity: makeNativeIdentity({ nativeContainer: "fmp4" }) });
     const before = entry.identity;
 
-    applyNativeQualityRefresh(entry, { bandwidth: REFRESHED_BANDWIDTH, codec: "HEVC", resolution: "1920x1080" });
+    applyNativeQualityRefresh(entry, { bandwidth: REFRESHED_BANDWIDTH, codec: "HEVC", frameRate: 59.94, resolution: "1920x1080" });
 
     assert.notEqual(entry.identity, before, "the identity is replaced rather than mutated in place");
     assert.equal(entry.identity.mode, "native", "and stays native");
     assert.equal(entry.identity.captureCodec, "HEVC");
     assert.equal((entry.identity as { nativeBandwidth: number }).nativeBandwidth, REFRESHED_BANDWIDTH);
+    assert.equal((entry.identity as { nativeFrameRate: Nullable<number> }).nativeFrameRate, 59.94);
     assert.equal((entry.identity as { nativeResolution: Nullable<string> }).nativeResolution, "1920x1080");
     assert.equal((entry.identity as { nativeContainer: unknown }).nativeContainer, "fmp4", "members the refresh does not name are carried across untouched");
   });
@@ -630,7 +631,7 @@ describe("applyNativeQualityRefresh", () => {
     const entry = makeRegistryEntry();
     const before = entry.identity;
 
-    applyNativeQualityRefresh(entry, { bandwidth: REFRESHED_BANDWIDTH, codec: "HEVC", resolution: "1920x1080" });
+    applyNativeQualityRefresh(entry, { bandwidth: REFRESHED_BANDWIDTH, codec: "HEVC", frameRate: 59.94, resolution: "1920x1080" });
 
     assert.equal(entry.identity, before, "the capture identity is the same object it was");
     assert.equal(entry.identity.captureCodec, null, "and carries none of the refresh");
@@ -668,7 +669,7 @@ describe("getCaptureVideoRate", () => {
 describe("listStreamPages", () => {
 
   // A settled record of an attempt that met a limit screen, as the walk writes it.
-  const LIMIT_READING = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
+  const LIMIT_READING = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
 
   test("an established stream names the page it plays, at its URL, and a settled record names none", () => {
 

@@ -13,8 +13,9 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, RecoveryMetrics, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, retryOperation,
-  runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
+import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, isProtocolTimeoutError, isSessionClosedError,
+  maxRetryDuration, retryOperation, runOutsideStreamContext, runWithStreamContext, someInErrorChain, startTimer, timeoutSignal, waitWithTimeout,
+  withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, isHeldChannel, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInterceptorOptions } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
@@ -413,9 +414,9 @@ export function isBrowserRefusal(error: unknown): boolean {
   return [ BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError ].some((refusal) => error.cause instanceof refusal);
 }
 
-// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit and a
-// profile selection screen, and the failures setupStream raises with no page to read.
-type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "profilePicker" | "unplayed" | "verification";
+// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit, a
+// profile selection screen, the local network being down, and the failures setupStream raises with no page to read.
+type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "network" | "profilePicker" | "unplayed" | "verification";
 
 /**
  * What a failed tune's phrase was read from: a failure the phrase table names, or "refused" for a playback wall, whose phrase is the wall's own declared reason.
@@ -423,15 +424,21 @@ type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "inv
 export type TuneFailureKey = TuneFailurePhraseKey | "refused";
 
 /**
- * How a walk over a channel's sources reads one source's failed tune: whether the walk ends on it or tries the next source, whether it marks the channel's health,
- * the phrase that follows the source's label wherever the failure is named, and the failure the phrase was read from.
+ * How a walk over a channel's sources reads one source's failed tune: whether the walk ends on it or tries the next source, whether it counts against the source
+ * or is excused, the phrase that follows the source's label wherever the failure is named, and the failure the phrase was read from.
  */
 export interface TuneFailureReading {
+
+  // Whether the failure is the tune's but no fault of the source tried: the browser's, the capture system's or the local network's, which the next source would
+  // meet as well, a service's stream limit, which says the service is busy, or a failed name lookup or a browser that stopped answering, which say nothing about
+  // the source. The channel's health shows such a failure as a failed tune, and no count of the source's failures reads it.
+  readonly excused: boolean;
 
   // "stop" ends the walk on this failure, and "next" tries the channel's next source.
   readonly kind: "next" | "stop";
 
-  // Whether the failure marks the channel's health failed.
+  // Whether the failure counts against the source tried, the one rule every count of a source's failures reads: the failure is the source's own, so the walk
+  // moves on from it. A failure the walk stops on, a stream limit, a failed name lookup and a browser that stopped answering count against no source.
   readonly marks: boolean;
 
   // The phrase that follows the source's label, as in "Hulu did not find the channel".
@@ -448,6 +455,7 @@ export const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>
   consent: "showed a consent prompt",
   invalidUrl: "has an invalid URL",
   limit: "is at its stream limit",
+  network: "could not load because the network is down",
   notFound: "did not find the channel",
   playerPage: "did not open its player page",
   profilePicker: "stayed on its profile selection screen",
@@ -455,6 +463,17 @@ export const TUNE_FAILURE_PHRASES: Readonly<Record<TuneFailurePhraseKey, string>
   unplayed: "did not start playing",
   verification: "failed tune verification"
 };
+
+/* The Chrome network errors that mean this machine's own network is down or changing. Every source would meet one while it stands, so a navigation that fails
+ * with one ends the walk, as a browser refusal does, and counts against no source.
+ */
+const LOCAL_NETWORK_ERRORS = [ "net::ERR_INTERNET_DISCONNECTED", "net::ERR_NETWORK_CHANGED", "net::ERR_NETWORK_IO_SUSPENDED" ];
+
+/* The Chrome network error that means a name lookup failed, which can fail for one service's site while the rest of the internet works, so the walk tries the
+ * next source, and which says nothing about the source, so it counts against none. A host name that does not exist, net::ERR_NAME_NOT_RESOLVED, is the
+ * source's own failure and counts against it.
+ */
+const NAME_LOOKUP_ERRORS = ["net::ERR_NAME_RESOLUTION_FAILED"];
 
 /**
  * Names a failure the phrase table holds, with the key it was read from.
@@ -512,11 +531,20 @@ function tuneFailurePhrase(error: StreamSetupError): Pick<TuneFailureReading, "p
 }
 
 /**
- * Reads a failed tune as a walk over a channel's sources does, the one reading of a failure the walk takes. A failure that is the browser's or the capture
- * system's, which the next source would meet as well, ends the walk: a failure setupStream did not shape, which stands as an unexpected error, a browser
- * refusal, a capture turn or capture deadline that lapsed, a launch gate that failed, a page found closed at every capture turn, and a capture start Chrome
- * refused again, which no type carries and its text names. Every other failure tries the next source. Every failure marks the channel's health except a browser
- * refusal and a service's stream limit, which say nothing about the channel.
+ * Reads a failed tune as a walk over a channel's sources does, the one reading of a failure the walk takes. A failure that is the browser's, the capture
+ * system's or the local network's, which the next source would meet as well, ends the walk: a failure setupStream did not shape, which stands as an unexpected
+ * error, a browser refusal, a capture turn or capture deadline that lapsed, a launch gate that failed, a page found closed at every capture turn, a capture start
+ * Chrome refused again, which no type carries and its text names, and a navigation that failed because this machine's network is down or changing, named as
+ * such. Every other failure tries the next source.
+ *
+ * A failure counts against the source tried when it is the source's own, which is when the walk moves on from it rather than stopping: a failure the walk stops
+ * on would meet the next source as well, and a service's stream limit says the service is busy rather than that the source failed, so each of those is excused,
+ * a failed tune that counts against no source. A failed name lookup, and a browser that stopped answering, read as a protocol command Chrome never answered or
+ * a target or session that closed anywhere in the failure's cause chain, try the next source as any other failure does and are excused as well, since neither
+ * says anything about the source.
+ *
+ * A navigation's network error is read from the text of the establishment's failure, which setupStream's catch carries as the cause: Puppeteer rejects a
+ * failed navigation with the error Chrome named followed by the address, and a route that restates the failure keeps that text in its own message.
  * @param error - The failure the tune raised.
  * @returns How the walk reads the failure.
  */
@@ -524,16 +552,40 @@ export function classifyTuneFailure(error: unknown): TuneFailureReading {
 
   if(!(error instanceof StreamSetupError)) {
 
-    return { kind: "stop", marks: true, ...namedTuneFailure("unplayed") };
+    return { excused: true, kind: "stop", marks: false, ...namedTuneFailure("unplayed") };
   }
 
   const { cause } = error;
-  const refused = isBrowserRefusal(error);
+  const causeText = formatError(cause);
   const captureFailed = [ CaptureDeadlineError, CaptureLaunchError, CaptureTurnTimeoutError, PageClosedRetriesExhaustedError ].some((type) => cause instanceof type) ||
-    formatError(cause).includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
+    causeText.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
 
-  return { kind: (refused || captureFailed) ? "stop" : "next", marks: !refused && !(cause instanceof StreamLimitError), ...tuneFailurePhrase(error) };
+  if(isBrowserRefusal(error) || captureFailed) {
+
+    return { excused: true, kind: "stop", marks: false, ...tuneFailurePhrase(error) };
+  }
+
+  if(LOCAL_NETWORK_ERRORS.some((code) => causeText.includes(code))) {
+
+    return { excused: true, kind: "stop", marks: false, ...namedTuneFailure("network") };
+  }
+
+  const unanswered = someInErrorChain(cause, (link) => isProtocolTimeoutError(link) || isSessionClosedError(link));
+
+  if(unanswered || NAME_LOOKUP_ERRORS.some((code) => causeText.includes(code)) || (cause instanceof StreamLimitError)) {
+
+    return { excused: true, kind: "next", marks: false, ...tuneFailurePhrase(error) };
+  }
+
+  return { excused: false, kind: "next", marks: true, ...tuneFailurePhrase(error) };
 }
+
+/**
+ * The reading of a walk's own time limit, which cuts each attempt still tuning: the attempt did not start playing, as Active streams' failed row names it, and the
+ * cut is the walk's rather than the source's, so it counts against no source. The walk ends at its limit whatever the reading's kind, so the kind is the one an
+ * unplayed tune reads.
+ */
+export const TIME_LIMIT_READING: TuneFailureReading = { excused: true, kind: "next", marks: false, ...namedTuneFailure("unplayed") };
 
 /**
  * Names the source a channel's tune tries, as every surface names it: the label its channel's list gives the source's key, as the Sources cell shows it, and the

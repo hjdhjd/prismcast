@@ -11,11 +11,12 @@ import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChann
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getAuthDomainForChannel, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
-import { loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
+import { getAuthDomainForChannel, getResolvedChannel, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
+import { loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
+import type { MarkedTune } from "../../../config/health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { VALID_SORT_FIELDS } from "../../../config/channelSort.ts";
 import assert from "node:assert/strict";
@@ -26,6 +27,20 @@ import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
 import { resetSourceDemotion } from "../../../config/demotion.ts";
+
+/**
+ * Builds what a tune of a source names in its result: the source's channel and auth domain as a tune of it resolves them.
+ * @param sourceKey - The source's key.
+ * @returns The marked tune.
+ */
+function tuneOfSource(sourceKey: string): MarkedTune {
+
+  const channel = getResolvedChannel(sourceKey);
+
+  assert.ok(channel, "precondition: the source resolves");
+
+  return { channel, domain: getAuthDomainForChannel(sourceKey), source: sourceKey };
+}
 
 describe("OPTIONAL_COLUMNS", () => {
 
@@ -203,8 +218,9 @@ describe("buildChannelTablePatch", () => {
 
 describe("login icon tri-state rendering", () => {
 
-  /* The login icon reads the login panel's answer for the source the channel's record names, or with none standing for the head of the channel's rank. On a source
-   * a service stands behind it renders one of three domain auth states: verified (health-success, green), needs-login (health-failed, red), or unknown (no color class).
+  /* The login icon reads the login panel's answer for the source the channel's record names, the source it last tuned, or with none standing for the head of
+   * the channel's rank. On a source a service stands behind it renders one of three domain auth states: verified (health-success, green), needs-login
+   * (health-failed, red), or unknown (no color class).
    * We render through buildChannelTablePatch - the same primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The
    * predefined "abc" channel resolves to the abc.com auth domain, which is what the domain marks below key on.
    */
@@ -291,12 +307,12 @@ describe("login icon tri-state rendering", () => {
 
     markDomainAuth("abc.com");
     markDomainAuthRequired("hulu.com");
-    markChannelSuccess("abc", { domain: "hulu.com", firstSource: "abc-hulu", source: "abc-hulu" }, false);
+    markSourcePlayed("abc", tuneOfSource("abc-hulu"), false);
 
     const html = renderAbcRow();
 
     assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "the login icon reads the leading source's domain, whatever the channel's own domain holds");
-    assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the record its tune of that source left");
+    assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the result its tune of that source left");
   });
 
   test("while a record stands, the login icon reads the source it names, its title naming that source, and the health title names where it played", async () => {
@@ -306,12 +322,10 @@ describe("login icon tri-state rendering", () => {
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    const played = getAuthDomainForChannel("abc-yttv");
-
     assert.equal(getSourceLabel("abc-yttv"), "YouTube TV", "precondition: the played source's label");
 
     markDomainAuthRequired("hulu.com");
-    markChannelSuccess("abc", { domain: played, firstSource: "abc-hulu", source: "abc-yttv" });
+    markSourcePlayed("abc", tuneOfSource("abc-yttv"));
 
     const html = renderAbcRow();
 
@@ -320,7 +334,7 @@ describe("login icon tri-state rendering", () => {
     assert.match(html, /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via YouTube TV /, "the health title names the played source");
   });
 
-  test("a record retires once the channel's first source moves and stays retired when it returns, the login icon reading the first source then", async () => {
+  test("a record stands across a move of the channel's head, since it names the source last tuned, the login icon reading that source throughout", async () => {
 
     await mutateChannels((data) => {
 
@@ -328,7 +342,7 @@ describe("login icon tri-state rendering", () => {
     });
 
     markDomainAuthRequired("hulu.com");
-    markChannelFailure("abc", { domain: "hulu.com", firstSource: "abc-hulu", source: "abc-hulu" });
+    markSourceFailed("abc", tuneOfSource("abc-hulu"), "failed");
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-failed" title="Last tune failed /, "precondition: the failed record stands");
 
@@ -339,18 +353,18 @@ describe("login icon tri-state rendering", () => {
 
     const moved = renderAbcRow();
 
-    assert.match(moved, /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "the record retires under the new first source");
-    assert.match(moved, /title="Click to log in to this channel&#39;s sources\. YouTube TV not yet verified\."/, "and the login icon reads that first source");
+    assert.match(moved, /class="btn-icon btn-icon-health health-failed" title="Last tune failed /, "the record stands under the new head");
+    assert.match(moved, /title="Click to log in to this channel&#39;s sources\. Hulu needs login /, "and the login icon reads the source it names");
 
     await mutateChannels((data) => {
 
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health" title="Not yet tuned\."/, "and stays retired when the first source returns");
+    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-failed" title="Last tune failed /, "and stands when the head returns");
   });
 
-  test("a demoted head's row names the head in its login icon and Sources sort and reads the record filed under it, while the cell names the walk", () => {
+  test("a demoted head's row names the head in its login icon and Sources sort and reads the source it last tuned, while the cell names the walk", () => {
 
     // The website needs a login, so with the list saved a tune tries Hulu and YouTube TV first and the website last, the head of the rank all the same.
     setServiceOrder([ "hulu", "yttv" ]);
@@ -364,12 +378,12 @@ describe("login icon tri-state rendering", () => {
       "the login icon reads the head of the rank with no record standing");
     assert.equal(sortValue, getSourceLabel("abc")?.toLowerCase(), "and the Sources sort names the head");
 
-    markChannelSuccess("abc", { domain: "hulu.com", firstSource: "abc", source: "abc-hulu" }, false);
+    markSourcePlayed("abc", tuneOfSource("abc-hulu"), false);
 
-    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via Hulu /, "the record filed under the head stands");
+    assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via Hulu /, "the record names the source last tuned");
   });
 
-  test("a record whose source the channel does not name retires, so neither icon reads it", async () => {
+  test("a result of a source the channel does not list is never read, so neither icon reads it", async () => {
 
     await mutateChannels((data) => {
 
@@ -377,7 +391,7 @@ describe("login icon tri-state rendering", () => {
     });
 
     markDomainAuthRequired("hulu.com");
-    markChannelSuccess("abc", { domain: "removed.test", firstSource: "abc-hulu", source: "abc-removed" });
+    markSourcePlayed("abc", { channel: { url: "https://www.removed.test/live" }, domain: "removed.test", source: "abc-removed" });
 
     const html = renderAbcRow();
 
@@ -396,6 +410,67 @@ describe("login icon tri-state rendering", () => {
     await loadHealthState(null, clock);
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-login"/, "reloaded state renders neutral again");
+  });
+});
+
+describe("the Sources cell's Ranked automatically badge", () => {
+
+  /* A row whose walk automatic ranking ordered carries the badge, after the Own order badge. The ranking orders only a walk of more than one source, so ranking
+   * off, a list cutting abcnews to one of its services and no list at all each leave the cell without it.
+   */
+  const BADGE = "<span class=\"badge badge-tag\">Ranked automatically</span>";
+  let dir: string;
+  let ranking: boolean;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-ranked-badge-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    ranking = CONFIG.channels.automaticRanking;
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.automaticRanking = ranking;
+    setServiceOrder([]);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // abcnews's Sources cell as its row renders it.
+  const abcnewsCell = (): string => /<button type="button" class="sources-cell"[\s\S]*?<\/button>/.exec(generateChannelRowHtml("abcnews"))?.[0] ?? "";
+
+  test("a ranked walk of more than one source carries the badge at the cell's end, after Own order when the channel holds one", async () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+    CONFIG.channels.automaticRanking = true;
+
+    assert.ok(abcnewsCell().endsWith("</span>" + BADGE + "</button>"), "the badge closes the cell");
+    assert.equal(abcnewsCell().includes("Own order"), false, "precondition: the channel holds no order of its own");
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { first: ["abcnews-yttv"] };
+    });
+
+    assert.ok(abcnewsCell().endsWith("<span class=\"badge badge-next-stream\">Own order</span>" + BADGE + "</button>"), "the badge follows Own order");
+  });
+
+  test("ranking off, a walk of one source and no list each leave the badge off", () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+
+    assert.equal(CONFIG.channels.automaticRanking, false, "precondition: ranking is off by default");
+    assert.equal(abcnewsCell().includes(BADGE), false, "ranking off orders nothing");
+
+    CONFIG.channels.automaticRanking = true;
+    setServiceOrder(["hulu"]);
+
+    assert.equal(abcnewsCell().includes(BADGE), false, "a walk of one source has nothing to order");
+
+    setServiceOrder([]);
+
+    assert.equal(abcnewsCell().includes(BADGE), false, "with no list the walk is the head alone");
   });
 });
 

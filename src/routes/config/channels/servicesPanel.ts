@@ -36,6 +36,12 @@ const NOT_CHOSEN_LIST_NOTE = "This list starts with Channel Website and the serv
 // The button that saves the first list, on each surface that saves on a button.
 const SAVE_FIRST_LIST_LABEL = "Save My Order";
 
+// What the automatic-ranking card says of its switch, and what it says in its place while no list is saved, when the switch is disabled because no channel has a
+// walk of more than one source to rank.
+const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
+  "channel can turn this on or off for itself in its editor.";
+const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
+
 /**
  * The visible channels holding one set of service tags, which is what the leave notice recounts from as boxes change.
  */
@@ -417,9 +423,10 @@ export function generateUpgradePromptModal(): string {
 }
 
 /**
- * Renders the Services tab: the heading and intro, the list, and a side column holding the count of channels with their own order and the examples. With no list saved
- * the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is pressed. The answer's panel has the list,
- * so from there each change saves once the list settles. The panel carries the list the server holds, which seeds the page's record of it.
+ * Renders the Services tab: the heading and intro, the list, and a side column holding the automatic-ranking switch, the count of channels with their own order and
+ * the examples. With no list saved the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is
+ * pressed, so the switch is disabled until then. The answer's panel has the list, so from there each change saves once the list settles. The panel carries the list
+ * the server holds, which seeds the page's record of it.
  * @returns The panel's HTML.
  */
 export function generateServicesPanel(): string {
@@ -448,6 +455,13 @@ export function generateServicesPanel(): string {
     ] : []),
     "</div>",
     "<aside class=\"services-panel-side\" aria-label=\"How this list is used\">",
+    "<div class=\"service-card\">",
+    "<h3>Automatic Ranking</h3>",
+    "<label class=\"export-option-label\"><input type=\"checkbox\" class=\"form-checkbox\" id=\"automatic-ranking\" data-change-action=\"" +
+      ACTIONS.saveAutomaticRanking + "\"" + (CONFIG.channels.automaticRanking ? " checked" : "") + (notSaved ? " disabled" : "") +
+      ">Rank each channel's sources automatically</label>",
+    "<span>" + (notSaved ? RANKING_NEEDS_LIST_HINT : RANKING_HINT) + "</span>",
+    "</div>",
     "<div class=\"service-card\" id=\"own-order-card\"" + ((ownOrders === 0) ? " hidden" : "") + ">",
     "<span id=\"own-order-count\">" + ownOrderLabel(ownOrders).sentence + "</span>",
     "<button type=\"button\" class=\"btn btn-secondary btn-sm\" data-click-action=\"" + ACTIONS.resetSourceOrders + "\">Reset to This Order</button>",

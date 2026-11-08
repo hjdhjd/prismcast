@@ -1,25 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.test.ts: Unit tests for the channel health, domain auth and delivered-size tracking module. The module owns in-memory maps (channel health, domain
- * auth, and delivered sizes) backed by debounced writes to health.json. Tests focus on the read/write contract of the public API - including the tri-state domain
- * auth transitions (verified / needsLogin / unknown), the status-aware TTL exemption, and the delivered-size records' own lifetime rule. The delivered-size rows
- * read and write health.json directly, the file store framework's own behavior is exercised in persistence.test.ts, and the schema migrations are exercised at
- * the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
+ * health.test.ts: Unit tests for the source health, domain auth and delivered-size tracking module. The module owns in-memory maps (each source's results, domain
+ * auth, and delivered sizes) backed by debounced writes to health.json. Tests focus on the read/write contract of the public API - including a source's results and
+ * the channel's tune read from them, the tri-state domain auth transitions (verified / needsLogin / unknown), the status-aware TTL exemption, and the
+ * delivered-size records' own lifetime rule. The rows that read health.json read it directly, the file store framework's own behavior is exercised in
+ * persistence.test.ts, and the schema migrations are exercised here for the steps over the channel records and at the integration tier
+ * (test/e2e/persistence/health-state-persistence.test.ts).
  */
+import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearDomainAuthRequirement, flushHealthStateNow, getChannelHealth, getDomainAuthState, getDomainsNeedingLogin, getHealthSnapshot, getLearnedSize,
-  listDeliveredSizeSources, loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired, raiseDeliveredSize,
-  recordDeliveredSize, subscribeToHealth } from "./health.ts";
+import { clearDomainAuthRequirement, flushHealthStateNow, getDomainAuthState, getDomainsNeedingLogin, getHealthSnapshot, getLearnedSize, listDeliveredSizeSources,
+  loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed, raiseDeliveredSize, readChannelTune, readSourceBand,
+  readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery, subscribeToHealth } from "./health.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { getDefinedSourceKeys, isPredefinedChannelDisabled } from "./userChannels.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { CONFIG } from "./index.ts";
-import type { MarkedTune } from "./health.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildServiceGroups } from "./services.ts";
+import { tuningOf } from "./channelIdentity.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
@@ -28,21 +30,52 @@ const BASE_TIME_MS = 1700000000000;
 // The module's write debounce, restated here because it is private to health.ts. The rows that drive a flush advance by exactly this window.
 const FLUSH_DELAY_MS = 2000;
 
-// The source a row's tune reaches, its channel's first source, unless the row names its own.
-const FIRST_SOURCE = "first-source";
+// The source a row's tune reaches, unless the row names its own.
+const SOURCE = "first-source";
+
+// The channel a row's tune reaches its source as, whose binding the source's results are recorded under, unless the row names its own.
+const CHANNEL: MarkedTune["channel"] = { url: "https://www.stub-health.test/live" };
+
+// The same source under another binding, as a profile edit or a request's profile override leaves it.
+const OTHER_BINDING: MarkedTune["channel"] = { ...CHANNEL, profile: "stub-profile" };
 
 /**
- * Builds the tune a mark names: a source on a domain, reached as its channel's first source when the tune began.
+ * Builds what a result names: a source on a domain, tuned as a channel whose binding the result is recorded under.
  * @param domain - The source's auth domain.
  * @param source - The source the tune reached.
+ * @param channel - The channel the source was tuned as.
  * @returns The marked tune.
  */
-function tuneOn(domain: string, source = FIRST_SOURCE): MarkedTune {
+function tuneOn(domain: string, source = SOURCE, channel = CHANNEL): MarkedTune {
 
-  return { domain, firstSource: source, source };
+  return { channel, domain, source };
 }
 
-describe("markChannelSuccess", () => {
+/**
+ * Reads a channel's tune over the sources the given tunes name, each under the binding and domain its tune names.
+ * @param tunes - The channel's sources, as the rows' tunes name them.
+ * @returns The channel's tune, or null when none stands.
+ */
+function tuneOf(...tunes: MarkedTune[]): ReturnType<typeof readChannelTune> {
+
+  return readChannelTune(tunes.map(({ channel, domain, source }) => ({ channel, domain, sourceKey: source })));
+}
+
+/**
+ * Lands every write made so far with an immediate flush and reads the entry health.json holds for a source.
+ * @param source - The source whose persisted entry to read.
+ * @returns The persisted entry, or undefined when the file holds none for the source.
+ */
+async function persistedSource(source: string): Promise<unknown> {
+
+  await flushHealthStateNow();
+
+  const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
+
+  return written.sources[source];
+}
+
+describe("markSourcePlayed", () => {
 
   let clock: TestClock;
   let dispose: () => Promise<void>;
@@ -60,17 +93,17 @@ describe("markChannelSuccess", () => {
     await dispose();
   });
 
-  test("records success status, timestamp and the source the tune reached, read under the channel's first source when the tune began", () => {
+  test("records a played result for the source, which the channel's tune reads as a success naming it", () => {
 
-    markChannelSuccess("nbc", { domain: "peacocktv.com", firstSource: "nbc", source: "nbc-peacock" });
+    markSourcePlayed("nbc", tuneOn("peacocktv.com", "nbc-peacock"));
 
-    assert.deepEqual(getChannelHealth("nbc", "nbc"), { source: "nbc-peacock", status: "success", timestamp: BASE_TIME_MS },
-      "the record names the source it played on, apart from the first source it stands under");
+    assert.deepEqual(tuneOf(tuneOn("nbc.com", "nbc"), tuneOn("peacocktv.com", "nbc-peacock")), { source: "nbc-peacock", status: "success",
+      timestamp: BASE_TIME_MS }, "the channel's tune names the source it played on");
   });
 
   test("marks the domain as authenticated by default", () => {
 
-    markChannelSuccess("nbc", tuneOn("nbc.com"));
+    markSourcePlayed("nbc", tuneOn("nbc.com"));
 
     assert.deepEqual(getDomainAuthState("nbc.com"), { status: "verified", timestamp: BASE_TIME_MS });
   });
@@ -78,39 +111,15 @@ describe("markChannelSuccess", () => {
   test("does NOT mark the domain when markAuth=false", () => {
 
     // Boundary: Sling Freestream channels succeed without proving subscription auth.
-    markChannelSuccess("freestream-channel-" + String(Math.random()), tuneOn("sling-freestream-domain-" + String(Math.random())), false);
+    markSourcePlayed("freestream-channel", tuneOn("sling-freestream.com"), false);
 
-    // The domain auth map should not have an entry for our unique synthetic domain.
-    assert.equal(getDomainAuthState("never-marked-domain-" + String(Math.random())), null);
+    assert.equal(getDomainAuthState("sling-freestream.com"), null, "the play leaves its domain unverified");
+    assert.equal(tuneOf(tuneOn("sling-freestream.com"))?.status, "success", "while the play stands as the source's result");
   });
 
-  test("emits a healthChanged event with the success payload", () => {
+  test("emits one event naming the channel, the source and the domain the play verified", () => {
 
-    let captured: unknown;
-    const unsubscribe = subscribeToHealth((event) => {
-
-      captured = event;
-    });
-
-    try {
-
-      markChannelSuccess("abc", tuneOn("abc.com"));
-
-      assert.deepEqual(captured, { channelKey: "abc", domain: "abc.com", status: "success", timestamp: BASE_TIME_MS });
-    } finally {
-
-      unsubscribe();
-    }
-  });
-
-  test("emits exactly one channel-scoped event per call, on both the markAuth and non-markAuth paths", () => {
-
-    /* Event-contract assertion for the verified write chokepoint: the markAuth branch routes through setDomainVerified, which emits the channel-scoped event on the
-     * caller's behalf, while the non-markAuth branch emits directly. If the chokepoint refactor ever double-emitted (markChannelSuccess emitting its own event in
-     * addition to the chokepoint's) the markAuth count below would read 2; if the chokepoint dropped the channelKey the payload assertion would catch it. Traced
-     * path: markChannelSuccess -> setDomainVerified -> healthEmitter.emit (markAuth), markChannelSuccess -> healthEmitter.emit (non-markAuth).
-     */
-    const captured: { channelKey: string; domain: string; status: string; timestamp: number }[] = [];
+    const captured: HealthEvent[] = [];
     const unsubscribe = subscribeToHealth((event) => {
 
       captured.push(event);
@@ -118,15 +127,40 @@ describe("markChannelSuccess", () => {
 
     try {
 
-      markChannelSuccess("event-count-markauth", tuneOn("event-count.com"));
+      markSourcePlayed("abc", tuneOn("abc.com"));
+
+      assert.deepEqual(captured, [{ channelKey: "abc", domain: "abc.com", source: SOURCE, status: "success", timestamp: BASE_TIME_MS }]);
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("emits exactly one event per call on both the markAuth and non-markAuth paths, its domain set only when the play verified it", () => {
+
+    /* Event-contract assertion for the verified write chokepoint: the markAuth branch routes through setDomainVerified, which emits the event on the caller's behalf
+     * naming the domain it verified, while the non-markAuth branch emits directly and names no domain, since it moved no domain's auth state. If the chokepoint
+     * refactor ever double-emitted the markAuth count below would read 2; if the chokepoint dropped the source or a plain play named its domain the payload
+     * assertions would catch it.
+     */
+    const captured: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      captured.push(event);
+    });
+
+    try {
+
+      markSourcePlayed("event-count-markauth", tuneOn("event-count.com", "event-count-markauth"));
 
       assert.equal(captured.length, 1, "markAuth path emits exactly one event");
-      assert.deepEqual(captured[0], { channelKey: "event-count-markauth", domain: "event-count.com", status: "success", timestamp: BASE_TIME_MS });
+      assert.deepEqual(captured[0], { channelKey: "event-count-markauth", domain: "event-count.com", source: "event-count-markauth", status: "success",
+        timestamp: BASE_TIME_MS });
 
-      markChannelSuccess("event-count-plain", tuneOn("event-count.com"), false);
+      markSourcePlayed("event-count-plain", tuneOn("event-count.com", "event-count-plain"), false);
 
       assert.equal(captured.length, 2, "non-markAuth path emits exactly one additional event");
-      assert.deepEqual(captured[1], { channelKey: "event-count-plain", domain: "event-count.com", status: "success", timestamp: BASE_TIME_MS });
+      assert.deepEqual(captured[1], { channelKey: "event-count-plain", domain: "", source: "event-count-plain", status: "success", timestamp: BASE_TIME_MS });
     } finally {
 
       unsubscribe();
@@ -135,7 +169,7 @@ describe("markChannelSuccess", () => {
 
   test("overwrites a needs-sign-in entry to verified (success evidence clears the flag)", () => {
 
-    /* Tri-state transition assertion: needsLogin -> verified through markChannelSuccess's markAuth path. The scenario enters setDomainVerified with an existing
+    /* Tri-state transition assertion: needsLogin -> verified through markSourcePlayed's markAuth path. The scenario enters setDomainVerified with an existing
      * needsLogin entry in the map; the domainAuth.set there is the mutation under test - if it stopped overwriting (e.g., a guard that skipped existing entries),
      * the read below would still see needsLogin.
      */
@@ -143,13 +177,13 @@ describe("markChannelSuccess", () => {
 
     assert.equal(getDomainAuthState("overwrite-flag.com")?.status, "needsLogin", "precondition: flag set");
 
-    markChannelSuccess("overwrite-flag-channel", tuneOn("overwrite-flag.com"));
+    markSourcePlayed("overwrite-flag-channel", tuneOn("overwrite-flag.com"));
 
     assert.deepEqual(getDomainAuthState("overwrite-flag.com"), { status: "verified", timestamp: BASE_TIME_MS }, "success evidence overwrites to verified");
   });
 });
 
-describe("markChannelFailure", () => {
+describe("markSourceFailed", () => {
 
   let clock: TestClock;
   let dispose: () => Promise<void>;
@@ -167,40 +201,42 @@ describe("markChannelFailure", () => {
     await dispose();
   });
 
-  test("records failed status without affecting domain auth", () => {
+  test("records a failed result, which the channel's tune reads as a failure naming the source, without affecting domain auth", () => {
 
-    markChannelFailure("cbs", tuneOn("cbs.com"));
+    markSourceFailed("cbs", tuneOn("cbs.com"), "failed");
 
-    const result = getChannelHealth("cbs", FIRST_SOURCE);
-
-    assert.equal(result?.status, "failed");
-    assert.equal(result.source, FIRST_SOURCE, "the record names the source the tune tried");
+    assert.deepEqual(tuneOf(tuneOn("cbs.com")), { source: SOURCE, status: "failed", timestamp: BASE_TIME_MS }, "the tune failed on the source it tried");
     assert.equal(getDomainAuthState("cbs.com"), null, "failure does not mark the domain as authenticated");
   });
 
   test("leaves an existing needs-sign-in entry untouched (failures never mutate domain auth)", () => {
 
-    /* Behavior-contract assertion: markChannelFailure must not touch domain auth in either direction. The scenario seeds a needsLogin entry so a regression that made
-     * failures delete or overwrite domain entries (the mutation would live in markChannelFailure's body) is observable - the entry must read back unchanged.
+    /* Behavior-contract assertion: markSourceFailed must not touch domain auth in either direction. The scenario seeds a needsLogin entry so a regression that made
+     * failures delete or overwrite domain entries (the mutation would live in markSourceFailed's body) is observable - the entry must read back unchanged.
      */
     markDomainAuthRequired("failure-preserves.com");
-    markChannelFailure("failure-preserves-channel", tuneOn("failure-preserves.com"));
+    markSourceFailed("failure-preserves-channel", tuneOn("failure-preserves.com"), "failed");
 
-    assert.deepEqual(getDomainAuthState("failure-preserves.com"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "needsLogin entry survives a channel failure");
+    assert.deepEqual(getDomainAuthState("failure-preserves.com"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "needsLogin entry survives a source's failure");
   });
 
-  test("emits a healthChanged event with the failed payload", () => {
+  test("emits one event per result naming the channel and the source and no domain, whatever the failure's outcome", () => {
 
-    let captured: { status: string } | undefined;
+    const captured: HealthEvent[] = [];
     const unsubscribe = subscribeToHealth((event) => {
 
-      captured = event;
+      captured.push(event);
     });
 
     try {
 
-      markChannelFailure("fox", tuneOn("fox.com"));
-      assert.equal(captured?.status, "failed");
+      for(const outcome of [ "ended", "excused", "failed" ] as const) {
+
+        markSourceFailed("fox", tuneOn("fox.com"), outcome);
+      }
+
+      assert.deepEqual(captured, Array.from({ length: 3 }, () => ({ channelKey: "fox", domain: "", source: SOURCE, status: "failed", timestamp: BASE_TIME_MS })),
+        "each result is one event, which moves no domain's auth state");
     } finally {
 
       unsubscribe();
@@ -226,7 +262,7 @@ describe("markDomainAuth", () => {
     await dispose();
   });
 
-  test("marks the domain as authenticated without recording any channel state", () => {
+  test("marks the domain as authenticated without recording any source's result", () => {
 
     markDomainAuth("just-domain-" + String(Date.now()));
 
@@ -256,7 +292,7 @@ describe("markDomainAuth", () => {
   });
 });
 
-describe("getChannelHealth", () => {
+describe("readChannelTune", () => {
 
   let clock: TestClock;
   let dispose: () => Promise<void>;
@@ -274,31 +310,185 @@ describe("getChannelHealth", () => {
     await dispose();
   });
 
-  test("returns null when no entry exists for the key", () => {
+  test("answers null when no source holds a result", () => {
 
-    assert.equal(getChannelHealth("never-marked-" + String(Date.now()), FIRST_SOURCE), null);
+    assert.equal(tuneOf(tuneOn("never.com", "never-marked")), null);
   });
 
-  test("a read under another first source answers null and deletes the record, so the record stays gone when the first source returns", () => {
+  test("answers the newest played, failed or excused result among the sources, reading excused as a failed tune and passing over an ended one", () => {
 
-    markChannelSuccess("rotate-source-test", tuneOn("old.com", "rotate-source-test-hulu"));
+    const hulu = tuneOn("hulu.com", "abc-hulu");
+    const yttv = tuneOn("tv.youtube.com", "abc-yttv");
 
-    assert.equal(getChannelHealth("rotate-source-test", "rotate-source-test-hulu")?.status, "success", "precondition: the record stands under its first source");
+    markSourcePlayed("abc", hulu, false);
+    clock.advance(1000);
+    markSourceFailed("abc", yttv, "excused");
 
-    // The channel's first source moved: the record describes a tune that began elsewhere.
-    assert.equal(getChannelHealth("rotate-source-test", "rotate-source-test-sling"), null, "the record reads as none under another first source");
-    assert.equal(getChannelHealth("rotate-source-test", "rotate-source-test-hulu"), null, "and the read deleted it, so the first source's return brings nothing back");
-    assert.equal(getHealthSnapshot().channels["rotate-source-test"], undefined, "the record is gone from the store itself");
+    assert.deepEqual(tuneOf(hulu, yttv), { source: "abc-yttv", status: "failed", timestamp: BASE_TIME_MS + 1000 },
+      "the newest result, an excused one, reads as a tune that failed on the source it tried");
+
+    clock.advance(1000);
+    markSourceFailed("abc", hulu, "ended");
+
+    assert.deepEqual(tuneOf(hulu, yttv), { source: "abc-yttv", status: "failed", timestamp: BASE_TIME_MS + 1000 },
+      "an ended result ends a play mid-stream rather than a tune, so the read passes over it");
+
+    clock.advance(1000);
+    markSourceFailed("abc", hulu, "failed");
+
+    assert.deepEqual(tuneOf(hulu, yttv), { source: "abc-hulu", status: "failed", timestamp: BASE_TIME_MS + 3000 }, "and a failed result is a tune's");
   });
 
-  test("returns null when the entry is older than the 7-day TTL", () => {
+  test("of results written at one instant, as a time limit's cut writes each attempt it cut, the one written last is the newest", () => {
 
-    markChannelSuccess("ttl-test", tuneOn("ttl.com"));
+    const first = tuneOn("first-cut.com", "cut-first");
+    const last = tuneOn("last-cut.com", "cut-last");
 
-    // Advance time by 8 days; entry should now be considered expired.
+    markSourceFailed("cut", first, "excused");
+    markSourceFailed("cut", last, "excused");
+
+    assert.equal(tuneOf(first, last)?.source, "cut-last", "the attempt cut last is the source last tuned");
+    assert.equal(tuneOf(last, first)?.source, "cut-last", "whichever order the channel lists its sources in");
+  });
+
+  test("a result past the 7-day TTL reads as none before any prune has shed it", () => {
+
+    markSourcePlayed("ttl-test", tuneOn("ttl.com"), false);
+
+    // Advance time by 8 days; the result should now be considered expired, though no write or snapshot has pruned it.
     clock.advance(8 * 24 * 60 * 60 * 1000);
 
-    assert.equal(getChannelHealth("ttl-test", FIRST_SOURCE), null);
+    assert.equal(tuneOf(tuneOn("ttl.com")), null);
+  });
+
+  test("a read under another domain or another binding reads none and deletes the source's entry, so its return finds nothing", () => {
+
+    const stored = tuneOn("old.com", "moved-source");
+
+    markSourcePlayed("moved", stored, false);
+
+    assert.equal(tuneOf({ ...stored, domain: "new.com" }), null, "a read under another domain reads none");
+    assert.equal(tuneOf(stored), null, "and deleted the entry");
+
+    markSourcePlayed("moved", stored, false);
+
+    assert.equal(tuneOf({ ...stored, channel: OTHER_BINDING }), null, "a read under another binding reads none");
+    assert.equal(tuneOf(stored), null, "and deleted the entry too");
+  });
+});
+
+describe("a source's results", () => {
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    // The load is the store's establishment, so a fresh clock handed to it puts every stamp, every expiry test, and the flush debounce on this row's own virtual
+    // timeline: the timestamps below read as offsets from BASE_TIME_MS, and the debounce arms nothing that can survive the row.
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("a result under another domain or another binding replaces the source's entry rather than joining its results", async () => {
+
+    const stored = tuneOn("old.com", "rebound");
+
+    markSourceFailed("rebound-channel", stored, "failed");
+    markSourceFailed("rebound-channel", { ...stored, domain: "new.com" }, "failed");
+
+    assert.deepEqual(await persistedSource("rebound"), { binding: tuningOf(CHANNEL), domain: "new.com", results: [{ at: BASE_TIME_MS, outcome: "failed" }] },
+      "a result on a new domain starts the entry afresh");
+
+    markSourcePlayed("rebound-channel", { ...stored, channel: OTHER_BINDING, domain: "new.com" }, false);
+
+    assert.deepEqual(await persistedSource("rebound"), { binding: tuningOf(OTHER_BINDING), domain: "new.com",
+      results: [{ at: BASE_TIME_MS, outcome: "played" }] }, "and so does a result under a new binding");
+  });
+
+  test("a source keeps its newest results, a sixth dropping the oldest", async () => {
+
+    for(const at of [ 0, 1000, 2000, 3000, 4000, 5000 ]) {
+
+      clock.advance((BASE_TIME_MS + at) - clock.now());
+      markSourceFailed("capped", tuneOn("capped.com", "capped"), "failed");
+    }
+
+    const entry = await persistedSource("capped") as { results: { at: number }[] };
+
+    assert.deepEqual(entry.results.map(({ at }) => at - BASE_TIME_MS), [ 1000, 2000, 3000, 4000, 5000 ], "the oldest result dropped");
+  });
+
+  test("an excused result replaces the entry's earlier excused one and leaves every counted result standing", async () => {
+
+    const tune = tuneOn("excused.com", "excused-source");
+
+    markSourceFailed("excused", tune, "failed");
+    clock.advance(1000);
+    markSourceFailed("excused", tune, "excused");
+    clock.advance(1000);
+    markSourcePlayed("excused", tune, false);
+    clock.advance(1000);
+    markSourceFailed("excused", tune, "excused");
+
+    const entry = await persistedSource("excused-source") as { results: unknown[] };
+
+    assert.deepEqual(entry.results, [ { at: BASE_TIME_MS, outcome: "failed" }, { at: BASE_TIME_MS + 2000, outcome: "played" },
+      { at: BASE_TIME_MS + 3000, outcome: "excused" } ], "the newer excused result took the earlier one's place");
+  });
+
+  test("a result past the TTL drops at the write's prune and at a snapshot, and a source left with none drops whole", async () => {
+
+    const tune = tuneOn("aging.com", "aging");
+    const fourDays = 4 * 24 * 60 * 60 * 1000;
+
+    markSourceFailed("aging", tune, "failed");
+    clock.advance(fourDays);
+    markSourcePlayed("aging", tune, false);
+    clock.advance(fourDays);
+
+    assert.deepEqual(await persistedSource("aging"), { binding: tuningOf(CHANNEL), domain: "aging.com", results: [{ at: BASE_TIME_MS + fourDays, outcome: "played" }] },
+      "the write's prune shed the result past the TTL and kept the one inside it");
+
+    markSourceFailed("aging", tuneOn("aging.com", "aging-other"), "failed");
+    clock.advance(fourDays);
+
+    assert.equal(getHealthSnapshot().sources["aging"], undefined, "the snapshot's prune dropped the source whose every result aged out");
+    assert.ok(getHealthSnapshot().sources["aging-other"], "and kept the source whose result is inside the TTL");
+  });
+
+  test("a load drops each result past the TTL and each malformed one, a source left with none, and every source the defined keys lack", async () => {
+
+    const aged = BASE_TIME_MS - (8 * 24 * 60 * 60 * 1000);
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      domains: {},
+      schemaVersion: 5,
+      sources: {
+
+        kept: { binding: "kept-binding", domain: "kept.com", results: [ { at: aged, outcome: "failed" }, { at: BASE_TIME_MS, outcome: "played" } ] },
+        malformed: { domain: 5, results: [{ at: BASE_TIME_MS, outcome: "played" }] },
+        mixed: { domain: "mixed.com", results: [ { at: "late", outcome: "played" }, { at: BASE_TIME_MS, outcome: "unknown" }, { at: BASE_TIME_MS, outcome: "ended" } ] },
+        stale: { domain: "stale.com", results: [{ at: aged, outcome: "played" }] },
+        undefined: { domain: "undefined.com", results: [{ at: BASE_TIME_MS, outcome: "played" }] }
+      }
+    }), "utf8");
+    await loadHealthState(new Set([ "kept", "malformed", "mixed", "stale" ]), clock);
+
+    assert.deepEqual(getHealthSnapshot().sources, {
+
+      kept: { at: BASE_TIME_MS, domain: "kept.com", outcome: "played" },
+      mixed: { at: BASE_TIME_MS, domain: "mixed.com", outcome: "ended" }
+    }, "only the well-formed results inside the TTL of the defined sources stand");
+    assert.deepEqual(await persistedSource("kept"), { binding: "kept-binding", domain: "kept.com", results: [{ at: BASE_TIME_MS, outcome: "played" }] },
+      "in exactly the shape the store writes");
   });
 });
 
@@ -367,7 +557,7 @@ describe("markDomainAuthRequired", () => {
     await dispose();
   });
 
-  test("records a needs-sign-in entry without touching channel health", () => {
+  test("records a needs-sign-in entry without touching any source's results", () => {
 
     const domain = "needs-login-" + String(Math.random());
 
@@ -389,7 +579,7 @@ describe("markDomainAuthRequired", () => {
 
   test("emits a healthChanged event with empty channelKey and the needsLogin status", () => {
 
-    const captured: { channelKey: string; domain: string; status: string; timestamp: number }[] = [];
+    const captured: HealthEvent[] = [];
     const unsubscribe = subscribeToHealth((event) => {
 
       captured.push(event);
@@ -432,7 +622,7 @@ describe("clearDomainAuthRequirement", () => {
      * the status guard passes and removeDomainAuth's domainAuth.delete is the mutation under test - without the delete, the read below would still see the flag.
      * The event assertion locks in the removal notification the health bridge relies on to re-render affected rows.
      */
-    const captured: { channelKey: string; domain: string; status: string }[] = [];
+    const captured: HealthEvent[] = [];
     const unsubscribe = subscribeToHealth((event) => {
 
       captured.push(event);
@@ -572,18 +762,18 @@ describe("getHealthSnapshot", () => {
     await dispose();
   });
 
-  test("returns the current channels and domains maps", () => {
+  test("returns each source's newest result and the domains map", () => {
 
-    markChannelSuccess("snap-channel", tuneOn("snap.com"));
+    markSourceFailed("snap-channel", tuneOn("snap.com", "snap-source"), "failed");
+    clock.advance(1000);
+    markSourcePlayed("snap-channel", tuneOn("snap.com", "snap-source"), false);
     markDomainAuth("only-domain.com");
 
     const snapshot = getHealthSnapshot();
-    const snapEntry = snapshot.channels["snap-channel"];
 
-    // Lock the shape of the snapshot. The maps are objects keyed by name/domain; domain values are status-bearing entries.
-    assert.ok(snapEntry, "snap-channel present in snapshot");
-    assert.equal(snapEntry.status, "success");
-    assert.deepEqual(snapshot.domains["only-domain.com"], { status: "verified", timestamp: BASE_TIME_MS });
+    // Lock the shape of the snapshot. The maps are objects keyed by source and domain; a source's value is its newest result, a domain's its status-bearing entry.
+    assert.deepEqual(snapshot.sources["snap-source"], { at: BASE_TIME_MS + 1000, domain: "snap.com", outcome: "played" }, "the source's newest result");
+    assert.deepEqual(snapshot.domains["only-domain.com"], { status: "verified", timestamp: BASE_TIME_MS + 1000 });
   });
 
   test("includes a needs-sign-in entry past the TTL window (needsLogin is exempt from the snapshot prune)", () => {
@@ -602,13 +792,13 @@ describe("getHealthSnapshot", () => {
 
   test("excludes stale entries (older than TTL) from the snapshot", () => {
 
-    markChannelSuccess("stale-channel", tuneOn("stale.com"));
+    markSourcePlayed("stale-channel", tuneOn("stale.com", "stale-source"));
 
     clock.advance(8 * 24 * 60 * 60 * 1000);
 
     const snapshot = getHealthSnapshot();
 
-    assert.equal(snapshot.channels["stale-channel"], undefined);
+    assert.equal(snapshot.sources["stale-source"], undefined);
   });
 });
 
@@ -638,12 +828,12 @@ describe("subscribeToHealth", () => {
       calls++;
     });
 
-    markChannelSuccess("sub-test-1", tuneOn("x.com"));
+    markSourcePlayed("sub-test-1", tuneOn("x.com"));
     assert.equal(calls, 1, "subscribed callback fired");
 
     unsubscribe();
 
-    markChannelSuccess("sub-test-2", tuneOn("x.com"));
+    markSourcePlayed("sub-test-2", tuneOn("x.com"));
     assert.equal(calls, 1, "after unsubscribe, callback no longer fires");
   });
 });
@@ -658,7 +848,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
     clock = new TestClock(BASE_TIME_MS);
   });
 
-  test("getHealthSnapshot excludes expired channel and domain entries from its result", async () => {
+  test("getHealthSnapshot excludes expired results and domain entries from its result", async () => {
 
     // The snapshot is a read-side chokepoint that both filters its own result and prunes the live maps. The directly observable, isolated behavior is the result
     // exclusion: an entry aged past the 7-day TTL must not appear in the returned snapshot. The pruning of the live maps it performs as a side effect is proven on disk
@@ -670,14 +860,14 @@ describe("expired-entry pruning (memory hygiene)", () => {
       const channelKey = "prune-snap-channel-" + String(Math.random());
       const domainKey = "prune-snap-domain-" + String(Math.random());
 
-      markChannelSuccess(channelKey, tuneOn(domainKey));
+      markSourcePlayed(channelKey, tuneOn(domainKey, channelKey));
 
       // Age both entries one day past the 7-day TTL so the next snapshot reads them as expired and prunes them.
       clock.advance((7 * 24 * 60 * 60 * 1000) + (24 * 60 * 60 * 1000));
 
       const expiredSnapshot = getHealthSnapshot();
 
-      assert.equal(expiredSnapshot.channels[channelKey], undefined, "expired channel excluded from snapshot");
+      assert.equal(expiredSnapshot.sources[channelKey], undefined, "expired source excluded from snapshot");
       assert.equal(expiredSnapshot.domains[domainKey], undefined, "expired domain excluded from snapshot");
     } finally {
 
@@ -688,7 +878,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
   test("an expired single-key read returns null, and the expired entry is never persisted", async () => {
 
     /* Asserts the observable contract for the single-key read path: an entry aged past the TTL reads back as null and does not survive to disk. We mark, expire,
-     * read, then mark a separate fresh key and flush. Whether the touched-expired key is dropped by the read-path delete (getChannelHealth) or by the write-path
+     * read, then mark a separate fresh key and flush. Whether the touched-expired key is skipped by the read path (readChannelTune) or dropped by the write-path
      * prune at flush is not independently observable here - with a monotonic clock, anything expired at read time is still expired at flush time, so an on-disk read
      * cannot isolate the two - but both enforce the same no-persist-expired guarantee. The write-path prune is asserted on its own by the flush test below.
      */
@@ -702,22 +892,22 @@ describe("expired-entry pruning (memory hygiene)", () => {
       const channelKey = "prune-single-channel-" + String(Math.random());
       const freshChannel = "prune-single-fresh-" + String(Math.random());
 
-      markChannelSuccess(channelKey, tuneOn("prune-single.com"), false);
+      markSourcePlayed(channelKey, tuneOn("prune-single.com", channelKey), false);
 
       clock.advance(8 * 24 * 60 * 60 * 1000);
 
-      // An expired single-key read returns null (and drops the touched key from the live map).
-      assert.equal(getChannelHealth(channelKey, FIRST_SOURCE), null, "expired single-key read returns null");
+      // An expired single-key read returns null.
+      assert.equal(tuneOf(tuneOn("prune-single.com", channelKey)), null, "expired single-key read returns null");
 
       // Mark a fresh key inside the current (post-tick) window so the flush has a reason to write and the fresh key survives.
-      markChannelSuccess(freshChannel, tuneOn("fresh.com"), false);
+      markSourcePlayed(freshChannel, tuneOn("fresh.com", freshChannel), false);
 
       await flushHealthStateNow();
 
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
 
-      assert.equal(written.channels[channelKey], undefined, "the expired key is not persisted");
-      assert.ok(written.channels[freshChannel], "the fresh key marked after the expired read survives the flush");
+      assert.equal(written.sources[channelKey], undefined, "the expired key is not persisted");
+      assert.ok(written.sources[freshChannel], "the fresh key marked after the expired read survives the flush");
     });
   });
 
@@ -797,19 +987,19 @@ describe("expired-entry pruning (memory hygiene)", () => {
       const freshDomain = "flush-fresh-domain-" + String(Math.random());
 
       // Mark the soon-to-expire entries first, then advance the clock past the TTL, then mark the fresh entries so only the latter remain inside the window at flush.
-      markChannelSuccess(expiredChannel, tuneOn(expiredDomain));
+      markSourcePlayed(expiredChannel, tuneOn(expiredDomain, expiredChannel));
 
       clock.advance(8 * 24 * 60 * 60 * 1000);
 
-      markChannelSuccess(freshChannel, tuneOn(freshDomain));
+      markSourcePlayed(freshChannel, tuneOn(freshDomain, freshChannel));
 
       await flushHealthStateNow();
 
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown>; domains: Record<string, unknown> };
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { domains: Record<string, unknown>; sources: Record<string, unknown> };
 
-      assert.equal(written.channels[expiredChannel], undefined, "expired channel must not be persisted");
+      assert.equal(written.sources[expiredChannel], undefined, "expired source must not be persisted");
       assert.equal(written.domains[expiredDomain], undefined, "expired domain must not be persisted");
-      assert.ok(written.channels[freshChannel], "fresh channel persisted");
+      assert.ok(written.sources[freshChannel], "fresh source persisted");
       assert.ok(written.domains[freshDomain], "fresh domain persisted");
     });
   });
@@ -834,24 +1024,25 @@ describe("the flush debounce", () => {
   test("coalesces marks made inside the window into one armed write", async () => {
 
     /* The debounce is the registry's replace-on-register rule under a single key: the second mark retires the arm the first one made rather than adding a second.
-     * A per-call key would leave two arms here and write twice, which is the regression this row reads.
+     * A per-call key would leave two arms here and write twice, which is the regression this row reads. Each source a mark writes holds its lapse one-shot on
+     * the same clock, so the count reads the flush beside one lapse per source.
      */
-    markChannelSuccess("debounce-first", tuneOn("debounce.com"), false);
-    markChannelSuccess("debounce-second", tuneOn("debounce.com"), false);
+    markSourcePlayed("debounce-first", tuneOn("debounce.com", "debounce-first"), false);
+    markSourcePlayed("debounce-second", tuneOn("debounce.com", "debounce-second"), false);
 
-    assert.equal(clock.pending, 1, "two marks inside the window leave exactly one armed flush");
+    assert.equal(clock.pending, 3, "two marks inside the window leave exactly one armed flush, beside each source's lapse");
 
     clock.advance(FLUSH_DELAY_MS);
 
-    assert.equal(clock.pending, 0, "the armed flush fired rather than lingering");
+    assert.equal(clock.pending, 2, "the armed flush fired rather than lingering, and the lapses stand");
 
     // The fired debounce made the module's pending write, so the immediate flush awaits it and resolves once it has committed.
     await flushHealthStateNow();
 
-    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
 
-    assert.ok(written.channels["debounce-first"], "the first mark is carried by the single write");
-    assert.ok(written.channels["debounce-second"], "the second mark is carried by the same write");
+    assert.ok(written.sources["debounce-first"], "the first mark is carried by the single write");
+    assert.ok(written.sources["debounce-second"], "the second mark is carried by the same write");
   });
 
   test("a load retires the flush the previous establishment armed", async () => {
@@ -861,30 +1052,30 @@ describe("the flush debounce", () => {
      */
     const successor = new TestClock(BASE_TIME_MS);
 
-    markChannelSuccess("pre-load-mark", tuneOn("pre-load.com"), false);
+    markSourcePlayed("pre-load-mark", tuneOn("pre-load.com"), false);
 
-    assert.equal(clock.pending, 1, "the mark armed a flush on the establishment's clock");
+    assert.equal(clock.pending, 2, "the mark armed a flush and its source's lapse on the establishment's clock");
 
     await loadHealthState(null, successor);
 
-    assert.equal(clock.pending, 0, "the load retired the arm the previous registry held");
+    assert.equal(clock.pending, 0, "the load retired the arm the previous registry held, and the lapse with it");
     assert.equal(successor.pending, 0, "the load arms nothing of its own");
   });
 
   test("an immediate flush retires the armed debounce and writes the mark it carried", async () => {
 
     // flushHealthStateNow clears the pending arm before it writes, so a shutdown flush leaves no timer behind and the write carries the mark that armed it.
-    markChannelSuccess("flush-now", tuneOn("flush-now.com"), false);
+    markSourcePlayed("flush-now", tuneOn("flush-now.com", "flush-now"), false);
 
-    assert.equal(clock.pending, 1, "the mark armed the debounce");
+    assert.equal(clock.pending, 2, "the mark armed the debounce beside its source's lapse");
 
     await flushHealthStateNow();
 
-    assert.equal(clock.pending, 0, "the immediate flush retired the armed debounce");
+    assert.equal(clock.pending, 1, "the immediate flush retired the armed debounce, leaving the lapse");
 
-    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
 
-    assert.ok(written.channels["flush-now"], "the immediate flush carried the mark");
+    assert.ok(written.sources["flush-now"], "the immediate flush carried the mark");
   });
 });
 
@@ -896,7 +1087,7 @@ describe("delivered-size records", () => {
   const SIZE_540 = { height: 540, width: 960 };
   const SIZE_480 = { height: 480, width: 854 };
 
-  // A week and a day, past the tune status TTL.
+  // A week and a day, past the results' TTL.
   const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
 
   let clock: TestClock;
@@ -943,7 +1134,7 @@ describe("delivered-size records", () => {
    */
   async function writeDeliveredSizes(deliveredSizes: Record<string, unknown>): Promise<void> {
 
-    await writeFile(getHealthFilePath(), JSON.stringify({ channels: {}, deliveredSizes, domains: {}, schemaVersion: 4 }), "utf8");
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes, domains: {}, schemaVersion: 5, sources: {} }), "utf8");
   }
 
   test("each source keeps its own records, so a fallback's record and read leave another source's standing", () => {
@@ -1203,49 +1394,66 @@ describe("delivered-size records", () => {
     assert.deepEqual(listDeliveredSizeSources(), ["second"], "a size the store refuses lists no source");
   });
 
-  test("no record, raise or read touches the channel's tune status or emits a health event", () => {
+  test("a record or a raise that moves the learned size publishes the source's change, one that leaves it and a read publish nothing, and none touches the " +
+    "source's results", () => {
 
-    const events: unknown[] = [];
+    const events: HealthEvent[] = [];
 
-    markChannelSuccess("observed", tuneOn("observed.com"));
+    markSourcePlayed("observed", tuneOn("observed.com", "observed"));
 
     const unsubscribe = subscribeToHealth((event) => {
 
       events.push(event);
     });
 
+    // Each step names whether it moves the learned size, so the events read one per step that does.
+    const steps: [ () => unknown, boolean ][] = [
+
+      [ (): unknown => recordDeliveredSize("observed", "observed.com", SIZE_720), true ],
+      [ (): unknown => recordDeliveredSize("observed", "observed.com", SIZE_480), false ],
+      [ (): unknown => raiseDeliveredSize("observed", "observed.com", SIZE_1080), true ],
+      [ (): unknown => raiseDeliveredSize("observed", "observed.com", SIZE_540), false ],
+      [ (): unknown => getLearnedSize("observed", "observed.com"), false ],
+      [ (): unknown => recordDeliveredSize("observed", "elsewhere.com", SIZE_480), true ],
+      [ (): unknown => getLearnedSize("observed", "observed.com"), false ]
+    ];
+
     try {
 
-      recordDeliveredSize("observed", "observed.com", SIZE_720);
-      raiseDeliveredSize("observed", "observed.com", SIZE_1080);
-      getLearnedSize("observed", "observed.com");
-      recordDeliveredSize("observed", "elsewhere.com", SIZE_480);
-      getLearnedSize("observed", "observed.com");
+      for(const [ step, moves ] of steps) {
+
+        const before = events.length;
+
+        step();
+
+        assert.equal(events.length - before, moves ? 1 : 0, (moves ? "a step that moves the learned size publishes once" : "a step that leaves it publishes nothing"));
+      }
     } finally {
 
       unsubscribe();
     }
 
-    assert.equal(events.length, 0, "the delivered-size verbs wake no health subscriber");
-    assert.deepEqual(getChannelHealth("observed", FIRST_SOURCE), { source: FIRST_SOURCE, status: "success", timestamp: BASE_TIME_MS },
-      "the tune status is as the mark left it");
+    assert.deepEqual(events, steps.filter(([ , moves ]) => moves).map(() => ({ channelKey: "", domain: "", source: "observed", timestamp: BASE_TIME_MS })),
+      "each change names the source, no channel and no domain, and records no status");
+    assert.deepEqual(tuneOf(tuneOn("observed.com", "observed")), { source: "observed", status: "success", timestamp: BASE_TIME_MS },
+      "the source's results are as the play left them");
   });
 
-  test("records outlive the TTL and the prune that sheds an expired tune status", async () => {
+  test("records outlive the TTL and the prune that sheds an expired result", async () => {
 
-    markChannelSuccess("aged", tuneOn("aged.com"), false);
+    markSourcePlayed("aged", tuneOn("aged.com", "aged"), false);
     recordDeliveredSize("aged", "aged.com", SIZE_720);
 
     clock.advance(PAST_TTL_MS);
 
-    // A fresh mark arms a write, and the immediate flush runs the write chokepoint's prune; the snapshot runs it again on the read side.
-    markChannelSuccess("fresh-mark", tuneOn("fresh-mark.com"), false);
+    // A fresh result arms a write, and the immediate flush runs the write chokepoint's prune; the snapshot runs it again on the read side.
+    markSourcePlayed("fresh-mark", tuneOn("fresh-mark.com", "fresh-mark"), false);
 
     const persisted = await persistedEntry("aged");
 
     getHealthSnapshot();
 
-    assert.equal(getChannelHealth("aged", FIRST_SOURCE), null, "precondition: the channel's tune status expired");
+    assert.equal(tuneOf(tuneOn("aged.com", "aged")), null, "precondition: the source's result expired");
     assert.deepEqual(persisted, { domain: "aged.com", sizes: [SIZE_720] }, "the records persist through the write chokepoint's prune");
     assert.deepEqual(getLearnedSize("aged", "aged.com"), SIZE_720, "and the learned size survives each prune");
   });
@@ -1376,7 +1584,17 @@ describe("delivered-size records", () => {
   });
 });
 
-describe("schema step 4: channel records name their source", () => {
+describe("a source's delivery", () => {
+
+  // The sizes the rows record.
+  const SIZE_1080 = { height: 1080, width: 1920 };
+  const SIZE_720 = { height: 720, width: 1280 };
+
+  // A relay's delivery as its manifest declares it.
+  const RELAYED = { bandwidth: 6000000, frameRate: 59.94, mode: "native", size: SIZE_1080 } as const;
+
+  // A week and a day, past the results' TTL.
+  const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
 
   let clock: TestClock;
   let dispose: () => Promise<void>;
@@ -1392,47 +1610,460 @@ describe("schema step 4: channel records name their source", () => {
     await dispose();
   });
 
-  test("a v3 file's records that name no source are dropped at the load, one naming its source stands, and the first write stamps 4 with the step", async () => {
+  /**
+   * Builds the read a source's delivery is recorded and read under: the source's channel and its domain.
+   * @param domain - The source's auth domain.
+   * @param channel - The channel the source is tuned as.
+   * @returns The read.
+   */
+  function readOn(domain: string, channel = CHANNEL): SourceRead {
 
-    await writeFile(getHealthFilePath(), JSON.stringify({
+    return { channel, domain };
+  }
 
-      channels: {
+  test("a relayed delivery reads the size, frame rate and bandwidth its manifest declared, and a captured one its learned size and its measured rate", () => {
 
-        named: { domain: "named.com", firstSource: "named", source: "named", status: "success", timestamp: BASE_TIME_MS },
-        sourceless: { domain: "sourceless.com", status: "success", timestamp: BASE_TIME_MS }
-      },
-      deliveredSizes: {},
-      domains: {},
-      schemaVersion: 3
-    }), "utf8");
+    recordSourceDelivery("relayed", readOn("relayed.com"), RELAYED);
+    recordSourceDelivery("captured", readOn("captured.com"), { mode: "capture" });
+
+    assert.deepEqual(readSourceDelivery("relayed", readOn("relayed.com")), { ...RELAYED, at: BASE_TIME_MS }, "the relay reads what its manifest declared");
+    assert.deepEqual(readSourceDelivery("captured", readOn("captured.com")), { at: BASE_TIME_MS, bandwidth: null, frameRate: null, mode: "capture", size: null },
+      "a capture reads no size or rate before its first minute measures them");
+
+    // The capture's first minute closes: the learned size is recorded on the domain, and the rate the page delivered beside the delivery.
+    recordDeliveredSize("captured", "captured.com", SIZE_720);
+    recordDeliveredFrameRate("captured", readOn("captured.com"), 30);
+
+    assert.deepEqual(readSourceDelivery("captured", readOn("captured.com")), { at: BASE_TIME_MS, bandwidth: null, frameRate: 30, mode: "capture", size: SIZE_720 },
+      "a capture reads its learned size and its measured rate");
+  });
+
+  test("a delivery under another domain or another binding reads as none and is deleted, and a write under another replaces the source's entry", () => {
+
+    recordSourceDelivery(SOURCE, readOn("first.com"), RELAYED);
+    markSourcePlayed("chan", tuneOn("first.com"));
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("first.com", OTHER_BINDING)), null, "a read under another binding reads none");
+    assert.equal(readSourceDelivery(SOURCE, readOn("first.com")), null, "and deleted the entry, so its own binding then finds none");
+    assert.equal(tuneOf(tuneOn("first.com")), null, "results and all");
+
+    recordSourceDelivery(SOURCE, readOn("first.com"), RELAYED);
+    recordSourceDelivery(SOURCE, readOn("second.com"), { mode: "capture" });
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("second.com"))?.mode, "capture", "a delivery on another domain replaces the entry");
+    assert.equal(readSourceDelivery(SOURCE, readOn("first.com")), null, "and the first domain's delivery is gone");
+
+    recordSourceDelivery(SOURCE, readOn("second.com"), RELAYED);
+    markSourceFailed("chan", tuneOn("second.com", SOURCE, OTHER_BINDING), "failed");
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("second.com", OTHER_BINDING)), null, "a result under another binding replaces the entry, its delivery with it");
+  });
+
+  test("a capture's establishment keeps the rate an earlier capture measured, a relay's replaces it, and a measured rate lands only beside a capture", () => {
+
+    recordDeliveredFrameRate(SOURCE, readOn("rates.com"), 30);
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("rates.com")), null, "a source with no establishment records no rate");
+
+    recordSourceDelivery(SOURCE, readOn("rates.com"), { mode: "capture" });
+    recordDeliveredFrameRate(SOURCE, readOn("rates.com"), 30);
+    recordSourceDelivery(SOURCE, readOn("rates.com"), { mode: "capture" });
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("rates.com"))?.frameRate, 30, "the next capture keeps the rate until its own first minute measures one");
+
+    recordSourceDelivery(SOURCE, readOn("rates.com"), { ...RELAYED, frameRate: 50 });
+    recordDeliveredFrameRate(SOURCE, readOn("rates.com"), 25);
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("rates.com"))?.frameRate, 50, "a relay's declared rate stands against a capture's measurement");
+
+    recordSourceDelivery(SOURCE, readOn("rates.com"), { mode: "capture" });
+
+    assert.equal(readSourceDelivery(SOURCE, readOn("rates.com"))?.frameRate, null, "and a capture after a relay starts with no rate");
+  });
+
+  test("a delivery leaves the results beside it standing, and stays through their writes and their ageing", async () => {
+
+    markSourcePlayed("chan", tuneOn("aged.com"), false);
+    recordSourceDelivery(SOURCE, readOn("aged.com"), RELAYED);
+    markSourceFailed("chan", tuneOn("aged.com"), "failed");
+
+    assert.equal(tuneOf(tuneOn("aged.com"))?.status, "failed", "the results stand beside the delivery");
+    assert.equal(readSourceDelivery(SOURCE, readOn("aged.com"))?.mode, "native", "and the delivery beside the results");
+
+    clock.advance(PAST_TTL_MS);
+
+    // A fresh result arms the write whose prune sheds the aged results, and the snapshot prunes again.
+    markSourcePlayed("fresh", tuneOn("fresh.com", "fresh"), false);
+
+    const persisted = await persistedSource(SOURCE);
+
+    assert.deepEqual(persisted, { binding: tuningOf(CHANNEL), delivery: { ...RELAYED, at: BASE_TIME_MS }, domain: "aged.com", results: [] },
+      "the aged results drop and the delivery persists with its entry");
+    assert.equal(getHealthSnapshot().sources[SOURCE], undefined, "a delivery alone names no result in the snapshot");
+    assert.equal(readSourceDelivery(SOURCE, readOn("aged.com"))?.mode, "native", "and reads as before");
+  });
+
+  test("a delivery survives a load, a malformed one drops while the results beside it stand, and an entry with neither drops whole", async () => {
+
+    const written = BASE_TIME_MS - 1000;
+    const sources = {
+
+      held: { binding: tuningOf(CHANNEL), delivery: { at: written, bandwidth: 0, frameRate: 29.97, mode: "native", size: SIZE_720 }, domain: "held.com", results: [] },
+      malformed: { binding: tuningOf(CHANNEL), delivery: { at: written, mode: "relay" }, domain: "malformed.com", results: [{ at: written, outcome: "played" }] },
+      neither: { binding: tuningOf(CHANNEL), delivery: { mode: "capture" }, domain: "neither.com", results: [] }
+    };
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: 5, sources }), "utf8");
+
     await loadHealthState(null, clock);
 
-    assert.equal(getHealthSnapshot().channels["sourceless"], undefined, "the step dropped the record that names no source before the load read the map");
-    assert.equal(getChannelHealth("named", "named")?.source, "named", "a record that names its source stands");
+    assert.deepEqual(readSourceDelivery("held", readOn("held.com")), { at: written, bandwidth: null, frameRate: 29.97, mode: "native", size: SIZE_720 },
+      "a delivery alone holds its entry, a zero bandwidth read as unknown");
+    assert.equal(readSourceDelivery("malformed", readOn("malformed.com")), null, "a malformed delivery drops");
+    assert.equal(tuneOf(tuneOn("malformed.com", "malformed"))?.status, "success", "while the result beside it stands");
+    assert.equal(await persistedSource("neither"), undefined, "and an entry left with neither drops whole");
+  });
+});
+
+describe("a source's band and its lapse", () => {
+
+  // The window a failure holds its source in a lower band, restated here because it is private to health.ts.
+  const BAND_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+  // Half an hour, the step between a row's failures.
+  const HALF_HOUR_MS = 30 * 60 * 1000;
+
+  // The results' TTL, restated for the same reason.
+  const HEALTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  // The read a row's band is read under: the source's channel and its domain.
+  const READ: SourceRead = { channel: CHANNEL, domain: "band.com" };
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+  let events: HealthEvent[];
+  let unsubscribe: () => void;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+    events = [];
+    unsubscribe = subscribeToHealth((event) => { events.push(event); });
+  });
+
+  afterEach(async () => {
+
+    unsubscribe();
+    await dispose();
+  });
+
+  // Records an outcome of the row's source under the row's read.
+  const record = (outcome: SourceOutcome): void => {
+
+    if(outcome === "played") {
+
+      markSourcePlayed("band", tuneOn(READ.domain), false);
+
+      return;
+    }
+
+    markSourceFailed("band", tuneOn(READ.domain), outcome);
+  };
+
+  // Reads the band of the row's source under the row's read.
+  const band = (): SourceBand => readSourceBand(SOURCE, READ).band;
+
+  // Reads the lapse events the row's source published since the given count of events, each naming the source and no domain, with no status.
+  const lapsesSince = (from: number): HealthEvent[] => events.slice(from).filter((event) => (event.source === SOURCE) && (event.status === undefined));
+
+  test("one failure since the newest play reads shaky and more read failing, and the band lifts as each failure leaves the window", () => {
+
+    assert.equal(band(), "healthy", "a source with no result reads healthy");
+
+    record("failed");
+
+    assert.equal(band(), "shaky", "one failure reads shaky");
+
+    clock.advance(HALF_HOUR_MS);
+    record("ended");
+
+    assert.equal(band(), "failing", "a second failure, a mid-stream ending among them, reads failing");
+
+    clock.advance(BAND_WINDOW_MS - HALF_HOUR_MS);
+
+    assert.equal(band(), "shaky", "the first failure left the window a window's length after it was written");
+
+    clock.advance(HALF_HOUR_MS);
+
+    assert.equal(band(), "healthy", "and once the newest has left it too the source reads healthy");
+  });
+
+  test("a play clears the band at once, and the failures before it never count again", () => {
+
+    record("failed");
+    record("failed");
+
+    assert.equal(band(), "failing", "precondition: the failures read failing");
+
+    record("played");
+
+    assert.equal(band(), "healthy", "the play clears the band at once");
+
+    record("failed");
+
+    assert.equal(band(), "shaky", "and only a failure after it counts");
+  });
+
+  test("an excused result changes no band, neither counting nor clearing", () => {
+
+    record("excused");
+
+    assert.equal(band(), "healthy", "an excused result counts against no source");
+
+    record("failed");
+    record("excused");
+
+    assert.equal(band(), "shaky", "and clears no failure before it");
+  });
+
+  test("a band read under another binding or another domain reads healthy", () => {
+
+    record("failed");
+    record("failed");
+
+    assert.equal(readSourceBand(SOURCE, { ...READ, domain: "elsewhere.com" }).band, "healthy", "another domain reads healthy");
+
+    record("failed");
+    record("failed");
+
+    assert.equal(readSourceBand(SOURCE, { ...READ, channel: OTHER_BINDING }).band, "healthy", "another binding reads healthy");
+    assert.equal(band(), "healthy", "and each read deleted the entry it found under another");
+  });
+
+  test("a lapse publishes the source's change when a failure leaves the window and again when its result ages out, each once", () => {
+
+    record("failed");
+
+    const before = events.length;
+
+    clock.advance(BAND_WINDOW_MS - 1);
+
+    assert.deepEqual(lapsesSince(before), [], "nothing is published before the failure leaves the window");
+
+    clock.advance(1);
+
+    assert.deepEqual(lapsesSince(before), [{ channelKey: "", domain: "", source: SOURCE, timestamp: BASE_TIME_MS + BAND_WINDOW_MS }],
+      "the failure leaving the window publishes one change naming the source and no domain");
+    assert.equal(band(), "healthy", "and the band it published reads healthy");
+
+    clock.advance(HEALTH_TTL_MS - BAND_WINDOW_MS);
+
+    assert.deepEqual(lapsesSince(before).map(({ timestamp }) => timestamp), [ BASE_TIME_MS + BAND_WINDOW_MS, BASE_TIME_MS + HEALTH_TTL_MS ],
+      "the result ageing out publishes once more");
+    assert.equal(tuneOf(tuneOn(READ.domain)), null, "having dropped the aged result");
+    assert.equal(clock.pending, 0, "and a source with no result left holds no lapse");
+  });
+
+  test("a write arms the lapse again at the next failure's window, and an entry's removal disposes it", () => {
+
+    record("failed");
+    clock.advance(HALF_HOUR_MS);
+    record("failed");
+
+    const before = events.length;
+
+    clock.advance(BAND_WINDOW_MS - HALF_HOUR_MS);
+
+    assert.equal(lapsesSince(before).length, 1, "the older failure leaving the window publishes");
+
+    clock.advance(HALF_HOUR_MS);
+
+    assert.equal(lapsesSince(before).length, 2, "and the lapse armed again publishes the newer one's leaving");
+
+    record("failed");
+    readSourceBand(SOURCE, { ...READ, channel: OTHER_BINDING });
+
+    const removed = events.length;
+
+    clock.advance(HEALTH_TTL_MS);
+
+    assert.deepEqual(lapsesSince(removed), [], "an entry a read under another binding removed publishes no lapse");
+  });
+
+  test("a load arms the lapse of each source it keeps on its own clock, so a band read from health.json lifts on time", async () => {
+
+    const failedAt = BASE_TIME_MS - HALF_HOUR_MS;
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: 5,
+      sources: { [SOURCE]: { binding: tuningOf(CHANNEL), domain: READ.domain, results: [{ at: failedAt, outcome: "failed" }] } } }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.equal(band(), "shaky", "the persisted failure reads in the band after the load");
+
+    const before = events.length;
+
+    clock.advance(BAND_WINDOW_MS - HALF_HOUR_MS);
+
+    assert.deepEqual(lapsesSince(before).map(({ timestamp }) => timestamp), [failedAt + BAND_WINDOW_MS], "the lapse the load armed publishes on time");
+    assert.equal(band(), "healthy", "and the band lifted");
+  });
+
+  test("a delivery that moves what it records publishes the source's change, and one that repeats it publishes nothing", () => {
+
+    const delivered = (): number => lapsesSince(0).length;
+    const relayed = { bandwidth: 6000000, frameRate: 59.94, mode: "native", size: { height: 1080, width: 1920 } } as const;
+
+    recordSourceDelivery(SOURCE, READ, relayed);
+
+    assert.equal(delivered(), 1, "a first delivery publishes");
+
+    recordSourceDelivery(SOURCE, READ, relayed);
+
+    assert.equal(delivered(), 1, "a delivery repeating it publishes nothing");
+
+    recordSourceDelivery(SOURCE, READ, { ...relayed, bandwidth: 3000000 });
+    recordSourceDelivery(SOURCE, READ, { mode: "capture" });
+    recordDeliveredFrameRate(SOURCE, READ, 30);
+
+    assert.equal(delivered(), 4, "a moved bandwidth, a moved mode and a measured rate each publish once");
+  });
+
+  test("a band reading counts the failures that set the band, those since the newest play, and passes over an excused result", () => {
+
+    // The hold a failing source's band reads is stated by the editor's note, in whole hours, so the rows reading it sit with that note, and this row reads no
+    // failure near the window's edge.
+    const counts = (read: SourceRead = READ): { failures: number; label: SourceBand } => {
+
+      const { band: label, failures } = readSourceBand(SOURCE, read);
+
+      return { failures, label };
+    };
+
+    assert.deepEqual(readSourceBand(SOURCE, READ), { band: "healthy", failures: 0, heldMs: 0 }, "a source with no result reads healthy with no failure and no hold");
+
+    record("failed");
+    clock.advance(HALF_HOUR_MS);
+    record("played");
+    clock.advance(HALF_HOUR_MS);
+    record("excused");
+    record("ended");
+
+    assert.deepEqual(counts(), { failures: 1, label: "shaky" }, "the play clears the failure before it, the excused result is passed over and the ended one counts");
+
+    clock.advance(HALF_HOUR_MS);
+    record("failed");
+
+    assert.deepEqual(counts(), { failures: 2, label: "failing" }, "a failure since the play is another the band counts");
+    assert.deepEqual(counts({ ...READ, domain: "other-band.com" }), { failures: 0, label: "healthy" }, "a read under another domain reads none");
+    assert.deepEqual(counts(), { failures: 0, label: "healthy" }, "and deletes the entry, as every band read does");
+  });
+});
+
+describe("schema steps over the channel records", () => {
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Writes a health.json of the given schema version holding the given channel records and nothing else, for the load rows to read.
+   * @param schemaVersion - The version the file is stamped with.
+   * @param channels - The channel records, as an older binary wrote them.
+   */
+  async function writeChannelRecords(schemaVersion: number, channels: Record<string, unknown>): Promise<void> {
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ channels, deliveredSizes: {}, domains: {}, schemaVersion }), "utf8");
+  }
+
+  /**
+   * Lands the load's form with an immediate flush and reads health.json as written.
+   * @returns The written file.
+   */
+  async function writtenFile(): Promise<{ channels?: unknown; migrationsApplied: string[]; schemaVersion: number; sources: Record<string, unknown> }> {
 
     await flushHealthStateNow();
 
-    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown>; migrationsApplied: string[];
-      schemaVersion: number; };
+    return JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels?: unknown; migrationsApplied: string[]; schemaVersion: number;
+      sources: Record<string, unknown>; };
+  }
 
-    assert.equal(written.schemaVersion, 4, "the write stamps the current version");
-    assert.deepEqual(Object.keys(written.channels), ["named"], "and carries only the record that names its source");
-    assert.ok(written.migrationsApplied.includes("Drop channel records that name no source"), "with the step's description in the audit trail");
-  });
+  test("a v3 file's record that names no source is dropped, one naming its source becomes its result, and the first write stamps 5 with each step", async () => {
 
-  test("a record an older binary writes into a v4 file names no first source, so its first read deletes it", async () => {
+    await writeChannelRecords(3, {
 
-    await writeFile(getHealthFilePath(), JSON.stringify({
-
-      channels: { older: { domain: "older.com", status: "failed", timestamp: BASE_TIME_MS } },
-      deliveredSizes: {},
-      domains: {},
-      schemaVersion: 4
-    }), "utf8");
+      named: { domain: "named.com", firstSource: "named", source: "named", status: "success", timestamp: BASE_TIME_MS },
+      sourceless: { domain: "sourceless.com", status: "success", timestamp: BASE_TIME_MS }
+    });
     await loadHealthState(null, clock);
 
-    assert.ok(getHealthSnapshot().channels["older"], "precondition: no step runs over a v4 file, so the load keeps the record");
-    assert.equal(getChannelHealth("older", "older"), null, "the record names no first source, so no read finds it standing");
-    assert.equal(getHealthSnapshot().channels["older"], undefined, "and the read deleted it");
+    const written = await writtenFile();
+
+    assert.equal(written.schemaVersion, 5, "the write stamps the current version");
+    assert.deepEqual(written.sources, { named: { domain: "named.com", results: [{ at: BASE_TIME_MS, outcome: "played" }] } },
+      "and carries only the result of the record that names its source");
+    assert.ok(written.migrationsApplied.includes("Drop channel records that name no source"), "with the schema 4 step's description in the audit trail");
+    assert.ok(written.migrationsApplied.includes("Keep each channel record as a result of the source it names"), "and the schema 5 step's");
+  });
+
+  test("a v4 file's success and failure records load as a played and a failed result on the sources they name, the channel records gone", async () => {
+
+    await writeChannelRecords(4, {
+
+      cbs: { domain: "cbs.com", firstSource: "cbs", source: "cbs", status: "failed", timestamp: BASE_TIME_MS - 1000 },
+      nbc: { domain: "peacocktv.com", firstSource: "nbc", source: "nbc-peacock", status: "success", timestamp: BASE_TIME_MS - 2000 }
+    });
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(tuneOf(tuneOn("peacocktv.com", "nbc-peacock")), { source: "nbc-peacock", status: "success", timestamp: BASE_TIME_MS - 2000 },
+      "the success is a played result on the source it names, read as current under the binding a tune reads it with");
+    assert.deepEqual(tuneOf(tuneOn("cbs.com", "cbs")), { source: "cbs", status: "failed", timestamp: BASE_TIME_MS - 1000 }, "and the failure a failed one");
+
+    const written = await writtenFile();
+
+    assert.equal(written.schemaVersion, 5, "the write stamps the current version");
+    assert.equal(written.channels, undefined, "and carries no channel record");
+    assert.deepEqual(written.sources, {
+
+      "cbs": { domain: "cbs.com", results: [{ at: BASE_TIME_MS - 1000, outcome: "failed" }] },
+      "nbc-peacock": { domain: "peacocktv.com", results: [{ at: BASE_TIME_MS - 2000, outcome: "played" }] }
+    }, "each record is a result on its source, the converted entries naming no binding");
+    assert.ok(written.migrationsApplied.includes("Keep each channel record as a result of the source it names"), "with the step's description in the audit trail");
+  });
+
+  test("records naming one source merge on it in time order, under the newest record's domain", async () => {
+
+    // The newer record is listed first, so the merge orders by time rather than by the file's order.
+    await writeChannelRecords(4, {
+
+      "espn": { domain: "hulu.com", firstSource: "espn", source: "espn-hulu", status: "failed", timestamp: BASE_TIME_MS - 1000 },
+      "espn-hulu": { domain: "old.hulu.com", firstSource: "espn-hulu", source: "espn-hulu", status: "success", timestamp: BASE_TIME_MS - 2000 }
+    });
+    await loadHealthState(null, clock);
+
+    assert.deepEqual((await writtenFile()).sources, { "espn-hulu": { domain: "hulu.com", results: [ { at: BASE_TIME_MS - 2000, outcome: "played" },
+      { at: BASE_TIME_MS - 1000, outcome: "failed" } ] } }, "two results on the source, oldest first, kept under the newest record's domain");
+  });
+
+  test("a converted entry keeps its results when its next write stamps the binding that write reads", async () => {
+
+    await writeChannelRecords(4, { cbs: { domain: "cbs.com", firstSource: "cbs", source: "cbs", status: "failed", timestamp: BASE_TIME_MS - 1000 } });
+    await loadHealthState(null, clock);
+
+    markSourcePlayed("cbs", tuneOn("cbs.com", "cbs"), false);
+
+    assert.deepEqual(await persistedSource("cbs"), { binding: tuningOf(CHANNEL), domain: "cbs.com", results: [ { at: BASE_TIME_MS - 1000, outcome: "failed" },
+      { at: BASE_TIME_MS, outcome: "played" } ] }, "the converted result stands beside the new one under the binding the write read");
   });
 });

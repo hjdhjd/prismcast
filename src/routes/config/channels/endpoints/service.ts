@@ -3,17 +3,18 @@
  * service.ts: Channel source and service order endpoints.
  *
  * A channel's sources control which variant of a multi-service channel is used at stream time (e.g., Hulu vs ESPN.com for ESPN). The service order ranks the services a
- * user has, and restricts which service tags participate in the playlist and table. A channel's login panel answers here too, since it lists the same sources.
+ * user has, and restricts which service tags participate in the playlist and table. A channel's login panel answers here too, since it lists the same sources, and so
+ * does the Services tab's automatic-ranking switch, which orders the sources the list cuts.
  */
+import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { UNHELD_CHANNEL_MESSAGE, refuseSourceNames } from "./crud.ts";
+import { RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isRankingChoice, refuseSourceNames } from "./crud.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
 import { generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
-import { getAllServiceTags, getCanonicalKey, getChannelAvailability, getResolvedChannel, getServiceOrder, getTuneWalk, hasOwnOrder, listChannelSources,
-  mutateServiceOrder } from "../../../../config/services.ts";
-import type { ChannelAvailability } from "../../../../config/services.ts";
+import { getAllServiceTags, getCanonicalKey, getChannelAvailability, getResolvedChannel, getServiceOrder, hasOwnOrder, listChannelSources, mutateAutomaticRanking,
+  mutateServiceOrder, readTuneWalk } from "../../../../config/services.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
@@ -27,17 +28,36 @@ export const UNKNOWN_SERVICE_MESSAGE = "Each service on the list must be one Pri
 // The sentence the service order endpoint refuses a service the list names twice with. The running list takes each tag once, so the file holds what it runs.
 export const REPEATED_SERVICE_MESSAGE = "A service can be on the list only once.";
 
+// The sentence the automatic-ranking endpoint refuses a body with when its switch is not a boolean.
+export const RANKING_NOT_BOOLEAN_MESSAGE = "enabled must be true or false.";
+
+// The sentence the automatic-ranking endpoint refuses every write with while no list is saved, since no channel then has more than one source to rank and the
+// Services tab saves nothing.
+export const RANKING_NEEDS_LIST_MESSAGE = "Save your service order before turning on automatic ranking.";
+
 // Reports whether a whole-table write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
 const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => getChannelAvailability(key) !== was);
 
-// What a channel's row shows of the list: the walk its cell names, or with nothing to walk why, because a channel can move from one reason to the other with its walk
-// standing empty. A first list changes the walk with the order standing, since no list cuts the walk to its head.
-const readRowWalk = (key: string): readonly string[] | ChannelAvailability => {
+/* What a channel's row shows of the list: the walk its cell names and whether automatic ranking ordered it, which the cell's badge marks, or with nothing to walk
+ * why, because a channel can move from one reason to the other with its walk standing empty. A first list changes the walk with the order standing, since no list
+ * cuts the walk to its head, and the automatic-ranking switch can change the badge alone, where the ranking orders a walk as the user's order already does.
+ */
+const readRowWalk = (key: string): Pick<TuneWalk, "ranked" | "walk"> | ChannelAvailability => {
 
-  const walk = getTuneWalk(key);
+  const { ranked, walk } = readTuneWalk(key);
 
-  return (walk.length > 0) ? walk : getChannelAvailability(key);
+  return (walk.length > 0) ? { ranked, walk } : getChannelAvailability(key);
 };
+
+// What every listed row shows of the list, keyed by channel.
+type RowWalks = ReadonlyMap<string, ReturnType<typeof readRowWalk>>;
+
+// Reads what every listed row shows of the list before a write that can change it, so the rows the write changed are the ones its answer renders again.
+const readRowWalks = (): RowWalks => new Map(getChannelListing().map((entry) => [ entry.key, readRowWalk(entry.key) ]));
+
+// The rows whose showing of the list changed since the reading before a write, which the write's answer renders again from the server, so the page and the server
+// name one order.
+const movedRowKeys = (before: RowWalks): string[] => Array.from(before).filter(([ key, shown ]) => !isDeepStrictEqual(readRowWalk(key), shown)).map(([key]) => key);
 
 // The singular and plural of the count a whole-table order write answers with, so one channel reads as a sentence about one channel.
 const followingMessage = (count: number): string => (count === 1) ? "1 channel now follows your service order." :
@@ -68,18 +88,18 @@ export function registerServiceRoutes(app: Express): void {
     sendSuccess(res, { data: { panelHtml: generateLoginPanel(canonicalKey) } });
   }));
 
-  // PUT /config/channels/:key/sources - Save a channel's whole source order and its switches. A field the body leaves out keeps what is stored. A channel with one source
-  // takes a switch here as any other does.
+  // PUT /config/channels/:key/sources - Save a channel's whole source order, its switches and its automatic-ranking choice. A field the body leaves out keeps what is
+  // stored. A channel with one source takes a switch here as any other does.
   app.put("/config/channels/:key/sources", route("save channel sources", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ off?: unknown; order?: unknown }>(req, res);
+    const body = readRequestBody<{ automaticRanking?: unknown; off?: unknown; order?: unknown }>(req, res);
 
     if(!body) {
 
       return;
     }
 
-    const { off, order } = body;
+    const { automaticRanking, off, order } = body;
 
     for(const [ field, names ] of [ [ "off", off ], [ "order", order ] ] as const) {
 
@@ -89,6 +109,13 @@ export function registerServiceRoutes(app: Express): void {
 
         return;
       }
+    }
+
+    if(!isRankingChoice(automaticRanking)) {
+
+      sendValidationError(res, RANKING_CHOICE_MESSAGE);
+
+      return;
     }
 
     const canonicalKey = getCanonicalKey((req.params as { key?: string }).key?.trim() ?? "");
@@ -113,7 +140,7 @@ export function registerServiceRoutes(app: Express): void {
         throw new ConfigurationRejectedError(refusal);
       }
 
-      applySourceOrder(data, canonicalKey, { ...names, sources });
+      applySourceOrder(data, canonicalKey, { ...names, ...((automaticRanking === undefined) ? {} : { automaticRanking }), sources });
     });
 
     LOG.info("The sources of %s were saved.", getResolvedChannel(canonicalKey)?.name ?? canonicalKey);
@@ -232,16 +259,50 @@ export function registerServiceRoutes(app: Express): void {
 
     // Channel Website is always on a chosen list, and an empty body is the list a user has not chosen.
     const tags = ((given.length === 0) || given.includes("direct")) ? given : [ "direct", ...given ];
-    const before = new Map(getChannelListing().map((entry) => [ entry.key, readRowWalk(entry.key) ]));
+    const before = readRowWalks();
     const { persisted } = await mutateServiceOrder(tags);
 
     LOG.info("Service order updated: %s.", tags.length > 0 ? tags.join(", ") : "all services");
 
-    // Every row whose walk moved re-renders from the server, a source behind the head included, so the page and the server name one order and the table follows the list.
-    // The answer carries the list as written, which is the record the page keeps, and the Services panel and link that list renders.
-    const movedKeys = Array.from(before).filter(([ key, walk ]) => !isDeepStrictEqual(readRowWalk(key), walk)).map(([key]) => key);
+    // Every row whose walk moved re-renders from the server, a source behind the head included, so the table follows the list. The answer carries the list as written,
+    // which is the record the page keeps, and the Services panel and link that list renders.
+    sendSuccess(res, { data: { linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), services: tags },
+      patch: buildChannelTablePatch(movedRowKeys(before)), persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+  }));
 
-    sendSuccess(res, { data: { linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), services: tags }, patch: buildChannelTablePatch(movedKeys),
+  // POST /config/automatic-ranking - Turn automatic ranking on or off for every channel that follows the Services tab's switch. A channel's own choice stands.
+  app.post("/config/automatic-ranking", route("save automatic ranking", async (req: Request, res: Response) => {
+
+    const body = readRequestBody<{ enabled?: unknown }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
+    const { enabled } = body;
+
+    if(typeof enabled !== "boolean") {
+
+      sendValidationError(res, RANKING_NOT_BOOLEAN_MESSAGE);
+
+      return;
+    }
+
+    if(getServiceOrder().length === 0) {
+
+      sendValidationError(res, RANKING_NEEDS_LIST_MESSAGE);
+
+      return;
+    }
+
+    const before = readRowWalks();
+    const { persisted } = await mutateAutomaticRanking(enabled);
+
+    LOG.info("Automatic ranking was turned %s.", enabled ? "on" : "off");
+
+    // Every row whose walk or badge the switch moved re-renders from the server, as a list save's do, and the Services panel and link take the switch's new state.
+    sendSuccess(res, { data: { enabled, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 }

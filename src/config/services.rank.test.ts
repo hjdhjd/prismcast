@@ -427,7 +427,8 @@ describe("the walk with sources that probably cannot play", () => {
     markDomainAuthRequired(getAuthDomainForChannel("cnn"));
     failRecently("cnn-hulu");
 
-    assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", walk: [ "cnn-yttv", "cnn", "cnn-hulu" ] }, "the head of the rank stays the website, tried after YouTube TV");
+    assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", ranked: false, walk: [ "cnn-yttv", "cnn", "cnn-hulu" ] },
+      "the head of the rank stays the website, tried after YouTube TV");
     assert.deepEqual(getDemotionReasons("cnn"), ["needsLogin"]);
     assert.deepEqual(getDemotionReasons("cnn-hulu"), ["failedRecently"]);
     assert.deepEqual(getDemotionReasons("cnn-yttv"), []);
@@ -480,7 +481,7 @@ describe("the walk with sources that probably cannot play", () => {
       setServiceOrder([ "direct", "hulu", "yttv" ]);
       recordStreamLimit({ domain: getAuthDomainForChannel("cnn-hulu"), held: 0 });
 
-      assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", walk: [ "cnn", "cnn-yttv", "cnn-hulu" ] }, "Hulu is tried last, the head of the rank unmoved");
+      assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", ranked: false, walk: [ "cnn", "cnn-yttv", "cnn-hulu" ] }, "Hulu is tried last, the head of the rank unmoved");
       assert.deepEqual(getDemotionReasons("cnn-hulu"), ["atLimit"]);
     });
 

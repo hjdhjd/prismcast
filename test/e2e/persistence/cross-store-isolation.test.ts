@@ -21,7 +21,7 @@
  */
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { markChannelSuccess, markDomainAuth } from "../../../src/config/health.ts";
+import { markDomainAuth, markSourcePlayed } from "../../../src/config/health.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateConfig } from "../../../src/config/userConfig.ts";
@@ -244,7 +244,7 @@ describe("health.json cross-store isolation", () => {
 
     await initializePersistence(ctx);
 
-    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
+    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" });
     markDomainAuth("hulu.com");
 
     await waitForHealthFlush();
@@ -282,7 +282,7 @@ describe("health.json cross-store isolation", () => {
     const configBefore = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
     const profilesBefore = await readFile(pathInDataDir(ctx, "profiles.json"), "utf8");
 
-    markChannelSuccess("abc", { domain: "abc.com", firstSource: "abc", source: "abc" });
+    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" });
 
     await waitForHealthFlush();
 

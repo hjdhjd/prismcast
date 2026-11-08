@@ -12,21 +12,24 @@
  * A describe below reads the landing page's other wide tables, the reference tables and the profiles table, each in the shared scroll box the channel table's
  * wrapper is the precedent for.
  */
+import type { ChannelSourceChoice, PixelSize } from "../../../src/types/index.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS, recordSourceFailure, recordStreamLimit, setServiceStreamReader } from "../../../src/config/demotion.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson } from "../../helpers/integration.helpers.ts";
 import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { describe, test } from "node:test";
 import { describeSourceLogin, generateLoginPanel, generateServicesLink } from "../../../src/routes/config/channels/servicesPanel.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getUserChannelsFilePath,
+import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getDefinedSourceKeys, getUserChannelsFilePath,
   mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
+import { flushHealthStateNow, loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed, recordDeliveredSize,
+  recordSourceDelivery } from "../../../src/config/health.ts";
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { getAuthDomainForChannel, getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
   setServiceOrder } from "../../../src/config/services.ts";
-import { markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired } from "../../../src/config/health.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { DOMAIN_CONFIG } from "../../../src/config/sites.ts";
 import type { Mock } from "node:test";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
 import { generateChannelEditor } from "../../../src/routes/config/channels/editor.ts";
@@ -409,6 +412,37 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
       setServiceOrder([]);
     }
   });
+
+  test("with automatic ranking on, a walk of several sources closes the cell with Ranked automatically after Own order, and a walk of one carries none", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const ranking = CONFIG.channels.automaticRanking;
+
+    try {
+
+      const walk = listCnn(3);
+
+      await mutateChannels((data) => {
+
+        promoteSource(data, "cnn", walk[0] ?? "");
+      });
+      CONFIG.channels.automaticRanking = true;
+
+      assert.ok(cnnCell().endsWith("<span class=\"badge badge-next-stream\">Own order</span><span class=\"badge badge-tag\">Ranked automatically</span></button>"),
+        "the badge follows Own order at the cell's end");
+
+      listCnn(0);
+
+      assert.equal(cnnCell().includes("Ranked automatically"), false, "a walk of one source has nothing to order");
+    } finally {
+
+      CONFIG.channels.automaticRanking = ranking;
+      setServiceOrder([]);
+    }
+  });
 });
 
 describe("generateChannelRowHtml - Profile column explicit vs auto-resolved branch", () => {
@@ -534,8 +568,10 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
 
     const first = getTuneWalk("abc")[0] ?? "abc";
     const label = getSourceLabel(first) ?? "";
+    const channel = getResolvedChannel(first);
 
-    markChannelSuccess("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+    assert.ok(channel, "precondition: the first source resolves");
+    markSourcePlayed("abc", { channel, domain: getAuthDomainForChannel(first), source: first });
 
     const success = generateChannelRowHtml("abc");
 
@@ -543,7 +579,7 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
     assert.match(icon(success, "login")[1] ?? "", new RegExp("title=\"Click to log in to this channel&#39;s sources\\. " + escapeHtml(label) + " "),
       "the login title names the source the record names");
 
-    markChannelFailure("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+    markSourceFailed("abc", { channel, domain: getAuthDomainForChannel(first), source: first }, "failed");
 
     assert.match(icon(generateChannelRowHtml("abc"), "health")[1] ?? "", /title="Last tune failed just now\."/, "a failure names no source");
   });
@@ -1314,6 +1350,319 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
 
     assert.ok(editor.includes("data-editor-title=\"Edit A &lt;b&gt; &amp; &quot;C&quot;\""));
     assert.equal(editor.includes("A <b>"), false);
+  });
+});
+
+describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
+
+  /* abc under a list of its website, Hulu and YouTube TV, the health store on a clock of its own and the stream reader the row's stub, so a band, a delivery and a
+   * declared limit are whatever the row sets.
+   */
+  const LIST = [ "direct", "hulu", "yttv" ];
+  const SIZE_1080 = { height: 1080, width: 1920 };
+  const SIZE_720 = { height: 720, width: 1280 };
+
+  // The domains the row's stub reader declares to hold one stream at a time.
+  const oneStream = new Set<string>();
+
+  // Reads the source keys of a form's rows with the tier each carries, the template's row aside.
+  const tiersOf = (editor: string): [string, string][] => Array.from(editor.replace(/<template[\s\S]*<\/template>/, "")
+    .matchAll(/<li class="source-row[^"]*" data-source-key="([^"]*)"([^>]*)>/g), ([ , key, attributes ]) => [ key ?? "",
+    /data-ranked-tier="(\d+)"/.exec(attributes ?? "")?.[1] ?? "" ]);
+
+  // Reads one row's markup out of a form.
+  const rowOf = (editor: string, key: string): string => {
+
+    const start = editor.indexOf("data-source-key=\"" + key + "\"");
+
+    assert.ok(start >= 0, "the form holds a row for " + key);
+
+    return editor.slice(start, editor.indexOf("</li>", start));
+  };
+
+  // The read a source's facts are written under: its channel and its auth domain as a tune of it resolves them.
+  const readOf = (sourceKey: string): { channel: NonNullable<ReturnType<typeof getResolvedChannel>>; domain: string } => {
+
+    const channel = getResolvedChannel(sourceKey);
+
+    assert.ok(channel, "precondition: " + sourceKey + " resolves");
+
+    return { channel, domain: getAuthDomainForChannel(sourceKey) };
+  };
+
+  // Records an outcome of a source under the binding and domain a tune of it reads.
+  const record = (sourceKey: string, outcome: "failed" | "played"): void => {
+
+    if(outcome === "played") {
+
+      markSourcePlayed("abc", { ...readOf(sourceKey), source: sourceKey }, false);
+
+      return;
+    }
+
+    markSourceFailed("abc", { ...readOf(sourceKey), source: sourceKey }, outcome);
+  };
+
+  // Records a source's establishment as a relay declaring the given facts, the helper's 1080p picture and bandwidth with no frame rate unless the row says otherwise.
+  const relay = (sourceKey: string, facts: { readonly bandwidth?: number; readonly frameRate?: number; readonly size?: PixelSize | null } = {}): void => {
+
+    recordSourceDelivery(sourceKey, readOf(sourceKey), { bandwidth: facts.bandwidth ?? 6000000, frameRate: facts.frameRate ?? null, mode: "native",
+      size: (facts.size === undefined) ? SIZE_1080 : facts.size });
+  };
+
+  // Records a source's establishment as a capture whose first minute learned the given size.
+  const capture = (sourceKey: string, size: PixelSize): void => {
+
+    recordSourceDelivery(sourceKey, readOf(sourceKey), { mode: "capture" });
+    recordDeliveredSize(sourceKey, readOf(sourceKey).domain, size);
+  };
+
+  /**
+   * Runs a row over abc under the list with the row's choice stored, the health store on a test clock and the stub reader registered, and at its end clears the
+   * list and the declared limits and lands the store's pending write.
+   * @param choice - abc's stored choice.
+   * @param body - The row, given the store's clock.
+   */
+  const withRanking = async (choice: ChannelSourceChoice, body: (clock: TestClock) => void): Promise<void> => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const clock = new TestClock(1700000000000);
+
+    await loadHealthState(getDefinedSourceKeys(), clock);
+    setServiceStreamReader({ declaredLimit: (domain): number | undefined => (oneStream.has(domain) ? 1 : undefined), heldCount: (): number => 0 });
+    setServiceOrder(LIST);
+
+    try {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = choice;
+      });
+
+      body(clock);
+    } finally {
+
+      oneStream.clear();
+      setServiceOrder([]);
+
+      // A row's advances fire the store's debounced write on the row's clock, a write nothing awaits, so the helper lands it before the context's directory goes.
+      await flushHealthStateNow();
+    }
+  };
+
+  test("with a list saved the select follows the Services tab or holds the channel's own choice, and every listed row carries its tier", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const noList = generateChannelEditor("abc", getProfiles());
+
+    assert.equal(noList.includes("name=\"automaticRanking\""), false, "with no list saved no source is ranked, so the select is not drawn");
+    assert.equal(noList.includes("data-ranked-tier"), false, "and no row carries a tier");
+
+    const switched = CONFIG.channels.automaticRanking;
+
+    setServiceOrder(LIST);
+
+    try {
+
+      const following = generateChannelEditor("abc", getProfiles());
+
+      assert.ok(following.includes("<label for=\"edit-ranking-abc\">Automatic Ranking</label>"), "the select is labelled");
+      assert.match(following, /<option value="" selected>Follow the Services tab \(off\)<\/option>/, "following names the switch as it reads");
+      assert.match(following, /<option value="true">On for this channel<\/option>/);
+      assert.match(following, /<option value="false">Off for this channel<\/option>/);
+      assert.match(following, /data-global-ranking="false"/, "the form carries the switch");
+      assert.ok(following.indexOf("class=\"source-mode\"") < following.indexOf("name=\"automaticRanking\""), "the select sits under the mode line");
+      assert.ok(following.indexOf("name=\"automaticRanking\"") < following.indexOf("class=\"source-rows\""), "and above the rows");
+      assert.deepEqual(tiersOf(following), [ [ "abc", "0" ], [ "abc-hulu", "1" ], [ "abc-yttv", "1" ] ],
+        "the website ranks above the services, which tie on every other key and share a tier");
+      assert.doesNotMatch(following.slice(following.indexOf("<template")), /data-ranked-tier/, "the row Add Custom Source places carries none");
+      assert.ok(following.includes("This channel follows your service order."), "ranking off reads the mode line as it was");
+
+      CONFIG.channels.automaticRanking = true;
+
+      const switchedOn = generateChannelEditor("abc", getProfiles());
+
+      assert.match(switchedOn, /<option value="" selected>Follow the Services tab \(on\)<\/option>/);
+      assert.match(switchedOn, /data-global-ranking="true"/);
+      assert.ok(switchedOn.includes("PrismCast ranks this channel&#39;s sources automatically and uses your service order where they tie."));
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true, first: ["abc-yttv"], off: ["abc"] };
+      });
+
+      const own = generateChannelEditor("abc", getProfiles());
+
+      assert.match(own, /<option value="true" selected>On for this channel<\/option>/);
+      assert.ok(own.includes("PrismCast ranks this channel&#39;s sources automatically and uses this channel&#39;s own order where they tie."));
+      assert.deepEqual(tiersOf(own), [ [ "abc-yttv", "1" ], [ "abc", "0" ], [ "abc-hulu", "1" ] ], "a switched-off row carries its tier too");
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: false };
+      });
+
+      const off = generateChannelEditor("abc", getProfiles());
+
+      assert.match(off, /<option value="false" selected>Off for this channel<\/option>/);
+      assert.ok(off.includes("This channel follows your service order."), "a lone choice is no order of the channel's own");
+    } finally {
+
+      CONFIG.channels.automaticRanking = switched;
+      setServiceOrder([]);
+    }
+  });
+
+  /* Each row turns the website off, puts Hulu ahead of YouTube TV in the user's order and gives YouTube TV the edge at one key, every earlier key tied, so
+   * YouTube TV's row names the key that moved it above Hulu. The website row turns YouTube TV off and puts Hulu ahead of the website instead.
+   */
+  const MOVE_ROWS: readonly { readonly line: string; readonly name: string; readonly setup: () => void }[] = [
+
+    { line: "Ranked above Hulu, which has failed some of its recent tries.", name: "the shaky band", setup: (): void => record("abc-hulu", "failed") },
+    { line: "Ranked above Hulu, which failed its last tries.", name: "the failing band",
+      setup: (): void => { record("abc-hulu", "failed"); record("abc-hulu", "failed"); } },
+    { line: "Ranked above Hulu, which plays one stream at a time.", name: "one stream", setup: (): void => { oneStream.add(readOf("abc-hulu").domain); } },
+    { line: "Ranked above Hulu: its picture has not been measured yet and it gets one try.", name: "a source that has not played", setup: (): void => relay("abc-hulu") },
+    { line: "Ranked above Hulu: it streams as native HLS, and Hulu is captured.", name: "relay",
+      setup: (): void => { capture("abc-hulu", SIZE_1080); relay("abc-yttv", { size: SIZE_720 }); } },
+    { line: "Ranked above Hulu: it delivers 1080p, and Hulu delivers 720p.", name: "resolution",
+      setup: (): void => { relay("abc-hulu", { size: SIZE_720 }); relay("abc-yttv"); } },
+    { line: "Ranked above Hulu: it delivers 720p, and Hulu's picture size has not been measured yet.", name: "an unknown resolution",
+      setup: (): void => { relay("abc-hulu", { size: null }); relay("abc-yttv", { size: SIZE_720 }); } },
+    { line: "Ranked above Hulu: it delivers 60 frames a second, and Hulu delivers 30.", name: "frame rate",
+      setup: (): void => { relay("abc-hulu", { frameRate: 30 }); relay("abc-yttv", { frameRate: 60 }); } },
+    { line: "Ranked above Hulu: it delivers 30 frames a second, and Hulu's frame rate has not been measured yet.", name: "an unknown frame rate",
+      setup: (): void => { relay("abc-hulu"); relay("abc-yttv", { frameRate: 30 }); } },
+    { line: "Ranked above Hulu: it streams at 6 Mbps, and Hulu streams at 3 Mbps.", name: "bitrate",
+      setup: (): void => { relay("abc-hulu", { bandwidth: 3000000 }); relay("abc-yttv"); } },
+    { line: "Ranked above Hulu: it streams at 6 Mbps, and Hulu does not report its bitrate.", name: "an unknown bitrate",
+      setup: (): void => { relay("abc-hulu", { bandwidth: 0 }); relay("abc-yttv"); } },
+    { line: "Ranked above Hulu: it is the channel's own website, which has no stream limit.", name: "a channel website", setup: (): void => undefined }
+  ];
+
+  for(const row of MOVE_ROWS) {
+
+    test("a source the ranking moved names " + row.name + " as the key that moved it, and the source it moved above names nothing", async () => {
+
+      const website = row.name === "a channel website";
+
+      await withRanking(website ? { automaticRanking: true, first: ["abc-hulu"], off: ["abc-yttv"] } : { automaticRanking: true, off: ["abc"] }, () => {
+
+        row.setup();
+
+        const editor = generateChannelEditor("abc", getProfiles());
+
+        assert.ok(rowOf(editor, website ? "abc" : "abc-yttv").includes(escapeHtml(row.line)), row.line);
+        assert.equal(rowOf(editor, "abc-hulu").includes("Ranked above"), false, "the source moved above names no move of its own");
+        assert.ok(editor.includes("source-next-tune-walk\">" + (website ? "ABC.com" : "YouTube TV") + " → Hulu<"), "Next Tune Tries walks the ranked order");
+      });
+    });
+  }
+
+  test("a source the ranking moved above more than one source the user put above it names the nearest of them, and each move names its own", async () => {
+
+    await withRanking({ automaticRanking: true }, () => {
+
+      record("abc", "failed");
+      record("abc", "failed");
+      record("abc-hulu", "failed");
+
+      const editor = generateChannelEditor("abc", getProfiles());
+
+      assert.ok(editor.includes("source-next-tune-walk\">YouTube TV → Hulu → ABC.com<"), "precondition: the ranking walks the user's order backward");
+      assert.ok(rowOf(editor, "abc-yttv").includes("Ranked above Hulu, which has failed some of its recent tries."),
+        "YouTube TV names Hulu, the nearest source it moved above");
+      assert.doesNotMatch(rowOf(editor, "abc-yttv"), /Ranked above ABC\.com/, "and not the website farther below");
+      assert.ok(rowOf(editor, "abc-hulu").includes("Ranked above ABC.com, which failed its last tries."), "Hulu names the website, which it moved above");
+      assert.equal(rowOf(editor, "abc").includes("Ranked above"), false, "and the website, moved above no source, names no move");
+    });
+  });
+
+  test("where the ranking keeps the user's order no row names a move, though the website key decided the head", async () => {
+
+    await withRanking({ automaticRanking: true }, () => {
+
+      const editor = generateChannelEditor("abc", getProfiles());
+
+      assert.ok(editor.includes("source-next-tune-walk\">ABC.com → Hulu → YouTube TV<"), "precondition: the ranking walks the user's order");
+      assert.deepEqual(tiersOf(editor), [ [ "abc", "0" ], [ "abc-hulu", "1" ], [ "abc-yttv", "1" ] ], "precondition: the website key sets the website apart");
+      assert.doesNotMatch(editor, /Ranked above/, "a source the user already put above every source below it names no move");
+    });
+  });
+
+  test("a source below healthy carries its band's chip and a note counting the failures that set it, and a failing one its window's whole hours", async () => {
+
+    await withRanking({ automaticRanking: true }, (clock) => {
+
+      const hulu = (): string => rowOf(generateChannelEditor("abc", getProfiles()), "abc-hulu");
+
+      assert.doesNotMatch(hulu(), /Shaky|Failing|Failed /, "a source with no failure carries no band");
+
+      record("abc-hulu", "failed");
+
+      assert.match(hulu(), /<span class="badge badge-restart">Shaky<\/span>/, "one failure reads Shaky");
+      assert.ok(hulu().includes("Failed its last try."), "and its note states the one failure");
+
+      clock.advance(3 * 60 * 60 * 1000);
+      record("abc-hulu", "failed");
+
+      assert.ok(hulu().includes("Failed its last try."), "a failure that left the window counts in neither the band nor its note");
+      assert.doesNotMatch(hulu(), /Failed its last [0-9]+ tries/, "so a Shaky note never counts more than its one failure");
+
+      record("abc-hulu", "played");
+      record("abc-hulu", "failed");
+
+      assert.ok(hulu().includes("Failed its last try."), "a play clears the failures before it from the note as from the band");
+
+      clock.advance(90 * 60 * 1000);
+      record("abc-hulu", "failed");
+
+      assert.match(hulu(), /<span class="badge badge-restart">Failing<\/span>/, "another failure since the play reads Failing");
+      assert.ok(hulu().includes("Failed its last 2 tries. Automatic ranking tries it after the others for up to 2 more hours."),
+        "the note counts the band's failures, and the hours run from the newest of them");
+
+      record("abc-hulu", "failed");
+      clock.advance(61 * 60 * 1000);
+
+      assert.ok(hulu().includes("Failed its last 2 tries. Automatic ranking tries it after the others for up to 1 more hour."),
+        "the failure that left the window leaves the note's count, and one hour left reads alone");
+    });
+  });
+
+  test("with ranking off a row carries its tier and no band, detail or move of the ranking's", async () => {
+
+    await withRanking({ automaticRanking: false, off: ["abc"] }, () => {
+
+      record("abc-hulu", "failed");
+      record("abc-hulu", "failed");
+
+      const editor = generateChannelEditor("abc", getProfiles());
+
+      assert.doesNotMatch(editor, /Shaky|Failing|Failed its|Ranked above/, "the ranking says nothing of a channel it does not order");
+      assert.deepEqual(tiersOf(editor), [ [ "abc", "0" ], [ "abc-hulu", "2" ], [ "abc-yttv", "1" ] ], "while each row carries its tier for the select");
+      assert.ok(editor.includes("source-next-tune-walk\">Hulu → YouTube TV<"), "Next Tune Tries walks the user's order");
+    });
+  });
+
+  test("with ranking on a channel with one source to try reads unranked, as its walk does, its row carrying no band, note or move of the ranking's", async () => {
+
+    await withRanking({ automaticRanking: true, off: [ "abc", "abc-yttv" ] }, () => {
+
+      record("abc-hulu", "failed");
+      record("abc-hulu", "failed");
+
+      const editor = generateChannelEditor("abc", getProfiles());
+
+      assert.ok(editor.includes("<p class=\"source-mode\">This channel has its own order.</p>"), "a walk of one source is not ranked, so the mode line reads unranked");
+      assert.doesNotMatch(rowOf(editor, "abc-hulu"), /Shaky|Failing|Failed its last/, "and Hulu's row carries no band chip or note");
+      assert.doesNotMatch(editor, /Ranked above/, "and no row a move line");
+    });
   });
 });
 

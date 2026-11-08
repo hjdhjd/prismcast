@@ -891,9 +891,9 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  }",
 
-    /* Set what a form just placed needs and its markup does not hold: the view, its icons, and the listener that keeps a row's suggestions on its URL, which goes with
-     * the form node. The page's dispatcher carries no input event, so the form listens for it. A row's suggestions run as it expands, so a form with its rows closed
-     * asks the discovery route for nothing.
+    /* Set what a form just placed needs and its markup does not hold: the view, its icons, and the listener that keeps a row's suggestions on its URL and Next Tune
+     * Tries on the Automatic Ranking select, which goes with the form node. The page's dispatcher carries no input event, so the form listens for it, and a select
+     * fires one as its value changes. A row's suggestions run as it expands, so a form with its rows closed asks the discovery route for nothing.
      */
     "  function settleEditForm(form, view, isFirstOpen) {",
     "    setEditorTab(form, view.tab);",
@@ -904,6 +904,7 @@ export function generateConfigSubtabScript(): string {
     "    processServiceDisplays();",
     "    form.addEventListener('input', (event) => {",
     "      if(event.target.name?.startsWith('url:')) suggestForSourceRow(event.target.closest('.source-row'));",
+    "      else if(event.target.name === 'automaticRanking') refreshSourcesView(form);",
     "    });",
     "    if(view.focusedId) document.getElementById(view.focusedId)?.focus();",
     "    else if(isFirstOpen) form.querySelector('#edit-panel-' + view.tab + ' input:not([type=\"hidden\"]), #edit-panel-' + view.tab + ' select')?.focus();",
@@ -990,10 +991,12 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     /* Derive everything the Sources tab shows from its rows: each row's number, the words on the tab, the Details summary and Next Tune Tries, and whether the channel
-     * still follows the list, which also decides Reset's state. A tune walks only its head with no list saved, because no list means no fallback. With a list saved, a
-     * row the server marked data-demoted, a source that probably cannot play, is named after the rest, each part in its rows' order, as the walk tries
-     * them, so a move or a switch keeps the walk the server worded. Rows at the places they take by default read as following unless the channel holds a choice they
-     * cannot show, which only Reset clears.
+     * still follows the list, which also decides Reset's state. A tune walks only its head with no list saved, because no list means no fallback. With a list saved,
+     * the ranking orders the walk by the walk's own rule: more than one row on, the sources it has to order, and the Automatic Ranking select read against the form's
+     * copy of the Services tab's switch reading on. When it does, the rows are ordered by the tier the server stamped on each and then by their own order, a row with
+     * no tier, a custom source just added, after the rest, as the walk ranks them. A row the server marked data-demoted, a source that probably cannot play, is then
+     * named after the rest, each part in that order, as the walk tries them, so a move, a switch or the select keeps the walk the server worded. Rows at the places
+     * they take by default read as following unless the channel holds a choice they cannot show, which only Reset clears.
      */
     "  function refreshSourcesView(form) {",
     "    const rows = sourceRowsOf(form);",
@@ -1006,9 +1009,13 @@ export function generateConfigSubtabScript(): string {
     "    const inDefaultPlace = (onRows.length === rows.length) && ranks.every((rank, index) => (index === 0) || (ranks[index - 1] < rank));",
     "    const resetAsked = form.querySelector('[name=\"reset\"]').value === 'true';",
     "    const following = inDefaultPlace && (resetAsked || (form.dataset.holdsHiddenChoice !== 'true'));",
-    "    const ahead = onRows.filter((row) => !row.hasAttribute('data-demoted'));",
-    "    const labels = [ ...ahead, ...onRows.filter((row) => row.hasAttribute('data-demoted')) ].map((row) => row.dataset.label);",
-    "    const words = sourcesViewWords({ following, labels: (form.dataset.hasList === 'true') ? labels : labels.slice(0, 1), rowCount: rows.length });",
+    "    const choice = form.querySelector('[name=\"automaticRanking\"]')?.value;",
+    "    const ranked = (onRows.length > 1) && (choice !== undefined) && ((choice === '') ? (form.dataset.globalRanking === 'true') : (choice === 'true'));",
+    "    const tierOf = (row) => (row.dataset.rankedTier === undefined) ? rows.length : Number(row.dataset.rankedTier);",
+    "    const walked = ranked ? onRows.toSorted((a, b) => tierOf(a) - tierOf(b)) : onRows;",
+    "    const ahead = walked.filter((row) => !row.hasAttribute('data-demoted'));",
+    "    const labels = [ ...ahead, ...walked.filter((row) => row.hasAttribute('data-demoted')) ].map((row) => row.dataset.label);",
+    "    const words = sourcesViewWords({ following, labels: (form.dataset.hasList === 'true') ? labels : labels.slice(0, 1), ranked, rowCount: rows.length });",
     "    form.querySelector('#edit-tab-sources').textContent = words.tab;",
     "    form.querySelector('.sources-summary-walk').textContent = words.summary;",
     "    form.querySelector('.source-next-tune-walk').textContent = words.nextTune;",
@@ -1063,15 +1070,16 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     /* Read the body of a save from its form: identity at the top, as the form's text, and one row per source whose fields are live, the original beside a custom source
-     * having none. An order and switches go only when they differ from what the form opened with, so a save from a form whose list moved since it opened names no order
-     * the user never set. The form's own opening serialization is what they compare against.
+     * having none. An order, switches and the automatic-ranking choice go only when they differ from what the form opened with, so a save from a form whose list moved
+     * since it opened names no order the user never set. The form's own opening serialization is what they compare against. The choice posts as null for following
+     * the Services tab, which clears what the channel holds, and as true or false for the channel's own.
      */
     "  function readEditorBody(form) {",
     "    const formData = new FormData(form);",
     "    const opened = new URLSearchParams(form._formAtOpen);",
     "    const data = {};",
     "    for(const [ name, value ] of formData.entries()) {",
-    "      if(!name.includes(':') && ![ 'on', 'order', 'remove', 'reset' ].includes(name)) data[name] = value;",
+    "      if(!name.includes(':') && ![ 'automaticRanking', 'on', 'order', 'remove', 'reset' ].includes(name)) data[name] = value;",
     "    }",
     "    const order = formData.getAll('order');",
     "    const offOf = (keys, on) => keys.filter((sourceKey) => !on.includes(sourceKey)).toSorted();",
@@ -1082,6 +1090,8 @@ export function generateConfigSubtabScript(): string {
     "    }));",
     "    if(order.join() !== opened.getAll('order').join()) data.order = order;",
     "    if(off.join() !== offOf(opened.getAll('order'), opened.getAll('on')).join()) data.off = off;",
+    "    const ranking = formData.get('automaticRanking');",
+    "    if((ranking !== null) && (ranking !== opened.get('automaticRanking'))) data.automaticRanking = (ranking === '') ? null : (ranking === 'true');",
     "    if(formData.get('reset') === 'true') data.reset = true;",
     "    if(formData.has('remove')) data.remove = formData.getAll('remove');",
     "    return data;",
@@ -1730,10 +1740,11 @@ export function generateConfigSubtabScript(): string {
     "  let acceptedServicesPanel = servicesSection.innerHTML;",
     "  let isPanelHeld = false;",
 
-    /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, or with a grip whose row has left the ranked
-     * list its box. A focus on a control the new panel does not hold, Save My Order or Reset among them, goes to the list's first enabled control rather than falling to
-     * the page. Each row glides from where the row of its tag stood on screen, so a save landing inside a glide carries it on from there, and a row standing where it
-     * stood draws nothing. The caller runs the icon pass, once it has placed everything its answer carries.
+    /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, with a grip whose row has left the
+     * ranked list its box, or the control of the same id, which the automatic-ranking switch is. A focus on a control the new panel does not hold, Save My Order or
+     * Reset among them, goes to the list's first enabled control rather than falling to the page. Each row glides from where the row of its tag stood on screen, so
+     * a save landing inside a glide carries it on from there, and a row standing where it stood draws nothing. The caller runs the icon pass, once it has placed
+     * everything its answer carries.
      *
      * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held or a list is settling or waiting the html only
      * becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the hold's end places the accepted one.
@@ -1745,12 +1756,13 @@ export function generateConfigSubtabScript(): string {
     "    const active = servicesSection.contains(document.activeElement) ? document.activeElement : null;",
     "    const tag = active?.closest('.service-row')?.getAttribute('data-tag');",
     "    const control = active?.getAttribute('data-service-control');",
+    "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    servicesSection.innerHTML = html;",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
     "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
     "    if(active) {",
-    "      const controls = [ control, 'box' ].map((name) => row?.querySelector('[data-service-control=\"' + name + '\"]'));",
+    "      const controls = [ ...[ control, 'box' ].map((name) => row?.querySelector('[data-service-control=\"' + name + '\"]')), id && document.getElementById(id) ];",
     "      const first = servicesSection.querySelector('.service-row button:not(:disabled), .service-row input:not(:disabled)');",
     "      (controls.find((next) => next && !next.disabled) ?? first)?.focus();",
     "    }",
@@ -2022,6 +2034,61 @@ export function generateConfigSubtabScript(): string {
     "      console.error('The channel orders failed to reset.', err);",
     "      showToast('Failed to reset the channel orders: ' + err.message, 'error');",
     "    }",
+    "  }",
+
+    /* The automatic-ranking switch saves as it changes, one request at a time as the list's save is, because answers landing out of order would leave the box on
+     * whichever landed last. A change made while a save is out waits behind it, the newest alone, and goes once that save lands unless the server already holds
+     * it. A landing with a choice waiting behind it applies its patch and leaves the panel and the toast to the last landing, since its panel would put the box back
+     * under the user's hand. A refusal or a failed request says why and puts the box back to the choice last accepted, which is the other one, because a save only
+     * goes for a choice that differs from it, and a choice waiting behind the failure goes with it.
+     */
+    "  let rankingSave = null;",
+
+    "  function saveAutomaticRanking(box) {",
+    "    if(rankingSave) {",
+    "      rankingSave.next = box.checked;",
+    "      return;",
+    "    }",
+    "    rankingSave = { next: null };",
+    "    void sendAutomaticRanking(box.checked);",
+    "  }",
+
+    "  async function sendAutomaticRanking(enabled) {",
+    "    let message;",
+    "    try {",
+    "      const r = await fetch('/config/automatic-ranking', {",
+    "        body: JSON.stringify({ enabled }),",
+    "        headers: { 'Content-Type': 'application/json' },",
+    "        method: 'POST'",
+    "      });",
+    "      const result = await r.json();",
+    "      if(result.success) {",
+    "        landAutomaticRanking(result);",
+    "        return;",
+    "      }",
+    "      message = extractErrorMessage(result, 'Failed to save automatic ranking.');",
+    "    } catch(err) {",
+    "      console.error('The automatic ranking switch failed to save.', err);",
+    "      message = 'Failed to save automatic ranking: ' + err.message;",
+    "    }",
+    "    rankingSave = null;",
+    "    const box = document.getElementById('automatic-ranking');",
+    "    if(box) box.checked = !enabled;",
+    "    showToast(message, 'error');",
+    "  }",
+
+    "  function landAutomaticRanking(result) {",
+    "    const { next } = rankingSave;",
+    "    if((next !== null) && (next !== result.enabled)) {",
+    "      applySavedServiceOrder({ patch: result.patch });",
+    "      rankingSave.next = null;",
+    "      void sendAutomaticRanking(next);",
+    "      return;",
+    "    }",
+    "    rankingSave = null;",
+    "    applySavedServiceOrder(result);",
+    "    showToast(result.enabled ? 'Automatic ranking is on.' : 'Automatic ranking is off.', 'success');",
+    "    if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "  }",
 
     // Show a toast warning when a save leaves a channel on a service off the list. Offers a one-click action to add it. Exposed on window so Browse Channels, which the
@@ -2553,6 +2620,7 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.resetSourceRows + "', (target) => resetSourceRows(target));",
     "  window.registerAction('" + ACTIONS.resetTabToDefaults + "', (target) => resetTabToDefaults(target.dataset.tab));",
     "  window.registerAction('" + ACTIONS.revertChannel + "', (target) => revertChannel(target.dataset.channelKey));",
+    "  window.registerAction('" + ACTIONS.saveAutomaticRanking + "', (target) => saveAutomaticRanking(target));",
     "  window.registerAction('" + ACTIONS.saveServiceOrder + "', () => {",
     "    sendSettlingOrder();",
     "    saveServiceOrder(servicesList.order(), ['first']);",

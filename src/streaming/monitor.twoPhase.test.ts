@@ -3029,7 +3029,7 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
 describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
 
   // The record of a tune that fell back from a limit screen to a source that played, and the rows its status lists.
-  const LIMIT_READING = { kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
+  const LIMIT_READING = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
   const FELL_BACK = (): SourceAttempt[] => [ makeSourceAttempt({ key: "hulu", label: "Hulu", outcome: LIMIT_READING, settledAt: 2000, startedAt: 1000 }),
     makeSourceAttempt({ key: "sling", label: "Sling TV", outcome: { kind: "played" }, settledAt: 9000, startedAt: 2000 }) ];
   const FELL_BACK_ROWS = [ { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },

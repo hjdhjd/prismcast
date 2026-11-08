@@ -11,7 +11,7 @@
  */
 import type { StreamSetupOptions, StreamSetupResult } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { flushHealthStateNow, getChannelHealth, getDomainAuthState, loadHealthState } from "../config/health.ts";
+import { flushHealthStateNow, getDomainAuthState, getHealthSnapshot, loadHealthState } from "../config/health.ts";
 import { getAuthDomainForChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { initializeStream, validateChannel } from "./hls.ts";
 import { initializeUserChannels, mutateChannels, promoteSource } from "../config/userChannels.ts";
@@ -29,6 +29,7 @@ import { initializeDataDir } from "../config/paths.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
 import os from "node:os";
 import path from "node:path";
+import { readChannelRecord } from "../routes/config/channels/table.ts";
 import { resetSourceDemotion } from "../config/demotion.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -167,7 +168,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     await moments.afterValidation?.();
 
-    const streamId = await initializeStream({ channelName, clientAddress: null, firstSource: validation.firstSource, sources: validation.sources },
+    const streamId = await initializeStream({ channelName, clientAddress: null, sources: validation.sources },
       makeDeps(moments.duringSetup));
 
     assert.notEqual(streamId, null, "the tune completes");
@@ -186,7 +187,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup reads the source validation chose");
     assert.equal(handed[0].channelName, "abc", "the stream keeps the channel's own key");
     assert.equal(getDomainAuthState(domain)?.status, "verified", "the tuned source's domain is signed in");
-    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names the source, standing under it as the first source");
+    assert.equal(readChannelRecord("abc")?.source, "abc-hulu", "the channel's record names the source it played on");
   });
 
   test("the stream records its attempt on the source from the attempt's start, settled as played when setup returns, its URL the source's", async () => {
@@ -266,7 +267,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { afterValidation: () => { setChannelSources({ abc: { first: ["abc-yttv"] } }); } });
 
     assert.equal(getDomainAuthState(hulu)?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names it, under the first source the tune began with");
+    assert.equal(readChannelRecord("abc")?.source, "abc-hulu", "the channel's record names it, the source the tune reached");
     assert.equal(getDomainAuthState(yttv), null, "the new first source's domain has proved nothing");
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup was handed the source validation chose");
   });
@@ -280,7 +281,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(await tune("amcthrillers", { duringSetup: () => { setChannelSources({ amcthrillers: { first: ["amcthrillers-yttv"] } }); } }), "amcthrillers");
 
     assert.equal(getDomainAuthState(sling), null, "the tune on the tuned source's provider proved no login");
-    assert.equal(getChannelHealth("amcthrillers", "amcthrillers")?.status, "success", "the tune itself succeeded");
+    assert.equal(readChannelRecord("amcthrillers")?.status, "success", "the tune itself succeeded");
   });
 
   test("a reorder during setup leaves the tune check on the tuned source's provider, which gives the mark", async () => {
@@ -306,7 +307,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     assert.equal(handed[0]?.sourceKey, "abc-hulu", "setup was handed the source validation chose");
     assert.equal(getDomainAuthState(hulu)?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", "abc-hulu")?.source, "abc-hulu", "the channel's record names it");
+    assert.equal(readChannelRecord("abc")?.source, "abc-hulu", "the channel's record names it");
     assert.equal(getDomainAuthState(yttv), null, "the new first source's domain has proved nothing");
   });
 
@@ -317,7 +318,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { afterValidation: async () => { await removeSource("abc-mine"); } });
 
     assert.equal(getDomainAuthState("hulu.com")?.status, "verified", "the domain the tune reached is signed in");
-    assert.equal(getChannelHealth("abc", "abc-mine")?.source, "abc-mine", "the channel's record names it");
+    assert.equal(getHealthSnapshot().sources["abc-mine"]?.domain, "hulu.com", "the source's result is filed under the domain it tuned");
     assert.equal(getDomainAuthState(""), null, "nothing is filed under an empty domain");
   });
 
@@ -328,7 +329,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await tune("abc", { duringSetup: async () => { await removeSource("abc-mine"); } });
 
     assert.equal(getDomainAuthState("sling.com"), null, "the tune on the tuned source's provider proved no login");
-    assert.equal(getChannelHealth("abc", "abc-mine")?.status, "success", "the tune itself succeeded");
+    assert.equal(getHealthSnapshot().sources["abc-mine"]?.outcome, "played", "the tune itself played");
   });
 
   test("a domain mapping written during setup leaves the tune check on the service the tune read, which withholds the mark", async () => {

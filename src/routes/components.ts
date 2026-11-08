@@ -340,6 +340,7 @@ export function generateSelect(label: string, config: SelectOptions): string {
   lines.push("<label for=\"" + escapeHtml(id) + "\">" + escapeHtml(label) + "</label>");
 
   const selectAttrs: string[] = [
+    "class=\"form-select\"",
     "id=\"" + escapeHtml(id) + "\"",
     "name=\"" + escapeHtml(name) + "\""
   ];

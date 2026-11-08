@@ -716,8 +716,13 @@ describe("the fields the process writes are kept and restored by their known ans
     [ false, [] ], [ false, [] ], [ false, [] ], [ false, [] ], [ false, [] ], [ true, ["a"] ], [ false, [] ], [ false, [] ], [ false, [] ]
   ];
 
+  const FALSE_DEFAULT: readonly (readonly [ boolean, unknown ])[] = [
+    [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ true, true ], [ false, false ], [ false, false ]
+  ];
+
   const KNOWN_ANSWERS: Readonly<Record<string, readonly (readonly [ boolean, unknown ])[]>> = {
 
+    "channels.automaticRanking": FALSE_DEFAULT,
     "channels.channelSortDirection": [
       [ false, "asc" ], [ true, "asc" ], [ true, "x" ], [ true, "name" ], [ false, "asc" ], [ false, "asc" ], [ false, "asc" ], [ false, "asc" ], [ false, "asc" ]
     ],
@@ -727,9 +732,7 @@ describe("the fields the process writes are kept and restored by their known ans
     ],
     "channels.disabledPredefined": EMPTY_ARRAY_DEFAULT,
     "channels.serviceOrder": EMPTY_ARRAY_DEFAULT,
-    "channels.setupCompleted": [
-      [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ true, true ], [ false, false ], [ false, false ]
-    ],
+    "channels.setupCompleted": FALSE_DEFAULT,
     "channels.visibleColumns": EMPTY_ARRAY_DEFAULT,
     "channelsDvr.host": EMPTY_STRING_DEFAULT,
     "hdhr.deviceId": EMPTY_STRING_DEFAULT,

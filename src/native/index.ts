@@ -129,6 +129,9 @@ export interface NativeStreamResult {
   // re-reference; "ts" streams are self-describing. Null only on the DRM path, which never reaches a successful result.
   container: Nullable<MediaContainer>;
 
+  // Frame rate of the selected variant in frames a second, or null when the FRAME-RATE attribute is absent.
+  frameRate: Nullable<number>;
+
   // Whether the stream has separate audio renditions. Copied onto HLSState.hasAudio when the native upgrade is applied, so the HLS handler knows to serve variant
   // playlists, and cleared there again when the stream falls back to capture.
   hasAudio: boolean;
@@ -143,7 +146,8 @@ export interface NativeStreamResult {
 
 /**
  * The quality facts a token refresh can change when it binds a fresh feed. Selection is constrained to the running pipeline's shape, which holds the container
- * and the audio topology equal across a rebind, so what a refresh can move is the rung of the ladder it landed on: the bandwidth, the codec, and the resolution.
+ * and the audio topology equal across a rebind, so what a refresh can move is the rung of the ladder it landed on: the bandwidth, the codec, the frame rate and the
+ * resolution.
  */
 export interface RefreshedFeedMetadata {
 
@@ -152,6 +156,9 @@ export interface RefreshedFeedMetadata {
 
   // Video codec label (e.g., "H264", "HEVC", "AV1"), or null when the CODECS attribute is absent or unrecognized.
   codec: Nullable<string>;
+
+  // Frame rate of the bound variant in frames a second, or null when the FRAME-RATE attribute is absent.
+  frameRate: Nullable<number>;
 
   // Video resolution of the bound variant (e.g., "1920x1080"), or null when the attribute is absent.
   resolution: Nullable<string>;
@@ -296,8 +303,8 @@ export async function attemptNativeStreaming(options: AttemptNativeStreamingOpti
 
   LOG.debug("timing:native", "Native streaming setup completed for %s in %sms.", channelName, elapsed());
 
-  return { bandwidth: mediaFeed.bandwidth, codec: mediaFeed.codec, container: mediaFeed.container, hasAudio: mediaFeed.audioVariantUrl !== null, proxy,
-    resolution: mediaFeed.resolution };
+  return { bandwidth: mediaFeed.bandwidth, codec: mediaFeed.codec, container: mediaFeed.container, frameRate: mediaFeed.frameRate,
+    hasAudio: mediaFeed.audioVariantUrl !== null, proxy, resolution: mediaFeed.resolution };
 }
 
 // Token Refresh.
@@ -712,7 +719,7 @@ function applyRefreshedFeed(feed: MediaFeed, masterUrl: string, options: Manifes
 
     try {
 
-      onFeedApplied({ bandwidth: feed.bandwidth, codec: feed.codec, resolution: feed.resolution });
+      onFeedApplied({ bandwidth: feed.bandwidth, codec: feed.codec, frameRate: feed.frameRate, resolution: feed.resolution });
     } catch(error) {
 
       streamLog.warn("The refreshed stream quality could not be recorded for %s: %s.", channelName, formatError(error));

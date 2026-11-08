@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channel-editor-tabs.test.ts: DOM-runtime coverage for the channel editor's Details and Sources tabs: typing across them, the keys that move between them, the rows the
- * page derives the Sources tab from, what one Save posts, a control's error on a tab out of sight, the view a reload keeps, the suggestions a row's Settings ask for, and
- * the profile reference that moves into the dialog. The harness and the guidance for adding tests sit in config-runtime.helpers.ts.
+ * page derives the Sources tab from, what one Save posts, how automatic ranking orders Next Tune Tries and what its select posts, a control's error on a tab out of
+ * sight, the view a reload keeps, the suggestions a row's Settings ask for, and the profile reference that moves into the dialog. The harness and the guidance for
+ * adding tests sit in config-runtime.helpers.ts.
  */
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
@@ -16,7 +17,7 @@ const { EDIT_FORM_REQUEST, excludeFromHdhr, holdRequests, installFetchSpy, insta
   rowTop, settled, setupConfigRuntime, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
-const { getResolvedChannel, setServiceOrder } = await import("../../../../src/config/services.ts");
+const { getChannelSource, getResolvedChannel, setServiceOrder } = await import("../../../../src/config/services.ts");
 const { recordSourceFailure } = await import("../../../../src/config/demotion.ts");
 
 const FORM = "document.getElementById('edit-channel-form-abc')";
@@ -24,6 +25,7 @@ const FORM = "document.getElementById('edit-channel-form-abc')";
 // A body a save posts, the fields these rows read.
 interface SaveBody {
 
+  automaticRanking?: boolean | null;
   name?: string;
   off?: readonly string[];
   order?: readonly string[];
@@ -836,6 +838,199 @@ describe("one Save", () => {
           delete data.channels["abc"];
         });
       }
+    });
+  });
+});
+
+describe("automatic ranking in the Sources tab", () => {
+
+  /* abc under a list of its website, Hulu and Cox: with no health recorded the website ranks first and the services tie on every key the ranking reads, so the
+   * server stamps the website's row with the first tier and the services' rows with one tier between them.
+   */
+  const LIST = [ "direct", "hulu", "cox" ];
+
+  /**
+   * Turns the Automatic Ranking select to a value as a browser does, its input event and then its change.
+   * @param ctx - The page.
+   * @param value - The option's value: empty to follow the Services tab, or the channel's own choice.
+   */
+  function choose(ctx: DisposableDomTestContext, value: "" | "false" | "true"): void {
+
+    ctx.evaluate("(() => { const select = " + FORM + ".querySelector('[name=\"automaticRanking\"]'); select.value = '" + value + "'; " +
+      "select.dispatchEvent(new Event('input', { bubbles: true })); select.dispatchEvent(new Event('change', { bubbles: true })); })();");
+  }
+
+  /**
+   * Reads the tier the server stamped on each of the form's rows.
+   * @param ctx - The page.
+   * @returns Each row's tier, keyed by its source's key.
+   */
+  function tiers(ctx: DisposableDomTestContext): Record<string, string> {
+
+    return ctx.evaluateJson("Object.fromEntries(Array.from(" + FORM + ".querySelectorAll('.source-row'), (each) => [ each.dataset.sourceKey, " +
+      "each.dataset.rankedTier ]))") as Record<string, string>;
+  }
+
+  test("the select orders Next Tune Tries by each row's tier and names the ranking, and following the switch while it is off walks the rows", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { first: [ "abc-hulu", "abc-cox", "abc" ] };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.deepEqual(rowKeys(ctx), [ "abc-hulu", "abc-cox", "abc" ], "precondition: the user's order puts the website last");
+      assert.deepEqual(tiers(ctx), { abc: "0", "abc-cox": "1", "abc-hulu": "1" }, "precondition: the website ranks first and the services share a tier");
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → Cox Contour TV → ABC.com", "precondition: with ranking off the walk is the user's order");
+
+      choose(ctx, "true");
+
+      assert.deepEqual(sourcesWords(ctx), { mode: "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie.",
+        nextTune: "ABC.com → Hulu → Cox Contour TV", summary: "ABC.com, then Hulu, then Cox Contour TV", tab: "Sources (3)" });
+      assert.deepEqual(rowKeys(ctx), [ "abc-hulu", "abc-cox", "abc" ], "the rows keep the user's order");
+
+      choose(ctx, "");
+
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → Cox Contour TV → ABC.com", "following the Services tab, whose switch reads off, walks the rows");
+      assert.equal(sourcesWords(ctx).mode, "This channel has its own order.");
+    });
+  });
+
+  test("with ranking on a move of a row sharing its tier moves it in Next Tune Tries at once, and a move past another tier leaves the ranking's order", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Hulu → Cox Contour TV", "precondition: the server worded the ranked walk");
+      assert.equal(sourcesWords(ctx).mode, "PrismCast ranks this channel's sources automatically and uses your service order where they tie.");
+
+      pressRow(ctx, "abc-cox", "up");
+
+      assert.deepEqual(rowKeys(ctx), [ "abc", "abc-cox", "abc-hulu" ]);
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Cox Contour TV → Hulu", "Cox ties ahead of Hulu after the move");
+      assert.equal(sourcesWords(ctx).mode, "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie.");
+
+      pressRow(ctx, "abc-cox", "up");
+
+      assert.deepEqual(rowKeys(ctx), [ "abc-cox", "abc", "abc-hulu" ]);
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Cox Contour TV → Hulu", "the website's tier still leads");
+    });
+  });
+
+  test("a switched-off row switched on under ranking takes its tier's place in Next Tune Tries", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true, first: [ "abc-hulu", "abc-cox", "abc" ], off: ["abc"] };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → Cox Contour TV", "precondition: the website is off");
+      assert.equal(tiers(ctx)["abc"], "0", "precondition: its row carries its tier");
+
+      pressRow(ctx, "abc", "on");
+
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Hulu → Cox Contour TV", "switched on, it walks first though its row stands last");
+    });
+  });
+
+  test("with one row on the select's ranking orders nothing, as the walk reads it, and a second row switched on lets the ranking order the rows", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true, off: [ "abc", "abc-cox" ] };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.equal(sourcesWords(ctx).mode, "This channel has its own order.", "precondition: the server reads a walk of one source as unranked");
+
+      choose(ctx, "true");
+
+      assert.equal(sourcesWords(ctx).mode, "This channel has its own order.", "the select turned on leaves a walk of one source unranked");
+
+      pressRow(ctx, "abc-cox", "on");
+
+      assert.equal(sourcesWords(ctx).mode, "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie.",
+        "a second row on gives the ranking sources to order");
+    });
+  });
+
+  test("under ranking a row a tune tries last stays named after the ranked rest in Next Tune Tries after a move, though its tier leads", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true };
+      });
+
+      // The website failed recently, so the server marks its row data-demoted and the walk tries it last; the boot's reset empties the memory for the next row.
+      const website = getResolvedChannel("abc");
+
+      assert.ok(website, "precondition: the catalog holds abc");
+      recordSourceFailure({ channel: website, phrase: "did not find the channel", sourceKey: "abc" });
+
+      await openEditForm(ctx, "abc");
+
+      assert.equal(tiers(ctx)["abc"], "0", "precondition: the website's tier leads");
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → Cox Contour TV → ABC.com", "precondition: the server names the website after the ranked rest");
+
+      pressRow(ctx, "abc-cox", "up");
+
+      assert.deepEqual(rowKeys(ctx), [ "abc", "abc-cox", "abc-hulu" ], "the rows take the move");
+      assert.equal(sourcesWords(ctx).nextTune, "Cox Contour TV → Hulu → ABC.com", "the move orders the services' shared tier, and the website stays last");
+    });
+  });
+
+  test("Save posts the choice only when the select differs from the form at open, a boolean for the channel's own and null to follow the Services tab", async () => {
+
+    await withList(LIST, async (ctx) => {
+
+      await openEditForm(ctx, "abc");
+      recordPuts(ctx);
+      choose(ctx, "true");
+      choose(ctx, "");
+      ctx.evaluate("document.getElementById('edit-name-abc').value = 'Renamed';");
+
+      const unchanged = await saveOnce(ctx);
+
+      assert.equal(unchanged.name, "Renamed");
+      assert.equal("automaticRanking" in unchanged, false, "a select back where it opened posts nothing of the choice");
+    });
+
+    await withList(LIST, async (ctx) => {
+
+      await openEditForm(ctx, "abc");
+      recordPuts(ctx);
+      choose(ctx, "false");
+
+      assert.equal((await saveOnce(ctx)).automaticRanking, false, "the channel's own choice posts as a boolean");
+      assert.deepEqual(getChannelSource("abc"), { automaticRanking: false }, "and the route stores it");
+    });
+
+    await withList(LIST, async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true };
+      });
+      await openEditForm(ctx, "abc");
+      recordPuts(ctx);
+      choose(ctx, "");
+
+      assert.equal((await saveOnce(ctx)).automaticRanking, null, "following the Services tab posts null");
+      assert.equal(getChannelSource("abc"), undefined, "which clears the channel's own choice");
     });
   });
 });

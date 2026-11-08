@@ -13,7 +13,7 @@ import type { ChannelSourceChoice } from "../../../src/types/index.ts";
 import { PLAYLIST_HINT } from "../../../src/routes/config/channels/http/playlistHint.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { markChannelSuccess } from "../../../src/config/health.ts";
+import { markSourcePlayed } from "../../../src/config/health.ts";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 
@@ -1414,7 +1414,7 @@ describe("POST /config/channels/:key/revert", () => {
 
 describe("GET /config/channels/:key/edit-form - the head's health sentence", () => {
 
-  test("the head reads the record the row's health icon reads, naming the source a success played on until the first source moves", async () => {
+  test("the head reads the record the row's health icon reads, naming the source a success played on, which stands when the first source moves", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -1424,7 +1424,10 @@ describe("GET /config/channels/:key/edit-form - the head's health sentence", () 
     const first = getEffectiveOrder("abc")[0] ?? "abc";
     const headOf = async (): Promise<string> => ((await (await fetch(app.urlFor("/config/channels/abc/edit-form"))).json()) as { editor: string }).editor;
 
-    markChannelSuccess("abc", { domain: getAuthDomainForChannel(first), firstSource: first, source: first });
+    const channel = getResolvedChannel(first);
+
+    assert.ok(channel, "precondition: the first source resolves");
+    markSourcePlayed("abc", { channel, domain: getAuthDomainForChannel(first), source: first });
 
     assert.ok((await headOf()).includes("Last tune succeeded via " + (getSourceLabel(first) ?? "") + " just now."), "the head names where the tune played");
 
@@ -1433,6 +1436,6 @@ describe("GET /config/channels/:key/edit-form - the head's health sentence", () 
       data.channelSources["abc"] = { first: [getEffectiveOrder("abc").find((key) => (key !== first)) ?? first] };
     });
 
-    assert.ok((await headOf()).includes("Not yet tuned."), "and reads no record once the first source moves");
+    assert.ok((await headOf()).includes("Last tune succeeded via " + (getSourceLabel(first) ?? "") + " just now."), "and the record stands once the first source moves");
   });
 });

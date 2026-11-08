@@ -22,7 +22,7 @@ import type { ChannelListingEntry, ResolvedChannel } from "../types/index.ts";
 import { buildServiceGroups, listChannelSources } from "./services.ts";
 import { describe, test } from "node:test";
 import { getChannelListing, getChannelsParseErrorMessage, getDefinedChannelKeys, getDefinedSourceKeys, getEastCanonicalKey, getEffectiveHdhrEnabled,
-  getUserChannelsFilePath, hasChannelsParseError, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
+  getUserChannelsFilePath, hasChannelsParseError, isDefinedSource, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
 import { CONFIG } from "./index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
@@ -271,7 +271,7 @@ describe("getDefinedChannelKeys", () => {
 
 describe("getDefinedSourceKeys", () => {
 
-  /* The set the boot's delivered-size sweep keeps, because sizes are learned per source: every source each listed channel lists. The catalog's service groups
+  /* The set the boot's health sweep keeps, because sizes are learned and results recorded per source: every source each listed channel lists. The service groups
    * are built for the row, so a channel's variants are sources its list names while the listing itself leaves them out.
    */
 
@@ -297,6 +297,25 @@ describe("getDefinedSourceKeys", () => {
     } finally {
 
       CONFIG.channels.disabledPredefined = savedDisabled;
+      buildServiceGroups({});
+    }
+  });
+
+  test("isDefinedSource reads the set's rule for one key, true for every key the set holds and false for a key no channel lists", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      const keys = getDefinedSourceKeys();
+
+      assert.deepEqual(listChannelSources("unlisted-channel").map(({ key }) => key), ["unlisted-channel"],
+        "precondition: a key no channel lists reads as a one-entry list of itself");
+      assert.deepEqual(Array.from(keys).filter((key) => !isDefinedSource(key)), [], "every key the set holds reads defined");
+      assert.equal(isDefinedSource("unlisted-channel"), false, "and a key no channel lists does not, the listing read before its sources");
+      assert.equal(isDefinedSource("unlisted-channel-hulu"), false, "nor a variant-shaped key of no channel");
+    } finally {
+
       buildServiceGroups({});
     }
   });

@@ -505,6 +505,7 @@ export function generateApiReferenceContent(): string {
     "<span class=\"api-index-desc\">Channel discovery, the service list, and channel source orders.</span>",
     "<a href=\"#api-services\"><code>GET /services/:slug/channels</code></a>",
     "<a href=\"#api-services\"><code>POST /config/service-order</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/automatic-ranking</code></a>",
     "<a href=\"#api-services\"><code>PUT /config/channels/:key/sources</code></a>",
     "<a href=\"#api-services\"><code>GET /config/channels/:key/login-panel</code></a>",
     "<a href=\"#api-services\"><code>POST /config/channels/reset-sources</code></a>",
@@ -629,7 +630,7 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key</code></td>",
-    "<td>Save a channel. Body holds its identity fields, and optionally sources, order, off, reset and remove. Each entry of <code>sources</code> is " +
+    "<td>Save a channel. Body holds its identity fields, and optionally sources, order, off, automaticRanking, reset and remove. Each entry of <code>sources</code> is " +
     "<code>{ \"channelSelector\": \"\", \"key\": \"nbc-hulu\", \"profile\": \"\", \"url\": \"https://www.hulu.com/live\" }</code>. For predefined channels, the " +
     "handler computes a delta against the canonical definition. A top-level <code>url</code>, <code>profile</code> or <code>channelSelector</code> is refused.</td>",
     "</tr>",
@@ -710,9 +711,15 @@ export function generateApiReferenceContent(): string {
     "while a stream runs. Returns the list as written in <code>services</code>, and a channel table patch of every row whose order moved.</td>",
     "</tr>",
     "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/automatic-ranking</code></td>",
+    "<td>Turn automatic ranking on or off for every channel that follows it. Body: <code>{ \"enabled\": true }</code>. Refused until your service order is saved. " +
+    "Returns a channel table patch of every row whose order moved.</td>",
+    "</tr>",
+    "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key/sources</code></td>",
-    "<td>Save a channel's whole source order and its switches. Body: <code>{ \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. A field the body " +
-    "leaves out keeps what is stored.</td>",
+    "<td>Save a channel's whole source order, its switches and its automatic-ranking choice. Body: <code>{ \"automaticRanking\": true, \"off\": [\"nbc-hulu\"], " +
+    "\"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>automaticRanking</code> is <code>true</code> or <code>false</code> for the channel's own choice, or " +
+    "<code>null</code> to follow the Services tab. A field the body leaves out keeps what is stored.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>GET /config/channels/:key/login-panel</code></td>",

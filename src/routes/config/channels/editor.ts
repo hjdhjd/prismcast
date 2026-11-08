@@ -6,25 +6,28 @@
  * place as a hidden order input and its switch as a box valued by the source's key, and a save reads the whole form. Every panel stays in the document, so what the user
  * types on one tab is there when the other saves.
  */
-import type { DemotionReason, ServiceMeta, SourceRow } from "../../../config/services.ts";
+import type { ChannelListingEntry, Nullable } from "../../../types/index.ts";
+import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from "../../../config/services.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
-import { NEW_CUSTOM_SOURCE, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows, getDemotionReasons,
-  getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading, getUnlistedSources, hasOwnOrder,
-  hasPredefinedSuffix, listChannelSources, readTuneWalk } from "../../../config/services.ts";
+import { NEW_CUSTOM_SOURCE, compareRankedSources, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
+  getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
+  getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, listChannelSources, readRankInputs, readTuneWalk } from "../../../config/services.ts";
+import type { SourceBand, SourceBandReading, SourceDelivery } from "../../../config/health.ts";
 import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
   resolveChannelRowInputs } from "./table.ts";
-import { generateBadge, generateRowGrip, serviceDisplaySpan } from "../../components.ts";
+import { formatMegabits, formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
+import { generateBadge, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
+import { CONFIG } from "../../../config/index.ts";
 import type { ChannelCustomizations } from "../../../config/userChannels.ts";
-import type { ChannelListingEntry } from "../../../types/index.ts";
 import type { CustomizableField } from "../../../types/channels.ts";
 import { ICON_EDIT } from "../../icons.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
 import type { SourceLogin } from "./servicesPanel.ts";
 import { describeSourceLogin } from "./servicesPanel.ts";
 import { escapeHtml } from "../../../utils/index.ts";
-import { formatTimeAgo } from "../../../utils/format.ts";
+import { readSourceBand } from "../../../config/health.ts";
 
 // The channel editor's tabs.
 type EditorTab = "details" | "sources";
@@ -51,6 +54,49 @@ const DEMOTION_CHIPS: Readonly<Record<DemotionChipReason, { readonly label: stri
   failedRecently: { label: "Failed recently", variant: "restart" }
 };
 
+// A band below healthy, which a source's row names with a chip under automatic ranking.
+type LowerBand = Exclude<SourceBand, "healthy">;
+
+// What a source's row calls each band below healthy.
+const BAND_CHIPS: Readonly<Record<LowerBand, string>> = { failing: "Failing", shaky: "Shaky" };
+
+// An hour, the unit a failing source's detail counts the rest of its window in.
+const HOUR_MS = 60 * 60 * 1000;
+
+// A quality key, at which a move line names what each source delivers.
+type QualityKey = Extract<RankKey, "bitrate" | "frameRate" | "resolution">;
+
+/* The words of each quality key's move line: how the source above's value reads and how the line names it, how the source below's value follows its name, and the
+ * ending for a source below that has not measured or does not report it. Each value is read from a delivery as the ranking compared it.
+ */
+const QUALITY_MOVES: Readonly<Record<QualityKey, { readonly ours: (value: string) => string; readonly read: (delivery: SourceDelivery) => Nullable<string>;
+  readonly theirs: string; readonly unknown: string; }>> = {
+
+  bitrate: { ours: (rate): string => "it streams at " + rate, read: ({ bandwidth }): Nullable<string> => ((bandwidth === null) ? null : formatMegabits(bandwidth)),
+    theirs: " streams at ", unknown: " does not report its bitrate" },
+  frameRate: { ours: (rate): string => "it delivers " + rate + " frames a second",
+    read: ({ frameRate }): Nullable<string> => ((frameRate === null) ? null : String(frameRate)), theirs: " delivers ",
+    unknown: "'s frame rate has not been measured yet" },
+  resolution: { ours: (size): string => "it delivers " + size,
+    read: ({ size }): Nullable<string> => (size ? formatResolutionLabel(formatResolution(size.width, size.height)) : null), theirs: " delivers ",
+    unknown: "'s picture size has not been measured yet" }
+};
+
+/**
+ * What automatic ranking says of one of a channel's rows.
+ */
+interface RowRanking {
+
+  // The row's band, which its chip names below healthy, healthy for a channel the ranking does not order.
+  readonly band: SourceBand;
+
+  // The sentences the row's detail adds, its band's and its move's, empty for a channel the ranking does not order.
+  readonly lines: readonly string[];
+
+  // The row's place in the ranked order with the user's order left out, so sources tying on every other key share one.
+  readonly tier: number;
+}
+
 /**
  * Words what the Sources tab derives from its rows. The server renders them with the form and the page rewrites them as the rows change, so both read this one function.
  * The body is deliberately self-contained, literals and no module-scope helpers, because it is emitted to the browser via Function.prototype.toString() and may therefore
@@ -58,16 +104,18 @@ const DEMOTION_CHIPS: Readonly<Record<DemotionChipReason, { readonly label: stri
  * @param options - What the words derive from.
  * @param options.following - Whether the channel follows the service list.
  * @param options.labels - The names of the sources a tune walks, in order.
+ * @param options.ranked - Whether automatic ranking orders the channel's sources, which then tie on the order the mode line names.
  * @param options.rowCount - How many sources the tab lists.
  * @returns The words.
  */
-export function sourcesViewWords({ following, labels, rowCount }: { readonly following: boolean; readonly labels: readonly string[]; readonly rowCount: number }): {
-  mode: string; nextTune: string; summary: string; tab: string;
-} {
+export function sourcesViewWords({ following, labels, ranked, rowCount }: { readonly following: boolean; readonly labels: readonly string[]; readonly ranked: boolean;
+  readonly rowCount: number; }): { mode: string; nextTune: string; summary: string; tab: string } {
 
   const words = {
 
-    mode: following ? "This channel follows your service order." : "This channel has its own order.",
+    mode: following ? (ranked ? "PrismCast ranks this channel's sources automatically and uses your service order where they tie." :
+      "This channel follows your service order.") : (ranked ? "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie." :
+      "This channel has its own order."),
     tab: "Sources (" + String(rowCount) + ")"
   };
 
@@ -186,6 +234,145 @@ function demotionDetail(reason: DemotionChipReason, sourceKey: string): string {
 }
 
 /**
+ * Words what a source's band says under automatic ranking, from the failures that set it: a shaky source's one failure, and a failing source's count with how
+ * long the ranking tries it after the others, the hours left rounded up to whole hours.
+ * @param band - The source's band below healthy.
+ * @param reading - The failures that set the band and how long the newest of them holds it.
+ * @returns The sentence.
+ */
+function bandDetail(band: LowerBand, { failures, heldMs }: SourceBandReading): string {
+
+  switch(band) {
+
+    case "failing": {
+
+      const hours = Math.ceil(heldMs / HOUR_MS);
+
+      return "Failed its last " + String(failures) + " tries. Automatic ranking tries it after the others for up to " +
+        ((hours === 1) ? "1 more hour" : String(hours) + " more hours") + ".";
+    }
+
+    case "shaky": {
+
+      return "Failed its last try.";
+    }
+  }
+}
+
+/**
+ * Words why automatic ranking placed a source above one the user's order put above it, from the key that decided between them. A source that has never established
+ * wins at the relay key, the first quality key, so the relay key's line for it says it gets one try, and its line for an established source names a relay above a
+ * capture. At a later quality key each source has established, and the source above holds a value there, because a known value ranks above an unknown one.
+ * @param options - The line's options.
+ * @param options.above - The inputs of the source the ranking placed higher.
+ * @param options.below - The inputs of the source below it that the user's order put above it.
+ * @param options.key - The key that decided between them.
+ * @param options.label - The name of the source below.
+ * @returns The sentence, empty for the user's order, which moves no source.
+ */
+function moveLine({ above, below, key, label }: { readonly above: RankInputs; readonly below: RankInputs; readonly key: RankKey; readonly label: string }): string {
+
+  const head = "Ranked above " + label;
+
+  switch(key) {
+
+    case "band": {
+
+      return head + ((below.band === "failing") ? ", which failed its last tries." : ", which has failed some of its recent tries.");
+    }
+
+    case "bitrate":
+    case "frameRate":
+    case "resolution": {
+
+      const words = QUALITY_MOVES[key];
+      const ours = above.delivery ? words.read(above.delivery) : null;
+      const theirs = below.delivery ? words.read(below.delivery) : null;
+
+      return head + ": " + words.ours(ours ?? "") + ", and " + label + ((theirs === null) ? words.unknown : words.theirs + theirs) + ".";
+    }
+
+    case "oneStream": {
+
+      return head + ", which plays one stream at a time.";
+    }
+
+    case "order": {
+
+      return "";
+    }
+
+    case "relay": {
+
+      return head + (above.delivery ? ": it streams as native HLS, and " + label + " is captured." : ": its picture has not been measured yet and it gets one try.");
+    }
+
+    case "website": {
+
+      return head + ": it is the channel's own website, which has no stream limit.";
+    }
+  }
+}
+
+/**
+ * Reads what automatic ranking says of each of a channel's rows. Each source's inputs are read once, as readTuneWalk reads them, a switched-off row's among them, and
+ * every row takes its tier, its place in the ranked order with the user's order left out, so the page can order Next Tune Tries by tier and then by the rows' own
+ * order as a drag or a switch moves them, which is the order the ranking reads. For a channel the ranking orders, a row below healthy names its band, its chip
+ * and note taking a band reading of their own beside the inputs, and a switched-on row the ranking placed above one the user's order put above it names the
+ * nearest such row below it and the key that decided. A move is read in the ranked order before the demotion, the ranking's own placement, since a row a tune
+ * tries last says why in its own chips.
+ * @param options - The read's options.
+ * @param options.ranked - Whether automatic ranking orders the channel's sources.
+ * @param options.rows - The channel's rows, in the user's order.
+ * @returns Each row's reading, keyed by its source's key.
+ */
+function readRowRankings({ ranked, rows }: { readonly ranked: boolean; readonly rows: readonly SourceRow[] }): ReadonlyMap<string, RowRanking> {
+
+  const labels = new Map(rows.map((row) => [ row.key, row.label ]));
+  const off = new Set(rows.filter((row) => row.off).map((row) => row.key));
+  const ordered = rows.map((row, index) => readRankInputs(row.key, index)).toSorted((a, b) => compareRankedSources(a, b).order);
+  const walked = ordered.filter(({ sourceKey }) => !off.has(sourceKey));
+  const moves = new Map<string, string>();
+  const rankings = new Map<string, RowRanking>();
+  let tier = 0;
+
+  if(ranked) {
+
+    for(const [ place, above ] of walked.entries()) {
+
+      const below = walked.slice(place + 1).find(({ index }) => (index < above.index));
+
+      if(below) {
+
+        moves.set(above.sourceKey, moveLine({ above, below, key: compareRankedSources(above, below).key, label: labels.get(below.sourceKey) ?? "" }));
+      }
+    }
+  }
+
+  for(const [ place, inputs ] of ordered.entries()) {
+
+    const previous = ordered[place - 1];
+
+    // The sort reads the user's order last, so rows tying on every other key stand together, and a row any other key separates from the one before it opens the
+    // next tier.
+    if(previous && (compareRankedSources(previous, inputs).key !== "order")) {
+
+      tier++;
+    }
+
+    // A ranked row's chip and note read one band reading, so the note states the failures that set the chip: its chip that reading's band, healthy without
+    // one, and its note the words of the reading below healthy.
+    const reading = (ranked && inputs.read) ? readSourceBand(inputs.sourceKey, inputs.read) : null;
+    const band = reading?.band ?? "healthy";
+    const detail = (reading && (band !== "healthy")) ? bandDetail(band, reading) : "";
+
+    rankings.set(inputs.sourceKey, { band, lines: [ detail, moves.get(inputs.sourceKey) ?? "" ].filter((line) => (line !== "")), tier });
+  }
+
+  return rankings;
+}
+
+/**
  * Renders the fields under a source's Settings: URL, Profile and Channel Selector, each keyed by the source, so a form holding every source's fields posts them apart.
  * Only a source with a catalog value to go back to marks a changed field and offers its reset, so a custom source and a source the user added show neither, and a source
  * reads its own entry alone, so one source's change never marks another's. The original beside a custom source shows its values and takes none, and a source the user
@@ -237,8 +424,8 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
 }
 
 /**
- * Renders one source's row. The row carries what the page derives the tab from: its source's key, the place it takes with no order of its own, and its name. The hidden
- * order input and the box valued by the key are what a save reads, in the row's place in the document.
+ * Renders one source's row. The row carries what the page derives the tab from: its source's key, the place it takes with no order of its own, its name, and with a
+ * list saved its tier under automatic ranking. The hidden order input and the box valued by the key are what a save reads, in the row's place in the document.
  * @param options - The row's options.
  * @param options.canonicalKey - The channel's key.
  * @param options.channelName - The channel's name, for the box's label.
@@ -246,13 +433,15 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
  * @param options.hasList - Whether a service list is saved, the one case a tune walks past its head and so moves a source last.
  * @param options.profiles - The profiles for the dropdown.
  * @param options.rank - The row's place, counted from one.
+ * @param options.ranking - What automatic ranking says of the row, absent with no list saved and for the row Add Custom Source places, which the page orders after
+ *   every tier.
  * @param options.serviceMeta - What the service list knows of each service.
  * @param options.source - The source.
  * @returns The row's HTML.
  */
-function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, profiles, rank, serviceMeta, source }: { readonly canonicalKey: string;
+function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, profiles, rank, ranking, serviceMeta, source }: { readonly canonicalKey: string;
   readonly channelName: string; readonly defaultRank: number; readonly hasList: boolean; readonly profiles: readonly ProfileInfo[]; readonly rank: number;
-  readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
+  readonly ranking?: RowRanking; readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
 }): string {
 
   const safeKey = escapeHtml(source.key);
@@ -268,14 +457,14 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, pr
   // the walk the server worded. A switched-off row carries its reasons too, so switching it on names it where the walk would try it.
   const reasons = (hasList && (source.key !== NEW_CUSTOM_SOURCE.key)) ? getDemotionReasons(source.key) : [];
   const chipReasons = reasons.filter((reason): reason is DemotionChipReason => (reason !== "needsLogin"));
-  const details = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)) ];
+  const details = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)), ...(ranking?.lines ?? []) ];
   const detail = details.filter((line) => (line !== "")).join(" ");
   const info = serviceMeta.get(source.tag);
   const settingsId = "edit-settings-" + safeKey;
 
   return [
     "<li class=\"source-row" + (source.off ? " source-row-off" : "") + "\" data-source-key=\"" + safeKey + "\" data-default-rank=\"" + String(defaultRank) +
-      "\" data-label=\"" + safeLabel + "\"" + ((reasons.length > 0) ? " data-demoted" : "") + ">",
+      "\" data-label=\"" + safeLabel + "\"" + (ranking ? " data-ranked-tier=\"" + String(ranking.tier) + "\"" : "") + ((reasons.length > 0) ? " data-demoted" : "") + ">",
     "<input type=\"hidden\" name=\"order\" value=\"" + safeKey + "\">",
 
     // The removal a press of Remove Source enables, so the form's own serialization sees it. A row not yet saved has nothing to remove, and the page takes the row away.
@@ -289,6 +478,7 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, pr
     serviceDisplaySpan(source.label, info?.domain ?? getAuthDomainForChannel(source.key), info?.iconUrl, true),
     ...((chip.label === source.label) ? [] : [generateBadge(chip.label, { variant: chip.variant })]),
     ...chipReasons.map((reason) => generateBadge(DEMOTION_CHIPS[reason].label, { variant: DEMOTION_CHIPS[reason].variant })),
+    ...((ranking && (ranking.band !== "healthy")) ? [generateBadge(BAND_CHIPS[ranking.band], { variant: "restart" })] : []),
     "</div>" + ((detail === "") ? "" : "<div class=\"source-row-detail\">" + escapeHtml(detail) + "</div>") + "</div>",
     "<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for " + safeLabel +
       "\" aria-expanded=\"false\" aria-controls=\"" + settingsId + "\" data-click-action=\"" + ACTIONS.toggleSourceSettings + "\">" + ICON_EDIT + "</button>",
@@ -356,17 +546,22 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   // the list's order. Only Reset clears it, so the page's mode line has to know.
   const holdsHiddenChoice = hasOwnOrder(choice) && (inDefaultPlace ||
     [ ...(choice?.first ?? []), ...(choice?.off ?? []) ].some((sourceKey) => !listedKeys.has(sourceKey)));
-  const { first, walk } = readTuneWalk(key);
+  const { ranked, walk } = readTuneWalk(key);
+  const hasList = getServiceOrder().length > 0;
 
-  // The walk's names are the Sources cell's, so the summary and the Next Tune Tries line name each source as the table row does, and the record is read against
-  // the head of the rank, as the row's is.
+  // The walk says whether automatic ranking orders the channel's sources, which takes a saved list and more than one source to order, so the mode line, the band
+  // chips and the move lines read ranked where the walk does. The select that sets the channel's own choice needs a saved list too, and with one saved every row
+  // carries its tier, so the page orders Next Tune Tries by the ranking whichever way the select turns.
+  const rankings = hasList ? readRowRankings({ ranked, rows }) : new Map<string, RowRanking>();
+
+  // The walk's names are the Sources cell's, so the summary and the Next Tune Tries line name each source as the table row does, and the record is the source the
+  // channel last tuned, as the row's is.
   const words = sourcesViewWords({ following: !hasOwnOrder(choice), labels: walk.map((sourceKey) => getSourceLabel(sourceKey) ?? getChannelServiceLabel(channel)),
-    rowCount: rows.length });
+    ranked, rowCount: rows.length });
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
-  const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key, first) });
+  const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key) });
   const serviceMeta = getServiceMeta();
   const footLine = sourcesFootLine(key, name);
-  const hasList = getServiceOrder().length > 0;
 
   // A channel holds one custom source, read from every source it lists rather than the rows, so a custom source on a service the list leaves out holds the place and the
   // foot line names it. A channel the user added has no original for one to sit beside.
@@ -405,10 +600,11 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   return [
     "<div class=\"channel-form\">",
 
-    // The form carries what the shell around it shows and asks, and what the page reads as it derives the Sources tab from its rows.
+    // The form carries what the shell around it shows and asks, and what the page reads as it derives the Sources tab from its rows, the Services tab's switch
+    // among it, which a channel following it ranks by.
     "<form id=\"edit-channel-form-" + escapedKey + "\" class=\"channel-editor-form\" novalidate data-submit-action=\"" + ACTIONS.submitChannelFormEdit +
       "\" data-submit-prevent-default data-channel-name=\"" + safeName + "\" data-editor-title=\"Edit " + safeName + "\" data-editor-tab=\"details\" data-has-list=\"" +
-      String(hasList) + "\" data-holds-hidden-choice=\"" + String(holdsHiddenChoice) + "\">",
+      String(hasList) + "\" data-holds-hidden-choice=\"" + String(holdsHiddenChoice) + "\" data-global-ranking=\"" + String(CONFIG.channels.automaticRanking) + "\">",
     "<input type=\"hidden\" name=\"action\" value=\"edit\">",
     "<input type=\"hidden\" name=\"key\" value=\"" + escapedKey + "\">",
     "<input type=\"hidden\" name=\"reset\" value=\"\">",
@@ -436,9 +632,22 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
 
     "<div role=\"tabpanel\" class=\"channel-editor-panel channel-editor-panel-sources\" id=\"edit-panel-sources\" aria-labelledby=\"edit-tab-sources\">",
     "<p class=\"source-mode\">" + escapeHtml(words.mode) + "</p>",
+
+    // The channel's own automatic-ranking choice, which a saved list alone gives sources to order. The option that follows the Services tab names what its switch
+    // reads as the form renders.
+    ...(hasList ? [generateSelect("Automatic Ranking", {
+
+      id: "edit-ranking-" + key,
+      name: "automaticRanking",
+      options: [
+        { label: "Follow the Services tab (" + (CONFIG.channels.automaticRanking ? "on" : "off") + ")", selected: choice?.automaticRanking === undefined, value: "" },
+        { label: "On for this channel", selected: choice?.automaticRanking === true, value: "true" },
+        { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
+      ]
+    })] : []),
     "<ol class=\"source-rows\">",
     ...rows.map((source, index) => generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles,
-      rank: index + 1, serviceMeta, source })),
+      rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
     "</ol>",
     "<div class=\"source-rows-status service-list-status\" role=\"status\"></div>",
     ...(canAddCustom ? [

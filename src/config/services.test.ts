@@ -9,20 +9,25 @@
  * channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
-import type { ChannelSourceChoice, ResolvedChannelMap } from "../types/index.ts";
+import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry, getAllServiceTags,
   getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
-  getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
-  getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix, isChannelAvailableByService,
-  isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain,
-  resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
+  getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder,
+  getServiceTagForChannel, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
+  isAutomaticRanking, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources,
+  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  wouldBeCustomSource } from "./services.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
+import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDelivery } from "./health.ts";
+import { recordSourceFailure, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import type { ChannelsFileData } from "./userChannels.ts";
 import type { ConfigStore } from "./index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
+import type { SourceRead } from "./health.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import { applySourceOrder } from "./userChannels.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "./paths.ts";
@@ -30,6 +35,7 @@ import { makeChannel } from "./userChannels.helpers.ts";
 import os from "node:os";
 import { readConfig } from "./userConfig.ts";
 import { readFile } from "node:fs/promises";
+import { useHealthStoreOnClock } from "./health.helpers.ts";
 
 describe("PREDEFINED_SUFFIX", () => {
 
@@ -1238,20 +1244,21 @@ describe("a channel's source order", () => {
       () => {
 
         // With no list the walk is cut to its head, and the head is still the rank's.
-        assert.deepEqual(readTuneWalk("chan"), { first: "chan", walk: ["chan"] }, "no list: the head alone, which is the rank's");
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan", ranked: false, walk: ["chan"] }, "no list: the head alone, which is the rank's");
         assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
 
         setServiceOrder([ "direct", "yttv", "hulu" ]);
 
-        assert.deepEqual(readTuneWalk("chan"), { first: "chan-yttv", walk: [ "chan-yttv", "chan" ] }, "a list: the whole order, led by the rank's head");
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan-yttv", ranked: false, walk: [ "chan-yttv", "chan" ] }, "a list: the whole order, led by the rank's head");
         assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
-        assert.deepEqual(readTuneWalk("chan-sling"), { first: "chan-yttv", walk: ["chan-yttv"] }, "a variant key the list leaves out: the head of the rank alone");
+        assert.deepEqual(readTuneWalk("chan-sling"), { first: "chan-yttv", ranked: false, walk: ["chan-yttv"] },
+          "a variant key the list leaves out: the head of the rank alone");
         assert.equal(readTuneWalk("chan-sling").first, getFirstSource("chan-sling"), "the head getFirstSource reads");
-        assert.deepEqual(readTuneWalk("chan-yttv"), { first: "chan-yttv", walk: ["chan-yttv"] }, "an eligible variant key: itself alone, its own head");
+        assert.deepEqual(readTuneWalk("chan-yttv"), { first: "chan-yttv", ranked: false, walk: ["chan-yttv"] }, "an eligible variant key: itself alone, its own head");
 
         setChannelSources({ chan: { off: [ "chan", "chan-yttv" ] } });
 
-        assert.deepEqual(readTuneWalk("chan"), { first: "chan", walk: [] }, "nothing to walk: the key itself as the head");
+        assert.deepEqual(readTuneWalk("chan"), { first: "chan", ranked: false, walk: [] }, "nothing to walk: the key itself as the head");
         assert.equal(readTuneWalk("chan").first, getFirstSource("chan"), "the head getFirstSource reads");
       });
   });
@@ -1466,5 +1473,314 @@ describe("applySourceOrder", () => {
     applySourceOrder(data, "cnn", { off: ["cnn"], order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
 
     assert.deepEqual(data.channelSources["cnn"], { automaticRanking: true, first: ["cnn-yttv"], off: ["cnn"] });
+  });
+
+  test("a write sets the automatic-ranking choice, clears it with null and keeps it when absent, a reset among its writes", () => {
+
+    const data = draft({ first: ["cnn-hulu"] });
+
+    applySourceOrder(data, "cnn", { automaticRanking: false, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: false, first: ["cnn-hulu"] }, "a choice sets alone, the order standing");
+
+    applySourceOrder(data, "cnn", { automaticRanking: true, reset: true, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: true }, "a reset clears the order and the choice it carries sets");
+
+    applySourceOrder(data, "cnn", { off: ["cnn"], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: true, off: ["cnn"] }, "an absent choice keeps the stored one");
+
+    applySourceOrder(data, "cnn", { automaticRanking: null, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { off: ["cnn"] }, "null clears it, so the channel follows the Services tab");
+  });
+});
+
+describe("automatic ranking", () => {
+
+  /* One channel with a source on each of several services, each on a domain of its own: its website, Hulu, YouTube TV, Sling and DirecTV. A row turns off the
+   * sources it does not compare, saves the list in the order it reads, and writes each source's results and delivery under the binding and domain a tune of
+   * the source reads, so the walk ranks exactly what the row set. The health store runs on a clock of its own, and the stream reader is the row's stub, so a
+   * declared limit is whatever the row declares.
+   */
+  const CHANNEL_KEY = "rank";
+  const SOURCES: Readonly<Record<string, { readonly tag: string; readonly url: string }>> = {
+
+    rank: { tag: "direct", url: "https://www.rank-website.test/live" },
+    "rank-directv": { tag: "directv", url: "https://stream.directv.com/guide" },
+    "rank-hulu": { tag: "hulu", url: "https://www.hulu.com/live" },
+    "rank-sling": { tag: "sling", url: PREDEFINED_CHANNELS["amcthrillers"]?.url ?? "" },
+    "rank-yttv": { tag: "yttv", url: "https://tv.youtube.com/live" }
+  };
+
+  // The sizes the rows deliver.
+  const SIZE_1080 = { height: 1080, width: 1920 };
+  const SIZE_720 = { height: 720, width: 1280 };
+
+  let originalEnabled: string[];
+  let originalRanking: boolean;
+  let originalSelections: Record<string, ChannelSourceChoice>;
+  let disposeHealth: () => Promise<void>;
+
+  // The domains whose service the row's stub reader declares to hold one stream at a time, and how many declared limits it has been asked for.
+  let oneStream: Set<string>;
+  let declaredReads: number;
+
+  beforeEach(async () => {
+
+    originalEnabled = getServiceOrder();
+    originalRanking = CONFIG.channels.automaticRanking;
+    originalSelections = getChannelSources();
+    oneStream = new Set();
+    declaredReads = 0;
+    setServiceOrder([]);
+    setChannelSources({});
+    disposeHealth = await useHealthStoreOnClock(new TestClock(1700000000000));
+    resetSourceDemotion();
+    setServiceStreamReader({ declaredLimit: (domain): number | undefined => {
+
+      declaredReads++;
+
+      return oneStream.has(domain) ? 1 : undefined;
+    }, heldCount: (): number => 0 });
+    buildServiceGroups(Object.fromEntries(Object.entries(SOURCES).map(([ key, { url } ]) => [ key, makeChannel({ name: "Rank", url,
+      ...((key === CHANNEL_KEY) ? {} : { canonicalKey: CHANNEL_KEY }) }) ])));
+    CONFIG.channels.automaticRanking = true;
+
+    assert.deepEqual(getServiceGroup(CHANNEL_KEY)?.variants.map(({ key, listTag }) => [ key, listTag ]).toSorted(),
+      Object.entries(SOURCES).map(([ key, { tag } ]) => [ key, tag ]).toSorted(), "precondition: each source reads its own service");
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.automaticRanking = originalRanking;
+    setServiceOrder(originalEnabled);
+    setChannelSources(originalSelections);
+    resetSourceDemotion();
+    buildServiceGroups({});
+    await disposeHealth();
+  });
+
+  // The read a source's facts are written and read under: its channel and its auth domain as a tune of it resolves them.
+  const readOf = (sourceKey: string): SourceRead => {
+
+    const channel = getResolvedChannel(sourceKey);
+
+    assert.ok(channel, "precondition: the source resolves");
+
+    return { channel, domain: getAuthDomainForChannel(sourceKey) };
+  };
+
+  // Records failures of a source, which lower its band.
+  const fail = (sourceKey: string, times: number): void => {
+
+    for(let failure = 0; failure < times; failure++) {
+
+      markSourceFailed(CHANNEL_KEY, { ...readOf(sourceKey), source: sourceKey }, "failed");
+    }
+  };
+
+  // The facts a row's relay declares, the relay helper's 1080p picture and bandwidth with no frame rate unless the row says otherwise.
+  interface RelayFacts {
+
+    readonly bandwidth?: number;
+    readonly frameRate?: number;
+    readonly size?: Nullable<PixelSize>;
+  }
+
+  // Records a source's establishment as a relay declaring the given facts.
+  const relay = (sourceKey: string, facts: RelayFacts = {}): void => {
+
+    recordSourceDelivery(sourceKey, readOf(sourceKey), { bandwidth: facts.bandwidth ?? 6000000, frameRate: facts.frameRate ?? null, mode: "native",
+      size: (facts.size === undefined) ? SIZE_1080 : facts.size });
+  };
+
+  // Records the row's pair, Hulu and YouTube TV, as relays declaring the given facts.
+  const relays = (hulu: RelayFacts, yttv: RelayFacts): void => {
+
+    relay("rank-hulu", hulu);
+    relay("rank-yttv", yttv);
+  };
+
+  // Records a source's establishment as a capture, with the size its first minute learned when one is given.
+  const capture = (sourceKey: string, size?: PixelSize): void => {
+
+    recordSourceDelivery(sourceKey, readOf(sourceKey), { mode: "capture" });
+
+    if(size) {
+
+      recordDeliveredSize(sourceKey, readOf(sourceKey).domain, size);
+    }
+  };
+
+  // Saves the list in the order of the given sources' services and turns every other source off, so the walk ranks the given sources alone.
+  const compare = (sourceKeys: readonly string[]): void => {
+
+    setServiceOrder(sourceKeys.map((key) => SOURCES[key]?.tag ?? ""));
+    setChannelSources({ [CHANNEL_KEY]: { off: Object.keys(SOURCES).filter((key) => !sourceKeys.includes(key)) } });
+  };
+
+  /* Each row puts Hulu ahead of YouTube TV in the user's order and gives YouTube TV the edge at one key, every earlier key tied, so YouTube TV ranking first
+   * shows that key decided. The website row puts Hulu ahead of the website instead, and the last row ties at every key, so the user's order stands.
+   */
+  const KEY_ROWS: readonly { readonly name: string; readonly setup: () => void; readonly walk: readonly string[] }[] = [
+
+    { name: "a healthy source above a shaky one", setup: (): void => fail("rank-hulu", 1), walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a shaky source above a failing one", setup: (): void => { fail("rank-hulu", 2); fail("rank-yttv", 1); }, walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a service with no declared limit above one that holds one stream", setup: (): void => { oneStream.add(readOf("rank-hulu").domain); },
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a never-played source above an established relay, so it gets its one try", setup: (): void => relay("rank-hulu"), walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a relay above a capture", setup: (): void => { capture("rank-hulu", SIZE_1080); relay("rank-yttv", { size: SIZE_720 }); },
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a larger relayed picture above a smaller one", setup: (): void => relays({ size: SIZE_720 }, {}),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a larger learned capture size above a smaller one", setup: (): void => { capture("rank-hulu", SIZE_720); capture("rank-yttv", SIZE_1080); },
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a known picture size above an established relay's unknown one", setup: (): void => relays({ size: null }, { size: SIZE_720 }),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a higher frame rate above a lower one", setup: (): void => relays({ frameRate: 30 }, { frameRate: 60 }),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a known frame rate above an established source's unknown one", setup: (): void => relays({}, { frameRate: 30 }),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a higher relayed bitrate above a lower one", setup: (): void => relays({ bandwidth: 3000000 }, {}),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a known bitrate above a relay's undeclared one", setup: (): void => relays({ bandwidth: 0 }, {}),
+      walk: [ "rank-yttv", "rank-hulu" ] },
+    { name: "a channel website above a service", setup: (): void => undefined, walk: [ "rank", "rank-hulu" ] },
+    { name: "the user's order where every key ties", setup: (): void => { capture("rank-hulu", SIZE_720); capture("rank-yttv", SIZE_720); },
+      walk: [ "rank-hulu", "rank-yttv" ] }
+  ];
+
+  for(const row of KEY_ROWS) {
+
+    test("ranks " + row.name, () => {
+
+      compare((row.walk[0] === CHANNEL_KEY) ? [ "rank-hulu", CHANNEL_KEY ] : [ "rank-hulu", "rank-yttv" ]);
+      row.setup();
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: getFirstSource(CHANNEL_KEY), ranked: true, walk: row.walk });
+    });
+  }
+
+  /* Each row gives YouTube TV, second in the user's order, the edge at one key and Hulu the edge at the next, so YouTube TV ranking first shows the earlier key
+   * outranks the later one. The website row compares the website, first in the user's order, with Hulu instead.
+   */
+  const ORDER_ROWS: readonly { readonly name: string; readonly setup: () => void }[] = [
+
+    { name: "the band before one stream", setup: (): void => { oneStream.add(readOf("rank-yttv").domain); fail("rank-hulu", 1); } },
+    { name: "one stream before relay", setup: (): void => { oneStream.add(readOf("rank-hulu").domain); relay("rank-hulu"); capture("rank-yttv", SIZE_1080); } },
+    { name: "resolution before frame rate", setup: (): void => relays({ frameRate: 60, size: SIZE_720 }, { frameRate: 30 }) },
+    { name: "frame rate before bitrate", setup: (): void => relays({ bandwidth: 9000000, frameRate: 30 }, { bandwidth: 3000000, frameRate: 60 }) },
+    { name: "bitrate before a channel website", setup: (): void => { relay(CHANNEL_KEY, { bandwidth: 3000000 }); relay("rank-hulu"); } }
+  ];
+
+  for(const row of ORDER_ROWS) {
+
+    test("ranks " + row.name, () => {
+
+      const website = row.name.endsWith("website");
+
+      compare(website ? [ CHANNEL_KEY, "rank-hulu" ] : [ "rank-hulu", "rank-yttv" ]);
+      row.setup();
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, website ? [ "rank-hulu", CHANNEL_KEY ] : [ "rank-yttv", "rank-hulu" ]);
+    });
+  }
+
+  test("sources in every order the user can give them rank alike, so the comparison is a total order", () => {
+
+    const ranked = [ "rank-sling", "rank-hulu", "rank-yttv" ];
+    const orders = [ [ "rank-hulu", "rank-yttv", "rank-sling" ], [ "rank-hulu", "rank-sling", "rank-yttv" ], [ "rank-yttv", "rank-hulu", "rank-sling" ],
+      [ "rank-yttv", "rank-sling", "rank-hulu" ], [ "rank-sling", "rank-hulu", "rank-yttv" ], [ "rank-sling", "rank-yttv", "rank-hulu" ] ];
+
+    // Sling has never played, Hulu relays and YouTube TV captures, so they rank apart at the relay key whatever the user's order.
+    relay("rank-hulu");
+    capture("rank-yttv", SIZE_1080);
+
+    for(const order of orders) {
+
+      compare(order);
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, ranked, "the user's order " + order.join(", ") + " ranks alike");
+    }
+  });
+
+  test("the walk reads each source's declared limit once more with ranking on than off, so each source's inputs are read once per walk", () => {
+
+    setServiceOrder([ "direct", "hulu", "yttv", "sling", "directv" ]);
+    relay("rank-hulu");
+    relay("rank-yttv", { size: SIZE_720 });
+    capture("rank-sling", SIZE_720);
+
+    CONFIG.channels.automaticRanking = false;
+    declaredReads = 0;
+    readTuneWalk(CHANNEL_KEY);
+
+    const off = declaredReads;
+
+    CONFIG.channels.automaticRanking = true;
+    declaredReads = 0;
+    readTuneWalk(CHANNEL_KEY);
+
+    assert.equal(declaredReads - off, Object.keys(SOURCES).length, "one more read per source");
+  });
+
+  test("the head of the walk moves under ranking while first stays the user's head", () => {
+
+    compare([ "rank-hulu", "rank-yttv" ]);
+    fail("rank-hulu", 2);
+
+    const { first, walk } = readTuneWalk(CHANNEL_KEY);
+
+    assert.equal(walk[0], "rank-yttv", "precondition: the ranking moved YouTube TV ahead");
+    assert.equal(first, "rank-hulu", "first stays the head of the user's order");
+    assert.equal(first, getFirstSource(CHANNEL_KEY), "the head getFirstSource reads");
+  });
+
+  test("no list saved, a variant key and ranking turned off each read the walk as the user's order, unranked", () => {
+
+    fail(CHANNEL_KEY, 2);
+
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: CHANNEL_KEY, ranked: false, walk: [CHANNEL_KEY] }, "no list: the head alone, unranked");
+
+    compare([ CHANNEL_KEY, "rank-hulu" ]);
+
+    assert.deepEqual(readTuneWalk("rank-hulu"), { first: "rank-hulu", ranked: false, walk: ["rank-hulu"] }, "a variant key: itself alone, unranked");
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-hulu", CHANNEL_KEY ], "precondition: ranking moves the failing website down");
+
+    CONFIG.channels.automaticRanking = false;
+
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: CHANNEL_KEY, ranked: false, walk: [ CHANNEL_KEY, "rank-hulu" ] }, "ranking off: the user's order");
+  });
+
+  test("a source that failed recently goes after every other though its band and its picture rank it first, the demotion applying after the ranking", () => {
+
+    compare([ "rank-hulu", "rank-yttv", "rank-sling" ]);
+    relay("rank-hulu");
+    relay("rank-yttv", { size: SIZE_720 });
+    capture("rank-sling", SIZE_720);
+    recordSourceFailure({ channel: readOf("rank-hulu").channel, phrase: "did not find the channel", sourceKey: "rank-hulu" });
+
+    assert.equal(readSourceBand("rank-hulu", readOf("rank-hulu")).band, "healthy", "precondition: the recent failure lowers no band");
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-yttv", "rank-sling", "rank-hulu" ], "the ranking orders the rest and the demotion moves Hulu last");
+  });
+
+  test("a channel's own choice overrides the Services tab's switch both ways", () => {
+
+    compare([ "rank-hulu", "rank-yttv" ]);
+    fail("rank-hulu", 2);
+
+    CONFIG.channels.automaticRanking = false;
+    setChannelSources({ [CHANNEL_KEY]: { ...getChannelSource(CHANNEL_KEY), automaticRanking: true } });
+
+    assert.equal(isAutomaticRanking(CHANNEL_KEY), true, "a channel turning ranking on ranks with the switch off");
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-yttv", "rank-hulu" ], "so its walk is ranked");
+
+    CONFIG.channels.automaticRanking = true;
+    setChannelSources({ [CHANNEL_KEY]: { ...getChannelSource(CHANNEL_KEY), automaticRanking: false } });
+
+    assert.equal(isAutomaticRanking(CHANNEL_KEY), false, "a channel turning ranking off does not rank with the switch on");
+    assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: false, walk: [ "rank-hulu", "rank-yttv" ] }, "so its walk is the user's order");
   });
 });

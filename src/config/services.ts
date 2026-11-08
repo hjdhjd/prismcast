@@ -3,19 +3,21 @@
  * services.ts: Service group management for multi-service channels.
  */
 import type { BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
+import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
+import type { SourceBand, SourceDelivery, SourceRead } from "./health.ts";
+import { getDomainAuthState, readSourceBand, readSourceDelivery } from "./health.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
-import { readSourceFailure, readStreamLimit } from "./demotion.ts";
+import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { StreamLimitReading } from "./demotion.ts";
-import { getDomainAuthState } from "./health.ts";
 import { getDomainConfig } from "./profiles.ts";
+import { pixelArea } from "../types/index.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
-import { writeProcessFields } from "./index.ts";
 
 /* Service groups allow multiple streaming services to offer the same content. For example, ESPN can be watched via ESPN.com (native) or Disney+.
  *
@@ -446,6 +448,18 @@ export async function mutateServiceOrder(tags: readonly string[]): Promise<Proce
 
     return { "channels.serviceOrder": list, ...(upgrade ? { "channels.servicesUpgrade": upgrade } : {}) };
   });
+}
+
+/**
+ * Writes the Services tab's automatic-ranking switch through one process write, so CONFIG holds it before this resolves and every channel that follows the switch
+ * ranks by it at its next read of a walk, the file holding it too unless the store refuses the write, which the answer reports. A channel's own choice stands
+ * whatever the switch reads.
+ * @param enabled - Whether channels that follow the switch rank their sources automatically.
+ * @returns Whether the file took the write.
+ */
+export async function mutateAutomaticRanking(enabled: boolean): Promise<ProcessWriteResult> {
+
+  return writeProcessFields(() => ({ "channels.automaticRanking": enabled }));
 }
 
 /**
@@ -1374,8 +1388,13 @@ export function readTuneCut(key: string): TuneCut {
  */
 export interface TuneWalk {
 
-  // The head of the channel's rank, which its record, its login icon and its Sources sort read, or the key itself when the channel has no eligible source.
+  // The head of the channel's rank, which its login icon with no record standing and its Sources sort read, or the key itself when the channel has no eligible
+  // source. Automatic ranking orders the walk alone, so the head stays the source the user ranked first.
   readonly first: string;
+
+  // Whether automatic ranking ordered the walk: the channel ranks, by its own choice or the Services tab's switch, and its walk holds more than one source to
+  // order, which a list saved and a canonical key allow.
+  readonly ranked: boolean;
 
   // The source keys a tune of the key walks, in order, every source that probably cannot play after the rest, empty when the channel has no eligible
   // source.
@@ -1383,32 +1402,182 @@ export interface TuneWalk {
 }
 
 /**
- * Reads what a tune of this key walks and the head of the rank it walks from: the sources readTuneCut answers, every source that probably cannot play moved after the
- * rest, each part in its rank order, so such a source is still tried when nothing else plays and takes its place again once its reason clears. The head stays the rank's
- * own, because a reason is transient and the channel's record, login icon and Sources sort read the source the user ranked. This is the one read of what a tune walks,
- * and a surface that reads a channel's walk and its record takes them here, so the record is read under the head of the same rank the walk came from.
+ * Reads the automatic-ranking choice in force for a channel: its own choice when it holds one, and the Services tab's switch when it follows it. readTuneWalk
+ * reads the choice beside its rule that the ranking orders only a walk of more than one source, so a channel whose choice reads on still walks a lone source
+ * unranked.
+ * @param canonicalKey - The canonical channel key.
+ * @returns True when the choice in force turns automatic ranking on.
+ */
+export function isAutomaticRanking(canonicalKey: string): boolean {
+
+  return channelSources.get(canonicalKey)?.automaticRanking ?? CONFIG.channels.automaticRanking;
+}
+
+/**
+ * The key a comparison between sources was decided by, in the order automatic ranking reads them: the health band, a service that holds one stream at a time,
+ * native relay, delivered resolution, frame rate, native bitrate, a channel website, and the user's order last.
+ */
+export type RankKey = "band" | "bitrate" | "frameRate" | "oneStream" | "order" | "relay" | "resolution" | "website";
+
+/**
+ * What automatic ranking reads of one source, each fact read once per walk under the source's binding and domain.
+ */
+export interface RankInputs {
+
+  // The source's health band.
+  readonly band: SourceBand;
+
+  // How the source's last establishment delivered, or null when it has never established under its binding and domain.
+  readonly delivery: Nullable<SourceDelivery>;
+
+  // The source's place in the cut, the user's order.
+  readonly index: number;
+
+  // Whether the source's service declares that an account plays one stream at a time.
+  readonly oneStream: boolean;
+
+  // The channel and auth domain the source's facts were read under, null for a source that resolves to no channel, so a reader that says more of the source
+  // reads it as the ranking did.
+  readonly read: Nullable<SourceRead>;
+
+  // The source's key.
+  readonly sourceKey: string;
+
+  // Whether the source is a channel website, which holds no stream limit.
+  readonly website: boolean;
+}
+
+// Each band's place, the healthiest first.
+const BAND_RANK: Readonly<Record<SourceBand, number>> = { failing: 2, healthy: 0, shaky: 1 };
+
+/* A source's place at the relay key: a source that has never established first, so it is tried and learns how it delivers, then a native relay, then a
+ * capture. An established source's mode is always known, so the key holds no unknown value.
+ */
+const relayRank = (delivery: Nullable<SourceDelivery>): number => (!delivery ? 0 : ((delivery.mode === "native") ? 1 : 2));
+
+/* Compares a source with another at a quality key, the higher value first. A source that has never established ranks ahead of a known value, so it is tried and learns
+ * its facts, and a known value ranks ahead of an established source's unknown one, so every source falls in one of these places in order and the comparison
+ * stays a total order rather than tying an unknown with everything.
+ */
+const compareQuality = (a: Nullable<SourceDelivery>, b: Nullable<SourceDelivery>, read: (delivery: SourceDelivery) => Nullable<number>): number => {
+
+  const valueA = a ? read(a) : null;
+  const valueB = b ? read(b) : null;
+  const placeOf = (delivery: Nullable<SourceDelivery>, value: Nullable<number>): number => (!delivery ? 0 : ((value !== null) ? 1 : 2));
+  const place = placeOf(a, valueA) - placeOf(b, valueB);
+
+  return ((place === 0) && (valueA !== null) && (valueB !== null)) ? (valueB - valueA) : place;
+};
+
+// Each key automatic ranking compares by, in its order, with the comparison that reads it: a negative answer ranks the first source above the second.
+const RANK_KEYS: readonly (readonly [ RankKey, (a: RankInputs, b: RankInputs) => number ])[] = [
+
+  [ "band", (a, b): number => BAND_RANK[a.band] - BAND_RANK[b.band] ],
+  [ "oneStream", (a, b): number => Number(a.oneStream) - Number(b.oneStream) ],
+  [ "relay", (a, b): number => relayRank(a.delivery) - relayRank(b.delivery) ],
+  [ "resolution", (a, b): number => compareQuality(a.delivery, b.delivery, ({ size }) => (size ? pixelArea(size) : null)) ],
+  [ "frameRate", (a, b): number => compareQuality(a.delivery, b.delivery, ({ frameRate }) => frameRate) ],
+  [ "bitrate", (a, b): number => compareQuality(a.delivery, b.delivery, ({ bandwidth }) => bandwidth) ],
+  [ "website", (a, b): number => Number(b.website) - Number(a.website) ],
+  [ "order", (a, b): number => a.index - b.index ]
+];
+
+/**
+ * Resolves what a source's health is read under: its channel as a tune of it resolves it, whose binding the health store composes, and its auth domain. A
+ * source that resolves to no channel has no binding to read under, so it answers none.
+ * @param sourceKey - The source's key.
+ * @returns The channel and the auth domain, or null for a source that resolves to no channel.
+ */
+export function resolveSourceRead(sourceKey: string): Nullable<SourceRead> {
+
+  const channel = getResolvedChannel(sourceKey);
+
+  return channel ? { channel, domain: getAuthDomainForChannel(sourceKey) } : null;
+}
+
+/**
+ * Reads what automatic ranking reads of one source, each fact once, under the binding and the auth domain a tune of the source reads: its band from the health
+ * store, whether its service declares one stream through the demotion memory's registered reader, its delivery from the health store, and whether its list tag
+ * names a channel website. A source that resolves to no channel has no binding to read under, so it reads healthy and never established.
+ * @param sourceKey - The source's key.
+ * @param index - The source's place in the cut.
+ * @returns The source's inputs.
+ */
+export function readRankInputs(sourceKey: string, index: number): RankInputs {
+
+  const read = resolveSourceRead(sourceKey);
+
+  return {
+
+    band: read ? readSourceBand(sourceKey, read).band : "healthy",
+    delivery: read ? readSourceDelivery(sourceKey, read) : null,
+    index,
+
+    // A source that resolves to no channel still reads its declared limit, through the auth domain its lookup resolves.
+    oneStream: readDeclaredStreamLimit(read?.domain ?? getAuthDomainForChannel(sourceKey)) === 1,
+    read,
+    sourceKey,
+    website: getSourceListTag(sourceKey) === "direct"
+  };
+}
+
+/**
+ * Compares a source with another key by key in the order automatic ranking reads them, answering the key that decided beside the comparison's sign, so a reader that says
+ * why one source ranks above another names the key the ranking read. The user's order is the last key, so no pair of sources ties.
+ * @param a - The first source's inputs.
+ * @param b - The second source's inputs.
+ * @returns The deciding key and the comparison, negative when the first source ranks above the second.
+ */
+export function compareRankedSources(a: RankInputs, b: RankInputs): { readonly key: RankKey; readonly order: number } {
+
+  for(const [ key, compare ] of RANK_KEYS) {
+
+    const order = compare(a, b);
+
+    if(order !== 0) {
+
+      return { key, order };
+    }
+  }
+
+  return { key: "order", order: 0 };
+}
+
+/**
+ * Reads what a tune of this key walks and the head of the rank it walks from. With automatic ranking on for the channel, the sources readTuneCut answers are
+ * ordered by health band, then with a service known to hold one stream at a time below the rest, then by native relay, delivered resolution, frame rate and
+ * native bitrate, then a channel website ahead of a service, then the user's order, each source's inputs read once. Every source that probably cannot play then
+ * moves after the rest, each part keeping its order, so such a source is still tried when nothing else plays and takes its place again once its reason clears.
+ * Only a cut of more than one source is ordered, so a channel with no list saved and a variant key, whose cuts hold one source, read no input. The head stays
+ * the user's, because a reason is transient and the ranking orders the walk alone, so the login icon with no record standing, the Sources sort, fallback off,
+ * a profile override and the playlist's service filter read the source the user ranked. This is the one read of what a tune walks, and a surface that reads a
+ * channel's walk and the head of its rank takes them here, so the head is the one the walk came from. Nothing on the path logs, because it runs for every row
+ * and every tune.
  * @param key - The canonical channel key or a variant key.
- * @returns The head of the rank and the walk.
+ * @returns The head of the rank, whether the walk was ranked, and the walk.
  */
 export function readTuneWalk(key: string): TuneWalk {
 
   const { first, sources } = readTuneCut(key);
 
-  // A walk of one source is the same whatever holds that source back, so it reads no reason.
+  // A walk of one source is the same whatever holds that source back or ranks it, so it reads no reason and no input.
   if(sources.length < 2) {
 
-    return { first, walk: sources };
+    return { first, ranked: false, walk: sources };
   }
 
+  const ranked = isAutomaticRanking(key);
+  const order = ranked ? sources.map((sourceKey, index) => readRankInputs(sourceKey, index)).toSorted((a, b) => compareRankedSources(a, b).order)
+    .map(({ sourceKey }) => sourceKey) : sources;
   const ahead: string[] = [];
   const demoted: string[] = [];
 
-  for(const sourceKey of sources) {
+  for(const sourceKey of order) {
 
     ((getDemotionReasons(sourceKey).length === 0) ? ahead : demoted).push(sourceKey);
   }
 
-  return { first, walk: [ ...ahead, ...demoted ] };
+  return { first, ranked, walk: [ ...ahead, ...demoted ] };
 }
 
 /**
@@ -1489,8 +1658,8 @@ export function getEffectiveOrder(key: string): readonly string[] {
 }
 
 /**
- * Gets the head of a channel's rank, the source the user ranked first, which the channel's record and the playlist's service filter read: the source a tune tries
- * first unless that source probably cannot play.
+ * Gets the head of a channel's rank, the source the user ranked first, which the playlist's service filter reads: the source a tune tries first unless that source
+ * probably cannot play.
  * @param key - The canonical channel key or a variant key.
  * @returns The head of the effective order, or the key itself when the channel has no eligible source.
  */

@@ -31,7 +31,7 @@ import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, resolve
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
 import { createDeliveredSizeRecorder, createPendingEntry, ensureChannelStream, handleHLSPlaylist, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, prerollKeyFor } from "./preroll.ts";
-import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
+import { getLearnedSize, readSourceDelivery, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
@@ -39,6 +39,7 @@ import type { DeliveredSizeEvent } from "./recovery.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PrerollVariantKey } from "./preroll.ts";
+import type { SourceRead } from "../config/health.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
@@ -108,7 +109,7 @@ function register(): StreamRegistryEntry {
 
   assert.ok(validation.valid, "precondition: the channel validates");
 
-  return registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource, req: makeReqRes({ headers: { host: HOST } }).req,
+  return registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req,
     sources: validation.sources });
 }
 
@@ -122,7 +123,7 @@ function registerPretuned(): StreamRegistryEntry {
 
   assert.ok(validation.valid, "precondition: the channel validates");
 
-  return createPendingEntry({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource, hls: createHLSState(),
+  return createPendingEntry({ channelName: CHANNEL_KEY, clientAddress: null, hls: createHLSState(),
     numericStreamId: getNextStreamId(), preTuned: true, sources: validation.sources, streamIdStr: "registration-pretune" });
 }
 
@@ -430,13 +431,17 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
   let asks: { learned: Nullable<PixelSize>; name: string }[];
   let disposeHealth: () => Promise<void>;
 
+  // The channel a recorder's stream tuned its source as, whose binding a capture's frame rate is recorded under.
+  const TUNED: SourceRead["channel"] = { url: "https://abc.com/live" };
+
   /**
    * Builds the recorder under test over an ask that records its calls.
    * @param domain - The domain the recorder files the source's records under.
    * @param sourceKey - The source the recorder files under. Defaults to the channel's own entry.
+   * @param frameRate - The frame rate the stream's capture reports, null for a capture that has reported none.
    * @returns The recorder.
    */
-  function makeRecorder(domain: string, sourceKey = CHANNEL_KEY): (event: DeliveredSizeEvent) => void {
+  function makeRecorder(domain: string, sourceKey = CHANNEL_KEY, frameRate: Nullable<number> = null): (event: DeliveredSizeEvent) => void {
 
     return createDeliveredSizeRecorder({
 
@@ -444,7 +449,9 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
         asks.push({ learned: getLearnedSize(name, domain), name });
       },
+      channel: TUNED,
       domain,
+      readFrameRate: () => frameRate,
       sourceKey
     });
   }
@@ -668,5 +675,33 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
       setChannelSources(originalSelections);
       buildServiceGroups({});
     }
+  });
+
+  test("a learned event records the frame rate the capture reports into the source's capture delivery, and a raised event records none", () => {
+
+    // The source's establishment captured, so its delivery waits on the rate its first minute measures, the moment the learned event reports.
+    const domain = sourceDomain();
+    const read = { channel: TUNED, domain };
+
+    recordSourceDelivery(CHANNEL_KEY, read, { mode: "capture" });
+    makeRecorder(domain, CHANNEL_KEY, 30)({ kind: "learned", size: DELIVERED });
+
+    assert.equal(readSourceDelivery(CHANNEL_KEY, read)?.frameRate, 30, "the learned event records the rate the capture reports");
+
+    makeRecorder(domain, CHANNEL_KEY, 60)({ kind: "raised", size: STANDARD });
+
+    assert.equal(readSourceDelivery(CHANNEL_KEY, read)?.frameRate, 30, "and a raise later in the stream leaves it");
+  });
+
+  test("a learned event while the capture has reported no frame rate records none, and the size is learned as ever", () => {
+
+    const domain = sourceDomain();
+    const read = { channel: TUNED, domain };
+
+    recordSourceDelivery(CHANNEL_KEY, read, { mode: "capture" });
+    makeRecorder(domain)({ kind: "learned", size: DELIVERED });
+
+    assert.equal(readSourceDelivery(CHANNEL_KEY, read)?.frameRate, null, "no rate is recorded");
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), DELIVERED, "while the size is learned");
   });
 });

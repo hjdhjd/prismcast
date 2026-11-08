@@ -369,7 +369,6 @@ async function pretuneChannel({ channelId, fallbackOff }: JobChannel, jobName: s
         channelName: channelId,
         clientAddress: null,
         fallbackOff,
-        firstSource: validation.firstSource,
         preTuned: true,
         sources: validation.sources
       });

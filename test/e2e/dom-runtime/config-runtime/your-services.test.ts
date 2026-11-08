@@ -19,12 +19,13 @@ const { answerListSaves, failHeld, holdRequests, installFetchSpy, installHoldRig
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/scripts/rowLanding.ts");
-const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
+const { RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { generateLeaveNoticeLabelDeclaration, generateServiceList, generateServicesPanel, leaveNoticeLabel, offeredServiceOrder } =
   await import("../../../../src/routes/config/channels/servicesPanel.ts");
 const { getProviderBySlug, resolveProviderAuthDomain } = await import("../../../../src/browser/channelSelection.ts");
 const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
 const { markDomainAuth, markDomainAuthRequired } = await import("../../../../src/config/health.ts");
+const configModule = await import("../../../../src/config/index.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
 
@@ -2176,6 +2177,168 @@ describe("a change on the tab settles before it saves", () => {
 
     assert.equal(settleTimers(ctx), 0, "no timer stands");
     assert.deepEqual(saveCalls(ctx), [], "and nothing goes");
+  });
+});
+
+describe("the automatic-ranking switch", () => {
+
+  // The request the switch makes, its box as a script expression, and the hint the card shows with a list saved.
+  const RANKING: HeldRequest = { method: "POST", urlEnd: "/config/automatic-ranking" };
+  const RANKING_SEEN = "window.harnessHeldCounts['POST /config/automatic-ranking']";
+  const SWITCH = one("#automatic-ranking");
+  const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
+    "channel can turn this on or off for itself in its editor.";
+
+  // Turns the switch on or off with the focus on it, through the page's delegated dispatcher, as a click on a real box leaves it.
+  const setSwitch = (ctx: DisposableDomTestContext, checked: boolean): void => {
+
+    ctx.evaluate("(() => { const box = " + SWITCH + "; box.focus(); box.checked = " + String(checked) + "; " +
+      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+  };
+
+  // What the switch's card says: its heading, its hint and the switch's label.
+  interface CardWords {
+
+    readonly heading: string;
+    readonly hint: string;
+    readonly label: string;
+  }
+
+  // Reads the switch's card, the first in the side column.
+  const card = (ctx: DisposableDomTestContext): CardWords => ctx.evaluateJson("(() => { const card = " + one(".services-panel-side > .service-card:first-child") +
+    "; return { heading: card.querySelector('h3').textContent, hint: card.querySelector('span').textContent, label: card.querySelector('label').textContent }; })()") as
+    CardWords;
+
+  test("with no list saved the switch is disabled and its card says to save the order first", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    assert.equal(ctx.evaluate(SWITCH + ".disabled"), true, "the switch is disabled");
+    assert.equal(ctx.evaluate(SWITCH + ".getAttribute('data-change-action')"), ACTIONS.saveAutomaticRanking, "the switch saves through its action");
+    assert.deepEqual(card(ctx), { heading: "Automatic Ranking", hint: "Save your order to use automatic ranking.", label: "Rank each channel's sources automatically" },
+      "the side column opens with the switch's card, its hint saying what it waits for");
+  });
+
+  test("with a list saved, a change saves the switch, places the answer's column with the focus kept on the switch, and says whether ranking is on", async () => {
+
+    await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
+
+      try {
+
+        assert.equal(ctx.evaluate(SWITCH + ".disabled"), false, "precondition: the switch is enabled");
+        assert.equal(card(ctx).hint, RANKING_HINT, "the card says what the switch does");
+
+        ctx.evaluate(one(".services-panel-side") + ".setAttribute('data-harness-old', '1');");
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the answer's column takes the place of the one the page held");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the answer's switch reads on");
+        assert.equal(ctx.evaluate("document.activeElement === " + SWITCH), true, "the focus stays on the switch");
+        assert.equal(configModule.CONFIG.channels.automaticRanking, true, "the server holds the switch");
+        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is on.", type: "success" }]);
+
+        setSwitch(ctx, false);
+        await ctx.flushAsync();
+
+        assert.equal(configModule.CONFIG.channels.automaticRanking, false, "the server turns it off");
+        assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic ranking is off.", type: "success" });
+      } finally {
+
+        await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+      }
+    });
+  });
+
+  test("a persistence warning shows after the switch's own toast", async () => {
+
+    await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
+
+      installFetchSpy(ctx, { enabled: true, persistenceWarning: "The file refused.", success: true });
+      setSwitch(ctx, true);
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, [ { text: "Automatic ranking is on.", type: "success" }, { text: "The file refused.", type: "warning" } ]);
+    });
+  });
+
+  /* A change that does not land puts the switch back and says why: a refusal in its own sentence, a refusal carrying none in the switch's own words, and a request
+   * that fails with the routed stub's error.
+   */
+  for(const { answer, outcome, toast } of [
+    { answer: { body: { error: RANKING_NEEDS_LIST_MESSAGE, success: false }, ok: false }, outcome: "the server refuses", toast: RANKING_NEEDS_LIST_MESSAGE },
+    { answer: { body: { success: false }, ok: false }, outcome: "refused with no sentence", toast: "Failed to save automatic ranking." },
+    { answer: { throws: true }, outcome: "whose request fails", toast: "Failed to save automatic ranking: The request failed." }
+  ]) {
+
+    test("a change " + outcome + " puts the switch back and says why", async () => {
+
+      await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
+
+        routeFetch(ctx, { "/config/automatic-ranking": answer });
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "the switch goes back");
+        assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }]);
+      });
+    });
+  }
+
+  test("a change made while a save is out goes once that save lands, and only the last landing places the column and says so", async () => {
+
+    await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
+
+      try {
+
+        holdRequests(ctx, [RANKING]);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+        setSwitch(ctx, false);
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(RANKING_SEEN), 1, "the second change waits for the first answer");
+
+        await releaseHeld(ctx, RANKING);
+
+        assert.equal(ctx.evaluate(RANKING_SEEN), 2, "the first landing sends the newest choice");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "the switch stays as the user left it");
+        assert.deepEqual(settled(ctx).toasts, [], "a landing with a choice behind it says nothing yet");
+
+        await releaseHeld(ctx, RANKING);
+
+        assert.equal(configModule.CONFIG.channels.automaticRanking, false, "the server ends on the newest choice");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "the last answer's switch reads off");
+        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is off.", type: "success" }], "the last landing alone says so");
+      } finally {
+
+        await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+      }
+    });
+  });
+
+  test("a change undone while its save is out sends nothing more once the save lands", async () => {
+
+    await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
+
+      try {
+
+        holdRequests(ctx, [RANKING]);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+        setSwitch(ctx, false);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+        await releaseHeld(ctx, RANKING);
+
+        assert.equal(ctx.evaluate(RANKING_SEEN), 1, "the server already holds the newest choice");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the switch reads on");
+        assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic ranking is on.", type: "success" }]);
+      } finally {
+
+        await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+      }
+    });
   });
 });
 

@@ -166,6 +166,9 @@ That's it! Your channels will appear in the Channels DVR guide. Channels with a 
 
 To tune each channel only from the first source in your order, with no fallback to another source, add `?fallback=off` to the playlist URL: `http://<your-prismcast-host>:5589/playlist?fallback=off`. A channel whose first source cannot play then fails at once with the reason.
 
+If you split your playlists by service with `?service=`, add `fallback=off` to each URL, as in `playlist?service=yttv&fallback=off`.
+Each channel then tunes only on that playlist's service.
+
 ## Quick Start with Plex
 
 PrismCast includes builtin HDHomeRun emulation, allowing Plex to discover it as a network tuner.

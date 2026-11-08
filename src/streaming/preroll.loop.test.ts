@@ -273,7 +273,7 @@ describe("the looping preroll placeholder", () => {
     const capture = new PassThrough();
     const deps = makeTuneDeps({ capture, gate: gate.promise, ...(nativeAttempt ? { nativeAttempt } : {}) });
 
-    const tuned = initializeStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource, preTuned: true, sources: validation.sources },
+    const tuned = initializeStream({ channelName: CHANNEL_KEY, clientAddress: null, preTuned: true, sources: validation.sources },
       deps);
 
     await flushMicrotasks();
@@ -500,8 +500,7 @@ describe("the looping preroll placeholder", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource,
-      req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
+    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
@@ -648,7 +647,7 @@ describe("the looping preroll placeholder", () => {
     const relay = { start: (): void => { /* The relay stores nothing a row reads. */ }, stop: (): void => { /* Nothing to stop. */ } } as unknown as NativeProxy;
 
     await flushMicrotasks();
-    attempt.resolve({ bandwidth: 0, codec: "H264", container: "ts", hasAudio: true, proxy: relay, resolution: null });
+    attempt.resolve({ bandwidth: 0, codec: "H264", container: "ts", frameRate: null, hasAudio: true, proxy: relay, resolution: null });
 
     assert.notEqual(await tuned, null, "the tune completes on its relay");
     assert.equal(tune.entry.hls.prerollLooping, true, "which decides no switch");
@@ -680,18 +679,17 @@ describe("the looping preroll placeholder", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource,
-      req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
+    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
     const parked = waitForPlaylist(entry.id, 30000);
     const relay = { start: (): void => { /* The relay stores nothing a row reads. */ }, stop: (): void => { /* Nothing to stop. */ } } as unknown as NativeProxy;
-    const upgraded = Promise.resolve({ bandwidth: 0, codec: "H264", container, hasAudio, proxy: relay, resolution: null });
+    const upgraded = Promise.resolve({ bandwidth: 0, codec: "H264", container, frameRate: null, hasAudio, proxy: relay, resolution: null });
     const deps = makeTuneDeps({ capture: new PassThrough(), gate: Promise.resolve(undefined), nativeAttempt: upgraded });
 
     assert.notEqual(entry.hls.prerollTimer, null, "precondition: the registration armed the deferred seed");
-    assert.notEqual(await completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry, firstSource: validation.firstSource,
+    assert.notEqual(await completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry,
       sources: validation.sources }, deps), null, "precondition: the tune completes on its relay before the seed's delay");
 
     return { entry, parked };
@@ -759,8 +757,7 @@ describe("the looping preroll placeholder", () => {
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource,
-      req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
+    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
 
     unwinds.push(() => unwindEntry(entry));
 
@@ -789,8 +786,7 @@ describe("the looping preroll placeholder", () => {
 
     assert.ok(validation.valid && (validation.sources.length > 1), "precondition: the channel walks more than one source");
 
-    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, firstSource: validation.firstSource,
-      req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
+    const entry = registerPendingStream({ channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req, sources: validation.sources });
     const timer = entry.hls.prerollTimer;
 
     unwinds.push(() => unwindEntry(entry));
@@ -798,7 +794,7 @@ describe("the looping preroll placeholder", () => {
     // Each attempt's setup holds until the row fails it.
     const attempts: PromiseWithResolvers<StreamSetupResult>[] = [];
     const failed = (): StreamSetupError => new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new Error("navigation refused") });
-    const walk = completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry, firstSource: validation.firstSource, sources: validation.sources },
+    const walk = completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry, sources: validation.sources },
       { ...makeAfterSetupDeps(systemClock), clock: systemClock, setupStream: async (): Promise<StreamSetupResult> => {
 
         const attempt = Promise.withResolvers<StreamSetupResult>();

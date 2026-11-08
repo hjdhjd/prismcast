@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * channel-sources.test.ts: HTTP-level integration coverage for a channel's own source order: the whole-order route that saves one channel's order and switches, and the
- * routes that reset every channel's own order and restore it. The rows read what each route leaves in channels.json, because the stored shape is what decides whether a
- * channel keeps following the service list.
+ * channel-sources.test.ts: HTTP-level integration coverage for a channel's own source order: the whole-order route that saves one channel's order and switches, the
+ * routes that reset every channel's own order and restore it, and the automatic-ranking choice the whole-order route and the editor's save each write. The rows read
+ * what each route leaves in channels.json, because the stored shape is what decides whether a channel keeps following the service list.
  */
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { countOwnOrders, getChannelSource, mutateServiceOrder } from "../../../src/config/services.ts";
@@ -54,6 +54,23 @@ async function putSources(app: BootedApp, key: string, body: Record<string, unkn
 
   return { body: await response.json() as SourcesAnswer, status: response.status };
 }
+
+/**
+ * Sends an editor's save for a channel, the write the editor's one Save makes.
+ * @param app - The booted app.
+ * @param key - The channel key the request names.
+ * @param body - The request body.
+ * @returns The response's status and body.
+ */
+async function putSave(app: BootedApp, key: string, body: Record<string, unknown>): Promise<{ body: SourcesAnswer; status: number }> {
+
+  const response = await fetch(app.urlFor("/config/channels/" + key), { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method: "PUT" });
+
+  return { body: await response.json() as SourcesAnswer, status: response.status };
+}
+
+// abc's identity as its catalog entry reads it, which an editor's save posts beside what it changes.
+const ABC_IDENTITY = { name: "ABC", tags: "Local" };
 
 /**
  * Sends a whole-table order write.
@@ -321,6 +338,115 @@ describe("PUT /config/channels/:key/sources - refusals", () => {
 
       assert.equal((await putSources(app, "cnn", { off: ["cnn-sling"] })).status, 200);
       assert.deepEqual(getChannelSource("cnn"), { off: ["cnn-sling"] });
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+});
+
+describe("a channel's automatic-ranking choice through each write of its sources", () => {
+
+  test("the whole-order route sets the choice, keeps it when the body leaves it out, and clears it with null, patching the channel's row", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const set = await putSources(app, "cnn", { automaticRanking: true });
+
+      assert.equal(set.status, 200);
+      assert.deepEqual(set.body.patch?.rows.map((row) => row.key), ["cnn"], "the row renders again with the choice");
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: true });
+
+      await putSources(app, "cnn", { order: [ "cnn-hulu", "cnn", "cnn-cox", "cnn-yttv" ] });
+
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: true, first: ["cnn-hulu"] }, "an order alone keeps the choice");
+
+      await putSources(app, "cnn", { automaticRanking: false });
+
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: false, first: ["cnn-hulu"] }, "a choice alone keeps the order");
+
+      await putSources(app, "cnn", { automaticRanking: null });
+
+      const file = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
+
+      assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-hulu"] }, "null clears the choice, so the channel follows the Services tab");
+      assert.deepEqual(file.channelSources?.["cnn"], { first: ["cnn-hulu"] }, "the file holds what the cache does");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("the editor's save sets the choice as a change, reads the stored one as none, keeps it through a reset, and clears it with null", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const set = await putSave(app, "abc", { ...ABC_IDENTITY, automaticRanking: true });
+
+      assert.equal(set.body.message, "Channel 'abc' updated successfully.", "a choice alone is a change");
+      assert.deepEqual(getChannelSource("abc"), { automaticRanking: true });
+      assert.equal((await putSave(app, "abc", { ...ABC_IDENTITY, automaticRanking: true })).body.message, "No changes to save.", "the stored choice is none");
+
+      await putSave(app, "abc", { ...ABC_IDENTITY, order: [ "abc-yttv", "abc", "abc-cox", "abc-hulu" ] });
+
+      assert.deepEqual(getChannelSource("abc"), { automaticRanking: true, first: ["abc-yttv"] }, "an order alone keeps the choice");
+
+      await putSave(app, "abc", { ...ABC_IDENTITY, reset: true });
+
+      assert.deepEqual(getChannelSource("abc"), { automaticRanking: true }, "Reset to Service Order leaves the choice");
+
+      await putSave(app, "abc", { ...ABC_IDENTITY, automaticRanking: null });
+
+      assert.equal(getChannelSource("abc"), undefined, "null clears the choice, and a channel holding nothing else holds no choice");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("each write refuses a choice that is neither a boolean nor null with its sentence and writes nothing", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const rename = t.mock.method(fs.promises, "rename");
+
+      for(const automaticRanking of [ "true", 0, {} ]) {
+
+        // eslint-disable-next-line no-await-in-loop -- each refusal is read on its own.
+        for(const answer of [ await putSources(app, "cnn", { automaticRanking }), await putSave(app, "abc", { ...ABC_IDENTITY, automaticRanking }) ]) {
+
+          assert.equal(answer.status, 400, JSON.stringify(automaticRanking));
+          assert.equal(answer.body.error, "automaticRanking must be true, false or null.");
+        }
+      }
+
+      assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
+      assert.equal(getChannelSource("cnn"), undefined);
+      assert.equal(getChannelSource("abc"), undefined);
     } finally {
 
       await mutateServiceOrder([]);

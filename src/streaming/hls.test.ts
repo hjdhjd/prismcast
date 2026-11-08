@@ -23,7 +23,7 @@ import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity,
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
 import { getCaptureCodecString, resolveVideoBitrateMode } from "./codec.ts";
-import { getChannelHealth, loadHealthState, subscribeToHealth } from "../config/health.ts";
+import { getHealthSnapshot, loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -137,7 +137,6 @@ describe("validateChannel", () => {
     assert.equal(result.valid, true);
     assert.deepEqual(result.sources.map((source) => source.key), ["abc"], "no list saved -> the head alone, the canonical key");
     assert.ok(result.sources[0].channel, "resolved channel surfaced");
-    assert.equal(result.firstSource, "abc", "beside the head of the rank, the first source the channel's record is filed under");
   });
 
   test("answers every source the walk names, each resolved under its own key, and the head alone while no list is saved", () => {
@@ -150,7 +149,6 @@ describe("validateChannel", () => {
 
       assert.equal(unlisted.valid, true);
       assert.deepEqual(unlisted.sources.map((source) => source.key), ["cnn"], "no list means no fallback, whatever sources the channel has");
-      assert.equal(unlisted.firstSource, "cnn", "beside the head of the rank");
 
       setServiceOrder([ "direct", "hulu" ]);
 
@@ -159,7 +157,6 @@ describe("validateChannel", () => {
       assert.equal(listed.valid, true);
       assert.deepEqual(listed.sources.map((source) => source.key), [ "cnn", "cnn-hulu" ], "a saved list walks every source it holds, in rank order");
       assert.equal(listed.sources[1]?.channel.url, PREDEFINED_CHANNELS["cnn-hulu"]?.url, "each source resolves under its own key");
-      assert.equal(listed.firstSource, "cnn", "beside the head of the rank");
     } finally {
 
       setServiceOrder([]);
@@ -178,7 +175,6 @@ describe("validateChannel", () => {
 
       assert.equal(overridden.valid, true);
       assert.deepEqual(overridden.sources.map((source) => source.key), ["cnn"], "a profile chosen for one source's site tries that source alone");
-      assert.equal(overridden.firstSource, "cnn", "which is the head of the rank the answer carries beside it");
     } finally {
 
       setServiceOrder([]);
@@ -204,7 +200,6 @@ describe("validateChannel", () => {
       assert.equal(walking.valid && walking.sources[0].key, "cnn-hulu", "precondition: an ordinary tune tries the failed head last");
       assert.equal(held.valid, true);
       assert.deepEqual(held.sources.map((source) => source.key), ["cnn"], "fallback turned off tries the head of the rank alone");
-      assert.equal(held.firstSource, "cnn", "which is the head of the rank the answer carries beside it");
     } finally {
 
       setServiceOrder([]);
@@ -227,7 +222,6 @@ describe("validateChannel", () => {
 
       assert.equal(result.valid, true, "the channel validates");
       assert.equal(result.sources[0].key, "abc", "the first source is the canonical");
-      assert.equal(result.firstSource, "abc", "and so is the head of the rank");
       assert.ok(result.sources[0].channel, "the channel is populated");
       assert.equal(warnSpy.mock.callCount(), 0, "nothing warns");
     } finally {
@@ -247,7 +241,6 @@ describe("validateChannel", () => {
       assert.equal(variant.valid, true);
       assert.deepEqual(variant.sources.map((source) => source.key), ["cnn-yttv"], "the variant key answers itself");
       assert.equal(variant.sources[0].channel.url, PREDEFINED_CHANNELS["cnn-yttv"]?.url, "the tune reads the variant's own URL");
-      assert.equal(variant.firstSource, "cnn-yttv", "as the head of its rank");
 
       setServiceOrder([ "direct", "hulu", "yttv" ]);
 
@@ -255,7 +248,6 @@ describe("validateChannel", () => {
 
       assert.equal(listed.valid, true);
       assert.deepEqual(listed.sources.map((source) => source.key), ["cnn-yttv"], "a URL naming an eligible source tunes it alone, whatever follows it");
-      assert.equal(listed.firstSource, "cnn-yttv", "as the head of its rank");
 
       setServiceOrder([ "direct", "hulu" ]);
 
@@ -263,7 +255,6 @@ describe("validateChannel", () => {
 
       assert.equal(filtered.valid, true);
       assert.deepEqual(filtered.sources.map((source) => source.key), ["cnn"], "a variant off the list gives way to the channel's head alone");
-      assert.equal(filtered.firstSource, "cnn", "which is the head of the rank");
     } finally {
 
       setServiceOrder([]);
@@ -954,11 +945,11 @@ describe("handleHLSPlaylist: a setup failure before the first playlist", () => {
 
 describe("handleSetupFailure: a failure that follows the stream's own termination", () => {
 
-  test("a failure on an unregistered stream marks no channel, terminates nothing, and is noted at debug", async (t) => {
+  test("a failure on an unregistered stream records no result, terminates nothing, and is noted at debug", async (t) => {
 
     /* A stream terminated mid-setup is gone from the registry by the time its setup's failure arrives, the termination's abort having ended the setup's waits.
-     * That failure is the termination's consequence, so it marks no channel against a tune that never got to finish and logs no second termination. The row
-     * reads the health store's own events for a mark; the store is loaded on a test clock in a scratch data directory, so even a mark could write nothing.
+     * That failure is the termination's consequence, so it records no result against a tune that never got to finish and logs no second termination. The row
+     * reads the health store's own events for a result; the store is loaded on a test clock in a scratch data directory, so even a result could write nothing.
      */
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-health-"));
 
@@ -983,7 +974,7 @@ describe("handleSetupFailure: a failure that follows the stream's own terminatio
       const endedLines = debug.mock.calls.filter((call) => (call.arguments[0] === "streaming:setup") &&
         String(call.arguments[1]).startsWith("Stream setup for %s ended with the stream's termination"));
 
-      assert.equal(marks.length, 0, "no channel was marked failed");
+      assert.equal(marks.length, 0, "no result was recorded");
       assert.equal(log.lines().filter(({ level }) => level === "info").length, 0, "no termination was logged");
       assert.equal(warn.mock.calls.length + error.mock.calls.length, 0, "and the failure was not logged as a setup failure");
       assert.equal(endedLines.length, 1, "it was noted once, at debug");
@@ -1000,14 +991,14 @@ describe("handleSetupFailure: a tune the browser refused", () => {
   /**
    * Runs one setup failure for a predefined channel on a registered pending entry whose one attempt tried the channel's Hulu source and settled as the walk
    * reads the failure, over a health store loaded on a test clock in a scratch data directory, and reads what the failure did: the status it recorded on the
-   * entry, whether it terminated the entry, the channels the health store's own events marked, the record a mark left for the channel's source, and the lines it
-   * logged at debug and at warn.
+   * entry, whether it terminated the entry, the channels the health store's own events named, the results the store holds, and the lines it logged at debug
+   * and at warn.
    * @param t - The test context whose mock registry restores the log methods at row end.
    * @param failure - The setup failure the row hands over.
    * @returns What the failure did.
    */
-  async function runFailure(t: TestContext, failure: StreamSetupError): Promise<{ debugLines: unknown[][]; marks: string[]; record: ReturnType<typeof getChannelHealth>;
-    recorded: boolean; terminated: boolean; warnings: number; }> {
+  async function runFailure(t: TestContext, failure: StreamSetupError): Promise<{ debugLines: unknown[][]; marks: string[]; recorded: boolean;
+    results: string[]; terminated: boolean; warnings: number; }> {
 
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-refusal-"));
 
@@ -1032,8 +1023,8 @@ describe("handleSetupFailure: a tune the browser refused", () => {
 
         debugLines: debug.mock.calls.filter((call) => call.arguments[0] === "streaming:setup").map((call) => call.arguments),
         marks,
-        record: getChannelHealth("refused-tune-channel", "refused-tune-channel-hulu"),
         recorded: entry.hls.setupFailure !== null,
+        results: Object.keys(getHealthSnapshot().sources),
         terminated: getStream(entry.id) === undefined,
         warnings: warn.mock.callCount()
       };
@@ -1045,16 +1036,16 @@ describe("handleSetupFailure: a tune the browser refused", () => {
     }
   }
 
-  test("a refusal by a browser marked unable to start captures marks no channel and is noted at debug, its status and termination standing", async (t) => {
+  test("a refusal by a browser marked unable to start captures records no result and is noted at debug, its status and termination standing", async (t) => {
 
-    // The browser's state is no evidence about the channel, which did nothing, and the mark's alarm already told the operator once, so a refusal that recurs on
-    // every client retry marks nothing and warns about nothing. What the client reads, and the entry's end, stand as for every failure.
+    // The attempt's own settle wrote its result, and the mark's alarm already told the operator once, so a refusal that recurs on every client retry records
+    // nothing more and warns about nothing. What the client reads, and the entry's end, stand as for every failure.
     const outcome = await runFailure(t, new StreamSetupError("Browser temporarily unavailable.", 503, "Please retry shortly.",
       { cause: new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 }) }));
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
     assert.equal(outcome.terminated, true, "the entry is terminated");
-    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.deepEqual(outcome.marks, [], "no result was recorded");
     assert.equal(outcome.warnings, 0, "no warning was logged");
     assert.equal(outcome.debugLines.length, 1, "the refusal was noted once, at debug");
     assert.equal(outcome.debugLines[0]?.[1], "The browser refused the tune for %s: %s.", "in the refusal's own line");
@@ -1067,32 +1058,32 @@ describe("handleSetupFailure: a tune the browser refused", () => {
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
     assert.equal(outcome.terminated, true, "the entry is terminated");
-    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.deepEqual(outcome.marks, [], "no result was recorded");
     assert.equal(outcome.warnings, 0, "no warning was logged");
     assert.equal(outcome.debugLines.length, 1, "the refusal was noted once, at debug");
   });
 
-  test("a service's stream limit marks no channel, its status, termination and one warning standing", async (t) => {
+  test("a service's stream limit records no result at the walk's end, its status, termination and one warning standing", async (t) => {
 
-    // The service is busy rather than the channel failing, so the limit marks nothing, and its one line is the warning that reports the tune's failure.
+    // The attempt's own settle wrote its excused result, so the walk's end records nothing more, and its one line is the warning that reports the tune's failure.
     const outcome = await runFailure(t, new StreamSetupError("Tune failed: Stub TV is at its stream limit.", 503, "Stub TV is at its stream limit. Try again " +
       "once a stream on it ends.", { cause: new StreamLimitError("Stub TV") }));
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
     assert.equal(outcome.terminated, true, "the entry is terminated");
-    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.deepEqual(outcome.marks, [], "no result was recorded");
     assert.equal(outcome.warnings, 1, "the failure was warned about once");
     assert.equal(outcome.debugLines.length, 0, "with no refusal line");
   });
 
-  test("a setup failure with no refusal behind it still marks the channel and warns, the control", async (t) => {
+  test("a setup failure with no refusal behind it warns and records no result of its own, its attempt having written one as it settled", async (t) => {
 
     const outcome = await runFailure(t, new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new Error("navigation refused") }));
 
     assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
     assert.equal(outcome.terminated, true, "the entry is terminated");
-    assert.deepEqual(outcome.marks, ["refused-tune-channel"], "the channel was marked failed");
-    assert.equal(outcome.record?.source, "refused-tune-channel-hulu", "naming the source the tune tried, standing under it as the first source");
+    assert.deepEqual(outcome.marks, [], "the walk's end records nothing, each attempt writing its own result as it settles");
+    assert.deepEqual(outcome.results, [], "so the store holds no result the attempts did not write");
     assert.equal(outcome.warnings, 1, "and the failure was warned about once");
     assert.equal(outcome.debugLines.length, 0, "with no refusal line");
   });

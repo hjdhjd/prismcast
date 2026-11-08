@@ -206,7 +206,7 @@ describe("setupStream - a browser that can no longer start captures", () => {
     assert.equal(failure.statusCode, 503);
     assert.equal(failure.userMessage, "The capture system is recovering. Please retry shortly.", "with the recovering message");
     assert.equal(errors.count, 0, "quietly");
-    assert.deepEqual(classifyTuneFailure(failure), { kind: "stop", marks: false, phrase: "did not start playing", reason: "unplayed" },
-      "and a walk stops on it, marking nothing");
+    assert.deepEqual(classifyTuneFailure(failure), { excused: true, kind: "stop", marks: false, phrase: "did not start playing", reason: "unplayed" },
+      "and a walk stops on it, excused, counting against no source");
   });
 });

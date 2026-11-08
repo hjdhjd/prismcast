@@ -11,7 +11,7 @@
  * inserted among them makes the tests after it fail loudly on their byte comparison rather than pass while measuring nothing.
  */
 import { describe, test } from "node:test";
-import { flushHealthStateNow, getChannelHealth, loadHealthState, markChannelSuccess } from "./health.ts";
+import { flushHealthStateNow, loadHealthState, markSourcePlayed, readChannelTune } from "./health.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -83,9 +83,8 @@ describe("health state persistence load gate", () => {
       const after = await readFile(getHealthFilePath(), "utf8");
 
       assert.equal(after, seeded, "the shutdown flush that landed mid-load left health.json byte-identical");
-      assert.deepEqual(getChannelHealth("boot-guard-midload-channel", "boot-guard-midload-channel"),
-        { source: "boot-guard-midload-channel", status: "success", timestamp: now },
-        "the load still hydrated the maps from the seeded file");
+      assert.deepEqual(readChannelTune([{ channel: { url: "https://midload.test/live" }, domain: "midload.test", sourceKey: "boot-guard-midload-channel" }]),
+        { source: "boot-guard-midload-channel", status: "success", timestamp: now }, "the load still hydrated the maps from the seeded file");
     });
   });
 
@@ -101,13 +100,13 @@ describe("health state persistence load gate", () => {
 
       const channelKey = "boot-guard-armed-" + String(Math.random());
 
-      markChannelSuccess(channelKey, { domain: "armed.test", firstSource: channelKey, source: channelKey });
+      markSourcePlayed(channelKey, { channel: { url: "https://armed.test/live" }, domain: "armed.test", source: channelKey });
 
       await flushHealthStateNow();
 
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
 
-      assert.ok(written.channels[channelKey], "the mark reached disk once the completed load had armed persistence");
+      assert.ok(written.sources[channelKey], "the mark reached disk once the completed load had armed persistence");
     });
   });
 
@@ -117,7 +116,7 @@ describe("health state persistence load gate", () => {
 
       initializeDataDir(dir);
 
-      /* Seed entries well past the TTL - a channel entry and a VERIFIED domain entry, since needs-sign-in entries are exempt from expiry by design and would
+      /* Seed entries well past the TTL - a channel record and a VERIFIED domain entry, since needs-sign-in entries are exempt from expiry by design and would
        * survive the load. The load drops both, so the maps are genuinely empty while the gate is armed, and the flush that follows must persist that emptiness:
        * a machine that was off for over a week has to shed its stale record rather than keep it alive. An implementation gating on the maps' own emptiness
        * instead of on the load would preserve the stale content here, which is the escape this test exists to catch.
@@ -136,9 +135,9 @@ describe("health state persistence load gate", () => {
       await loadHealthState(null);
       await flushHealthStateNow();
 
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown>; domains: Record<string, unknown> };
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { domains: Record<string, unknown>; sources: Record<string, unknown> };
 
-      assert.deepEqual(written.channels, {}, "the expired channel entry was shed from disk");
+      assert.deepEqual(written.sources, {}, "the expired channel record's result was shed from disk");
       assert.deepEqual(written.domains, {}, "the expired domain entry was shed from disk");
     });
   });

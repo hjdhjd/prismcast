@@ -166,6 +166,10 @@ export interface HLSConfig {
  */
 export interface ChannelsConfig {
 
+  // Whether automatic ranking orders each channel's sources by how reliably they play and then by picture, the user's order breaking ties, for every channel
+  // that follows the Services tab rather than choosing for itself.
+  automaticRanking: boolean;
+
   // Sort direction for the channels table.
   channelSortDirection: SortDirection;
 
