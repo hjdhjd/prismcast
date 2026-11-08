@@ -2742,3 +2742,17 @@ const allDefinitions = { ...BASE_CHANNEL_DEFINITIONS, ...generatePacificDefiniti
 const CHANNELS = flattenChannelDefinitions(allDefinitions);
 
 export { CHANNELS, CHANNELS as PREDEFINED_CHANNELS };
+
+// The channels whose catalog definition has a site entry, which the flattener makes their canonical.
+const SITE_CANONICAL_KEYS: ReadonlySet<string> = new Set(Object.entries(allDefinitions)
+  .filter(([ , definition ]) => Object.hasOwn(definition.services, SITE_KEY)).map(([key]) => key));
+
+/**
+ * Reports whether a channel's catalog definition has a site entry, the channel's own website.
+ * @param canonicalKey - The canonical channel key.
+ * @returns True when the catalog's canonical entry for this key is the channel's own site.
+ */
+export function hasSiteEntry(canonicalKey: string): boolean {
+
+  return SITE_CANONICAL_KEYS.has(canonicalKey);
+}

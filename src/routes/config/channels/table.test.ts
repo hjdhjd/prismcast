@@ -399,6 +399,36 @@ describe("generateChannelsPanel", () => {
     assert.equal(pattern, CHANNEL_KEY_PATTERN, "the attribute reads the one rule rather than a copy of it");
   });
 
+  test("the Quick Actions menu shows one divider above the column actions, and none when no column action shows", () => {
+
+    /**
+     * Reads the dividers between the menu's last scope toggle and its first column action.
+     * @param visibleColumns - The columns the panel renders under.
+     * @returns Each divider's markup.
+     */
+    const dividersAboveColumnActions = (visibleColumns: string[]): string[] => {
+
+      CONFIG.channels.visibleColumns = visibleColumns;
+
+      const html = generateChannelsPanel();
+      const start = html.lastIndexOf("quick-action-count", html.indexOf("id=\"quick-action-autonumber\""));
+
+      return html.slice(start, html.indexOf("id=\"quick-action-autonumber\"")).match(/<div class="dropdown-divider"[^>]*>/gu) ?? [];
+    };
+
+    const originalVisibleColumns = CONFIG.channels.visibleColumns;
+
+    try {
+
+      assert.deepEqual(dividersAboveColumnActions(["channelNumber"]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\">"], "one divider shows");
+      assert.deepEqual(dividersAboveColumnActions(["hdhrEnabled"]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\">"], "one divider shows");
+      assert.deepEqual(dividersAboveColumnActions([]), ["<div class=\"dropdown-divider\" id=\"quick-action-divider\" style=\"display: none;\">"], "it hides with them");
+    } finally {
+
+      CONFIG.channels.visibleColumns = originalVisibleColumns;
+    }
+  });
+
   test("every sortable header names a field the server sorts by", () => {
 
     // A header's field is the sort preference its click saves, and the display-prefs endpoint refuses a field outside the server's sort fields, so a header naming

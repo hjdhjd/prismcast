@@ -25,7 +25,7 @@ describe("parseChannelsFile", () => {
     const result = parseChannelsFile("{}");
 
     assert.deepEqual(result.channels, {});
-    assert.deepEqual(result.serviceSelections, {});
+    assert.deepEqual(result.legacySelections, {});
     assert.deepEqual(result.tagRegistry, { deletedTags: [], tags: [] });
     assert.deepEqual(result.migrationsApplied, []);
     assert.equal(result.schemaVersion, 1, "files predating schemaVersion are treated as v1");
@@ -79,7 +79,7 @@ describe("parseChannelsFile", () => {
      */
     const result = parseChannelsFile(JSON.stringify({ providerSelections: { abc: "abc-hulu" } }));
 
-    assert.deepEqual(result.serviceSelections, { abc: "abc-hulu" }, "legacy providerSelections is accepted");
+    assert.deepEqual(result.legacySelections, { abc: "abc-hulu" }, "legacy providerSelections is accepted");
   });
 
   test("extracts only string-valued entries from serviceSelections", () => {
@@ -89,7 +89,7 @@ describe("parseChannelsFile", () => {
     const raw = JSON.stringify({ serviceSelections: { abc: "abc-hulu", also: { nested: "object" }, broken: 42 } });
     const result = parseChannelsFile(raw);
 
-    assert.deepEqual(result.serviceSelections, { abc: "abc-hulu" });
+    assert.deepEqual(result.legacySelections, { abc: "abc-hulu" });
   });
 
   test("ignores serviceSelections when not an object", () => {
@@ -98,7 +98,7 @@ describe("parseChannelsFile", () => {
      */
     const result = parseChannelsFile(JSON.stringify({ serviceSelections: [ "not", "an", "object" ] }));
 
-    assert.deepEqual(result.serviceSelections, {});
+    assert.deepEqual(result.legacySelections, {});
   });
 
   test("extracts tagRegistry tags and deletedTags arrays, sorts them, and drops non-string entries", () => {
@@ -200,6 +200,48 @@ describe("parseChannelsFile", () => {
   });
 });
 
+describe("parseChannelsFile: channelSources", () => {
+
+  test("takes the choices apart from the channels, so the key never lists as a channel", () => {
+
+    const result = parseChannelsFile(JSON.stringify({
+
+      abc: { name: "ABC", url: "https://example.test/abc" },
+      channelSources: { abc: { automaticRanking: true, first: ["abc-hulu"], off: ["abc"] } }
+    }));
+
+    assert.deepEqual(result.channelSources, { abc: { automaticRanking: true, first: ["abc-hulu"], off: ["abc"] } });
+    assert.deepEqual(Object.keys(result.channels), ["abc"], "only the channel is a channel");
+  });
+
+  test("drops the fields and entries that are not a choice, and an inherited name never lands", () => {
+
+    const raw = "{ \"channelSources\": { \"__proto__\": { \"first\": [\"polluted\"] }, " +
+      "\"abc\": { \"automaticRanking\": \"yes\", \"first\": [ \"abc-hulu\", 7 ], \"off\": \"abc\" }, \"bad\": 7, \"list\": [] } }";
+    const result = parseChannelsFile(raw);
+
+    assert.deepEqual(Object.keys(result.channelSources), ["abc"]);
+    assert.deepEqual(result.channelSources["abc"], { first: ["abc-hulu"] }, "the one list of strings stands");
+    assert.equal(Object.getPrototypeOf(result.channelSources), Object.prototype, "the record's prototype stands");
+  });
+
+  test("ignores a channelSources that is not an object", () => {
+
+    assert.deepEqual(parseChannelsFile(JSON.stringify({ channelSources: [ "not", "an", "object" ] })).channelSources, {});
+    assert.deepEqual(parseChannelsFile(JSON.stringify({ channelSources: null })).channelSources, {});
+  });
+
+  test("reads a file's old selections apart, and a write of the file never holds them", () => {
+
+    const result = parseChannelsFile(JSON.stringify({ schemaVersion: 4, serviceSelections: { abc: "abc-hulu" } }));
+
+    assert.deepEqual(result.legacySelections, { abc: "abc-hulu" });
+    assert.deepEqual(result.channelSources, {});
+    assert.equal("serviceSelections" in (prepareChannelsForWrite(result) as Record<string, unknown>), false);
+    assert.equal("legacySelections" in (prepareChannelsForWrite(result) as Record<string, unknown>), false);
+  });
+});
+
 describe("prepareChannelsForWrite", () => {
 
   /* Conditional emission: the writer omits empty top-level metadata fields so the on-disk file stays minimal. Three independently-conditional writes
@@ -210,17 +252,18 @@ describe("prepareChannelsForWrite", () => {
 
     const output = prepareChannelsForWrite({
 
+      channelSources: {},
       channels: { "mychannel": { name: "My", url: "https://example.com" } },
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 3,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: [] }
     }) as Record<string, unknown>;
 
     assert.equal(output["schemaVersion"], 3);
     assert.ok(output["mychannel"], "channel entries are spread to the top level");
     assert.equal("migrationsApplied" in output, false, "empty array omitted");
-    assert.equal("serviceSelections" in output, false, "empty object omitted");
+    assert.equal("channelSources" in output, false, "empty object omitted");
     assert.equal("tagRegistry" in output, false, "empty registry omitted");
   });
 
@@ -228,38 +271,42 @@ describe("prepareChannelsForWrite", () => {
 
     const output = prepareChannelsForWrite({
 
+      channelSources: {},
       channels: {},
+      legacySelections: {},
       migrationsApplied: ["Stamp variants"],
       schemaVersion: 3,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: [] }
     }) as Record<string, unknown>;
 
     assert.deepEqual(output["migrationsApplied"], ["Stamp variants"]);
   });
 
-  test("emits serviceSelections only when it has at least one entry", () => {
+  test("emits channelSources only when it has at least one entry", () => {
 
     const output = prepareChannelsForWrite({
 
+      channelSources: { abc: { first: ["abc-hulu"] } },
       channels: {},
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 3,
-      serviceSelections: { abc: "abc-hulu" },
       tagRegistry: { deletedTags: [], tags: [] }
     }) as Record<string, unknown>;
 
-    assert.deepEqual(output["serviceSelections"], { abc: "abc-hulu" });
+    assert.deepEqual(output["channelSources"], { abc: { first: ["abc-hulu"] } });
+    assert.equal("serviceSelections" in output, false, "the old key is never written");
   });
 
   test("emits tagRegistry when tags is non-empty", () => {
 
     const output = prepareChannelsForWrite({
 
+      channelSources: {},
       channels: {},
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 3,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: ["Custom"] }
     }) as Record<string, unknown>;
 
@@ -272,10 +319,11 @@ describe("prepareChannelsForWrite", () => {
      */
     const output = prepareChannelsForWrite({
 
+      channelSources: {},
       channels: {},
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 3,
-      serviceSelections: {},
       tagRegistry: { deletedTags: ["Sports"], tags: [] }
     }) as Record<string, unknown>;
 
@@ -286,10 +334,11 @@ describe("prepareChannelsForWrite", () => {
 
     const output = prepareChannelsForWrite({
 
+      channelSources: {},
       channels: { "abc": { name: "ABC Custom" }, "nbc": { name: "NBC Custom" } },
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 3,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: [] }
     }) as Record<string, unknown>;
 

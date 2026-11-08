@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services-and-login.test.ts: DOM-runtime coverage for the services and login of the configuration-tab client-side script (src/routes/root/scripts/config.ts):
- * the service pills, the service filter, the bulk service assignment, a channel's service selection, and the login. The harness and the guidance for adding
+ * the service pills, the service filter, a channel's service selection, and the login. The harness and the guidance for adding
  * tests sit in config-runtime.helpers.ts. The rows where an action of the channels script lands in the service filter run that script beside this one, as
  * the page does, and a describe of its own holds that each harness this suite boots closes its page when a script throws during setup.
  */
@@ -107,11 +107,23 @@ function recordPatchFilters(ctx: DisposableDomTestContext): void {
  * Saves a service filter through the booted server's own route, from the test process. The configuration outlives a page context, so the next page boots served
  * with the filter, and a row that saves one saves the empty filter again at its end.
  * @param ctx - A page on the booted server.
- * @param enabledServices - The filter to save.
+ * @param services - The filter to save.
  */
-async function saveFilterOnServer(ctx: DisposableDomTestContext, enabledServices: readonly string[]): Promise<void> {
+async function saveFilterOnServer(ctx: DisposableDomTestContext, services: readonly string[]): Promise<void> {
 
-  await postJson(ctx, "/config/service-filter", { enabledServices });
+  await postJson(ctx, "/config/service-order", { services });
+}
+
+/**
+ * Has the page's stubbed fetch answer a list save with the list it was sent, as the route answers the list it wrote, so the record a save lands takes from the answer
+ * holds what the row posted. The stub keeps recording each call and answering its other fields.
+ * @param ctx - A page whose fetch is stubbed.
+ */
+function answerListSaves(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { const stub = window.fetch; window.fetch = (url, options) => (url === '/config/service-order') ? stub(url, options).then((answer) => " +
+    "answer.json()" +
+    ".then((body) => ({ ok: answer.ok, json: () => Promise.resolve({ ...body, services: JSON.parse(options.body).services }) }))) : stub(url, options); })();");
 }
 
 /**
@@ -197,7 +209,7 @@ describe("config.ts: window.selectServicePill", () => {
 
 describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
 
-  test("toggleServiceTag POSTs /config/service-filter with the channel-table's currently-enabled tags", async () => {
+  test("toggleServiceTag POSTs /config/service-order with the channel-table's currently-enabled tags", async () => {
 
     /* toggleServiceTag reads channelTable.getEnabledFilterTags() and POSTs the array. getEnabledFilterTags scopes to .provider-dropdown-menu, reads each enabled
      * (non-disabled) checkbox by its data-tag attribute, and collapses to [] when every checkbox is checked. We seed two checkboxes with one checked, fire the
@@ -223,20 +235,21 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     );
 
     installFetchSpy(ctx, { success: true });
+    answerListSaves(ctx);
     ctx.evaluate("window.toggleServiceTag(document.getElementById('prov-cb-a'))");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.equal(calls[0]!.url, "/config/service-filter");
+    assert.equal(calls[0]!.url, "/config/service-order");
     assert.equal(calls[0]!.method, "POST");
 
-    const body = JSON.parse(calls[0]!.body ?? "{}") as { enabledServices: string[] };
+    const body = JSON.parse(calls[0]!.body ?? "{}") as { services: string[] };
 
-    assert.deepEqual(body.enabledServices, ["a"], "only the checked tag must appear in the enabledServices array");
+    assert.deepEqual(body.services, ["a"], "only the checked tag must appear in the services array");
   });
 
-  test("removeServiceChip with a matching dropdown checkbox unchecks it and triggers a service-filter POST", async () => {
+  test("removeServiceChip with a matching dropdown checkbox unchecks it and triggers a service-order POST", async () => {
 
     /* removeServiceChip prefers the dropdown-checkbox path: find input[data-tag=<tag>] in .provider-dropdown-menu, uncheck it, and call toggleServiceTag. The
      * resulting fetch is the witness.
@@ -250,13 +263,14 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     );
 
     installFetchSpy(ctx, { success: true });
+    answerListSaves(ctx);
     ctx.evaluate("window.removeServiceChip('x')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.equal(calls.length, 1, "exactly one POST must fire (via the matched checkbox path)");
-    assert.equal(calls[0]!.url, "/config/service-filter");
+    assert.equal(calls[0]!.url, "/config/service-order");
   });
 
   test("removeServiceChip for an orphaned chip, with no other chip and every service box unchecked, saves the channel websites alone", async () => {
@@ -274,12 +288,13 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     assert.deepEqual(chipTags(ctx), ["orphan"], "precondition: the orphaned chip is the only chip");
 
     installFetchSpy(ctx, { success: true });
+    answerListSaves(ctx);
     ctx.evaluate("window.removeServiceChip('orphan')");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.deepEqual(calls.map(({ body, url }) => [ url, JSON.parse(body ?? "{}") as unknown ]), [[ "/config/service-filter", { enabledServices: ["direct"] } ]],
+    assert.deepEqual(calls.map(({ body, url }) => [ url, JSON.parse(body ?? "{}") as unknown ]), [[ "/config/service-order", { services: ["direct"] } ]],
       "the save posts the channel websites alone");
   });
 
@@ -293,13 +308,14 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     assert.ok(Number(ctx.evaluate("document.querySelectorAll(" + SERVICE_BOXES + ").length")) > 0, "precondition: the served menu renders a box per service");
 
     installFetchSpy(ctx, { success: true });
+    answerListSaves(ctx);
     ctx.evaluate("for(const box of document.querySelectorAll(" + SERVICE_BOXES + ")) box.checked = false;");
     ctx.evaluate("window.toggleServiceTag(document.querySelector(" + SERVICE_BOXES + "))");
     await ctx.flushAsync();
 
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
-    assert.deepEqual(calls.map(({ body, url }) => [ url, JSON.parse(body ?? "{}") as unknown ]), [[ "/config/service-filter", { enabledServices: ["direct"] } ]],
+    assert.deepEqual(calls.map(({ body, url }) => [ url, JSON.parse(body ?? "{}") as unknown ]), [[ "/config/service-order", { services: ["direct"] } ]],
       "the save posts the channel websites alone");
     assert.ok(filterButtonText(ctx).includes("Channel websites only"), "the button names the channel websites alone");
   });
@@ -314,6 +330,7 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     assert.ok(Number(ctx.evaluate("document.querySelectorAll(" + SERVICE_BOXES + ").length")) > 1, "precondition: the served menu renders several services");
 
     installFetchSpy(ctx, { success: true });
+    answerListSaves(ctx);
     ctx.evaluate("document.querySelector(" + SERVICE_BOXES + ").checked = false;");
     ctx.evaluate("window.toggleServiceTag(document.querySelector(" + SERVICE_BOXES + "))");
     await ctx.flushAsync();
@@ -324,11 +341,11 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     ctx.evaluate("window.toggleServiceTag(document.querySelector(" + SERVICE_BOXES + "))");
     await ctx.flushAsync();
 
-    const bodies = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ body }) => JSON.parse(body ?? "{}") as { enabledServices: string[] });
+    const bodies = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).map(({ body }) => JSON.parse(body ?? "{}") as { services: string[] });
 
     assert.ok(filtered.includes("Filtered"), "the button reads Filtered while some services are checked");
-    assert.ok((bodies[0]?.enabledServices.length ?? 0) > 0, "the first save posts the checked services");
-    assert.deepEqual(bodies[1], { enabledServices: [] }, "checking every service again saves the empty filter");
+    assert.ok((bodies[0]?.services.length ?? 0) > 0, "the first save posts the checked services");
+    assert.deepEqual(bodies[1], { services: [] }, "checking every service again saves the empty filter");
     assert.ok(filterButtonText(ctx).includes("All Services"), "the button reads All Services");
   });
 
@@ -351,7 +368,7 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
 
       assert.ok(before.some((box) => box.checked), "precondition: the served menu checks a service");
 
-      routeFetch(ctx, { "/config/service-filter": answer });
+      routeFetch(ctx, { "/config/service-order": answer });
       ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll(" + SERVICE_BOXES + ")).find((b) => b.checked); box.checked = false;" +
         " window.toggleServiceTag(box); })();");
       await ctx.flushAsync();
@@ -370,7 +387,7 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
    * takes the save as it is made, so each row saves the empty filter again at its end.
    */
   const rowEdit: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
-  const filterSave: HeldRequest = { method: "POST", urlEnd: "/config/service-filter" };
+  const filterSave: HeldRequest = { method: "POST", urlEnd: "/config/service-order" };
 
   /**
    * Holds a menu save of the first service alone, then applies the abc row's HDHomeRun patch while the save is out.
@@ -394,7 +411,7 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     await releaseHeld(ctx, rowEdit);
 
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: the row patch applied");
-    assert.deepEqual(ctx.evaluateJson("window.harnessHeld.map((held) => held.id)"), ["POST /config/service-filter"], "precondition: the filter save is still out");
+    assert.deepEqual(ctx.evaluateJson("window.harnessHeld.map((held) => held.id)"), ["POST /config/service-order"], "precondition: the filter save is still out");
 
     return { kept, served };
   };
@@ -463,14 +480,15 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     ctx.evaluate("window.applySavedServiceFilter(" + JSON.stringify([kept]) + ");");
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<form id=\"harness-add-form\"><input name=\"name\" value=\"Warned\"></form>');");
     installFetchSpy(ctx, { message: "Added.", serviceWarning: { serviceLabel: "Enabled Service", serviceTag: enabled }, success: true });
+    answerListSaves(ctx);
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('harness-add-form') }, 'add');");
     await ctx.flushAsync();
     ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
     await ctx.flushAsync();
 
-    const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-filter");
+    const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-order");
 
-    assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ enabledServices: [ kept, enabled ] }], "the action should save both services");
+    assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ services: [ kept, enabled ] }], "the action should save both services");
     assert.deepEqual(serviceBoxes(ctx).filter((box) => box.checked).map((box) => box.tag), [ kept, enabled ],
       "the enabled service's box should be checked beside the kept one");
   });
@@ -489,7 +507,8 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     assert.notDeepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "precondition: the served counts differ from the ones the save answers with");
 
     ctx.evaluate("window.applySavedServiceFilter(" + JSON.stringify([kept]) + ");");
-    routeFetch(ctx, { "/config/service-filter": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
+    routeFetch(ctx, { "/config/service-order": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
+    answerListSaves(ctx);
     recordPatchFilters(ctx);
     ctx.evaluate("window.showServiceFilterWarning({ serviceLabel: 'Enabled Service', serviceTag: " + JSON.stringify(enabled) + " });");
     ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
@@ -568,7 +587,7 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
         assert.ok((served.length > 0) && served.every((box) => !box.checked), "precondition: the served menu renders its service boxes unchecked");
         assert.deepEqual(chipTags(ctx), [], "precondition: the page shows no chip");
 
-        routeFetch(ctx, { "/config/service-filter": answer });
+        routeFetch(ctx, { "/config/service-order": answer });
         ctx.evaluate("(() => { const box = document.querySelector(" + SERVICE_BOXES + "); box.checked = true; window.toggleServiceTag(box); })();");
         await ctx.flushAsync();
 
@@ -605,13 +624,14 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
       assert.ok((tag !== undefined) && served.every((box) => !box.checked), "precondition: the served menu renders its service boxes unchecked");
 
       installFetchSpy(ctx, { success: true });
+      answerListSaves(ctx);
       ctx.evaluate("window.showServiceFilterWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(tag) + " });");
       ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
       await ctx.flushAsync();
 
-      const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-filter");
+      const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-order");
 
-      assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ enabledServices: [tag] }], "the action should save the warned service alone");
+      assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ services: [tag] }], "the action should save the warned service alone");
     } finally {
 
       await saveFilterOnServer(ctx, []);
@@ -657,7 +677,8 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
       await using ctx = await setupPageScripts();
 
       routeFetch(ctx, { "/auth/done": { body: { success: true } }, "/config/channels/setup-completed": { body: { success: true } },
-        "/config/service-filter": { body: { success: true } } });
+        "/config/service-order": { body: { success: true } } });
+      answerListSaves(ctx);
 
       const tag = await saveFirstService(ctx);
       const saved = serviceBoxes(ctx).map((box) => ({ checked: box.tag === tag, tag: box.tag }));
@@ -678,7 +699,7 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
       assert.deepEqual(serviceBoxes(ctx), saved, "the boxes should still check the saved service alone");
       assert.deepEqual(chipTags(ctx), [tag], "the chips should still name the saved service");
 
-      routeFetch(ctx, { "/config/service-filter": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
+      routeFetch(ctx, { "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
       ctx.evaluate("(() => { const box = document.querySelector('.provider-dropdown-menu input[data-tag=\"' + " + JSON.stringify(tag) + " + '\"]');" +
         " box.checked = false; window.toggleServiceTag(box); })();");
       await ctx.flushAsync();
@@ -697,7 +718,8 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
     assert.ok(serviceBoxes(ctx).length > 1, "precondition: the menu offers more than the saved service");
     assert.notDeepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "precondition: the served counts differ from the ones the save answers with");
 
-    routeFetch(ctx, { "/config/service-filter": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
+    routeFetch(ctx, { "/config/service-order": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
+    answerListSaves(ctx);
     recordPatchFilters(ctx);
 
     const tag = await saveFirstService(ctx);
@@ -715,7 +737,7 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
     const before = serviceBoxes(ctx);
     const chips = chipTags(ctx);
 
-    routeFetch(ctx, { "/config/service-filter": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
+    routeFetch(ctx, { "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
     await saveFirstService(ctx);
 
     assert.deepEqual(serviceBoxes(ctx), before, "the boxes should read as they did before the save");
@@ -736,7 +758,8 @@ describe("channels.ts and config.ts: the Setup Wizard opens on the service filte
      */
     await using ctx = await setupPageScripts();
 
-    routeFetch(ctx, { "/config/service-filter": { body: { success: true } } });
+    routeFetch(ctx, { "/config/service-order": { body: { success: true } } });
+    answerListSaves(ctx);
     ctx.evaluate("(() => { const box = document.querySelector(" + SERVICE_BOXES + "); box.checked = false; window.toggleServiceTag(box); })();");
     await ctx.flushAsync();
 
@@ -813,6 +836,7 @@ describe("channels.ts and config.ts: Browse Channels and the service filter warn
     ctx.evaluate("document.getElementById('browse-content').innerHTML = '<div class=\"browse-channel-item\"><input type=\"checkbox\" class=\"browse-channel-cb\" " +
       "data-name=\"Warned\" data-selector=\"WARNED\" data-original=\"new\" checked></div>';");
     installFetchSpy(ctx, answer);
+    answerListSaves(ctx);
     ctx.evaluate("window.submitBrowseChannels()");
     await ctx.flushAsync();
   };
@@ -852,7 +876,8 @@ describe("channels.ts and config.ts: Browse Channels and the service filter warn
 
     assert.ok((kept !== undefined) && (warned !== undefined), "precondition: the menu offers a service Browse Channels offers after its first, and another");
 
-    routeFetch(ctx, { "/config/service-filter": { body: { success: true } } });
+    routeFetch(ctx, { "/config/service-order": { body: { success: true } } });
+    answerListSaves(ctx);
     ctx.evaluate("(() => { for(const box of document.querySelectorAll(" + SERVICE_BOXES + ")) box.checked = (box.getAttribute('data-tag') === " +
       JSON.stringify(kept) + "); window.toggleServiceTag(document.querySelector(" + SERVICE_BOXES + ")); })();");
     await ctx.flushAsync();
@@ -869,104 +894,10 @@ describe("channels.ts and config.ts: Browse Channels and the service filter warn
     ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
     await ctx.flushAsync();
 
-    const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-filter");
+    const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-order");
 
-    assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ enabledServices: [ kept, warned ] }],
+    assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ services: [ kept, warned ] }],
       "the Enable action should save the filter last saved with the warned service");
-  });
-});
-
-describe("config.ts: window.bulkAssignService", () => {
-
-  test("empty service tag is a no-op (no fetch)", async () => {
-
-    /* The defensive guard at the top of bulkAssignService: empty serviceTag means "no selection" and the call early-returns.
-     */
-    await using ctx = await setupConfigRuntime();
-
-    installFetchSpy(ctx);
-    ctx.evaluate("window.bulkAssignService('')");
-    await ctx.flushAsync();
-
-    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0);
-  });
-
-  test("non-empty service tag POSTs /config/service-bulk-assign with { service: <tag> }", async () => {
-
-    await using ctx = await setupConfigRuntime();
-
-    installFetchSpy(ctx, { affected: 0, selections: {}, success: true, total: 0 });
-    ctx.evaluate("window.bulkAssignService('xfinity')");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.equal(calls[0]!.url, "/config/service-bulk-assign");
-    assert.equal(calls[0]!.method, "POST");
-
-    const body = JSON.parse(calls[0]!.body ?? "{}") as { service: string };
-
-    assert.equal(body.service, "xfinity");
-  });
-
-  test("applies the channel-table patch the assign response carries", async () => {
-
-    /* The response carries the patch the server built over every reassigned key, and the handler hands that patch to channelTable.applyPatch. The patch counts
-     * are the visible witness: they land in the channel summary cells above the table. The stubbed body mirrors the envelope the endpoint sends, with the
-     * endpoint-specific fields at the top level alongside the patch built over the affected keys. The pre-check confirms the seeded total differs from the
-     * server-rendered count, so a passing assertion cannot be a coincidental match against the page as served.
-     */
-    await using ctx = await setupConfigRuntime();
-
-    assert.notEqual(ctx.document.getElementById("total-count")?.textContent, "77", "the seeded patch total must differ from the server-rendered count");
-
-    installFetchSpy(ctx, { affected: 2, patch: { counts: { disabled: 5, enabled: 72, predefined: 60, total: 77, user: 17 }, rows: [], scopeCounts: {} },
-      previousSelections: { abc: null, nbc: "nbc-hulu" }, selections: {}, success: true, total: 90 });
-    ctx.evaluate("window.bulkAssignService('xfinity')");
-    await ctx.flushAsync();
-
-    assert.equal(ctx.document.getElementById("total-count")?.textContent, "77", "patch.counts.total must land in #total-count");
-    assert.equal(ctx.document.getElementById("enabled-count")?.textContent, "72", "patch.counts.enabled must land in #enabled-count");
-  });
-
-  test("the Undo action on the success toast POSTs /config/service-bulk-restore and applies the patch that comes back", async () => {
-
-    /* An assign that affected channels attaches an Undo action to its success toast, and that button is the only route into restoreBulkServices. Clicking it
-     * drives the restore request and applies the patch the restore response carries. The two responses carry different counts, so the summary cell reports
-     * which patch was applied last rather than letting the assign patch stand in for the restore patch. flushAsync drains the toast auto-dismiss timer, and
-     * dismissToast removes the element only on animationend, which the synthetic DOM never fires, so the Undo button is still in the document to be clicked.
-     */
-    await using ctx = await setupConfigRuntime();
-
-    ctx.evaluate(
-      "window.harnessFetchCalls = [];" +
-      "window.harnessResponses = {" +
-      "  '/config/service-bulk-assign': { affected: 2, previousSelections: { abc: null, nbc: 'nbc-hulu' }, selections: {}, success: true, total: 90," +
-      "    patch: { counts: { disabled: 5, enabled: 72, predefined: 60, total: 77, user: 17 }, rows: [], scopeCounts: {} } }," +
-      "  '/config/service-bulk-restore': { restored: 2, selections: {}, success: true," +
-      "    patch: { counts: { disabled: 8, enabled: 41, predefined: 33, total: 49, user: 16 }, rows: [], scopeCounts: {} } }" +
-      "};" +
-      "window.fetch = (url, opts) => {" +
-      "  window.harnessFetchCalls.push({ url, method: opts.method, body: opts.body, contentType: opts.headers['Content-Type'] });" +
-      "  return Promise.resolve({ ok: true, json: () => Promise.resolve(window.harnessResponses[url]) });" +
-      "};"
-    );
-    ctx.evaluate("window.bulkAssignService('xfinity')");
-    await ctx.flushAsync();
-
-    assert.equal(ctx.document.getElementById("total-count")?.textContent, "77", "the assign patch must land before the Undo action runs");
-    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast-action') !== null"), true,
-      "an assign that affected channels must render an Undo action on its toast");
-    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1, "only the assign request has fired before the Undo click");
-
-    ctx.evaluate("document.querySelector('#toast-container .toast-action').click()");
-    await ctx.flushAsync();
-
-    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
-
-    assert.equal(calls.length, 2, "the Undo click must fire exactly one further request");
-    assert.equal(calls[1]!.url, "/config/service-bulk-restore");
-    assert.equal(ctx.document.getElementById("total-count")?.textContent, "49", "patch.counts.total from the restore response must replace the assign patch's");
   });
 });
 

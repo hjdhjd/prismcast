@@ -9,7 +9,7 @@
  * beforeWrite hook's output, the hook being prepareChannelsForWrite), and compare per-entry strings. Comparing per entry avoids coupling to full-file bytes,
  * which always change because the targeted entry changes. The projection sorts keys at every depth and applies its own indentation, so it sees value, type and
  * array-order changes and entries that disappear, but not the file's own whitespace or key order. The on-disk channels.json shape is flat per the
- * prepareChannelsForWrite contract (channel entries top-level alongside schemaVersion / migrationsApplied / serviceSelections / tagRegistry), so the projection
+ * prepareChannelsForWrite contract (channel entries top-level alongside schemaVersion / migrationsApplied / channelSources / tagRegistry), so the projection
  * iterates only the keys we explicitly named at seed time rather than every top-level key.
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";

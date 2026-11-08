@@ -5,7 +5,7 @@
  * save merges a partial CONFIG_METADATA body into the existing config, import replaces the entire user-settings layer while leaving the system-state layer intact.
  *
  * The key distinction is the two-layer model. CONFIG_METADATA is the single source of truth for which fields are user settings (port, timeouts, quality
- * preset, HLS segment duration, ...) versus system state (channelsDvr.host, hdhr.deviceId, disabledPredefined, enabledServices, ...). Import clears every
+ * preset, HLS segment duration, ...) versus system state (channelsDvr.host, hdhr.deviceId, disabledPredefined, serviceOrder, ...). Import clears every
  * CONFIG_METADATA-tracked path before merging the imported body, so a metadata field ABSENT from the import reverts to its default (absent on disk equals default
  * because the file-store framework's filterDefaults strips default-equal values), while every system-state field survives untouched because it is never in
  * CONFIG_METADATA and therefore never cleared. Export is the inverse read side: it serializes readConfig() as sorted-key JSON with an attachment disposition so a
@@ -14,12 +14,14 @@
  * settings-preservation.test.ts asserts the merge-preserves-non-form-fields rule for the form save; this suite asserts the clear-then-merge rule for import
  * and the sorted-key attachment rule for export, which the form-save suite does not exercise.
  */
+import { CONFIG, getDefaults, initializeConfiguration } from "../../../src/config/index.ts";
+import { CURRENT_CONFIG_SCHEMA_VERSION, getNestedValue, mutateConfig } from "../../../src/config/userConfig.ts";
+import { afterEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
-import { describe, test } from "node:test";
-import { getNestedValue, mutateConfig } from "../../../src/config/userConfig.ts";
+import { getServiceOrder, mutateServiceOrder, setServiceOrder } from "../../../src/config/services.ts";
 import { SEEDED_DEVICE_ID } from "../../../src/config/index.helpers.ts";
 import assert from "node:assert/strict";
-import { getDefaults } from "../../../src/config/index.ts";
+import { initializeUserChannels } from "../../../src/config/userChannels.ts";
 import { stringifySorted } from "../../../src/utils/index.ts";
 
 describe("POST /config/import - replaces the user-settings layer, preserves system state", () => {
@@ -114,6 +116,207 @@ describe("POST /config/import - replaces the user-settings layer, preserves syst
     const after = await readPersistedJson(ctx, "config.json");
 
     assert.deepEqual(after, before, "a rejected import must not modify config.json");
+  });
+});
+
+describe("POST /config/import - the upgrade to Your services", () => {
+
+  // The configuration a row reads back, the old name included so a row can read its absence.
+  interface PersistedChannels {
+
+    channels?: { enabledServices?: string[]; serviceOrder?: string[]; servicesUpgrade?: string };
+    migrationsApplied?: string[];
+    schemaVersion?: number;
+  }
+
+  afterEach(async () => {
+
+    setServiceOrder([]);
+    await initializeConfiguration();
+  });
+
+  /* Posts a document to the import.
+   */
+  async function postImport(urlFor: (route: string) => string, document: unknown): Promise<Response> {
+
+    return fetch(urlFor("/config/import"), { body: JSON.stringify(document), headers: { "content-type": "application/json" }, method: "POST" });
+  }
+
+  test("an older settings document imports its list in the default order, owes the prompt and takes the current stamp", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const response = await postImport(urlFor, { channels: { enabledServices: [ "yttv", "hulu" ] }, migrationsApplied: ["from the exporting install"], schemaVersion: 4 });
+
+    assert.equal(response.status, 200, "the import succeeds; body: " + (await response.clone().text()).slice(0, 200));
+
+    const persisted = await readPersistedJson(ctx, "config.json") as PersistedChannels;
+
+    assert.equal(persisted.schemaVersion, CURRENT_CONFIG_SCHEMA_VERSION, "the document's own version does not land");
+    assert.deepEqual(persisted.channels?.serviceOrder, [ "direct", "hulu", "yttv" ], "the document's list arrives in the default order");
+    assert.equal(persisted.channels.enabledServices, undefined, "the old name does not land");
+    assert.equal(persisted.channels.servicesUpgrade, "prompt", "the prompt is owed and the ordering is not");
+    assert.equal(persisted.migrationsApplied?.includes("from the exporting install") ?? false, false, "the document's audit list does not land");
+    assert.deepEqual(getServiceOrder(), [ "direct", "hulu", "yttv" ], "the running list is the imported list");
+    assert.equal(CONFIG.channels.servicesUpgrade, "prompt", "no running process holds the state that orders at boot");
+  });
+
+  test("a list write after an older document's import keeps its order on the next boot", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await postImport(urlFor, { channels: { enabledServices: [ "hulu", "yttv" ] }, schemaVersion: 4 });
+    await mutateServiceOrder([ "direct", "yttv", "hulu" ]);
+    await initializeConfiguration();
+    await initializeUserChannels();
+
+    assert.deepEqual(getServiceOrder(), [ "direct", "yttv", "hulu" ], "the boot does not sort the user's order");
+  });
+
+  test("an older document with a channels block and no list leaves the install's list and upgrade state as they stand", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateServiceOrder([ "yttv", "direct", "hulu" ]);
+    await mutateConfig((config) => {
+
+      config.channels ??= {};
+      config.channels.servicesUpgrade = "prompt";
+    });
+
+    const response = await postImport(urlFor, { channels: { setupCompleted: true }, schemaVersion: 4 });
+
+    assert.equal(response.status, 200, "the import succeeds; body: " + (await response.clone().text()).slice(0, 200));
+
+    const persisted = await readPersistedJson(ctx, "config.json") as PersistedChannels;
+
+    assert.deepEqual(persisted.channels?.serviceOrder, [ "yttv", "direct", "hulu" ], "the file keeps the install's order");
+    assert.equal(persisted.channels.servicesUpgrade, "prompt", "the file keeps the install's state");
+    assert.deepEqual(getServiceOrder(), [ "yttv", "direct", "hulu" ], "the running list stands");
+    assert.equal(persisted.schemaVersion, CURRENT_CONFIG_SCHEMA_VERSION, "the document still takes the current stamp");
+  });
+
+  test("a list member that is not an array is no list, so the install's stands at any schema", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateServiceOrder([ "yttv", "direct", "hulu" ]);
+
+    const documents = [ { channels: { serviceOrder: null }, schemaVersion: 4 }, { channels: { serviceOrder: "hulu" }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION } ];
+
+    for(const document of documents) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each document imports against the file the one before it left.
+      const response = await postImport(urlFor, document);
+
+      assert.equal(response.status, 200, "the document imports");
+      assert.deepEqual(getServiceOrder(), [ "yttv", "direct", "hulu" ], "the running list stands");
+
+      // eslint-disable-next-line no-await-in-loop -- The read belongs to the import just above.
+      const persisted = await readPersistedJson(ctx, "config.json") as PersistedChannels;
+
+      assert.deepEqual(persisted.channels?.serviceOrder, [ "yttv", "direct", "hulu" ], "the file keeps its list");
+    }
+  });
+
+  test("a value that reads as no version never lands, so the next boot reads the file's own", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateServiceOrder([ "yttv", "direct", "hulu" ]);
+
+    for(const schemaVersion of [ -1, 2.5, "2" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each document imports against the file the one before it left.
+      const response = await postImport(urlFor, { channels: { setupCompleted: true }, schemaVersion });
+
+      assert.equal(response.status, 200, "the document imports");
+
+      // eslint-disable-next-line no-await-in-loop -- The read belongs to the import just above.
+      const persisted = await readPersistedJson(ctx, "config.json") as PersistedChannels;
+
+      assert.equal(persisted.schemaVersion, CURRENT_CONFIG_SCHEMA_VERSION, String(schemaVersion) + " does not land");
+    }
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.channels.servicesUpgrade, "done", "the boot walks no chain and owes no ordering");
+    assert.deepEqual(CONFIG.channels.serviceOrder, [ "yttv", "direct", "hulu" ], "the boot leaves the order");
+  });
+
+  test("a raw channels file at the import is refused and writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mutateConfig((config) => {
+
+      config.hls ??= {};
+      config.hls.segmentDuration = 5;
+    });
+
+    const before = await readPersistedJson(ctx, "config.json");
+    const response = await postImport(urlFor, { mine: { name: "Mine", url: "https://example.test/mine" }, schemaVersion: 4, tagRegistry: { deletedTags: [], tags: [] } });
+
+    assert.equal(response.status, 400, "the wrong file is refused");
+    assert.deepEqual(await readPersistedJson(ctx, "config.json"), before, "no setting cleared and nothing merged");
+  });
+
+  test("a document's upgrade state never lands, whatever its schema", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    for(const servicesUpgrade of [ "prompt", "order" ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each document imports against the file the one before it left.
+      const response = await postImport(urlFor, { channels: { servicesUpgrade }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+
+      assert.equal(response.status, 200, "the document imports");
+      assert.equal(CONFIG.channels.servicesUpgrade, "done", "the state " + servicesUpgrade + " does not apply");
+      // eslint-disable-next-line no-await-in-loop -- The read belongs to the import just above.
+      assert.equal((await readPersistedJson(ctx, "config.json") as PersistedChannels).channels?.servicesUpgrade, undefined,
+        "the state " + servicesUpgrade + " does not land");
+    }
+  });
+
+  test("a current document's list imports as it stands and owes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await postImport(urlFor, { channels: { serviceOrder: [ "yttv", "direct", "hulu" ] }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+
+    assert.deepEqual(getServiceOrder(), [ "yttv", "direct", "hulu" ], "the document's own order stands");
+    assert.equal(CONFIG.channels.servicesUpgrade, "done");
   });
 });
 

@@ -1306,7 +1306,7 @@ describe("shared.ts: window.channelTable namespace", () => {
   test("filter with empty enabled tag list treats every row as available", async () => {
 
     /* Empty-list semantics: an empty enabledTags array means "no filter applied" - every row is available regardless of its tags. This matches the server's
-     * empty enabledServices interpretation ("show all").
+     * empty serviceOrder interpretation ("show all").
      */
     await using ctx = await setupSharedRuntime();
 

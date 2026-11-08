@@ -5,7 +5,8 @@
  * service guide, and no automated suite covers it; the e2e suite covers only the route's error envelope. Here we cover the synchronous validation branches that
  * run before any browser interaction: unknown slug returns 404 with a descriptive error, and the documented response shape for the unknown-slug branch is
  * locked. We also cover the lineup annotation a provider's warm cache answers, which runs before any browser work too, against the real channel store in a temp
- * data directory: the alternatives each channel reports and the lineups a user override's :predefined entry and selection annotate a discovered channel in.
+ * data directory: the alternatives each channel reports, the service each channel reads as current, and the lineups a user override's :predefined entry annotates a
+ * discovered channel in.
  * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails, and the deferred re-attempt
  * each such walk arms on the route's own precaching collaborators; and what it answers and logs when it never walks, because another page of the service stayed
  * open past the wait's bound or a shutdown had begun, neither of which arms a re-attempt. And we cover the answer for a service that needs a login: the empty
@@ -13,7 +14,7 @@
  */
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { GuideRead, LoginVerdict } from "../browser/precaching.ts";
-import { PREDEFINED_SUFFIX, getServiceGroup, setEnabledServices } from "../config/services.ts";
+import { PREDEFINED_SUFFIX, getServiceGroup, setServiceOrder } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
   withProviderGuidePage } from "../browser/precaching.ts";
@@ -638,7 +639,8 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
    * listing and service groups, which each row builds in a data directory of its own. The stub provider answers the hulu, sling and yttv slugs with one cached
    * channel whose selector the amcthrillers entries carry, and the discovery collaborators are the real ones, which the warm-cache branch never calls. The
    * catalog's amcthrillers defaults to its sling service beside its yttv variant, and a row that overrides it on hulu.com builds a user override group whose
-   * entries are the custom canonical (tag hulu), its :predefined entry (tag sling) and amcthrillers-yttv (tag yttv).
+   * entries are the custom canonical (tag hulu), its :predefined entry (tag sling) and amcthrillers-yttv (tag yttv). A row reading a catalog channel that holds no other
+   * service caches the bloombergoriginals channel in its place.
    */
 
   interface LineupEntry {
@@ -647,10 +649,13 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
   }
 
   const lineupChannels = [{ channelSelector: "AMC Thrillers", name: "AMC Thrillers" }] as unknown as DiscoveredChannel[];
+  const bloombergChannels = [{ channelSelector: "Bloomberg Originals", name: "Bloomberg Originals" }] as unknown as DiscoveredChannel[];
+
+  let cachedChannels = lineupChannels;
 
   const lineupProvider = {
 
-    getCachedChannels: (): DiscoveredChannel[] => lineupChannels,
+    getCachedChannels: (): DiscoveredChannel[] => cachedChannels,
     label: "Stub Lineup",
     slug: "stub-lineup",
     strategy: {}
@@ -686,15 +691,16 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
   beforeEach(async () => {
 
+    cachedChannels = lineupChannels;
     dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-lineup-test-"));
     initializeDataDir(dir);
     await initializeUserChannels();
   });
 
-  // The service filter is cleared and the data directory pointed back at os.tmpdir(), a directory that exists, before the row's directory is removed.
+  // The service list is cleared and the data directory pointed back at os.tmpdir(), a directory that exists, before the row's directory is removed.
   afterEach(async () => {
 
-    setEnabledServices([]);
+    setServiceOrder([]);
     initializeDataDir(os.tmpdir());
     await rm(dir, { force: true, recursive: true });
   });
@@ -726,7 +732,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
       if(selection !== undefined) {
 
-        data.serviceSelections["amcthrillers"] = selection;
+        data.channelSources["amcthrillers"] = { first: [selection] };
       }
     });
 
@@ -734,39 +740,121 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
       [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the user override group");
   }
 
-  test("hasAlternatives reads false while the browsed service is the one the channel falls back to with no selection", async () => {
+  test("hasAlternatives reads true while the channel holds an entry on another service", async () => {
 
     const sling = await fetchLineup("sling");
     const yttv = await fetchLineup("yttv");
 
     assert.equal(sling[0]?.lineup?.currentTag, "sling", "the catalog's amcthrillers defaults to its sling service");
-    assert.equal(sling[0].lineup.hasAlternatives, false, "removing the default service disables the channel");
+    assert.equal(sling[0].lineup.hasAlternatives, true, "removing the default service leaves the yttv variant");
     assert.equal(yttv[0]?.lineup?.hasAlternatives, true, "removing the yttv service leaves the sling default");
   });
 
-  test("a stored :predefined selection keeps an alternative while the filter excludes the custom URL's service", async () => {
+  test("hasAlternatives reads true for a predefined channel with no other service, because the remove only turns its entry off", async () => {
+
+    cachedChannels = bloombergChannels;
+
+    const yttv = await fetchLineup("yttv");
+
+    assert.equal(yttv[0]?.lineup?.canonicalKey, "bloombergoriginals");
+    assert.equal(yttv[0].lineup.hasAlternatives, true);
+  });
+
+  test("hasAlternatives reads false for a user channel with no entry on another service and true for one with an entry there", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["single-service"] = { channelSelector: "AMC Thrillers", name: "Single Service", url: "https://www.hulu.com/live" };
+    });
+
+    assert.equal((await fetchLineup("hulu"))[0]?.lineup?.hasAlternatives, false, "the channel the remove would delete");
+
+    await mutateChannels((data) => {
+
+      data.channels["single-service-other"] = { canonicalKey: "single-service", url: "https://example.test/other" };
+    });
+
+    assert.equal((await fetchLineup("hulu"))[0]?.lineup?.hasAlternatives, true, "the channel the remove would keep");
+  });
+
+  test("a channel with every source off reads no current service, whichever lineup is browsed", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { off: [ "amcthrillers", "amcthrillers-yttv" ] };
+    });
+
+    const sling = await fetchLineup("sling");
+    const yttv = await fetchLineup("yttv");
+
+    assert.equal(sling[0]?.lineup?.currentTag, "", "the sling lineup reads it as current nowhere");
+    assert.equal(sling[0].lineup.hasAlternatives, true, "a predefined channel stays");
+    assert.equal(yttv[0]?.lineup?.currentTag, "", "the yttv lineup reads it as current nowhere");
+  });
+
+  test("a single-service channel with its source off reads no current service on its own lineup", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["bloombergoriginals"] = { off: ["bloombergoriginals"] };
+    });
+
+    cachedChannels = bloombergChannels;
+
+    assert.equal((await fetchLineup("yttv"))[0]?.lineup?.currentTag, "");
+  });
+
+  test("a channel reads as current on any service whose entry its order holds, whatever leads the order", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { first: ["amcthrillers-yttv"] };
+    });
+
+    assert.equal((await fetchLineup("sling"))[0]?.lineup?.currentTag, "sling", "the sling entry follows the named source");
+    assert.equal((await fetchLineup("yttv"))[0]?.lineup?.currentTag, "yttv", "the named source reads as current on its own service");
+  });
+
+  test("a channel whose entry on the browsed service is off reads the tag of the source it tunes first", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { off: ["amcthrillers"] };
+    });
+
+    assert.equal((await fetchLineup("sling"))[0]?.lineup?.currentTag, "yttv");
+  });
+
+  test("a channel whose entry on the browsed service is left off the service list reads the tag of the source it tunes first", async () => {
+
+    setServiceOrder(["sling"]);
+
+    assert.equal((await fetchLineup("yttv"))[0]?.lineup?.currentTag, "sling");
+  });
+
+  test("a stored :predefined name keeps an alternative while the list excludes the custom URL's service", async () => {
 
     await overrideOnHulu("amcthrillers" + PREDEFINED_SUFFIX);
-    setEnabledServices(["sling"]);
+    setServiceOrder(["sling"]);
 
     const sling = await fetchLineup("sling");
 
-    assert.equal(sling[0]?.lineup?.currentTag, "sling", "the selection reads as the sling service");
-    assert.equal(sling[0].lineup.hasAlternatives, true, "removing sling falls back to the custom canonical, so the channel stays");
+    assert.equal(sling[0]?.lineup?.currentTag, "sling", "the name reads as the sling service");
+    assert.equal(sling[0].lineup.hasAlternatives, true, "removing sling turns its entry off, so the channel stays");
   });
 
-  test("a stored :predefined selection reads as current in the predefined service's lineup and as a switch in the custom URL's", async () => {
+  test("a stored :predefined name reads as current on the predefined service's lineup and on the custom URL's", async () => {
 
     await overrideOnHulu("amcthrillers" + PREDEFINED_SUFFIX);
 
     const sling = await fetchLineup("sling");
     const hulu = await fetchLineup("hulu");
 
-    assert.equal(sling[0]?.lineup?.currentTag, "sling", "the sling lineup annotates the channel through the listing entry's own selector");
-    assert.equal(hulu[0]?.lineup?.currentTag, "sling", "the hulu lineup annotates it through the custom canonical, as a switch");
+    assert.equal(sling[0]?.lineup?.currentTag, "sling", "the sling lineup annotates the channel through the original's own selector");
+    assert.equal(hulu[0]?.lineup?.currentTag, "hulu", "the hulu lineup annotates it through the custom canonical, whose entry the order holds");
   });
 
-  test("the selector match never annotates a discovered channel through the :predefined entry", async () => {
+  test("the selector match annotates a discovered channel through the :predefined entry when nothing else is on the service", async () => {
 
     await overrideOnHulu();
 
@@ -774,18 +862,19 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
     const yttv = await fetchLineup("yttv");
 
     assert.equal(sling.length, 1, "the cached lineup is answered");
-    assert.equal(sling[0]?.lineup, undefined, "the sling tag on the :predefined entry annotates nothing without a selection");
-    assert.equal(yttv[0]?.lineup?.canonicalKey, "amcthrillers", "the loop goes on past the :predefined entry to the yttv variant");
+    assert.equal(sling[0]?.lineup?.canonicalKey, "amcthrillers", "the original answers for its service, so the sling lineup finds the channel");
+    assert.equal(yttv[0]?.lineup?.canonicalKey, "amcthrillers", "the yttv variant answers for its own");
   });
 
-  test("the selector match annotates a discovered channel through a variant past the :predefined entry on the same service", async () => {
+  test("the selector match reads a real entry on the service ahead of the :predefined entry", async () => {
 
     await overrideOnHulu();
 
-    // The channel's active entry is the custom canonical on hulu, so the variant's selector is the one path into the sling lineup.
+    // The channel's active entry is the custom canonical on hulu, so the selector the walk reads on the sling service is the one path into the sling lineup. The variant
+    // carries a selector of its own, because a copy tuning exactly as the original adds no entry.
     await mutateChannels((data) => {
 
-      data.channels["amcthrillers-own"] = { canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers",
+      data.channels["amcthrillers-own"] = { canonicalKey: "amcthrillers", channelSelector: "Own Spelling",
         url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" };
     });
 
@@ -795,20 +884,26 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
     const sling = await fetchLineup("sling");
 
-    assert.equal(sling[0]?.lineup?.canonicalKey, "amcthrillers");
+    assert.equal(sling[0]?.lineup, undefined, "the original's selector is not read past the real entry on the service");
   });
 
-  test("the selector match reads the channel's first entry on the browsed service, in group order", async () => {
+  test("the selector match reads every real entry on the browsed service, so a channel whose head is the later one still finds its row", async () => {
 
-    // A user's variant on the yttv service sorts ahead of the catalog's amcthrillers-yttv and carries a selector of its own, so the lineup matches that selector alone.
+    // A user's variant on the yttv service sorts ahead of the catalog's amcthrillers-yttv and carries a selector of its own, and the catalog's entry is the one leading.
     await mutateChannels((data) => {
 
       data.channels["amcthrillers-aaa"] = { canonicalKey: "amcthrillers", channelSelector: "Own Spelling", url: "https://tv.youtube.com/live" };
+      data.channelSources["amcthrillers"] = { first: ["amcthrillers-yttv"] };
     });
 
     const yttv = await fetchLineup("yttv");
 
-    assert.equal(yttv[0]?.lineup, undefined, "the catalog variant's selector is not read past the first entry on the service");
+    assert.equal(yttv[0]?.lineup?.canonicalKey, "amcthrillers", "the later entry's selector finds the channel");
+    assert.equal(yttv[0].lineup.currentTag, "yttv", "and the row reads the channel as current on the service");
+
+    cachedChannels = [{ channelSelector: "Own Spelling", name: "Own Spelling" }];
+
+    assert.equal((await fetchLineup("yttv"))[0]?.lineup?.canonicalKey, "amcthrillers", "and so does the first entry's");
   });
 
   test("a channel with no group annotates the lineup of its own service", async () => {

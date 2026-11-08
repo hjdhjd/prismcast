@@ -339,6 +339,7 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
         channelName: channelId,
         clientAddress: null,
         preTuned: true,
+        sourceKey: validation.sourceKey,
         url: validation.channel.url
       });
 

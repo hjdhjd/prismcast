@@ -366,6 +366,78 @@ describe("validateImportedChannels", () => {
   const validProfiles = [ "default", "fox", "hulu" ];
   const isKnownProfile = (name: string): boolean => validProfiles.includes(name);
 
+  test("the name an export files its source choices under is one the channel key rule refuses, so no channel can hold it", () => {
+
+    assert.notEqual(validateChannelKey("channelSources", true), undefined);
+  });
+
+  test("accepts a variant with no name, whose canonical the file holds", () => {
+
+    const file = { mine: { name: "Mine", url: "https://example.com/mine" }, "mine-my": { canonicalKey: "mine", url: "https://example.org/my" } };
+    const result = validateImportedChannels(file, isKnownProfile);
+
+    assert.equal(result.valid, true, result.errors.join("; "));
+    assert.deepEqual(result.channels["mine-my"], { canonicalKey: "mine", url: "https://example.org/my" });
+  });
+
+  test("accepts a variant with no name, whose canonical the catalog holds", () => {
+
+    const result = validateImportedChannels({ "abc-my": { canonicalKey: "abc", url: "https://example.org/my" } }, isKnownProfile);
+
+    assert.equal(result.valid, true, result.errors.join("; "));
+    assert.deepEqual(result.channels["abc-my"], { canonicalKey: "abc", url: "https://example.org/my" });
+  });
+
+  test("a variant keeps the profile it carries, which decides its service", () => {
+
+    const result = validateImportedChannels({ "abc-my": { canonicalKey: "abc", profile: "fox", url: "https://example.org/my" } }, isKnownProfile);
+
+    assert.equal(result.valid, true, result.errors.join("; "));
+    assert.deepEqual(result.channels["abc-my"], { canonicalKey: "abc", profile: "fox", url: "https://example.org/my" });
+  });
+
+  test("a variant needs a URL of its own, as every channel does", () => {
+
+    const result = validateImportedChannels({ "abc-my": { canonicalKey: "abc" } }, isKnownProfile);
+
+    assert.equal(result.valid, false);
+    assert.match(result.errors[0] ?? "", /url is required/);
+  });
+
+  test("rejects a variant whose canonical neither the file nor the catalog holds", () => {
+
+    const result = validateImportedChannels({ "mine-my": { canonicalKey: "mine", url: "https://example.org/my" } }, isKnownProfile);
+
+    assert.equal(result.valid, false);
+    assert.match(result.errors[0] ?? "", /A variant must name a channel this file or the catalog holds\./);
+  });
+
+  test("rejects a variant on a catalog key whose own canonical is not the one named", () => {
+
+    for(const [ key, canonicalKey ] of [ [ "cnn", "abc" ], [ "abc-hulu", "cnn" ] ] as const) {
+
+      const result = validateImportedChannels({ [key]: { canonicalKey, url: "https://example.org/my" } }, isKnownProfile);
+
+      assert.equal(result.valid, false, key + " is refused");
+      assert.deepEqual(result.errors, ["Channel '" + key + "': A catalog key can only hold that channel's own entry."]);
+    }
+  });
+
+  test("accepts a catalog variant's entry naming its own canonical", () => {
+
+    const result = validateImportedChannels({ "abc-hulu": { canonicalKey: "abc", url: "https://www.hulu.com/watch/abc" } }, isKnownProfile);
+
+    assert.equal(result.valid, true, result.errors.join("; "));
+  });
+
+  test("a canonicalKey that is not a string reads as a channel of its own, which then needs a name", () => {
+
+    const result = validateImportedChannels({ "mine-my": { canonicalKey: 7, url: "https://example.org/my" } }, isKnownProfile);
+
+    assert.equal(result.valid, false);
+    assert.match(result.errors[0] ?? "", /name is required/);
+  });
+
   test("rejects a non-object input (array)", () => {
 
     const result = validateImportedChannels([], isKnownProfile);

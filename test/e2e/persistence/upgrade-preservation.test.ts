@@ -58,7 +58,7 @@ describe("settings-save preservation (catches the 4afa8a0 family)", () => {
     assert.deepEqual(persisted.channels.disabledPredefined, [ "abc-hulu", "nbc-yttv" ], "disabledPredefined must survive a settings save");
   });
 
-  test("a partial config update does not wipe channels.enabledServices (the service filter)", async () => {
+  test("a partial config update does not wipe channels.serviceOrder (the service filter)", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -67,7 +67,7 @@ describe("settings-save preservation (catches the 4afa8a0 family)", () => {
     await mutateConfig((config) => {
 
       config.channels ??= {};
-      config.channels.enabledServices = [ "hulu", "sling" ];
+      config.channels.serviceOrder = [ "hulu", "sling" ];
     });
 
     await mutateConfig((config) => {
@@ -76,9 +76,9 @@ describe("settings-save preservation (catches the 4afa8a0 family)", () => {
       config.server.port = 9999;
     });
 
-    const persisted = await readPersistedJson(ctx, "config.json") as { channels: { enabledServices: string[] } };
+    const persisted = await readPersistedJson(ctx, "config.json") as { channels: { serviceOrder: string[] } };
 
-    assert.deepEqual(persisted.channels.enabledServices, [ "hulu", "sling" ], "enabledServices must survive a settings save");
+    assert.deepEqual(persisted.channels.serviceOrder, [ "hulu", "sling" ], "serviceOrder must survive a settings save");
   });
 
   test("a partial config update does not wipe hdhr.deviceId", async () => {

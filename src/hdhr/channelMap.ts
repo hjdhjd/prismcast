@@ -103,16 +103,3 @@ export function buildChannelMap(): ChannelMapEntry[] {
 
   return entries;
 }
-
-/**
- * Looks up a channel key by its channel number.
- * @param channelNumber - The numeric channel number to look up.
- * @returns The channel key, or undefined if no channel has this number.
- */
-export function getChannelKeyByNumber(channelNumber: number): string | undefined {
-
-  const map = buildChannelMap();
-  const entry = map.find((e) => e.number === channelNumber);
-
-  return entry?.key;
-}

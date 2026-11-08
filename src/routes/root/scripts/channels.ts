@@ -994,7 +994,7 @@ export function generateChannelsSubtabScript(): string {
     "  }",
 
     // Handle checkbox state changes. On uncheck, the visual depends on the channel's state: switch channels restore to indeterminate (they arrived that
-    // way). Current channels show indeterminate if alternatives exist (channel persists elsewhere) or empty if not (channel will be disabled). New and
+    // way). Current channels show indeterminate if alternatives exist (channel persists elsewhere) or empty if not (channel will be deleted). New and
     // disabled channels stay empty on uncheck.
     "  function onBrowseCheckboxChange(cb) {",
     "    if(!cb.checked) {",
@@ -1158,8 +1158,8 @@ export function generateChannelsSubtabScript(): string {
     "      setupWizard.state.selectedServices = selected;",
     "      setupWizard.state.authIndex = 0;",
     "      try {",
-    "        const res = await fetch('/config/service-filter', {",
-    "          body: JSON.stringify({ enabledServices: selected }),",
+    "        const res = await fetch('/config/service-order', {",
+    "          body: JSON.stringify({ services: selected }),",
     "          headers: { 'Content-Type': 'application/json' },",
     "          method: 'POST'",
     "        });",
@@ -1168,7 +1168,7 @@ export function generateChannelsSubtabScript(): string {
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     // The step's save is the service filter's save, so one that lands shows its filter in the filter menu, the chips and the rows, and applies the counts it
     // answers with, through the configuration script's own function, as the menu's save does, whichever way the wizard is left afterward.
-    "        if(window.applySavedServiceFilter) { window.applySavedServiceFilter(selected, result.patch); }",
+    "        if(window.applySavedServiceFilter) { window.applySavedServiceFilter(result.services, result.patch); }",
     "        return '';",
     "      } catch(e) { console.error('Service selection save failed.', e); return 'Failed to save the service selection.'; }",
     "    }",

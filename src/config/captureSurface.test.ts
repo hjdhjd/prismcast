@@ -19,10 +19,11 @@
  */
 import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, getFirstSource, resolveChannelAuthDomain, setChannelSources } from "./services.ts";
 import { deliversBelowFloor, fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
-import { getAuthDomainForChannel, getServiceSelections, resolveChannelAuthDomain, resolveServiceKey, setServiceSelections } from "./services.ts";
 import { CONFIG } from "./index.ts";
 import type { Nullable } from "../types/index.ts";
+import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { StreamSettings } from "./streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
@@ -331,12 +332,15 @@ describe("resolveChannelCaptureSurface", () => {
      * under. A record under the canonical's own domain is not read while the variant is selected, and one under the variant's domain fits, so a composition that
      * derived the domain from the canonical key alone answers each case the other way.
      */
-    const originalSelections = getServiceSelections();
+    const originalSelections = getChannelSources();
     const settings = makeStreamSettings({ captureAtPreset: false, qualityPreset: "1080p" });
+
+    // A selection ranks only a source its group lists, so the catalog's groups stand behind this row.
+    buildServiceGroups(PREDEFINED_CHANNELS);
 
     try {
 
-      setServiceSelections({ abc: "abc-hulu" });
+      setChannelSources({ abc: { first: ["abc-hulu"] } });
 
       assert.equal(resolveChannelAuthDomain("abc"), "hulu.com", "precondition: the selection resolves abc to the Hulu variant's domain");
       assert.equal(getAuthDomainForChannel("abc"), "abc.com", "precondition: and the canonical key's own domain is another");
@@ -352,7 +356,8 @@ describe("resolveChannelCaptureSurface", () => {
         "a record under the selected variant's domain fits");
     } finally {
 
-      setServiceSelections(originalSelections);
+      setChannelSources(originalSelections);
+      buildServiceGroups({});
     }
   });
 
@@ -364,7 +369,7 @@ describe("resolveChannelCaptureSurface", () => {
      */
     const reference = ({ channelKey, settings }: { channelKey: Nullable<string>; settings: StreamSettings }): CaptureSurface => {
 
-      const variantKey = (channelKey !== null) ? resolveServiceKey(channelKey) : null;
+      const variantKey = (channelKey !== null) ? getFirstSource(channelKey) : null;
       const inputs: CaptureSurfaceOptions = {
 
         captureAtPreset: settings.captureAtPreset,

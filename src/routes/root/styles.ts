@@ -461,10 +461,8 @@ export function generateLandingPageStyles(): string {
     ".provider-option input[type=\"checkbox\"] { margin: 0; }",
     ".quick-action-count { margin-left: auto; font-size: 12px; color: var(--text-secondary); }",
 
-    // Bulk assign row in Quick Actions dropdown. Compact label + select on one line.
+    // A row in the Quick Actions dropdown: a compact label and its control on one line.
     ".bulk-assign-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; color: var(--text-primary); }",
-    ".bulk-assign-select { flex: 1; padding: 2px 4px; font-size: 12px; border: 1px solid var(--form-input-border); border-radius: 3px; ",
-    "background: var(--form-input-bg); color: var(--text-primary); }",
     ".auto-number-input { width: 60px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--form-input-border); border-radius: 3px; " +
       "background: var(--form-input-bg); color: var(--text-primary); text-align: center; }",
 

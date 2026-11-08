@@ -20,8 +20,8 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
   getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isProviderInUse, resolveDirectUrl,
   selectChannel } from "./channelSelection.ts";
-import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
+import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import { makeFakePage as makePageDouble, withTempDir } from "../testing.helpers.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
@@ -169,25 +169,25 @@ describe("isProviderInUse", () => {
 
     clock = new TestClock();
     disposeHealthStore = await useHealthStoreOnClock(clock);
-    originalEnabled = getEnabledServices();
-    setEnabledServices([]);
+    originalEnabled = getServiceOrder();
+    setServiceOrder([]);
   });
 
   afterEach(async () => {
 
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
     await disposeHealthStore();
   });
 
   test("with a service filter set, admits the providers the filter names and leaves out every other, whatever its login state", () => {
 
     markDomainAuth("use-filtered-out.test");
-    setEnabledServices([ "use-admitted", "disneyplus" ]);
+    setServiceOrder([ "use-admitted", "disneyplus" ]);
 
     assert.equal(isProviderInUse(inUseProvider("use-admitted")), true, "a provider the filter names is in use with no login state at all");
     assert.equal(isProviderInUse(inUseProvider("use-filtered-out")), false, "a verified provider the filter leaves out is not");
 
-    setEnabledServices(["disneyplus"]);
+    setServiceOrder(["disneyplus"]);
 
     assert.equal(isProviderInUse(inUseProvider("use-admitted")), false, "and a filter naming no provider's tag admits none");
   });

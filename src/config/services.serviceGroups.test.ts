@@ -1,34 +1,34 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.serviceGroups.test.ts: Unit tests for service-group construction in services.ts - buildServiceGroups (passes 1, 2, 3 across canonical/variant/override
- * scenarios) and resolveServiceKey's filter-fallback paths, the outcomes with no fallback and each fallback with its arm. Predicates, lookups, and label
+ * scenarios) and the head of the rank over a fixture group. Predicates, lookups, and label
  * dispatchers live in services.test.ts; sort-key computation lives in channelSort.test.ts.
  */
+import type { ChannelSourceChoice, ResolvedChannelMap } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getEnabledServices, getServiceGroup, getServiceSelections, hasPredefinedSuffix, resolveServiceKey, setEnabledServices,
-  setServiceSelections } from "./services.ts";
+import { buildServiceGroups, getChannelSources, getFirstSource, getServiceGroup, getServiceOrder, hasPredefinedSuffix, pruneChoice,
+  setChannelSources, setServiceOrder } from "./services.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
-import type { ResolvedChannelMap } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
 
 describe("buildServiceGroups", () => {
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("returns an empty array of stale keys when there are no service selections", () => {
 
-    setServiceSelections({});
+    setChannelSources({});
 
     const channels: ResolvedChannelMap = {
 
@@ -42,7 +42,7 @@ describe("buildServiceGroups", () => {
 
   test("returns stale-key list when a stored selection no longer maps to a real variant", () => {
 
-    setServiceSelections({ nbc: "nbc-not-a-real-variant" });
+    setChannelSources({ nbc: { first: ["nbc-not-a-real-variant"] } });
 
     const channels: ResolvedChannelMap = {
 
@@ -63,16 +63,16 @@ describe("buildServiceGroups: user-override scenarios A and B", () => {
    *   Scenario B: predefined exists AND user override is on a DIFFERENT domain -> 2-entry group ["Custom (domain)", original-service-name].
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("Scenario A (predefined override on same domain): emits canonical with its service label, no :predefined synthetic", () => {
@@ -89,7 +89,7 @@ describe("buildServiceGroups: user-override scenarios A and B", () => {
       return;
     }
 
-    setServiceSelections({});
+    setChannelSources({});
 
     /* makeChannel produces a fresh reference; spreading nbcPredefined ensures the override is detected by isUserOverride (reference comparison). The URL stays
      * on nbc.com so the userDomain matches the canonical's domain (Scenario A).
@@ -128,7 +128,7 @@ describe("buildServiceGroups: user-override scenarios A and B", () => {
       return;
     }
 
-    setServiceSelections({});
+    setChannelSources({});
 
     const userOverride = makeChannel({ ...nbcPredefined, name: "NBC Custom", url: "https://foreign.example.test/feed" });
     const huluVariant = makeChannel({ canonicalKey: "nbc", url: "https://www.hulu.com/live" });
@@ -141,9 +141,9 @@ describe("buildServiceGroups: user-override scenarios A and B", () => {
     assert.ok(group, "nbc group exists");
     assert.deepEqual(group.variants, [
 
-      { key: "nbc", label: "Custom (example.test)", tag: "direct" },
-      { key: "nbc:predefined", label: "NBC.com", tag: "direct" },
-      { key: "nbc-hulu", label: "Hulu", tag: "hulu" }
+      { custom: true, key: "nbc", label: "Custom (example.test)", listTag: "direct", tag: "direct" },
+      { custom: false, key: "nbc:predefined", label: "NBC.com", listTag: "direct", tag: "direct" },
+      { custom: false, key: "nbc-hulu", label: "Hulu", listTag: "hulu", tag: "hulu" }
     ], "the custom canonical, then the path back to the original service, then the real variant");
   });
 });
@@ -157,16 +157,16 @@ describe("buildServiceGroups: Pass 3 (single-service predefined override)", () =
    *   - Scenario B: user URL domain differs -> create 2-entry group with "Custom (domain)" + :predefined.
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("Scenario A: user override of single-service predefined on the same domain -> no group created", () => {
@@ -187,7 +187,7 @@ describe("buildServiceGroups: Pass 3 (single-service predefined override)", () =
 
     const [ canonicalKey, predefined ] = candidates[0]!;
 
-    setServiceSelections({});
+    setChannelSources({});
 
     const url = new URL(predefined.url);
     const userOverride = makeChannel({ ...predefined, name: "Override", url: url.origin + "/different-page" });
@@ -215,7 +215,7 @@ describe("buildServiceGroups: Pass 3 (single-service predefined override)", () =
 
     const [ canonicalKey, predefined ] = candidates[0]!;
 
-    setServiceSelections({});
+    setChannelSources({});
 
     const userOverride = makeChannel({ ...predefined, name: "Override", url: "https://foreign.example.test/different" });
     const channels: ResolvedChannelMap = { [canonicalKey]: userOverride };
@@ -233,75 +233,51 @@ describe("buildServiceGroups: Pass 3 (single-service predefined override)", () =
   });
 });
 
-describe("resolveServiceKey: filter-fallback paths", () => {
+describe("getFirstSource: the head of the rank", () => {
 
-  /* The filter fallback fires when the user has an active service filter and the resolved selection (or canonical) is filtered out. Two branches:
-   *
-   *   - No selection: `enabledServices.length > 0 && !isServiceTagEnabled(canonicalServiceTag)` -> findFirstEnabledVariant, else the canonical.
-   *   - Valid selection but its tag is filtered out: findFirstEnabledVariant, else the selection.
-   *
-   * The first rows cover the no-fallback outcomes, each resolving a channel whose canonical or selected service is enabled. The last two reach each fallback and
-   * its arm for a filter that enables no variant, on a channel with no predefined entry, so its group holds the canonical and its variants and nothing else.
+  /* The head of the effective order: a named source leads while its service is enabled, and otherwise the best-ranked eligible source does. A key with no eligible source
+   * answers itself. These rows read a channel with no predefined entry, so its group holds the canonical and its variants and nothing else.
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
   let originalEnabled: string[];
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
-    originalEnabled = getEnabledServices();
+    originalSelections = getChannelSources();
+    originalEnabled = getServiceOrder();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
-    setEnabledServices(originalEnabled);
+    setChannelSources(originalSelections);
+    setServiceOrder(originalEnabled);
+    buildServiceGroups({});
   });
 
   test("no selection + no filter: returns the canonical key (happy path)", () => {
 
-    setEnabledServices([]);
-    setServiceSelections({});
-
-    /* abc canonical exists with no selection or filter; resolves to itself.
-     */
-    assert.equal(resolveServiceKey("abc"), "abc");
-  });
-
-  test("no selection + filter active and canonical's tag is enabled: returns canonical", () => {
-
-    /* The filter is active but the canonical's service tag is in enabledServices. resolveServiceKey returns the canonical without falling back.
-     *
-     * For abc canonical, the URL is abc.com which has serviceTag "direct" - "direct" is always enabled regardless of filter, so the canonical resolves.
-     */
-    setEnabledServices(["sling"]);
-    setServiceSelections({});
+    setServiceOrder([]);
+    setChannelSources({});
     buildServiceGroups({});
 
-    /* abc canonical doesn't exist in the empty buildServiceGroups, but resolveServiceKey is robust to that - it just operates on the in-memory state.
-     * This test confirms the no-fallback branch when no selection exists and the tag is enabled (direct is always enabled).
-     */
-    assert.equal(resolveServiceKey("abc"), "abc");
+    assert.equal(getFirstSource("abc"), "abc");
   });
 
-  test("valid selection: returns the selection when its tag is enabled", () => {
+  test("no selection + filter active and the channel's own tag is enabled: returns the channel's own key", () => {
 
-    setEnabledServices([]);
-    setServiceSelections({ abc: "abc-hulu" });
+    // The empty groups leave abc with no group, and a key resolving to no channel reads the direct tag, which every list enables.
+    setServiceOrder(["sling"]);
+    setChannelSources({});
+    buildServiceGroups({});
 
-    /* No filter, valid selection -> returns the selection verbatim.
-     */
-    assert.equal(resolveServiceKey("abc"), "abc-hulu");
+    assert.equal(getFirstSource("abc"), "abc");
   });
 
-  test("valid selection: returns the selection unchanged even when canonical is in groups", () => {
+  test("a selection the group lists leads when its tag is enabled, and one it does not list ranks nothing", () => {
 
-    /* When the user has explicitly selected a non-canonical variant and no filter is active, the selection wins. Assert the no-fallback branch on the with-selection
-     * path.
-     */
-    setEnabledServices([]);
-    setServiceSelections({ abc: "abc-hulu" });
+    setServiceOrder([]);
+    setChannelSources({ abc: { first: ["abc-hulu"] } });
 
     const channels: ResolvedChannelMap = {
 
@@ -311,7 +287,11 @@ describe("resolveServiceKey: filter-fallback paths", () => {
 
     buildServiceGroups(channels);
 
-    assert.equal(resolveServiceKey("abc"), "abc-hulu");
+    assert.equal(getFirstSource("abc"), "abc-hulu");
+
+    setChannelSources({ abc: { first: ["abc-gone"] } });
+
+    assert.equal(getFirstSource("abc"), "abc", "a name the group does not hold leaves the group's own order");
   });
 
   // A canonical on hulu.com with variants on Sling TV and YouTube TV, tagged hulu, sling and yttv by the site table. No predefined channel carries the key.
@@ -322,29 +302,93 @@ describe("resolveServiceKey: filter-fallback paths", () => {
     "testcanon-yttv": makeChannel({ canonicalKey: "testcanon", url: "https://tv.youtube.com/x" })
   };
 
-  test("no selection with the canonical's service filtered out falls back to the first enabled variant, and to the canonical when none is enabled", () => {
+  test("no selection with the canonical's service off the list leads with the first variant on it, and answers the key when none is", () => {
 
     buildServiceGroups(fallbackChannels);
-    setServiceSelections({});
-    setEnabledServices(["sling"]);
+    setChannelSources({});
+    setServiceOrder(["sling"]);
 
-    assert.equal(resolveServiceKey("testcanon"), "testcanon-sling", "the first variant whose service the filter enables");
+    assert.equal(getFirstSource("testcanon"), "testcanon-sling", "the first variant on the list");
 
-    setEnabledServices(["spectrum"]);
+    setServiceOrder(["spectrum"]);
 
-    assert.equal(resolveServiceKey("testcanon"), "testcanon", "no variant is enabled, so the canonical stands");
+    assert.equal(getFirstSource("testcanon"), "testcanon", "no source is eligible, so the key answers");
   });
 
-  test("a selection whose service is filtered out falls back to the first enabled variant, and to the selection when none is enabled", () => {
+  test("a selection whose service is off the list gives way to the first variant on it, and to the key when none is", () => {
 
     buildServiceGroups(fallbackChannels);
-    setServiceSelections({ testcanon: "testcanon-yttv" });
-    setEnabledServices(["sling"]);
+    setChannelSources({ testcanon: { first: ["testcanon-yttv"] } });
+    setServiceOrder(["sling"]);
 
-    assert.equal(resolveServiceKey("testcanon"), "testcanon-sling", "the first variant whose service the filter enables");
+    assert.equal(getFirstSource("testcanon"), "testcanon-sling", "the first variant on the list");
 
-    setEnabledServices(["spectrum"]);
+    setServiceOrder(["spectrum"]);
 
-    assert.equal(resolveServiceKey("testcanon"), "testcanon-yttv", "no variant is enabled, so the selection stands");
+    assert.equal(getFirstSource("testcanon"), "testcanon", "no source is eligible, so the key answers");
+  });
+});
+
+describe("buildServiceGroups: the stored choices against the rebuilt groups", () => {
+
+  // A canonical with one variant, and a channel gone from the map. The cache stands behind each row, and a row's stale keys are what boot persists.
+  const channels: ResolvedChannelMap = {
+
+    kept: makeChannel({ name: "Kept", url: "https://www.hulu.com/live" }),
+    "kept-sling": makeChannel({ canonicalKey: "kept", url: "https://watch.sling.com/x" })
+  };
+
+  afterEach(() => {
+
+    setChannelSources({});
+    buildServiceGroups({});
+  });
+
+  test("a name the group no longer holds is pruned and reported, and the rest of the choice stands", () => {
+
+    setChannelSources({ kept: { first: [ "kept-gone", "kept-sling" ], off: ["kept-gone"] } });
+
+    assert.deepEqual(buildServiceGroups(channels), ["kept"]);
+    assert.deepEqual(getChannelSources(), { kept: { first: ["kept-sling"] } });
+  });
+
+  test("a choice left holding nothing is dropped and reported", () => {
+
+    setChannelSources({ kept: { first: ["kept-gone"] } });
+
+    assert.deepEqual(buildServiceGroups(channels), ["kept"]);
+    assert.deepEqual(getChannelSources(), {});
+  });
+
+  test("a choice whose channel is gone is dropped and reported, so a recreated key starts clean", () => {
+
+    setChannelSources({ gone: { off: ["gone"] } });
+
+    assert.deepEqual(buildServiceGroups(channels), ["gone"]);
+    assert.deepEqual(getChannelSources(), {});
+  });
+
+  test("a choice whose channel is gone drops whatever it holds, an automatic-ranking choice included, and reports its key", () => {
+
+    setChannelSources({ gone: { automaticRanking: true, first: ["gone-x"] }, stillgone: { automaticRanking: false } });
+
+    assert.deepEqual(buildServiceGroups(channels), [ "gone", "stillgone" ]);
+    assert.deepEqual(getChannelSources(), {});
+  });
+
+  test("a current choice stands and reports nothing, the same object kept", () => {
+
+    const choice = { first: ["kept-sling"] };
+
+    setChannelSources({ kept: choice });
+
+    assert.deepEqual(buildServiceGroups(channels), []);
+    assert.equal(getChannelSources()["kept"], choice);
+  });
+
+  test("the automatic-ranking choice stands when its names go", () => {
+
+    assert.deepEqual(pruneChoice({ automaticRanking: true, first: ["kept-gone"] }, new Set(["kept"])), { automaticRanking: true });
+    assert.equal(pruneChoice({ first: ["kept-gone"] }, new Set(["kept"])), null);
   });
 });

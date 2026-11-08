@@ -71,7 +71,7 @@ describe("DEFAULTS", () => {
   test("array fields are arrays (not undefined or other types)", () => {
 
     assert.ok(Array.isArray(DEFAULTS.channels.disabledPredefined));
-    assert.ok(Array.isArray(DEFAULTS.channels.enabledServices));
+    assert.ok(Array.isArray(DEFAULTS.channels.serviceOrder));
     assert.ok(Array.isArray(DEFAULTS.channels.visibleColumns));
     assert.ok(Array.isArray(DEFAULTS.streaming.captureCodecs));
   });
@@ -780,7 +780,8 @@ describe("reactivity classification", () => {
     [ "channels.channelSortDirection", "live" ],
     [ "channels.channelSortField", "live" ],
     [ "channels.disabledPredefined", "live" ],
-    [ "channels.enabledServices", "live" ],
+    [ "channels.serviceOrder", "live" ],
+    [ "channels.servicesUpgrade", "live" ],
     [ "channels.setupCompleted", "live" ],
     [ "channels.visibleColumns", "live" ],
     [ "channelsDvr.host", "live" ],

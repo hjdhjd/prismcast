@@ -3,7 +3,7 @@
  * userConfig.ts: User configuration file management for PrismCast.
  */
 import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
-import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
+import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass, ServicesUpgradeState } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
@@ -832,8 +832,11 @@ export interface UserChannelsConfig {
   // List of predefined channel keys that are disabled.
   disabledPredefined?: string[];
 
-  // Service tags that are enabled for filtering. Empty means no filter.
-  enabledServices?: string[];
+  // Your services, in rank order. Empty is a list the user has not chosen.
+  serviceOrder?: string[];
+
+  // Where the upgrade to Your services stands.
+  servicesUpgrade?: ServicesUpgradeState;
 
   // Whether the Service Setup flow has been completed or skipped.
   setupCompleted?: boolean;
@@ -937,8 +940,9 @@ export interface UserConfigLoadResult {
  *       lands at `channelsDvr.host` (host-only) and the port portion lands at `channelsDvr.port` only when the user has not already customized the port.
  *   4 - Capture mode retirement. Drops the retired capture mode setting from the streaming block.
  *   5 - Precaching list retirement. Drops the retired channel lineup precaching list from the channels block.
+ *   6 - Your services. Renames "enabledServices" -> "serviceOrder" and marks the boot's one write of the list in the default order.
  */
-export const CURRENT_CONFIG_SCHEMA_VERSION = 5;
+export const CURRENT_CONFIG_SCHEMA_VERSION = 6;
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_CONFIG_SCHEMA_VERSION,
  * stamping the new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -967,8 +971,77 @@ const configMigrations: Record<number, Migration<UserConfig>> = {
 
     apply: applyPrecacheListRetirementMigration,
     description: "Drop the retired channel lineup precaching list"
+  },
+
+  6: {
+
+    apply: applyServiceOrderMigration,
+    description: "Rename the service filter to the ordered service list and mark the upgrade to order it"
   }
 };
+
+/**
+ * Reports whether a settings document's version reads as one: a whole number at or above zero, the only numbers the chain can walk from. A huge negative number would
+ * spin the walk, whose increment cannot move it, and a fractional one would stamp a chain that ran nothing.
+ * @param version - The document's schemaVersion member.
+ * @returns True when the value reads as a schema version.
+ */
+export function isSchemaVersion(version: unknown): version is number {
+
+  return (typeof version === "number") && Number.isInteger(version) && (version >= 0);
+}
+
+/**
+ * Upgrades a settings document that never passed through the file store, an older export at the settings import, to the current schema: the same chain the store runs,
+ * then the current version's stamp, and no audit list, because the file the document merges into keeps its own. A value that does not read as a version, or a current
+ * one, stands as it arrived.
+ * @param document - The settings document, mutated in place.
+ */
+export function migrateConfigDocument(document: UserConfig): void {
+
+  const version = document.schemaVersion;
+
+  if(!isSchemaVersion(version) || (version >= CURRENT_CONFIG_SCHEMA_VERSION)) {
+
+    return;
+  }
+
+  for(let target = version + 1; target <= CURRENT_CONFIG_SCHEMA_VERSION; target++) {
+
+    configMigrations[target]?.apply(document);
+  }
+
+  document.schemaVersion = CURRENT_CONFIG_SCHEMA_VERSION;
+  Reflect.deleteProperty(document, "migrationsApplied");
+}
+
+/**
+ * Moves the service filter's list to the ordered list's name and marks the boot's one write of it in the default order, which waits for the boot because it needs every
+ * service's name. When both names coexist on disk the new name wins and the old one goes. A document with no channels block gains none, because that install has no
+ * setup completed and the wizard covers it.
+ *
+ * Exported for unit-test coverage. Production callers reach this only through the schema migration runner and migrateConfigDocument, never directly.
+ *
+ * @param data - The pre-migration UserConfig data, mutated in place.
+ */
+export function applyServiceOrderMigration(data: UserConfig): void {
+
+  if(!isPlainObject(data.channels)) {
+
+    return;
+  }
+
+  // The predicate narrows to a permissive shape, which reads the old name, because it is not declared on UserChannelsConfig - it only exists on older on-disk files.
+  const channels = data.channels;
+
+  if(!Array.isArray(channels["serviceOrder"]) && Array.isArray(channels["enabledServices"])) {
+
+    channels["serviceOrder"] = channels["enabledServices"];
+  }
+
+  delete channels["enabledServices"];
+  channels["servicesUpgrade"] = "order";
+}
 
 /**
  * Drops a saved capture mode from the streaming block. No setting reads it, so a saved value names nothing and is removed silently.
@@ -1565,7 +1638,8 @@ export const DEFAULTS: Config = {
     channelSortDirection: "asc",
     channelSortField: "name",
     disabledPredefined: [],
-    enabledServices: [],
+    serviceOrder: [],
+    servicesUpgrade: "done",
     setupCompleted: false,
     visibleColumns: []
   },
@@ -2390,7 +2464,8 @@ const PROCESS_FIELD_TABLE = {
   "channels.channelSortDirection": { kind: "state", reactivity: "live" },
   "channels.channelSortField": { kind: "state", reactivity: "live" },
   "channels.disabledPredefined": { kind: "state", reactivity: "live" },
-  "channels.enabledServices": { kind: "state", reactivity: "live" },
+  "channels.serviceOrder": { kind: "state", reactivity: "live" },
+  "channels.servicesUpgrade": { kind: "state", reactivity: "live" },
   "channels.setupCompleted": { kind: "state", reactivity: "live" },
   "channels.visibleColumns": { kind: "state", reactivity: "live" },
   "channelsDvr.host": { kind: "state", reactivity: "live" },

@@ -15,14 +15,14 @@ import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/ma
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
 import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, registerAbortController,
   retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withEvaluateBound } from "../utils/index.ts";
-import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
+import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, isHeldChannel, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInterceptorOptions } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
-import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
+import { getChannelServiceLabel, getServiceDisplayName, hasPredefinedSuffix, resolveChannelAuthDomain } from "../config/services.ts";
+import { getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
-import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
 import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
 import { isPageGiveUp, isPageWaitError } from "../browser/pageWait.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
@@ -252,6 +252,9 @@ export interface StreamSetupOptions {
   // The stream's settings, which its captures and its health monitor read for the stream's whole life.
   settings: StreamSettings;
 
+  // The key of the source the tune reaches, which a resolved selector is written back to. Undefined for ad-hoc URL streams.
+  sourceKey?: string;
+
   // The stream's start instant, the epoch millisecond instant its registry entry was created, which the health monitor's status reports from.
   startTime: number;
 
@@ -308,7 +311,8 @@ export interface StreamSetupResult {
   // The name of the resolved profile (e.g., "keyboardDynamic", "fullscreenApi", "default").
   profileName: string;
 
-  // Friendly service display name derived from the URL domain via DOMAIN_CONFIG (e.g., "Hulu" for hulu.com). Used for SSE status display.
+  // Friendly service display name, read from the channel when one is tuned, so a profile mapped to its own service names it, and from the URL domain via DOMAIN_CONFIG
+  // otherwise (e.g., "Hulu" for hulu.com). Used for SSE status display.
   serviceName: string;
 
   // The playback health monitor handle. Exposes the live recovery metrics (read in the termination prologue) and a self-contained dispose that stops the monitor.
@@ -402,8 +406,8 @@ export interface CreatePageWithCaptureOptions {
   codecString: string;
 
   // Forwarded to initializePlayback() and ultimately selectChannel(). Persists a category-selector resolution (e.g., Fox "FOXD2C" -> "WXXD") to the user's channel
-  // store so subsequent tunes start with the concrete selector. Construction belongs to the streaming setup or recovery layer where the channel key and service tag
-  // are in scope; createPageWithCapture forwards it without inspection. Omit for ad-hoc URL streams that have no stable channel record to update.
+  // store so subsequent tunes start with the concrete selector. Construction belongs to the streaming setup layer where the key of the tuned source is in scope;
+  // createPageWithCapture forwards it without inspection. Omit for ad-hoc URL streams that have no stable channel record to update.
   persistResolution?: (resolvedSelector: string) => Promise<void>;
 
   // The resolved site profile for video handling.
@@ -1124,31 +1128,33 @@ async function resolveRedirectUrl(url: string): Promise<Nullable<string>> {
 
 /**
  * Constructs the persistResolution callback for a tune. When the resolution layer in selectChannel() converts a category selector to a concrete per-user call sign,
- * this callback writes the result to the user's channel store as a per-service-variant override - the same delta shape produced by manual edits in the web UI. The
- * variant key is the canonical channel key plus the service tag, so this closure must be built at the streaming setup layer where both are in scope. Returns a
- * Promise that resolves once the write is committed; resolution-layer errors thrown from the underlying file store are surfaced for caller-side logging but do not
- * abort the tune (selectChannel attaches a .catch on the returned promise).
+ * this callback writes the result to the user's channel store on the source the tune reached - the same delta shape produced by manual edits in the web UI. A source
+ * removed while the tune ran gets no entry, because a selector with no URL beside it could tune nothing, and the write decides that inside the store's queue, so a
+ * delete that landed first is seen. Returns a Promise that resolves once the write is committed; resolution-layer errors thrown from the underlying file store are
+ * surfaced for caller-side logging but do not abort the tune (selectChannel attaches a .catch on the returned promise).
  *
  * Safe to call more than once at the storage layer: writing the same selector twice is a no-op (the file store deduplicates identical deltas via normalization).
  * The closure does not pre-check whether the value differs - the underlying store handles that.
- * @param canonicalKey - The canonical channel key (e.g., "fox").
- * @param serviceTag - The active service tag (e.g., "foxone").
+ * @param sourceKey - The key of the source the tune reached (e.g., "fox-foxone").
  * @returns Async callback that persists the resolved selector to the channel store.
  */
-function buildPersistResolutionCallback(canonicalKey: string, serviceTag: string): (resolvedSelector: string) => Promise<void> {
-
-  const variantKey = canonicalKey + "-" + serviceTag;
+function buildPersistResolutionCallback(sourceKey: string): (resolvedSelector: string) => Promise<void> {
 
   return async (resolvedSelector: string): Promise<void> => {
 
     await mutateChannels((data) => {
 
-      const existing = data.channels[variantKey] ?? {};
+      if(!isHeldChannel(sourceKey, data.channels)) {
 
-      data.channels[variantKey] = { ...existing, channelSelector: resolvedSelector };
+        return;
+      }
+
+      const existing = data.channels[sourceKey] ?? {};
+
+      data.channels[sourceKey] = { ...existing, channelSelector: resolvedSelector };
+
+      LOG.debug("tuning:selector", "Writing resolved selector \"%s\" to channel store as \"%s\".", resolvedSelector, sourceKey);
     });
-
-    LOG.debug("tuning:selector", "Persisted resolved selector \"%s\" to channel store as \"%s\".", resolvedSelector, variantKey);
   };
 }
 
@@ -1426,7 +1432,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
   const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory,
-    probeIdentity, profileOverride, settings, staticCapture, streamId, surface, url } = options;
+    probeIdentity, profileOverride, settings, sourceKey, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1521,8 +1527,9 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
     // The stream's name for log lines: the friendly channel name, then the channel key, then the URL's domain.
     const streamLabel = channel?.name ?? channelName ?? extractDomain(url);
 
-    // Compute the friendly service display name once for use in both the monitor and the setup result.
-    const serviceName = getServiceDisplayName(url);
+    // Compute the friendly service display name once for use in both the monitor and the setup result. A tuned channel's own label reads its profile, which the URL
+    // alone cannot name.
+    const serviceName = channel ? getChannelServiceLabel(channel) : getServiceDisplayName(url);
 
     // Create the tab replacement handler if a factory was provided. This is done after profile resolution so the handler has access to the final profile.
     const onTabReplacement = onTabReplacementFactory ? onTabReplacementFactory(numericStreamId, streamId, profile) : undefined;
@@ -1559,13 +1566,10 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
        */
       const skipInterception = (channel?.forceCapture === true) || (getCachedEncryption(probeIdentity, systemClock.now()) === "drm");
 
-      // Build the persistResolution closure for the active channel. When the resolution layer in selectChannel() converts a category selector to a concrete call
-      // sign, this closure writes the result to the user's channel store as a per-service-variant override - the same shape produced when a user manually edits
-      // the selector via the web UI. Omitted for ad-hoc URL streams (no channel record to update).
-      const serviceTag = getDomainConfig(url)?.serviceTag;
-      const persistResolution = (channelName && serviceTag) ?
-        buildPersistResolutionCallback(channelName, serviceTag) :
-        undefined;
+      // Build the persistResolution closure for the tuned source. When the resolution layer in selectChannel() converts a category selector to a concrete call sign,
+      // this closure writes the result to the user's channel store on that source - the same shape produced when a user manually edits the selector via the web UI.
+      // Omitted for ad-hoc URL streams (no channel record to update) and for a channel's original, whose :predefined key names no stored entry.
+      const persistResolution = (sourceKey && !hasPredefinedSuffix(sourceKey)) ? buildPersistResolutionCallback(sourceKey) : undefined;
 
       const attemptOptions: CreatePageWithCaptureOptions = {
 

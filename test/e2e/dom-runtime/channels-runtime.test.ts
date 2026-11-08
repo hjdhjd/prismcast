@@ -8,7 +8,7 @@
  * a wrong action label in a browse entry, a missed branch when toggling a select-all checkbox. These regressions ship past the unit suite (the string shape is
  * still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks the affected control. channels.ts is the
  * highest-leverage script in the page - it owns the profile wizard, the Browse Channels modal, the Tag Manager, and the Setup Wizard - so this suite is where the
- * Fox/FoxOne-class bugs (variant resolution, service-filter interaction, identity-vs-binding edits) would surface first.
+ * Fox/FoxOne-class bugs (variant resolution, service-order interaction, identity-vs-binding edits) would surface first.
  *
  * The harness loads the full landing page through the production bootApp listener, then selectively executes both shared.ts (because channels.ts depends on its
  * window.* utilities like createWizardController, channelTable, processServiceDisplays, initSubtab, showToast) and channels.ts itself. status.ts is NOT executed

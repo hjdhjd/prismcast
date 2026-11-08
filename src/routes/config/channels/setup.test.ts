@@ -79,10 +79,11 @@ describe("setupChannelRoutes", () => {
       { method: "post", path: "/config/channels/display-prefs" },
       { method: "post", path: "/config/channels/setup-completed" },
       // service.ts
+      { method: "post", path: "/config/channels/reset-sources" },
+      { method: "post", path: "/config/channels/restore-sources" },
+      { method: "put", path: "/config/channels/:key/sources" },
       { method: "put", path: "/config/channels/:key/service" },
-      { method: "post", path: "/config/service-filter" },
-      { method: "post", path: "/config/service-bulk-assign" },
-      { method: "post", path: "/config/service-bulk-restore" },
+      { method: "post", path: "/config/service-order" },
       // tags.ts
       { method: "get", path: "/config/tags" },
       { method: "post", path: "/config/tags" },
@@ -106,6 +107,6 @@ describe("setupChannelRoutes", () => {
     setupChannelRoutes(app);
 
     // Lock the current route count so any drift surfaces as a clear test diff.
-    assert.equal(routes.length, 26, "expected 26 channel-config routes");
+    assert.equal(routes.length, 27, "expected 27 channel-config routes");
   });
 });

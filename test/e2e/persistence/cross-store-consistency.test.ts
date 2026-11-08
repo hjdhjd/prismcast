@@ -2,7 +2,7 @@
  *
  * cross-store-consistency.test.ts: Integration coverage for the rule that keeps an unknown service tag out of the running filter. The service filter is a list
  * the user saves in config.json, and whether a tag in it is known depends on another store - the tags come from the loaded channels and the user's domain
- * mappings - so the rule spans stores. The services module states it once, in applyServiceFilter, and applies it at boot once the service groups are built and
+ * mappings - so the rule spans stores. The services module states it once, in applyServiceOrder, and applies it at boot once the service groups are built and
  * at every reconcile that changes the list: the running filter is the saved list restricted to the known tags, the file and CONFIG keep the list as saved, and
  * one warning names each tag the restriction ignores. The file keeps the user's list because a partial store load can shrink the known set, and persisting the
  * restriction would then delete tags that are legitimate once every store loads.
@@ -15,15 +15,15 @@
  * the end, since the running filter outlives the context.
  */
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../../../src/config/index.ts";
+import { CURRENT_CONFIG_SCHEMA_VERSION, getNestedValue } from "../../../src/config/userConfig.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson,
   writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { getEnabledServices, isServiceTagEnabled, mutateEnabledServices, setEnabledServices } from "../../../src/config/services.ts";
+import { getServiceOrder, isServiceTagEnabled, mutateServiceOrder, setServiceOrder } from "../../../src/config/services.ts";
 import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
 import type { LogEntry } from "../../../src/utils/logEmitter.ts";
 import type { SettingsSaveChanges } from "../../../src/routes/config/settings.ts";
 import assert from "node:assert/strict";
-import { getNestedValue } from "../../../src/config/userConfig.ts";
 import { readFile } from "node:fs/promises";
 import { runConsistencyProbeAtStartup } from "../../../src/config/consistencyProbe.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
@@ -47,11 +47,11 @@ afterEach(() => {
 /**
  * Boots a row from a seeded configuration file: the file written, the configuration read from it, and the stores hydrated, which builds the running filter.
  * @param ctx - The row's integration context.
- * @param enabledServices - The service list the configuration file holds.
+ * @param serviceOrder - The service list the configuration file holds.
  */
-async function bootWithServices(ctx: IntegrationContext, enabledServices: readonly string[]): Promise<void> {
+async function bootWithServices(ctx: IntegrationContext, serviceOrder: readonly string[]): Promise<void> {
 
-  await writePersistedJson(ctx, "config.json", { channels: { enabledServices } });
+  await writePersistedJson(ctx, "config.json", { channels: { serviceOrder }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
   await initializeConfiguration();
   await initializePersistence(ctx);
 }
@@ -63,7 +63,7 @@ async function bootWithServices(ctx: IntegrationContext, enabledServices: readon
  */
 async function persistedServices(ctx: IntegrationContext): Promise<unknown> {
 
-  return getNestedValue(await readPersistedJson(ctx, "config.json"), "channels.enabledServices");
+  return getNestedValue(await readPersistedJson(ctx, "config.json"), "channels.serviceOrder");
 }
 
 // The opening of the sentence the restriction warns with. The rows select that warning by it, so one selector serves the rows that expect the warning and the
@@ -91,8 +91,8 @@ describe("the running service filter is the saved list restricted to the known t
 
     try {
 
-      assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter keeps the known tags in their saved order");
-      assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
+      assert.deepEqual(getServiceOrder(), [ "hulu", "sling", "spectrum" ], "the running filter keeps the known tags in their saved order");
+      assert.deepEqual(CONFIG.channels.serviceOrder, saved, "the running configuration holds the list as saved");
       assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
       assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
 
@@ -110,11 +110,11 @@ describe("the running service filter is the saved list restricted to the known t
       assert.deepEqual((body["changes"] as SettingsSaveChanges).applied, ["playback.stallThreshold"], "precondition: the unrelated live value is applied");
       assert.deepEqual((body["changes"] as SettingsSaveChanges).deferred, [], "nothing is held for a restart");
       assert.equal(body["willRestart"], false, "no restart is scheduled");
-      assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter is unchanged by the unrelated save");
+      assert.deepEqual(getServiceOrder(), [ "hulu", "sling", "spectrum" ], "the running filter is unchanged by the unrelated save");
       assert.deepEqual(await persistedServices(ctx), saved, "the file still keeps the user's list");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -128,20 +128,20 @@ describe("the running service filter is the saved list restricted to the known t
     const outcome = await saveConfiguration((config) => {
 
       config.channels ??= {};
-      config.channels.enabledServices = [...saved];
+      config.channels.serviceOrder = [...saved];
     });
 
     try {
 
-      assert.deepEqual(outcome.applied.map((change) => change.path), ["channels.enabledServices"], "the list is realized live");
+      assert.deepEqual(outcome.applied.map((change) => change.path), ["channels.serviceOrder"], "the list is realized live");
       assert.deepEqual(outcome.deferred, [], "and held for no restart");
-      assert.deepEqual(getEnabledServices(), [ "hulu", "sling" ], "the running filter excludes the unknown tag");
-      assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
+      assert.deepEqual(getServiceOrder(), [ "hulu", "sling" ], "the running filter excludes the unknown tag");
+      assert.deepEqual(CONFIG.channels.serviceOrder, saved, "the running configuration holds the list as saved");
       assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
       assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -153,7 +153,7 @@ describe("the running service filter is the saved list restricted to the known t
 
     try {
 
-      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter is the saved list");
+      assert.deepEqual(getServiceOrder(), ["hulu"], "the running filter is the saved list");
 
       const before = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
 
@@ -163,7 +163,7 @@ describe("the running service filter is the saved list restricted to the known t
       assert.deepEqual(restrictionWarnings(), [], "the restriction ignores nothing, so it warns about nothing");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -172,13 +172,13 @@ describe("the running service filter is the saved list restricted to the known t
     await using ctx = await createIntegrationContext();
 
     // A filter left by an earlier boot in the same process is what the boot must replace.
-    setEnabledServices(["hulu"]);
+    setServiceOrder(["hulu"]);
 
     assert.equal(isServiceTagEnabled("sling"), false, "precondition: a filter excluding sling is running");
 
     await bootWithServices(ctx, []);
 
-    assert.deepEqual(getEnabledServices(), [], "the running filter is empty");
+    assert.deepEqual(getServiceOrder(), [], "the running filter is empty");
     assert.equal(isServiceTagEnabled("sling"), true, "an empty filter enables every service");
     await assert.doesNotReject(() => runConsistencyProbeAtStartup(), "the probe handles an empty list cleanly");
   });

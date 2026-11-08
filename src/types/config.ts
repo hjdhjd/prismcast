@@ -175,9 +175,12 @@ export interface ChannelsConfig {
   // List of predefined channel keys that are disabled. Disabled channels are excluded from the playlist and cannot be streamed.
   disabledPredefined: string[];
 
-  // Service tags that are enabled for filtering. Empty array means no filter (all services shown). Non-empty means only channels with at least one matching
-  // service variant are included in the playlist and guide.
-  enabledServices: string[];
+  // Your services: the service tags the user has, in rank order. An empty list is one the user has not chosen, which shows every service; a non-empty list includes
+  // only the channels with a source on it in the playlist and guide.
+  serviceOrder: string[];
+
+  // Where the upgrade to Your services stands.
+  servicesUpgrade: ServicesUpgradeState;
 
   // Whether the user has completed the initial Service Setup flow. When false, the setup wizard auto-presents on the first visit to the channels tab.
   // Set to true on completion or explicit skip - never on browser close or navigation away.
@@ -186,6 +189,12 @@ export interface ChannelsConfig {
   // Optional column field names that are currently visible in the channels table. Empty array means only required columns are shown.
   visibleColumns: string[];
 }
+
+/**
+ * Where the upgrade to Your services stands: "order" until a boot writes the upgraded list in the default order, which only a boot can do with every service's name
+ * known; "prompt" once it has, until the user answers the first-visit prompt; and "done" for an install with nothing owed.
+ */
+export type ServicesUpgradeState = "done" | "order" | "prompt";
 
 /**
  * Connection settings for the user's external Channels DVR server. PrismCast talks to Channels DVR over HTTP for show-info polling, device-mapping discovery,

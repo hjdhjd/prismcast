@@ -30,14 +30,15 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
 import { createIntegrationContext, initializePersistence, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { deleteChannelStreamId, setChannelStreamId } from "../../../src/streaming/lifecycle.ts";
-import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
 import { getStream, registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import { LOG } from "../../../src/utils/index.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
 import { getDvrHost } from "../../../src/streaming/showInfo.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
-import { mutateEnabledServices } from "../../../src/config/services.ts";
+import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 // The reference instant every row's virtual clock is seeded at, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
@@ -303,6 +304,70 @@ describe("pretune scheduling state machine", () => {
     assert.ok(options && (typeof options === "object"), "pretune must pass an options object to initializeStream");
     assert.equal((options as { channelName: string }).channelName, "nbc", "options.channelName identifies the pretuned channel");
     assert.equal((options as { preTuned: boolean }).preTuned, true, "options.preTuned must be true so the stream is exempt from idle timeout until a client connects");
+    assert.equal((options as { sourceKey: string }).sourceKey, "nbc", "options.sourceKey names the source validation chose");
+  });
+
+  test("a retry after a reorder carries the source the one validation chose, with that source's URL", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const deps = makeDeps(clock);
+
+    await setFirstSource("abc", "abc-hulu");
+
+    deviceGuideMap = new Map([[ "200", "abc" ]]);
+
+    scheduledJobs = [{
+
+      channels: ["200"],
+      id: "job-retry",
+      item: {},
+      name: "Saturday Night Live",
+      // eslint-disable-next-line camelcase -- DVR wire protocol field name.
+      start_time: Math.floor((clock.now() + 85000) / 1000)
+    }];
+
+    // The first attempt fails, so the attempt that follows runs after the reorder. The job's timer fires 55 seconds in and the retry 5 seconds after it, ahead of the
+    // next poll of the schedule at 65 seconds, whose own validation would read the reorder.
+    initializeStreamSpy.mock.mockImplementationOnce(async () => { throw new Error("The stub refuses the first attempt."); });
+
+    const warn = mock.method(LOG, "warn", () => undefined);
+
+    try {
+
+      pretune.startPretunePolling(deps);
+
+      clock.advance(5000);
+      await settle();
+
+      clock.advance(50000);
+      await settle();
+      await settle();
+      await settle();
+
+      assert.equal(initializeStreamSpy.mock.callCount(), 1, "the first attempt ran");
+
+      await setFirstSource("abc", "abc-yttv");
+
+      clock.advance(5000);
+      await settle();
+      await settle();
+      await settle();
+
+      assert.equal(initializeStreamSpy.mock.callCount(), 2, "the retry ran");
+
+      const [ first, second ] = initializeStreamSpy.mock.calls.map((call) => call.arguments[0] as { sourceKey?: string; url: string });
+
+      assert.equal(first?.sourceKey, "abc-hulu", "the first attempt carries the validated source");
+      assert.equal(second?.sourceKey, "abc-hulu", "the retry carries the same source, though the channel now leads with another");
+      assert.equal(second.url, first.url, "with the URL that source tunes");
+    } finally {
+
+      warn.mock.restore();
+    }
   });
 
   /* Pretune contract for non-streamable channels.
@@ -317,10 +382,10 @@ describe("pretune scheduling state machine", () => {
    *
    *   - Channel not in catalog: validateChannel returns invalid (Channel not found, 404). Pretune short-circuits before initializeStream.
    *   - Channel disabled via disabledPredefined: validateChannel returns invalid (Channel is disabled, 404). Pretune short-circuits.
-   *   - Channel filtered by enabledServices: validateChannel returns invalid (Channel not available, 404) via the isChannelAvailableByService gate. Pretune
+   *   - Channel filtered by serviceOrder: validateChannel returns invalid (Channel not available, 404) via the isChannelAvailableByService gate. Pretune
    *     short-circuits before initializeStream - same end-to-end rule as the M3U playlist, the HDHomeRun lineup, and getAllChannels.
    *
-   * Test setup discipline: each test explicitly resets module-level CONFIG state at the top (mutateEnabledServices, enablePredefinedChannels) because the
+   * Test setup discipline: each test explicitly resets module-level CONFIG state at the top (mutateServiceOrder, enablePredefinedChannels) because the
    * createIntegrationContext temp-dir reset does not roll back in-process module singletons. Without these resets, state leakage from a prior test can produce
    * deceptive passes on a later test. See the "test isolation" note in the integration helper for the underlying constraint.
    */
@@ -338,7 +403,7 @@ describe("pretune scheduling state machine", () => {
 
     // Reset CONFIG state. The temp-dir-per-test pattern does not roll back module-level singletons; we explicitly clear the filter and re-enable any historically
     // disabled predefined keys to insulate this test from prior-test mutations of the same module-state cache.
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await enablePredefinedChannels([ "abcnews", "cnn", "nbc" ]);
 
     const clock = new TestClock(BASE_TIME_MS);
@@ -368,9 +433,9 @@ describe("pretune scheduling state machine", () => {
     assert.equal(initializeStreamSpy.mock.callCount(), 0, "pretune must NOT call initializeStream when the resolved channel does not exist in the catalog");
   });
 
-  test("scheduled job for a channel filtered out by enabledServices does NOT trigger pretune", async () => {
+  test("scheduled job for a channel filtered out by serviceOrder does NOT trigger pretune", async () => {
 
-    /* Filtered channel. enabledServices is the user's "I do not subscribe to / am not interested in this service" signal. A channel whose every
+    /* Filtered channel. serviceOrder is the user's "I do not subscribe to / am not interested in this service" signal. A channel whose every
      * variant tag is excluded is not actionable for the user - pretuning it would capture a browser tab the user cannot see, increment the recovery budget on a
      * service the user explicitly excluded, and diverge from the M3U playlist (built on getVisibleChannels), the HDHomeRun lineup (iterates getAllChannels), and
      * getAllChannels itself - all three of which already exclude filtered-out channels.
@@ -389,12 +454,12 @@ describe("pretune scheduling state machine", () => {
     // Set a filter that excludes every variant of abcnews. abcnews has no `direct` tag (no site URL), so isChannelAvailableByService(abcnews) is false: this is
     // structurally a filtered-out channel from the user's perspective, and validateChannel, which pretuneChannel calls, rejects it with "Channel not available."
     // Use a known tag, which the running filter keeps, that no abcnews variant carries, so we are unambiguously outside every abcnews variant's tag set.
-    await mutateEnabledServices(["paramountplus"]);
+    await mutateServiceOrder(["paramountplus"]);
 
     ctx.registerCleanup(async () => {
 
       // Reset module-level filter so subsequent tests see an empty filter.
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     });
 
     const clock = new TestClock(BASE_TIME_MS);
@@ -421,7 +486,7 @@ describe("pretune scheduling state machine", () => {
     await settle();
 
     assert.equal(initializeStreamSpy.mock.callCount(), 0,
-      "pretune must NOT call initializeStream when every variant of the resolved channel is excluded by enabledServices");
+      "pretune must NOT call initializeStream when every variant of the resolved channel is excluded by serviceOrder");
   });
 
   test("scheduled job for a disabledPredefined channel does NOT trigger pretune", async () => {
@@ -434,7 +499,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await disablePredefinedChannels(["abcnews"]);
 
     ctx.registerCleanup(async () => {
@@ -482,7 +547,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await enablePredefinedChannels(["cnn"]);
 
     const clock = new TestClock(BASE_TIME_MS);
@@ -534,7 +599,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["psafe"] = { name: "PSafe", url: "https://example.test/psafe" };
@@ -597,7 +662,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pclaim"] = { name: "PClaim", url: "https://example.test/pclaim" };
@@ -662,7 +727,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pretry"] = { name: "PRetry", url: "https://example.test/pretry" };
@@ -733,7 +798,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pabandon"] = { name: "PAbandon", url: "https://example.test/pabandon" };
@@ -794,7 +859,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pcancel"] = { name: "PCancel", url: "https://example.test/pcancel" };
@@ -867,7 +932,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pdedup"] = { name: "PDedup", url: "https://example.test/pdedup" };
@@ -914,7 +979,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pstalea"] = { name: "PStaleA", url: "https://example.test/pstalea" };
@@ -985,7 +1050,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pfar"] = { name: "PFar", url: "https://example.test/pfar" };
@@ -1045,7 +1110,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["ppast"] = { name: "PPast", url: "https://example.test/ppast" };
@@ -1103,7 +1168,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pchanctrl"] = { name: "PChanCtrl", url: "https://example.test/pchanctrl" };
@@ -1164,7 +1229,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pguidectrl"] = { name: "PGuideCtrl", url: "https://example.test/pguidectrl" };
@@ -1226,7 +1291,7 @@ describe("pretune scheduling state machine", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices([]);
+    await mutateServiceOrder([]);
     await mutateChannels((data) => {
 
       data.channels["pmap"] = { name: "PMap", url: "https://example.test/pmap" };

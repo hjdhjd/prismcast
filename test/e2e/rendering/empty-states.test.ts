@@ -22,7 +22,7 @@ import { mutateChannelDisplayPrefs, setTagRegistry } from "../../../src/config/u
 import { PREDEFINED_TAGS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
 import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
-import { mutateEnabledServices } from "../../../src/config/services.ts";
+import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 describe("empty-state rendering across tabs", () => {
 
@@ -157,7 +157,7 @@ describe("empty-state rendering across tabs", () => {
 
   test("service filter excluding every non-direct channel: panel renders without crashing", async () => {
 
-    /* The near-empty-effective-listing case. enabledServices=["paramountplus"] names a known tag, which the running filter keeps, that few channels carry, so
+    /* The near-empty-effective-listing case. serviceOrder=["paramountplus"] names a known tag, which the running filter keeps, that few channels carry, so
      * structurally every variant whose service tag is neither "direct" nor paramountplus is filtered out. Channels with a `direct` tag (those whose canonical URL
      * is the network site, e.g., abc with abc.com) survive because isServiceTagEnabled returns true for "direct" unconditionally, and so do the few with a
      * paramountplus variant; channels with neither (e.g., abcnews) are not visible.
@@ -170,7 +170,7 @@ describe("empty-state rendering across tabs", () => {
 
     await initializePersistence(ctx);
 
-    await mutateEnabledServices(["paramountplus"]);
+    await mutateServiceOrder(["paramountplus"]);
 
     try {
 
@@ -182,7 +182,7 @@ describe("empty-state rendering across tabs", () => {
       assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -195,7 +195,7 @@ describe("empty-state rendering across tabs", () => {
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
-    await mutateEnabledServices(["direct"]);
+    await mutateServiceOrder(["direct"]);
 
     try {
 
@@ -207,7 +207,7 @@ describe("empty-state rendering across tabs", () => {
       assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 });

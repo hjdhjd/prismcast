@@ -7,18 +7,19 @@ import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
 import { CONFIG_METADATA, DEFAULTS, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault,
-  readConfig, setNestedValue } from "../../config/userConfig.ts";
+  isSchemaVersion, migrateConfigDocument, readConfig, setNestedValue } from "../../config/userConfig.ts";
 import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
 import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger,
   validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, escapeHtml, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
+import { LOG, escapeHtml, isPlainObject, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
 import { PENDING_PATH_ATTRIBUTE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
+import { defaultServiceOrder } from "../../config/services.ts";
 import { generateBadge } from "../components.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
 
@@ -1321,7 +1322,7 @@ export function setupSettingsRoutes(app: Express): void {
       }
 
       // Merge form values into the existing config through the validated save. The settings form only manages CONFIG_METADATA fields, but config.json also
-      // stores fields managed by separate endpoints (disabledPredefined, enabledServices, visibleColumns, setupCompleted, channelSortField,
+      // stores fields managed by separate endpoints (disabledPredefined, serviceOrder, visibleColumns, setupCompleted, channelSortField,
       // channelSortDirection, channelsDvr.host, hdhr.deviceId, etc.). Merging form values into the existing config preserves all non-form fields
       // automatically - no carry-forward list to maintain. The save then reconciles the running configuration against the file: each change takes effect as
       // its reactivity class allows, and a restart is scheduled only when this save holds a restart-class change for one.
@@ -1436,8 +1437,44 @@ export function setupSettingsRoutes(app: Express): void {
         return;
       }
 
+      /* Only a file past the refusals above reaches the upgrade, so a store file with an older version is refused rather than chained. The upgrade state is this
+       * install's own, so a document's copy never lands, and a list member that is not an array is no list, so it never lays over the install's. An older document's list
+       * arrives in the default order with the prompt owed, so no running process holds the state that orders at boot, and a later list write cannot lose its order to a
+       * boot that reads it. An older document carrying no list loses the state the chain stamped, because the merge below leaves the install's list and state as they
+       * stand and neither owes anything. A value that reads as no version goes too, so the file keeps its own, because a file stamped with one finds no migration at its
+       * next boot.
+       */
+      if(isPlainObject(importedConfig.channels)) {
+
+        Reflect.deleteProperty(importedConfig.channels, "servicesUpgrade");
+
+        if(!Array.isArray(importedConfig.channels["serviceOrder"])) {
+
+          Reflect.deleteProperty(importedConfig.channels, "serviceOrder");
+        }
+      }
+
+      migrateConfigDocument(importedConfig);
+
+      if(!isSchemaVersion(importedConfig.schemaVersion)) {
+
+        Reflect.deleteProperty(importedConfig, "schemaVersion");
+      }
+
+      if(importedConfig.channels?.servicesUpgrade === "order") {
+
+        if(Array.isArray(importedConfig.channels.serviceOrder)) {
+
+          importedConfig.channels.serviceOrder = defaultServiceOrder(importedConfig.channels.serviceOrder);
+          importedConfig.channels.servicesUpgrade = "prompt";
+        } else {
+
+          Reflect.deleteProperty(importedConfig.channels, "servicesUpgrade");
+        }
+      }
+
       // Import replaces the user settings layer. CONFIG_METADATA is the SSOT for which fields are user settings (port, timeouts, quality preset, etc.) vs
-      // system state (channelsDvr.host, deviceId, disabledPredefined, enabledServices, etc.). Clearing all CONFIG_METADATA-tracked paths before merging
+      // system state (channelsDvr.host, deviceId, disabledPredefined, serviceOrder, etc.). Clearing all CONFIG_METADATA-tracked paths before merging
       // ensures that settings not present in the import file revert to defaults rather than surviving from the previous config. The merge then copies every
       // key the document carries, so a system-state field missing from the document keeps its current value, while one present in the document - as in a
       // file written by the export, which carries the whole configuration - is merged over the current one. The save validates the result before anything

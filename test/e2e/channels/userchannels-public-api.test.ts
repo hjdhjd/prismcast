@@ -18,7 +18,7 @@ import { disablePredefinedChannels, enablePredefinedChannels, getPredefinedScope
   markSetupCompleted, mutateChannelDisplayPrefs, mutateChannels, transformChannelTags } from "../../../src/config/userChannels.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import assert from "node:assert/strict";
-import { mutateEnabledServices } from "../../../src/config/services.ts";
+import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 describe("getStoredUserChannels: defensive copy", () => {
 
@@ -184,10 +184,10 @@ describe("markSetupCompleted: one-shot transition", () => {
 
 describe("setupCompleted one-time inference at startup (cross-store: services -> setupCompleted)", () => {
 
-  test("initializeUserChannels sets setupCompleted=true when enabledServices is non-empty even though config.json carries no setupCompleted entry", async () => {
+  test("initializeUserChannels sets setupCompleted=true when serviceOrder is non-empty even though config.json carries no setupCompleted entry", async () => {
 
     /* Counterpart to the markSetupCompleted persistence note above. An install that predates the flag carries services or channels but no flag on disk, and the
-     * boot inference sets it from that cross-store signal. This test seeds the precondition (CONFIG carries enabledServices, runtime flag starts false) and
+     * boot inference sets it from that cross-store signal. This test seeds the precondition (CONFIG carries serviceOrder, runtime flag starts false) and
      * asserts that calling the channel-store initializer flips the flag to true.
      *
      * We do not seed config.json with setupCompleted because the inference exists for exactly that file: one that has services or channels and no flag.
@@ -196,11 +196,11 @@ describe("setupCompleted one-time inference at startup (cross-store: services ->
 
     await initializePersistence(ctx);
 
-    /* Force the precondition: a configured enabledServices list (the cross-store signal the inference reads) and an explicitly false runtime flag. CONFIG is
+    /* Force the precondition: a configured serviceOrder list (the cross-store signal the inference reads) and an explicitly false runtime flag. CONFIG is
      * module-level so we set the slice directly; the inference branch runs only when the runtime flag is currently false. The filter is cleared at the end,
      * since it outlives the context.
      */
-    CONFIG.channels.enabledServices = ["hulu"];
+    CONFIG.channels.serviceOrder = ["hulu"];
 
     try {
 
@@ -211,7 +211,7 @@ describe("setupCompleted one-time inference at startup (cross-store: services ->
       assert.equal(CONFIG.channels.setupCompleted, true, "the inference sets setupCompleted once from the observed services state");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 });

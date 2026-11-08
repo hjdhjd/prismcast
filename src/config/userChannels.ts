@@ -4,16 +4,18 @@
  */
 import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
-import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, CustomizableField, ResolvedChannel, ResolvedChannelMap,
+import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, ResolvedChannel, ResolvedChannelMap,
   SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
-import { LOG, containsNonPrintable, extractDomain, ownEntry, sanitizeString } from "../utils/index.ts";
+import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceFilter, buildServiceGroups, getResolvedChannel, isChannelAvailableByService, isServiceVariant, resolveServiceKey,
-  setServiceSelections } from "./services.ts";
-import { pickBindingFields, pickIdentity, pickIdentityFields } from "./channelIdentity.ts";
+import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, defaultServiceOrder, getChannelSources, getFirstSource, getResolvedChannel,
+  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, pruneChoice, rankListedSources, setChannelSources,
+  shortestFirst } from "./services.ts";
+import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
+import type { SourceEntry } from "./services.ts";
 import { createFileStore } from "./persistence.ts";
 import fs from "node:fs";
 import { getChannelsFilePath } from "./paths.ts";
@@ -75,8 +77,8 @@ export interface UserChannelsLoadResult {
   // Error message if parseError is true.
   parseErrorMessage?: string;
 
-  // Service selections loaded from the file (canonical key -> service variant key).
-  serviceSelections: Record<string, string>;
+  // Each channel's source choices loaded from the file.
+  channelSources: Record<string, ChannelSourceChoice>;
 
   // Tag registry state (user-created tags and deleted predefined tags).
   tagRegistry: TagRegistry;
@@ -124,7 +126,7 @@ export function getChannelsParseErrorMessage(): string | undefined {
   return userChannelsParseErrorMessage;
 }
 
-/* Transactional store for channels.json. The store uses a compound type that carries channel data alongside metadata (serviceSelections, tagRegistry). The parse
+/* Transactional store for channels.json. The store uses a compound type that carries channel data alongside metadata (channelSources, tagRegistry). The parse
  * function extracts the channel data and its metadata fields from the JSON file. The mutateChannels() wrapper normalizes predefined channel deltas before the
  * write and adapts the compound type so callers work directly with StoredChannelMap. The beforeWrite hook (prepareChannelsForWrite) derives every field of the
  * on-disk shape from the mutation's data envelope itself, never from module state.
@@ -143,35 +145,202 @@ export function getChannelsParseErrorMessage(): string | undefined {
  *       cleanups (provider -> service field, providerSelections -> serviceSelections key) to disk on the same write that lands the foxone rename.
  *   4 - Provable duplicates removed. The v3 -> v4 migration removes each user-keyed variant that tunes exactly as another entry of its channel, and moves a selection
  *       naming it to the entry that stays.
+ *   5 - Channel sources. The v4 -> v5 migration resets every service selection, which channelSources replaces, with one warning naming the count.
  */
-const CURRENT_CHANNELS_SCHEMA_VERSION = 4;
+const CURRENT_CHANNELS_SCHEMA_VERSION = 5;
 
 /**
  * Compound data type for the channels file store. Carries channel entries alongside the metadata keys that are stored in the same JSON file. The framework
  * uses schemaVersion and migrationsApplied for migration tracking; everything else is application-owned. Exported so test code that drives the in-place
- * normalizer (which mutates both channels and serviceSelections atomically) can build a minimal envelope without depending on parseChannelsFile.
+ * normalizer (which mutates both channels and channelSources atomically) can build a minimal envelope without depending on parseChannelsFile.
  */
 export interface ChannelsFileData {
 
+  channelSources: Record<string, ChannelSourceChoice>;
   channels: StoredChannelMap;
+
+  // The service selections of a file from before schema 5, read for the steps that carry and reset them and never written.
+  legacySelections: Record<string, string>;
   migrationsApplied: string[];
   schemaVersion: number;
-  serviceSelections: Record<string, string>;
   tagRegistry: TagRegistry;
 }
 
 /**
- * Parses raw channels.json content into the compound data type. Extracts channel entries, service selections, tag registry, and framework metadata
- * (schemaVersion, migrationsApplied) from the top-level JSON object. Also performs structural normalization for legacy field/key naming so consumer code only
- * sees the current shape; the schemaVersion progression governs when the cleanup is persisted to disk via the migration framework.
+ * Reads a channels file's source choices, from channels.json or an export of it, keeping each choice's known fields of the right type and passing over everything else.
+ * @param value - The raw value of the file's channelSources member.
+ * @returns The choices, keyed by canonical channel key.
+ */
+export function parseChannelSources(value: unknown): Record<string, ChannelSourceChoice> {
+
+  const parsed: Record<string, ChannelSourceChoice> = {};
+
+  if((typeof value !== "object") || (value === null) || Array.isArray(value)) {
+
+    return parsed;
+  }
+
+  for(const [ key, raw ] of Object.entries(value)) {
+
+    // A choice is stored under the channel key the file names, so an inherited name such as __proto__ never lands on the record.
+    if((key === "__proto__") || (typeof raw !== "object") || (raw === null) || Array.isArray(raw)) {
+
+      continue;
+    }
+
+    const entry = raw as Record<string, unknown>;
+    const choice: ChannelSourceChoice = {};
+
+    if(typeof entry["automaticRanking"] === "boolean") {
+
+      choice.automaticRanking = entry["automaticRanking"];
+    }
+
+    for(const field of [ "first", "off" ] as const) {
+
+      const list = entry[field];
+
+      if(Array.isArray(list)) {
+
+        choice[field] = list.filter((item): item is string => typeof item === "string");
+      }
+    }
+
+    parsed[key] = choice;
+  }
+
+  return parsed;
+}
+
+/**
+ * Moves a source to the front of a channel's named sources and out of its switched-off ones, which is what a user's naming a source first means.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param sourceKey - The source to name first.
+ */
+export function promoteSource(data: ChannelsFileData, canonicalKey: string, sourceKey: string): void {
+
+  const choice = ownEntry(data.channelSources, canonicalKey) ?? {};
+  const off = choice.off?.filter((key) => key !== sourceKey);
+
+  data.channelSources[canonicalKey] = { ...choice, first: [ sourceKey, ...(choice.first ?? []).filter((key) => key !== sourceKey) ], ...(off ? { off } : {}) };
+}
+
+// What a write of a channel's own order changes, for applySourceOrder.
+export interface SourceOrderWrite {
+
+  // The sources to switch off, leaving the stored switches when absent.
+  readonly off?: readonly string[];
+
+  // The order asked for, leaving the stored order when absent. Listed sources it leaves out follow it in rank.
+  readonly order?: readonly string[];
+
+  // Clears the stored order and switches, the names of unlisted sources included, before anything else applies.
+  readonly reset?: boolean;
+
+  // The channel's entries as this write leaves them, in group order.
+  readonly sources: readonly SourceEntry[];
+}
+
+/**
+ * Writes a channel's own order and switches over a draft, the one helper each write of them shares. The order is stored as the shortest `first` that reproduces it, so a
+ * channel following the list stores nothing and a service checked later still moves through the rest. The rank reads the caller's entries, which the write has just left,
+ * so a changed URL names nothing on its own. A source the running list leaves out cannot take a place in the order, so a stored name of one stands beside what is asked,
+ * ready for the service's return, and only a reset clears it. The channel's automatic-ranking choice stands in every case.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param write - What the write changes, and the channel's entries.
+ */
+export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, { off, order, reset = false, sources }: SourceOrderWrite): void {
+
+  const stored = ownEntry(data.channelSources, canonicalKey);
+  const storedFirst = reset ? [] : (stored?.first ?? []);
+  const storedOff = reset ? [] : (stored?.off ?? []);
+  const unlisted = new Set(sources.filter((source) => !isServiceTagEnabled(source.listTag)).map((source) => source.key));
+  const first = order ? [ ...shortestFirst(rankListedSources(sources, order).map((source) => source.key), sources), ...storedFirst.filter((key) => unlisted.has(key)) ] :
+    storedFirst;
+  const switchedOff = off ? [...new Set([ ...off, ...storedOff.filter((key) => unlisted.has(key)) ])] : storedOff;
+
+  data.channelSources[canonicalKey] = {
+
+    ...((stored?.automaticRanking === undefined) ? {} : { automaticRanking: stored.automaticRanking }),
+    ...((first.length > 0) ? { first } : {}),
+    ...((switchedOff.length > 0) ? { off: switchedOff } : {})
+  };
+}
+
+/**
+ * Takes a custom URL into a channel's choices. The rank already leads with a custom source, so it is named only when the channel has an order of its own to lead, and a
+ * channel with no order follows the service list as it moves. Either way it comes back on.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ */
+export function admitCustomSource(data: ChannelsFileData, canonicalKey: string): void {
+
+  const choice = ownEntry(data.channelSources, canonicalKey);
+
+  if(choice?.first?.length) {
+
+    promoteSource(data, canonicalKey, canonicalKey);
+  } else if(choice?.off?.includes(canonicalKey)) {
+
+    data.channelSources[canonicalKey] = { ...choice, off: choice.off.filter((key) => key !== canonicalKey) };
+  }
+}
+
+/**
+ * Takes names out of a channel's choice wherever it holds them. A choice left holding nothing goes.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param names - The source keys to take out.
+ */
+export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, names: readonly string[]): void {
+
+  const choice = ownEntry(data.channelSources, canonicalKey);
+
+  if(!choice) {
+
+    return;
+  }
+
+  const held = new Set([ ...(choice.first ?? []), ...(choice.off ?? []) ].filter((key) => !names.includes(key)));
+  const pruned = pruneChoice(choice, held);
+
+  if(pruned) {
+
+    data.channelSources[canonicalKey] = pruned;
+  } else {
+
+    Reflect.deleteProperty(data.channelSources, canonicalKey);
+  }
+}
+
+/**
+ * Drops the names a revert made stale: the custom URL and the original it stood beside, and a user-keyed variant the revert deleted.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param deletedVariantKey - The active variant whose stored entry the revert cleared, when it had one.
+ */
+export function dropRevertedSources(data: ChannelsFileData, canonicalKey: string, deletedVariantKey: string | undefined): void {
+
+  const deletedVariant = (deletedVariantKey && !Object.hasOwn(PREDEFINED_CHANNELS, deletedVariantKey)) ? [deletedVariantKey] : [];
+
+  dropSourceNames(data, canonicalKey, [ canonicalKey, canonicalKey + PREDEFINED_SUFFIX, ...deletedVariant ]);
+}
+
+/**
+ * Parses raw channels.json content into the compound data type. Extracts channel entries, source choices, a file's service selections from before schema 5, tag
+ * registry, and framework metadata (schemaVersion, migrationsApplied) from the top-level JSON object. Also performs structural normalization for legacy field/key naming
+ * so consumer code only sees the current shape; the schemaVersion progression governs when the cleanup is persisted to disk via the migration framework.
  * @param raw - The raw JSON string from the file.
  * @returns The parsed compound data.
  */
 function parseChannelsFile(raw: string): ChannelsFileData {
 
   const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const channelSources: Record<string, ChannelSourceChoice> = {};
   const channels: StoredChannelMap = {};
-  const serviceSelections: Record<string, string> = {};
+  const legacySelections: Record<string, string> = {};
   const tagRegistry: TagRegistry = { deletedTags: [], tags: [] };
   const migrationsApplied: string[] = [];
 
@@ -210,10 +379,13 @@ function parseChannelsFile(raw: string): ChannelsFileData {
 
           if(typeof selValue === "string") {
 
-            serviceSelections[selKey] = selValue;
+            legacySelections[selKey] = selValue;
           }
         }
       }
+    } else if(key === "channelSources") {
+
+      Object.assign(channelSources, parseChannelSources(value));
     } else if(key === "tagRegistry") {
 
       // Extract tag registry with defensive validation. String array fields (tags, deletedTags) drop non-string elements silently.
@@ -264,7 +436,7 @@ function parseChannelsFile(raw: string): ChannelsFileData {
     }
   }
 
-  return { channels, migrationsApplied, schemaVersion, serviceSelections, tagRegistry };
+  return { channelSources, channels, legacySelections, migrationsApplied, schemaVersion, tagRegistry };
 }
 
 /* Array-valued ChannelDelta fields whose equality requires canonical case-insensitive ordering before structural comparison via isDeepStrictEqual. The set
@@ -684,23 +856,26 @@ export function intersectBindingDeltas(primary: ChannelDelta, criterion: Channel
 }
 
 /**
- * Given a canonical key and a URL, returns the sibling variant key whose effective URL extracts to the same domain. Returns undefined when no sibling matches -
- * that is the legitimate "Custom URL" case where the user genuinely has a non-predefined URL.
+ * Given a canonical key and a binding, returns the sibling variant key whose effective URL extracts to the same domain and whose effective binding reads the same
+ * service. Returns undefined when no sibling matches - that is the legitimate "Custom URL" case where the user genuinely has a non-predefined URL, and an override
+ * whose profile puts it on a service of its own is one, whatever domain its URL shares with a sibling.
  *
  * Used by both the producer (handlePredefinedEdit in routes/config/channels/endpoints/crud.ts) and the storage normalizer (normalizeChannelDeltas) to enforce
- * the rule that a canonical override's binding fields must not duplicate a sibling variant's domain. When a sibling matches, the user's intent is "default this
- * channel to the sibling's service" - architecturally expressed via serviceSelections, not via overriding the canonical URL. Both call sites share this single
+ * the rule that a canonical override's binding fields must not duplicate a sibling variant's service. When a sibling matches, the user's intent is "default this
+ * channel to the sibling's service" - architecturally expressed via channelSources, not via overriding the canonical URL. Both call sites share this single
  * helper so the inference rule lives in exactly one place.
  *
- * Pure function. Walks predefined and user-stored siblings, sorts by key for determinism (multiple variants with the same domain pick the alphabetically-first
- * one), and returns the first match. The effective URL is the user-stored url when it is a string; a null or absent stored url falls back to the predefined
- * variant's URL.
+ * Reads no channel store. Walks predefined and user-stored siblings, sorts by key for determinism (multiple variants with the same domain pick the
+ * alphabetically-first one), and returns the first match. The effective URL and profile are the user-stored values when they are strings; a null or absent stored
+ * value falls back to the predefined variant's.
  * @param canonicalKey - The canonical channel key whose siblings should be searched.
  * @param submittedUrl - The URL being matched. Empty/undefined returns undefined.
  * @param channels - The stored channels map snapshot for finding user-defined sibling variants.
- * @returns The matching variant key, or undefined when no sibling's URL domain matches.
+ * @param submittedProfile - The profile submitted beside the URL, which decides its service when a user domain maps it to one.
+ * @returns The matching variant key, or undefined when no sibling on the same domain reads the same service.
  */
-export function inferTargetVariant(canonicalKey: string, submittedUrl: string | null | undefined, channels: StoredChannelMap): string | undefined {
+export function inferTargetVariant(canonicalKey: string, submittedUrl: string | null | undefined, channels: StoredChannelMap,
+  submittedProfile: string | null | undefined): string | undefined {
 
   if((submittedUrl === undefined) || (submittedUrl === null) || (submittedUrl === "")) {
 
@@ -746,7 +921,11 @@ export function inferTargetVariant(canonicalKey: string, submittedUrl: string | 
       continue;
     }
 
-    if(extractDomain(effectiveUrl) === userDomain) {
+    const storedProfile = stored ? (stored as ChannelDelta).profile : undefined;
+    const effectiveProfile = (typeof storedProfile === "string") ? storedProfile : predefined?.profile;
+
+    if((extractDomain(effectiveUrl) === userDomain) &&
+      isSameService({ profile: submittedProfile ?? undefined, url: submittedUrl }, { profile: effectiveProfile, url: effectiveUrl })) {
 
       return siblingKey;
     }
@@ -756,9 +935,9 @@ export function inferTargetVariant(canonicalKey: string, submittedUrl: string | 
 }
 
 /**
- * Detects whether any canonical override in the stored map carries binding whose URL extracts to a sibling variant's domain. Used by initializeUserChannels to
- * conditionally trigger a one-shot startup heal pass via mutateChannels - the normalizer does the actual work, this probe just decides whether the trigger is
- * needed so unaffected users incur no boot-time write.
+ * Detects whether any canonical override in the stored map carries binding whose URL extracts to a sibling variant's domain and reads its service. Used by
+ * initializeUserChannels to conditionally trigger a one-shot startup heal pass via mutateChannels - the normalizer does the actual work, this probe just decides whether
+ * the trigger is needed so unaffected users incur no boot-time write.
  *
  * Cheap walk: classify, check stored URL, call inferTargetVariant. Returns on the first match - we only need to know whether at least one entry needs healing.
  * @param channels - The stored channels map snapshot to probe.
@@ -782,7 +961,7 @@ function hasCanonicalBindingOverlap(channels: StoredChannelMap): boolean {
       continue;
     }
 
-    if(inferTargetVariant(key, url, channels)) {
+    if(inferTargetVariant(key, url, channels, (stored as ChannelDelta).profile)) {
 
       return true;
     }
@@ -800,8 +979,8 @@ function hasCanonicalBindingOverlap(channels: StoredChannelMap): boolean {
  * The flow is uniform across kinds:
  *
  * - Canonical (predefined with user override): base is the predefined channel. Before delta minimization, any binding fields whose URL extracts to a sibling
- *   variant's domain are healed by routing them to the matching variant entry and recording a serviceSelections redirect - the same per-field routing the
- *   producer (handlePredefinedEdit) performs at write time. This makes the rule "canonical overrides only carry canonical-service binding" structurally
+ *   variant's domain and reads its service are healed by routing them to the matching variant entry and naming it first in channelSources - the same per-field routing
+ *   the producer (handlePredefinedEdit) performs at write time. This makes the rule "canonical overrides only carry canonical-service binding" structurally
  *   self-healing for any data path that misses the producer (legacy data, hand-edited files, future producers).
  * - Variant: base is the resolved canonical layered with the predefined variant's service fields (the view the user sees in the form/table, so the delta
  *   records only what differs from that).
@@ -809,7 +988,7 @@ function hasCanonicalBindingOverlap(channels: StoredChannelMap): boolean {
  *
  * Entries whose normalized delta is empty collapse to nothing and get dropped - a redundant override carries no information, and resolution falls through to
  * the default.
- * @param data - The full channels file data envelope. Channels and serviceSelections are both mutated in place.
+ * @param data - The full channels file data envelope. Channels and channelSources are both mutated in place.
  */
 function normalizeChannelDeltas(data: ChannelsFileData): void {
 
@@ -847,13 +1026,13 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
 
     if(classification.kind === "canonical") {
 
-      // Step 2a: canonical-binding overlap heal. When the canonical override carries binding whose URL extracts to a sibling variant's domain, the user's
-      // intent is "default this channel to the sibling's service" - architecturally expressed via serviceSelections, not via overriding the canonical URL.
+      // Step 2a: canonical-binding overlap heal. When the canonical override carries binding whose URL extracts to a sibling variant's domain and reads its service, the
+      // user's intent is "default this channel to the sibling's service" - architecturally expressed via channelSources, not via overriding the canonical URL.
       // Strip the binding fields from the canonical, propagate any binding that diverges from the matching variant's predefined defaults to the variant
       // entry via mergeVariantBinding (preserve-existing semantics: the variant's prior user customization wins on field conflicts), and record the
       // redirect. Distinct from the producer's replaceVariantBinding semantic - the heal is healing legacy data, not recording a new explicit user intent.
       const canonicalDelta = shapeFiltered as ChannelDelta;
-      const targetVariantKey = inferTargetVariant(key, canonicalDelta.url, data.channels);
+      const targetVariantKey = inferTargetVariant(key, canonicalDelta.url, data.channels, canonicalDelta.profile);
 
       if(targetVariantKey) {
 
@@ -873,7 +1052,7 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
           }
         }
 
-        data.serviceSelections[key] = targetVariantKey;
+        promoteSource(data, key, targetVariantKey);
 
         LOG.info("Resolved canonical-binding overlap for '%s'; redirected default service to variant '%s'.", key, targetVariantKey);
 
@@ -943,7 +1122,7 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
 }
 
 /**
- * Prepares channels data for writing to disk. This is a pure function of the passed envelope: channels, schemaVersion, migrationsApplied, serviceSelections,
+ * Prepares channels data for writing to disk. This is a pure function of the passed envelope: channels, schemaVersion, migrationsApplied, channelSources,
  * and tagRegistry are all sourced from `data`, never from module-state caches. The framework guarantees `data` is the source of truth at write time, so reading
  * module state here would be a side channel that breaks correctness when the boot persist runs before module state is populated. Delta normalization is handled
  * by mutateChannels() before the data reaches this hook.
@@ -952,7 +1131,7 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
  */
 function prepareChannelsForWrite(data: ChannelsFileData): unknown {
 
-  // Pure function of data. The framework guarantees data is the source of truth at write time - serviceSelections and tagRegistry come from data, never from
+  // Pure function of data. The framework guarantees data is the source of truth at write time - channelSources and tagRegistry come from data, never from
   // module state. Module-state caches in services.ts and userChannels.ts are downstream of this writer (hydrated post-mutate from the same data), so reading
   // them here would be a side channel that breaks correctness when the boot persist runs before module state is populated.
   const output: Record<string, unknown> = { schemaVersion: data.schemaVersion, ...data.channels };
@@ -962,9 +1141,9 @@ function prepareChannelsForWrite(data: ChannelsFileData): unknown {
     output["migrationsApplied"] = data.migrationsApplied;
   }
 
-  if(Object.keys(data.serviceSelections).length > 0) {
+  if(Object.keys(data.channelSources).length > 0) {
 
-    output["serviceSelections"] = data.serviceSelections;
+    output["channelSources"] = data.channelSources;
   }
 
   if((data.tagRegistry.tags.length > 0) || (data.tagRegistry.deletedTags.length > 0)) {
@@ -1012,17 +1191,17 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
       // Rename foxcom -> foxone in service selections, the special-case fox-site -> fox-foxone, and corresponding channel keys. Bumping to v3 also flushes
       // any parser-side legacy field cleanups (provider -> service field, providerSelections -> serviceSelections key) since the migration runner triggers a
       // persist that writes the cleaned shape via prepareChannelsForWrite.
-      for(const [ canonicalKey, selectedVariant ] of Object.entries(data.serviceSelections)) {
+      for(const [ canonicalKey, selectedVariant ] of Object.entries(data.legacySelections)) {
 
         if(selectedVariant.endsWith("-foxcom")) {
 
           // Strip only "foxcom" (6 chars), not the full "-foxcom" guard (7), so the separating hyphen survives into the foxone-suffixed result.
-          data.serviceSelections[canonicalKey] = selectedVariant.slice(0, -6) + "foxone";
+          data.legacySelections[canonicalKey] = selectedVariant.slice(0, -6) + "foxone";
         }
 
         if((canonicalKey === "fox") && (selectedVariant === "fox-site")) {
 
-          data.serviceSelections[canonicalKey] = "fox-foxone";
+          data.legacySelections[canonicalKey] = "fox-foxone";
         }
       }
 
@@ -1046,15 +1225,15 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
 
         Reflect.deleteProperty(data.channels, removed);
 
-        if(data.serviceSelections[canonicalKey] === removed) {
+        if(data.legacySelections[canonicalKey] === removed) {
 
-          // Selecting the canonical is stored as no selection, as setServiceSelection stores it.
+          // Selecting the canonical is stored as no selection in a file from before schema 5.
           if(kept === canonicalKey) {
 
-            Reflect.deleteProperty(data.serviceSelections, canonicalKey);
+            Reflect.deleteProperty(data.legacySelections, canonicalKey);
           } else {
 
-            data.serviceSelections[canonicalKey] = kept;
+            data.legacySelections[canonicalKey] = kept;
           }
         }
 
@@ -1062,6 +1241,23 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
       }
     },
     description: "Remove duplicate channel variants and repoint their selections"
+  },
+  5: {
+
+    apply: (data: ChannelsFileData, notes: MigrationNote[] = []): void => {
+
+      // This runs after the duplicates step, so the count reads the selections that step left.
+      const resetCount = Object.keys(data.legacySelections).length;
+
+      data.legacySelections = {};
+
+      if(resetCount > 0) {
+
+        notes.push({ level: "warn", message: "The upgrade to channel sources reset the service choice of " + String(resetCount) +
+          ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Channels tab." });
+      }
+    },
+    description: "Reset every channel's service selection to the new source order"
   }
 };
 
@@ -1070,8 +1266,8 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
  * canonical fallback, which catches code that accidentally drops user-authored channel data while normalizing or transforming entries.
  *
  * The check is log-only - each issue surfaces as a warning without blocking the write. It reads channel entries alone: the selection map and the tag registry
- * lists empty through ordinary keyed edits (reverting the last service selection, undoing a bulk assign, deleting or restoring the last tag), and no writer
- * clears them wholesale, so an emptied collection says nothing suspicious about the mutation that emptied it.
+ * lists empty through ordinary keyed edits (reverting the last service selection, deleting or restoring the last tag), and no writer clears them wholesale, so an
+ * emptied collection says nothing suspicious about the mutation that emptied it.
  * @param prev - Pre-mutation snapshot of the file data.
  * @param next - Post-mutation, post-normalize file data.
  * @returns Issues found, or empty array.
@@ -1093,10 +1289,11 @@ const channelsStore = createFileStore<ChannelsFileData>({
   currentSchemaVersion: CURRENT_CHANNELS_SCHEMA_VERSION,
   defaultValue: (): ChannelsFileData => ({
 
+    channelSources: {},
     channels: {},
+    legacySelections: {},
     migrationsApplied: [],
     schemaVersion: CURRENT_CHANNELS_SCHEMA_VERSION,
-    serviceSelections: {},
     tagRegistry: { deletedTags: [], tags: [] }
   }),
   getSchemaVersion: (data: ChannelsFileData): number => data.schemaVersion,
@@ -1120,10 +1317,10 @@ export async function readChannels(): Promise<UserChannelsLoadResult> {
 
   return {
 
+    channelSources: result.data.channelSources,
     channels: result.data.channels,
     parseError: result.parseError,
     parseErrorMessage: result.parseErrorMessage,
-    serviceSelections: result.data.serviceSelections,
     tagRegistry: result.data.tagRegistry
   };
 }
@@ -1155,7 +1352,7 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
 
     const afterEntry = ownEntry(after, key);
 
-    // Whole entry removed - this is intentional deletion (deleteUserChannel etc.), not a silent drop.
+    // Whole entry removed - this is intentional deletion (removeUserChannel, clearChannelOverrides), not a silent drop.
     if(!afterEntry) {
 
       continue;
@@ -1208,12 +1405,12 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
 }
 
 /**
- * Serialized read-modify-write operation on channels.json. The mutation function receives the full file data (channels + serviceSelections + tagRegistry +
+ * Serialized read-modify-write operation on channels.json. The mutation function receives the full file data (channels + channelSources + tagRegistry +
  * framework metadata) and modifies it in place. The store handles atomicity, serialization, corruption guard, backup, schema migrations, and pre-write
  * integrity validation. Delta normalization is applied to data.channels after the caller's mutation and before the file write so that the normalized result is
  * available for the post-write cache hydration.
  *
- * After a successful write, the in-memory caches that mirror persisted state (loadedUserChannels, loadedTagRegistry, services.ts serviceSelections Map,
+ * After a successful write, the in-memory caches that mirror persisted state (loadedUserChannels, loadedTagRegistry, services.ts channelSources Map,
  * runtime service groups) are hydrated from the just-written normalized data. This is the single direction caches flow: data is the source of truth, caches
  * are derived. Callers must never poke caches directly and rely on a later save to pick up the change - all mutations go through this function.
  * @param fn - Mutation function. Receives the full file data. Modify in place; return value is ignored.
@@ -1230,9 +1427,18 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
     fn(data);
 
     // Normalize channel deltas before the beforeWrite hook serializes the data. This ensures the in-memory cache and the on-disk representation are
-    // identical. The normalizer mutates data in place (channels and serviceSelections both - the canonical-binding overlap heal touches both), matching the
+    // identical. The normalizer mutates data in place (channels and channelSources both - the canonical-binding overlap heal touches both), matching the
     // migration `apply` convention so all in-place writes share one shape.
     normalizeChannelDeltas(data);
+
+    // A channel a write removed takes its choices with it, so a channel recreated under the key starts with none, and a choice holding nothing is no choice.
+    for(const [ key, choice ] of Object.entries(data.channelSources)) {
+
+      if(!isHeldChannel(key, data.channels) || !pruneChoice(choice, new Set([ ...(choice.first ?? []), ...(choice.off ?? []) ]))) {
+
+        Reflect.deleteProperty(data.channelSources, key);
+      }
+    }
     writtenData = data;
   });
 
@@ -1241,7 +1447,7 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
 
     loadedUserChannels = { ...writtenData.channels };
     loadedTagRegistry = writtenData.tagRegistry;
-    setServiceSelections(writtenData.serviceSelections);
+    setChannelSources(writtenData.channelSources);
   }
 
   buildServiceGroups(getMergedChannelMap());
@@ -1256,111 +1462,89 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
  * - Stale service-selections cleanup: any selection whose variant key no longer exists (deleted predefined variant, removed user channel) is removed by
  *   buildServiceGroups in module state; this pass mirrors that cleanup to disk so the file matches the runtime view across restarts.
  * - Canonical-binding overlap heal: invoked indirectly by the post-callback normalizer (normalizeChannelDeltas) which runs against the freshly-read data
- *   inside mutateChannels. Any canonical override carrying binding whose URL extracts to a sibling variant's domain is healed in place - binding stripped
- *   from the canonical, propagated to the matching variant entry, serviceSelections updated. The normalizer always runs post-callback; the heal happening
+ *   inside mutateChannels. Any canonical override carrying binding whose URL extracts to a sibling variant's domain and reads its service is healed in place - binding
+ *   stripped from the canonical, propagated to the matching variant entry, channelSources updated. The normalizer always runs post-callback; the heal happening
  *   automatically is required for the cleanup to take effect, not the explicit body of this function.
  *
  * Existence as a named function is the architectural point: a bare `mutateChannels(() => {})` would correctly trigger the normalizer but obscure the intent
  * at the call site. The name documents what the pass does so callers see "run startup cleanup" rather than "do nothing inside a mutation."
- * @param staleSelections - Service-selection keys to delete from data.serviceSelections. Empty array is allowed (heal-only path).
+ * @param staleSelections - The keys whose choices buildServiceGroups pruned or dropped in the cache, each written as the cache holds it. Empty array is allowed
+ * (heal-only path).
  * @throws FileStoreParseError if the channels file contains invalid JSON.
  */
 export async function runStartupChannelsCleanup(staleSelections: readonly string[]): Promise<void> {
 
   await mutateChannels((data) => {
 
+    const pruned = getChannelSources();
+
     for(const key of staleSelections) {
 
-      Reflect.deleteProperty(data.serviceSelections, key);
-    }
-  });
-}
+      const choice = ownEntry(pruned, key);
 
-/* Service selections persist inside the channels.json envelope, so the writers that change them belong with the store that owns it. Each routes through
- * mutateChannels, which hydrates the service-group module's selection cache from the data it just wrote. That hydration entry point is the plural
- * setServiceSelections, which reads at a glance like a bulk writer but is not one - the bulk writer is mutateServiceSelections below.
- */
+      if(choice) {
 
-/**
- * Persists a single service selection through the file store. Goes through mutateChannels so the file write, integrity validation, and post-mutate cache
- * hydration all run uniformly - after the call returns, both disk and the service-selection cache reflect the new value. Selecting the canonical key itself (the
- * default service) deletes the selection rather than storing a redundant entry.
- *
- * For bulk updates, prefer mutateServiceSelections to coalesce multiple changes into a single atomic write.
- * @param canonicalKey - The canonical channel key.
- * @param serviceKey - The selected service key. When equal to canonicalKey, the selection is removed.
- * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
- */
-export async function setServiceSelection(canonicalKey: string, serviceKey: string): Promise<void> {
-
-  await mutateChannels((data) => {
-
-    if(serviceKey === canonicalKey) {
-
-      Reflect.deleteProperty(data.serviceSelections, canonicalKey);
-    } else {
-
-      data.serviceSelections[canonicalKey] = serviceKey;
-    }
-  });
-}
-
-/**
- * Bulk variant of setServiceSelection. Applies multiple selection changes inside a single mutate transaction so all changes land atomically with one disk
- * write. Use this whenever a single user action (e.g., browse-modal submit, bulk service assignment) updates more than one selection - serial awaits over
- * setServiceSelection would produce N writes and N intermediate disk states.
- *
- * Each entry follows the same canonical-key-equals-service-key convention as setServiceSelection: when the value matches the key, the selection is removed.
- * @param updates - Object mapping canonical channel keys to their new service keys.
- * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
- */
-export async function mutateServiceSelections(updates: Record<string, string>): Promise<void> {
-
-  await mutateChannels((data) => {
-
-    for(const [ canonicalKey, serviceKey ] of Object.entries(updates)) {
-
-      if(serviceKey === canonicalKey) {
-
-        Reflect.deleteProperty(data.serviceSelections, canonicalKey);
+        data.channelSources[key] = choice;
       } else {
 
-        data.serviceSelections[canonicalKey] = serviceKey;
+        Reflect.deleteProperty(data.channelSources, key);
       }
     }
   });
 }
 
-/**
- * Deletes a user channel by key.
- * @param key - The channel key to delete.
- * @throws FileStoreParseError if the channels file contains invalid JSON.
- * @throws If the file cannot be written.
+/* Source choices persist inside the channels.json envelope, so the writer that changes one belongs with the store that owns it. It routes through mutateChannels, which
+ * hydrates the service-group module's choices cache from the data it just wrote.
  */
-export async function deleteUserChannel(key: string): Promise<void> {
+
+/**
+ * Names a source first for a channel through the file store. Goes through mutateChannels so the file write, integrity validation, and post-mutate cache hydration all
+ * run uniformly - after the call returns, both disk and the choices cache reflect the new value.
+ * @param canonicalKey - The canonical channel key.
+ * @param serviceKey - The source to name first.
+ * @throws FileStoreParseError if channels.json contains invalid JSON and the .bak rotation is also unparseable.
+ */
+export async function setFirstSource(canonicalKey: string, serviceKey: string): Promise<void> {
 
   await mutateChannels((data) => {
 
-    Reflect.deleteProperty(data.channels, key);
+    promoteSource(data, canonicalKey, serviceKey);
   });
-
-  LOG.info("User channel '%s' deleted.", key);
 }
 
 /**
- * Removes all user override entries for a canonical channel - both the canonical-stored entry and the active service variant's stored entry (when one resolves
- * via explicit selection or service-filter fallback). Returns the stored entry that was deleted (canonical takes precedence; falls back to the variant entry
- * when canonical is absent) so callers can compute downstream effects like the playlist reload hint without duplicating the lookup.
+ * Removes a channel the user added: its key and every stored entry whose canonicalKey names it, a copy its group folds included, so no entry is left naming a channel
+ * that is gone. The caller holds the key to such a channel, because on a catalog key this would take the user's variants of a channel that stands.
+ * @param channels - The stored channels map, mutated in place.
+ * @param key - The channel's key.
+ */
+export function removeUserChannel(channels: StoredChannelMap, key: string): void {
+
+  Reflect.deleteProperty(channels, key);
+
+  for(const [ entryKey, stored ] of Object.entries(channels)) {
+
+    if((stored as Channel).canonicalKey === key) {
+
+      Reflect.deleteProperty(channels, entryKey);
+    }
+  }
+}
+
+/**
+ * Removes all user override entries for a canonical channel - both the canonical-stored entry and the active service variant's stored entry (when another source leads
+ * the channel's effective order). Returns the stored entry that was deleted (canonical takes precedence; falls back to the variant entry when canonical is absent) so
+ * callers can compute downstream effects like the playlist reload hint without duplicating the lookup.
  *
  * Callers wrap the call in mutateChannels() and pass the resulting StoredChannelMap. The helper operates on the map directly; it does not own the mutation
- * lifecycle, allowing callers to combine the dual-delete with other operations (e.g., setting serviceSelections) in the same atomic write.
+ * lifecycle, allowing callers to combine the dual-delete with other operations (e.g., setting channelSources) in the same atomic write.
  * @param channels - The stored channels map to mutate in place.
- * @param canonicalKey - The canonical channel key. The active variant is resolved internally via resolveServiceKey.
+ * @param canonicalKey - The canonical channel key. The active variant is its first source.
  * @returns The stored entry that existed pre-deletion (canonical first, variant fallback). Undefined when neither entry existed.
  */
 export function clearChannelOverrides(channels: StoredChannelMap, canonicalKey: string): StoredChannel | undefined {
 
-  const resolvedKey = resolveServiceKey(canonicalKey);
+  const resolvedKey = getFirstSource(canonicalKey);
   const activeVariantKey = (resolvedKey === canonicalKey) ? undefined : resolvedKey;
 
   // Canonical takes precedence for the returned entry because the canonical entry is the editing target; the variant entry is secondary cleanup. Falls back
@@ -1546,9 +1730,6 @@ function collectDuplicateVariants(channels: StoredChannelMap): DuplicateVariant[
     }
   }
 
-  // What an entry tunes, as a comparable value: the binding fields a stored entry can carry, an absent field reading as null.
-  const tuningOf = (channel: ResolvedChannel): string => JSON.stringify(DELTA_ELIGIBLE_BINDING_KEYS.map((field) => channel[field] ?? null));
-
   // Between equal variants a builtin key comes first, so it is the one kept.
   const keyRank = (key: string): number => (Object.hasOwn(PREDEFINED_CHANNELS, key) ? 0 : 1);
   const duplicates: DuplicateVariant[] = [];
@@ -1605,15 +1786,15 @@ export async function initializeUserChannels(): Promise<void> {
   userChannelsParseError = result.parseError;
   userChannelsParseErrorMessage = result.parseErrorMessage;
 
-  // Load service selections into the service-group cache so the service groups built below resolve against them.
-  setServiceSelections(result.serviceSelections);
+  // Load the source choices into the service-group cache so the service groups built below read them.
+  setChannelSources(result.channelSources);
 
   /* Inference for setupCompleted: an install that already has services or channels configured should not see the first-run setup wizard. This is runtime
    * inference rather than a schema migration because it depends on observed state across the channels and config stores, so it lives here at the cross-store
    * boundary where each store it reads is loaded. The flag is a one-way fact - the wizard was completed, or the install already had services or channels when
    * this ran - so the inference records it through markSetupCompleted, and no process writer clears it.
    */
-  const configuredServices = CONFIG.channels.enabledServices;
+  const configuredServices = CONFIG.channels.serviceOrder;
 
   if(!CONFIG.channels.setupCompleted) {
 
@@ -1629,14 +1810,13 @@ export async function initializeUserChannels(): Promise<void> {
   // Build the merged channels map and then build service groups.
   const mergedChannels = getMergedChannelMap();
 
-  // buildServiceGroups validates stored service selections against the rebuilt variant structure and reverts any that are stale (cleared from module state).
-  // If any were cleaned, persist the same cleanup to disk so the file matches the runtime state and the cleanup survives restarts. mutateChannels operates on
-  // the freshly-read on-disk data; explicitly deleting the stale keys from data.serviceSelections is the data-side equivalent of the module-side cleanup
-  // buildServiceGroups already performed.
+  // buildServiceGroups reads the stored choices against the rebuilt variant structure and prunes any stale names from module state. If any were cleaned, persist the
+  // same cleanup to disk so the file matches the runtime state and the cleanup survives restarts. mutateChannels operates on the freshly-read on-disk data; writing the
+  // cleaned keys over data.channelSources is the data-side equivalent of the module-side cleanup buildServiceGroups already performed.
   const staleSelections = buildServiceGroups(mergedChannels);
 
-  /* Canonical-binding overlap heal at startup. A canonical override whose binding URL extracts to a sibling variant's domain breaks the rule that canonical
-   * overrides carry only canonical-service binding - the intent "default this channel to the sibling's service" belongs in serviceSelections, with the binding
+  /* Canonical-binding overlap heal at startup. A canonical override whose binding URL extracts to a sibling variant's domain and reads its service breaks the rule that
+   * canonical overrides carry only canonical-service binding - the intent "default this channel to the sibling's service" belongs in channelSources, with the binding
    * on the variant. The normalizer heals the shape on every write, and this conditional pass triggers that heal at boot so a file carrying the shape is cleaned
    * without a manual save. It shares one write with the stale-selections cleanup, so the startup conditions that apply land together.
    */
@@ -1647,8 +1827,18 @@ export async function initializeUserChannels(): Promise<void> {
     await runStartupChannelsCleanup(staleSelections);
   }
 
-  // The service groups are built, so the known tags are too: the running filter is the persisted list restricted to them, and the file keeps the list as saved.
-  applyServiceFilter(CONFIG.channels.enabledServices);
+  /* A file the config upgrade stamped holds the list in the order the filter kept it, and only here, with every store loaded and the groups built, is the name of every
+   * service known, so this is where the list takes the default order. The write dispatches the list's handler, which applies it, so this boot applies the list once. A
+   * refused write leaves the state on disk for the next boot to repeat, unless a list write lands first and takes it off.
+   */
+  if(CONFIG.channels.servicesUpgrade === "order") {
+
+    await writeProcessFields((stored) => ({ "channels.serviceOrder": defaultServiceOrder(stored.channels?.serviceOrder ?? []), "channels.servicesUpgrade": "prompt" }));
+  } else {
+
+    // The service groups are built, so the known tags are too: the running filter is the persisted list restricted to them, and the file keeps the list as saved.
+    applyServiceOrder(CONFIG.channels.serviceOrder);
+  }
 
   // Check for non-printable characters in loaded channel string values. These warnings are informational - loaded data is not modified.
   for(const [ channelKey, stored ] of Object.entries(loadedUserChannels)) {
@@ -1929,9 +2119,9 @@ export function getChannelListing(): ChannelListingEntry[] {
     // typed ResolvedChannel.
     const channel: ResolvedChannel = resolvedBase;
 
-    // When a non-default service is selected, resolve the variant so consumers see its binding (URL, channelSelector, profile) under the canonical's identity. We skip
-    // resolution when the resolved key matches the canonical key - the channel object is already correct and preserving its reference avoids a redundant lookup.
-    const resolvedKey = resolveServiceKey(key);
+    // When the first source is not the canonical, resolve the variant so consumers see its binding (URL, channelSelector, profile) under the canonical's identity. We
+    // skip resolution when the resolved key matches the canonical key - the channel object is already correct and preserving its reference avoids a redundant lookup.
+    const resolvedKey = getFirstSource(key);
     const resolvedChannel = (resolvedKey !== key) ? getResolvedChannel(resolvedKey) : undefined;
 
     listing.push({
@@ -2034,9 +2224,9 @@ export interface ChannelCustomizationEntry {
 }
 
 /**
- * Result of getChannelCustomizations. Carries the per-field provenance map and identifies the active service variant (if a non-canonical service is resolved
- * via explicit selection or service-filter fallback). Callers - the channel edit form's render and save paths - rely on both pieces to display the right
- * "modified from default" indicators and to route saves to the correct entry.
+ * Result of getChannelCustomizations. Carries the per-field provenance map and identifies the active service variant (if another source leads the channel's effective
+ * order). Callers - the channel edit form's render and save paths - rely on both pieces to display the right "modified from default" indicators and to route saves to
+ * the correct entry.
  */
 export interface ChannelCustomizations {
 
@@ -2132,9 +2322,9 @@ export function getChannelCustomizations(canonicalKey: string): ChannelCustomiza
   const customizations = new Map<CustomizableField, ChannelCustomizationEntry>();
   const predefinedCanonical = ownEntry(PREDEFINED_CHANNELS, canonicalKey);
 
-  // Determine the active variant via the service resolver. resolveServiceKey returns the canonical key itself when the canonical service is selected (no
-  // override is needed) and the variant key otherwise (whether via stored selection or filter fallback).
-  const resolvedKey = resolveServiceKey(canonicalKey);
+  // Determine the active variant: the channel's first source, which is the canonical key itself when the canonical service leads (no override is needed) and the
+  // variant key otherwise.
+  const resolvedKey = getFirstSource(canonicalKey);
   const activeVariantKey = (resolvedKey === canonicalKey) ? undefined : resolvedKey;
 
   // Walk a stored entry against its shape's allowed-field set, recording each customized field. The shape rule is computed via getAllowedFieldsForShape so
@@ -2610,12 +2800,12 @@ export function getDisabledPredefinedChannels(): string[] {
 }
 
 /**
- * Writes the disabledPredefined list through one process write: the stored list with the enabled keys removed and then the disabled keys added, sorted, so a
- * key named in each list ends disabled. The list lands in CONFIG before this resolves, so a route's same-request patches read the new list, and in the file
- * too unless the store refuses the write, which the answer reports while the list stays in effect until the next restart. A call with no key to enable or
- * disable writes nothing and dispatches nothing, because the browse route calls this on every request and most have nothing to change; it answers persisted,
- * because nothing was left unsaved. The stored list is read only when it is an array, the shape rule mergeConfiguration keeps. disablePredefinedChannels,
- * enablePredefinedChannels and updatePredefinedChannels all delegate here, so the list's write lives in exactly one place.
+ * Writes the disabledPredefined list through one process write: the stored list with the enabled keys removed and then the disabled keys added, sorted. The
+ * list lands in CONFIG before this resolves, so a route's same-request patches read the new list, and in the file too unless the store refuses the write, which the
+ * answer reports while the list stays in effect until the next restart. A call with no key to enable or disable writes nothing and dispatches nothing, because the
+ * browse route calls this on every request and most have nothing to change; it answers persisted, because nothing was left unsaved. The stored list is read only when
+ * it is an array, the shape rule mergeConfiguration keeps. disablePredefinedChannels and enablePredefinedChannels delegate here, so the list's write lives in exactly one
+ * place.
  * @param keys - The predefined channel keys to change.
  * @param keys.disable - The keys to add to the disabled list.
  * @param keys.enable - The keys to remove from the disabled list.
@@ -2658,19 +2848,6 @@ export async function disablePredefinedChannels(keys: readonly string[]): Promis
 export async function enablePredefinedChannels(keys: readonly string[]): Promise<ProcessWriteResult> {
 
   return mutateDisabledPredefined({ disable: [], enable: keys });
-}
-
-/**
- * Enables and disables predefined channels in one write of the disabledPredefined list, the form the browse route needs: the enabled keys are removed and then
- * the disabled keys added, so a key named in each list ends disabled.
- * @param keys - The predefined channel keys to change.
- * @param keys.disable - The keys to add to the disabled list.
- * @param keys.enable - The keys to remove from the disabled list.
- * @returns Whether the file took the write; when it did not, the change holds until the next restart.
- */
-export async function updatePredefinedChannels(keys: { readonly disable: readonly string[]; readonly enable: readonly string[] }): Promise<ProcessWriteResult> {
-
-  return mutateDisabledPredefined(keys);
 }
 
 /**
@@ -3009,7 +3186,7 @@ export function validateChannelProfile(profile: string | undefined, isKnownProfi
  */
 export interface ChannelsValidationResult {
 
-  // The validated channels if valid. Import always produces full Channel definitions, not deltas.
+  // The validated channels if valid. Import produces a full Channel definition for a channel and a binding beside its canonicalKey for a variant, never a delta.
   channels: ChannelMap;
 
   // Validation error messages.
@@ -3017,6 +3194,29 @@ export interface ChannelsValidationResult {
 
   // True if validation passed.
   valid: boolean;
+}
+
+/**
+ * Answers the sentence an import refuses a variant with, or undefined when a file may hold it. A variant takes its identity from its canonical, which the file or the
+ * catalog must hold as a channel of its own, because a variant naming anything else would dangle. A catalog key holds only that channel's own entry, because a stored
+ * canonicalKey wins over the catalog's and would move the catalog channel under another. The export reads the same answer and leaves out a variant this refuses.
+ * @param key - The entry's key.
+ * @param canonicalKey - The canonical the entry names.
+ * @param file - The file's channels, by key.
+ * @returns The refusal's sentence, or undefined when the entry stands.
+ */
+export function describeVariantRefusal(key: string, canonicalKey: string, file: Record<string, unknown>): string | undefined {
+
+  const isCanonical = (entry: unknown): boolean => isPlainObject(entry) && (entry["canonicalKey"] === undefined);
+
+  if((canonicalKey === key) || (!isCanonical(ownEntry(file, canonicalKey)) && !isCanonical(ownEntry(PREDEFINED_CHANNELS, canonicalKey)))) {
+
+    return "A variant must name a channel this file or the catalog holds.";
+  }
+
+  const catalogEntry = ownEntry(PREDEFINED_CHANNELS, key);
+
+  return (catalogEntry && (catalogEntry.canonicalKey !== canonicalKey)) ? "A catalog key can only hold that channel's own entry." : undefined;
 }
 
 /**
@@ -3061,23 +3261,40 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
 
     const channelData = value as Record<string, unknown>;
 
-    // Validate required name field. Sanitize after type check to strip non-printable characters from imported data.
-    if((typeof channelData["name"] !== "string") || (channelData["name"].trim() === "")) {
+    // A variant takes its identity from its canonical, so only a channel with no canonicalKey needs a name.
+    const canonicalKey = (typeof channelData["canonicalKey"] === "string") ? sanitizeString(channelData["canonicalKey"]) : undefined;
+    let cleanName = "";
 
-      errors.push("Channel '" + key + "': name is required.");
+    if(canonicalKey === undefined) {
 
-      continue;
-    }
+      // Validate required name field. Sanitize after type check to strip non-printable characters from imported data.
+      if((typeof channelData["name"] !== "string") || (channelData["name"].trim() === "")) {
 
-    const cleanName = sanitizeString(channelData["name"]);
+        errors.push("Channel '" + key + "': name is required.");
 
-    const nameError = validateChannelName(cleanName);
+        continue;
+      }
 
-    if(nameError) {
+      cleanName = sanitizeString(channelData["name"]);
 
-      errors.push("Channel '" + key + "': " + nameError);
+      const nameError = validateChannelName(cleanName);
 
-      continue;
+      if(nameError) {
+
+        errors.push("Channel '" + key + "': " + nameError);
+
+        continue;
+      }
+    } else {
+
+      const refusal = describeVariantRefusal(key, canonicalKey, data as Record<string, unknown>);
+
+      if(refusal) {
+
+        errors.push("Channel '" + key + "': " + refusal);
+
+        continue;
+      }
     }
 
     // Validate required url field. Sanitize after type check.
@@ -3106,6 +3323,15 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
     if(profileError) {
 
       errors.push("Channel '" + key + "': " + profileError);
+
+      continue;
+    }
+
+    // A variant stores what a service tunes and nothing of the identity a resolved export carries beside it, as a variant the browse modal writes does.
+    if(canonicalKey !== undefined) {
+
+      channels[key] = { canonicalKey, url: cleanUrl, ...(profile ? { profile } : {}),
+        ...((typeof channelData["channelSelector"] === "string") ? { channelSelector: sanitizeString(channelData["channelSelector"]) } : {}) };
 
       continue;
     }
@@ -3167,8 +3393,8 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
   }
 
   // Validate channelNumber uniqueness across all imported channels. We check after building the full map so that all duplicates are reported. channelNumber
-  // is identity (canonical-only by architectural principle); the validator above only constructs canonical-shaped entries, but the StoredChannelMap is typed
-  // as the union, so we narrow with an in-check before reading.
+  // is identity (canonical-only by architectural principle), so a variant carries none, and the StoredChannelMap is typed as the union, so we narrow with an
+  // in-check before reading.
   const numberToKey = new Map<number, string>();
 
   for(const [ key, channel ] of Object.entries(channels)) {

@@ -76,7 +76,7 @@ describe("handleMpegTsStream", () => {
   /* The "Channel not available." 404 from the service-filter rejection arm is NOT unit-tested here because the predicate (isChannelAvailableByService) flows
    * through getChannelServiceTags, which depends on serviceGroups - a Map populated only by buildServiceGroups during persistence boot. Without that boot,
    * standalone channels fall back to the "direct" tag which is always-enabled, so the rejection arm never fires from a synthetic seed. The integration tier
-   * already asserts the rejection end-to-end via test/e2e/streaming/pretune.test.ts ("scheduled job for a channel filtered out by enabledServices does NOT
+   * already asserts the rejection end-to-end via test/e2e/streaming/pretune.test.ts ("scheduled job for a channel left out by serviceOrder does NOT
    * trigger pretune"); a unit-tier test here would have to import the full persistence harness and would not catch any failure mode the integration test does
    * not. Asserting the disabled-channel and unknown-channel rejection arms here is sufficient because they share the same sendValidationError downstream.
    */

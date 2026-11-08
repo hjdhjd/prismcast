@@ -253,7 +253,7 @@ describe("withSignInGuidance", () => {
 
   test("leads the message with sign-in guidance naming the service when the channel's domain is marked needs-sign-in", () => {
 
-    /* Traced path: the channel key resolves through resolveServiceKey to the predefined "abc" channel, whose URL extracts to the abc.com auth domain; the flagged
+    /* Traced path: the channel key resolves through getFirstSource to the predefined "abc" channel, whose URL extracts to the abc.com auth domain; the flagged
      * entry satisfies the needsLogin status check, so the guidance sentence is prepended. Dropping the prepend (or the state read) would return the message
      * unchanged and the leading-guidance assertion below would fail. The underlying error must remain identifiable at the end of the message.
      */

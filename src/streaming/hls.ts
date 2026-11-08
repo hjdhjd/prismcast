@@ -6,7 +6,7 @@ import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, ownEntry, runWithStreamContext,
+import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, ownEntry, runWithStreamContext,
   startTimer } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
@@ -25,7 +25,7 @@ import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
+import { getFirstSource, getResolvedChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceTag } from "../config/services.ts";
 import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
@@ -125,11 +125,13 @@ function buildSegmenterEndHandlers(streamId: number, channelName: string, sessio
 // Channel Validation.
 
 /**
- * Result of channel validation. On success, contains the resolved channel and service key. On failure, contains the HTTP error details. The body field carries
- * either a plain string (for text error responses) or an object (for JSON error responses), so callers can use typeof to pick res.send() vs res.json().
+ * Result of channel validation. On success, contains the resolved channel and the key of the source the tune reaches. The tune's marks and its selector write read that
+ * source, so a reorder while it runs moves none of them, and a failed tune's marks and sign-in guidance read the channel's head. On failure, contains the HTTP error
+ * details. The body field carries either a plain string (for text error responses) or an object (for JSON error responses), so callers can use typeof to pick res.send()
+ * vs res.json().
  */
 export type ValidateChannelResult =
-  { channel: ResolvedChannel; resolvedKey: string; valid: true } |
+  { channel: ResolvedChannel; sourceKey: string; valid: true } |
   { body: Record<string, string> | string; statusCode: number; valid: false };
 
 // Login mode error body used by both validateChannel() and handlePlayStream() to ensure consistent response format.
@@ -151,23 +153,17 @@ export function validateChannel(channelName: string): ValidateChannelResult {
     return { body: "Channel is disabled.", statusCode: 404, valid: false };
   }
 
-  // Resolve service selection. For multi-service channels, this returns the user's selected service key (e.g., "espn-disneyplus"). For single-service channels
-  // or if no selection exists, it returns the canonical key unchanged.
-  const resolvedKey = resolveServiceKey(channelName);
+  // Take the channel's first source. For multi-service channels, this is the head of its effective order (e.g., "espn-disneyplus"), and a variant key in the URL answers
+  // itself. For single-service channels it is the canonical key unchanged.
+  const firstSource = getFirstSource(channelName);
 
   // Get the resolved channel with inheritance applied. For service variants, this merges the variant's properties with inherited properties from the canonical
   // entry (name, stationId).
-  const channel = getResolvedChannel(resolvedKey);
+  const channel = getResolvedChannel(firstSource);
 
   // Fall back to getAllChannels if the resolved channel doesn't exist (e.g., for ad-hoc streams or non-grouped channels), building that map only then. The name
   // comes from the request URL, so only an own entry of the map is a channel: an inherited name such as constructor answers none.
   const effectiveChannel = channel ?? ownEntry(getAllChannels(), channelName);
-
-  // Log a warning if a service selection resolved to a missing variant (e.g., variant was removed from channels after selection was saved).
-  if(!channel && (resolvedKey !== channelName)) {
-
-    LOG.warn("Service '%s' not found for channel '%s'. Using default service.", resolvedKey, channelName);
-  }
 
   // effectiveChannel may be undefined: getResolvedChannel can return undefined and the getAllChannels() fallback is also possibly-undefined under
   // noUncheckedIndexedAccess, so we guard before use.
@@ -177,12 +173,12 @@ export function validateChannel(channelName: string): ValidateChannelResult {
     return { body: "Channel not found.", statusCode: 404, valid: false };
   }
 
-  // Enforce the user's active service filter at the streaming boundary. A channel whose every variant tag is excluded by enabledServices is structurally hidden
-  // from the M3U playlist (built from getVisibleChannels), from the HDHomeRun lineup (iterates getAllChannels which filters through the same predicate), and
-  // from getAllChannels itself. Letting a stream request through here would diverge from those views: capture a browser tab for a service the user explicitly
-  // excluded, increment recovery budget on that service, and surface confusing logs for a channel the user cannot see. The predicate takes the canonical key
-  // (channelName here is the URL-supplied canonical, not the post-resolveServiceKey variant) and is the single source of truth for service-filter visibility -
-  // the same predicate already used by getVisibleChannels, the channel table renderer, and the bulk-action allowlist builders.
+  // Enforce the user's service list at the streaming boundary. A channel with no source a tune could try is structurally hidden from the M3U playlist (built from
+  // getVisibleChannels), from the HDHomeRun lineup (iterates getAllChannels which filters through the same predicate), and from getAllChannels itself. Letting a stream
+  // request through here would diverge from those views: capture a browser tab for a service the user explicitly excluded, increment recovery budget on that service, and
+  // surface confusing logs for a channel the user cannot see. The predicate takes the canonical key (channelName here is the URL-supplied canonical, not the source it
+  // resolves to) and is the single source of truth for service-filter visibility - the same predicate already used by getVisibleChannels, the channel table renderer, and
+  // the bulk-action allowlist builders.
   if(!isChannelAvailableByService(channelName)) {
 
     return { body: "Channel not available.", statusCode: 404, valid: false };
@@ -194,7 +190,8 @@ export function validateChannel(channelName: string): ValidateChannelResult {
     return { body: LOGIN_MODE_BODY, statusCode: 503, valid: false };
   }
 
-  return { channel: effectiveChannel, resolvedKey, valid: true };
+  // The source the tune reaches is the first source when it resolved, and the key itself when the map's own entry answered in its place.
+  return { channel: effectiveChannel, sourceKey: channel ? firstSource : channelName, valid: true };
 }
 
 /**
@@ -303,8 +300,8 @@ function reserveStreamSlot(): boolean {
  * The existing-stream check runs first so that ad-hoc streams (registered under synthetic keys like "play-a1b2c3d4") can be served without failing the
  * "Channel not found" check.
  *
- * For channels with multiple services (e.g., ESPN via ESPN.com or Disney+), the user's service selection is resolved before looking up the channel definition.
- * The stream is registered under the canonical key (channelName) for deduplication, but uses the resolved service's URL and settings.
+ * For channels with multiple services (e.g., ESPN via ESPN.com or Disney+), the channel's first source is taken before looking up the channel definition.
+ * The stream is registered under the canonical key (channelName) for deduplication, but uses that source's URL and settings.
  *
  * @param channelName - The channel key (or synthetic ad-hoc key) to stream.
  * @param req - Express request object (for profile override and client IP).
@@ -363,6 +360,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
       clientAddress,
       entry: pending,
       profileOverride: req.query["profile"] as string | undefined,
+      sourceKey: validation.sourceKey,
       url: validation.channel.url
     }).catch((error: unknown) => {
 
@@ -373,7 +371,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
   }
 
   // Fallback: no preroll available. Block until the stream is fully set up.
-  return startHLSStream(channelName, validation.channel.url, req, res, validation.channel);
+  return startHLSStream(channelName, validation.channel.url, req, res, validation.channel, validation.sourceKey);
 }
 
 /**
@@ -1072,8 +1070,8 @@ interface DeliveredSizeRecorderOptions {
 
 /**
  * Creates the delivered-size recorder a channel stream's health monitor reports its first-minute observation to. A learned size opens a record for the channel
- * and a raised one lifts the channel's newest record, each under the auth domain the caller resolved once for the stream, so a service selection changed
- * mid-stream cannot file this source's size under another source's domain. Each event then asks for the channel's fitted preroll variants, because the record
+ * and a raised one lifts the channel's newest record, each under the auth domain the caller read once for the stream, so a source order changed mid-stream
+ * cannot file this source's size under another source's domain. Each event then asks for the channel's fitted preroll variants, because the record
  * can move the surface the channel's next stream captures at and that stream should find its variant ready. The ask is not awaited, since an encode never
  * holds up the monitor's tick.
  *
@@ -1140,12 +1138,17 @@ export function createDeliveredSizeRecorder({ ask, channelName, domain }: Delive
 // Stream Initialization.
 
 /**
+ * What a stream tunes: a channel and the source the tune reaches, taken together from validateChannel so the tune's marks and its selector write read that source, while
+ * a failed tune's marks and sign-in guidance read the channel's head. An ad-hoc URL stream holds neither, because it has no channel identity.
+ */
+type StreamTarget =
+  { channel: ResolvedChannel; sourceKey: string } |
+  { channel?: undefined; sourceKey?: undefined };
+
+/**
  * Options for initializing a stream.
  */
-interface InitializeStreamOptions {
-
-  // Resolved channel definition (with canonical-to-variant identity inheritance applied). Undefined for ad-hoc URL streams.
-  channel?: ResolvedChannel;
+type InitializeStreamOptions = StreamTarget & {
 
   // Channel selector for multi-channel sites (e.g., "E-_East" for usanetwork.com/live). Only used for ad-hoc streams; predefined channels get their selector from
   // the channel definition via getProfileForChannel.
@@ -1177,7 +1180,17 @@ interface InitializeStreamOptions {
 
   // The URL to stream.
   url: string;
+};
+
+/* The collaborator a stream's setup reaches the browser boundary through, injected as a default parameter in the same shape the tab replacement uses for its own.
+ * Substituting it is what lets a test drive the real registration, the segmenter's attachment and the success mark without a Chrome to set up against.
+ */
+export interface InitializeStreamDeps {
+
+  readonly setupStream: typeof setupStream;
 }
+
+const defaultInitializeStreamDeps: InitializeStreamDeps = { setupStream };
 
 /**
  * Initializes a new HLS stream. This is the blocking wrapper used by callers that must wait for setup to finish.
@@ -1186,10 +1199,12 @@ interface InitializeStreamOptions {
  * For the non-blocking path used by HLS playlist requests, see registerPendingStream() + completeStreamSetup() called from ensureChannelStream().
  *
  * @param options - Stream initialization options.
+ * @param deps - The injected setup collaborator; defaults to defaultInitializeStreamDeps.
  * @returns The stream ID on success, or null if the stream was terminated during setup.
  * @throws StreamSetupError if setup fails, or Error for unexpected failures.
  */
-export async function initializeStream(options: InitializeStreamOptions): Promise<Nullable<number>> {
+export async function initializeStream(options: InitializeStreamOptions,
+  deps: InitializeStreamDeps = defaultInitializeStreamDeps): Promise<Nullable<number>> {
 
   const { channel, channelName, url } = options;
 
@@ -1216,7 +1231,7 @@ export async function initializeStream(options: InitializeStreamOptions): Promis
 
   try {
 
-    return await completeStreamSetup({ ...options, entry });
+    return await completeStreamSetup({ ...options, entry }, deps);
   } catch(error) {
 
     // Skip logging - callers (startHLSStream, handlePlayStream, handleMpegTsStream) handle the re-thrown error with their own error responses and logging.
@@ -1845,11 +1860,11 @@ export function createCaptureSegmenter(options: CaptureSegmenterOptions): boolea
 /**
  * Options for completing stream setup.
  */
-interface CompleteStreamSetupOptions extends InitializeStreamOptions {
+type CompleteStreamSetupOptions = InitializeStreamOptions & {
 
   // The pending entry, registered before setup began. It carries the stream's ids, its settings, and its start instant.
   entry: StreamRegistryEntry;
-}
+};
 
 /**
  * Options for filling a pending entry with what its setup produced.
@@ -1898,12 +1913,13 @@ export function fillPendingEntry({ now, setup, stream }: FillPendingEntryOptions
  * it runs as fire-and-forget via `void`. For the blocking path (initializeStream), it is awaited directly.
  *
  * @param options - Stream setup options including the pending entry.
+ * @param deps - The injected setup collaborator; defaults to defaultInitializeStreamDeps.
  * @returns The stream ID on success, or null if the stream was terminated during setup.
  * @throws StreamSetupError if setup fails, or Error for unexpected failures.
  */
-async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise<Nullable<number>> {
+async function completeStreamSetup(options: CompleteStreamSetupOptions, deps: InitializeStreamDeps = defaultInitializeStreamDeps): Promise<Nullable<number>> {
 
-  const { channel, channelName, channelSelector, clickSelector, clickToPlay, mpegTsClient, profileOverride, url } = options;
+  const { channel, channelName, channelSelector, clickSelector, clickToPlay, mpegTsClient, profileOverride, sourceKey, url } = options;
   const { bitrateMode, codec, codecString, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
 
   /* Build the probe-cache identity once, here, and hand it onward as a value. This is the only frame that holds both halves of it on every entry path: the true
@@ -1946,17 +1962,19 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
     return createTabReplacementHandler(numericStreamId, streamId, url, profile);
   };
 
-  /* A channel stream's auth domain, resolved once here for the stream's whole life: the success mark below and every delivered size the stream's monitor records
-   * are filed under it. The recorder asks for the channel's fitted variants under the running configuration, the settings the channel's next stream will register
-   * with. An ad-hoc stream has no channel identity to file anything under, so it resolves no domain and its monitor is given no recorder.
+  /* A channel stream's auth domain and service tag, read together here off the channel the tune reaches, for the stream's whole life. The success mark below and every
+   * delivered size the stream's monitor records are filed under the domain, and the mark's tune check asks the tag's provider, so nothing written during setup moves
+   * them, and a reorder or a removed source between pretune attempts moves neither. The recorder asks for the channel's fitted variants under the running configuration,
+   * the settings the channel's next stream will register with. An ad-hoc stream has no channel identity to file anything under, so it reads neither and its monitor is
+   * given no recorder.
    */
-  const channelAuthDomain = channel ? resolveChannelAuthDomain(channelName) : null;
-  const onDeliveredSize = (channelAuthDomain === null) ? undefined : createDeliveredSizeRecorder({
+  const tuned = channel ? { authDomain: extractDomain(channel.url), serviceTag: resolveServiceTag(channel) } : null;
+  const onDeliveredSize = tuned ? createDeliveredSizeRecorder({
 
     ask: async (name) => ensureLearnedPrerollVariants({ channelKeys: [name] }),
     channelName,
-    domain: channelAuthDomain
-  });
+    domain: tuned.authDomain
+  }) : undefined;
 
   // Capacity was already reserved at the registration site (reserveStreamSlot in ensureChannelStream for the preroll path, and in initializeStream for the blocking
   // path) before this stream's pending entry was registered, so the new stream is excluded from its own capacity check. We deliberately do NOT re-check or reclaim
@@ -1964,9 +1982,9 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
   // legitimate boundary. The registration-site reservation is the single source of truth for the capacity decision.
 
   // Setup takes the entry's ids, so the abort controller, health monitor, and tab replacement handler all reference the stream the registry holds, and the entry's
-  // settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with. Pass channelName only for
-  // predefined channels: setup writes a resolved selector back to that channel's stored record, and an ad-hoc stream has none.
-  const setup = await setupStream(
+  // settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with. Pass channelName and the source's
+  // key only for a channel: setup writes a resolved selector back to that source's stored record, and an ad-hoc stream has none.
+  const setup = await deps.setupStream(
     {
 
       bitrateMode,
@@ -1982,6 +2000,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       probeIdentity,
       profileOverride,
       settings,
+      sourceKey,
       startTime: options.entry.startTime,
       streamId: streamIdStr,
       surface,
@@ -2060,16 +2079,15 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       LOG.info("Streaming %s: %s, %s, %s. Tuned in %ss%s.", displayName, setup.serviceName, setup.profileName, pipelineLabel,
         tuneTime, setup.directTune ? " (direct)" : "");
 
-      // Mark channel health as successful, under the auth domain resolved for this stream above. Only for predefined channels, the ones a domain was resolved
-      // for. Ad-hoc URL streams have no persistent channel identity. Domain auth is conditionally skipped when the provider module defines validateTune and the
-      // tuned channel does not prove paid access (e.g., Sling Freestream).
-      if(channel && (channelAuthDomain !== null)) {
+      // Mark channel health as successful, under the auth domain read for this stream above. Only for channels, the ones a domain was read for. Ad-hoc URL streams
+      // have no persistent channel identity. Domain auth is conditionally skipped when the provider module of the service read for this stream above defines validateTune
+      // and the tuned channel does not prove paid access (e.g., Sling Freestream).
+      if(channel && tuned) {
 
-        const successServiceTag = getServiceTagForChannel(resolveServiceKey(channelName));
-        const provider = getProviderBySlug(successServiceTag);
+        const provider = getProviderBySlug(tuned.serviceTag);
         const markAuth = !provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName);
 
-        markChannelSuccess(channelName, channelAuthDomain, markAuth);
+        markChannelSuccess(channelName, tuned.authDomain, markAuth);
       }
 
       // Record the codec this stream settled on and the hardware mark read above off the capture session the entry holds, with no await between that read and
@@ -2119,16 +2137,17 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
  * @param req - Express request object (for profile override and client IP).
  * @param res - Express response object (for error responses).
  * @param channel - The resolved channel definition (with inheritance applied for service variants).
+ * @param sourceKey - The key of the source the tune reaches.
  * @returns The stream ID if successful, null if an error occurred (error response already sent).
  */
-async function startHLSStream(channelName: string, url: string, req: Request, res: Response, channel?: ResolvedChannel): Promise<Nullable<number>> {
+async function startHLSStream(channelName: string, url: string, req: Request, res: Response, channel: ResolvedChannel, sourceKey: string): Promise<Nullable<number>> {
 
   const profileOverride = req.query["profile"] as string | undefined;
   const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
 
   try {
 
-    return await initializeStream({ channel, channelName, clientAddress, profileOverride, url });
+    return await initializeStream({ channel, channelName, clientAddress, profileOverride, sourceKey, url });
   } catch(error) {
 
     // A StreamSetupError is an expected refusal whose message is already meant for the client, so only an unexpected failure earns an error log here.

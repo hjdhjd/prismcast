@@ -40,7 +40,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
-import { getEnabledServices, mutateEnabledServices, setEnabledServices, setServiceFilterObserver } from "../config/services.ts";
+import { getServiceOrder, mutateServiceOrder, setServiceFilterObserver, setServiceOrder } from "../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { BlockedPageClassification } from "./blockedPage.ts";
@@ -330,13 +330,13 @@ beforeEach(() => {
   streamCount = 0;
   captureImpairment = null;
   registrationListeners.clear();
-  originalEnabled = getEnabledServices();
-  setEnabledServices([]);
+  originalEnabled = getServiceOrder();
+  setServiceOrder([]);
 });
 
 afterEach(() => {
 
-  setEnabledServices(originalEnabled);
+  setServiceOrder(originalEnabled);
 });
 
 /* The check after a login window closes: the end of a login session requests a check of the service it was opened for, or of every provider on its page's
@@ -441,7 +441,7 @@ describe("requestLoginCheck", () => {
     let walksSeen = 0;
 
     mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
-    setEnabledServices(["stub-check"]);
+    setServiceOrder(["stub-check"]);
     startPrecaching(deps);
     clock.advance(PRECACHE_DELAY);
 
@@ -532,7 +532,7 @@ describe("requestLoginCheck", () => {
 
       mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
 
-      setEnabledServices(["stub-check"]);
+      setServiceOrder(["stub-check"]);
       markDomainAuthRequired("stub-check.test");
 
       requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
@@ -590,7 +590,7 @@ describe("requestLoginCheck", () => {
     // Only the first walk pends, so a second walk that wrongly ran beside it would finish rather than hang the row.
     mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
 
-    setEnabledServices(["stub-check"]);
+    setServiceOrder(["stub-check"]);
     startPrecaching(cycleDeps);
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
@@ -764,7 +764,7 @@ describe("startPrecaching - graceful-shutdown guard", () => {
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const shutdownDeps: PrecachingDeps = { ...deps, isGracefulShutdown: (): boolean => true };
 
-    setEnabledServices(["stub-check"]);
+    setServiceOrder(["stub-check"]);
 
     startPrecaching(shutdownDeps);
 
@@ -922,7 +922,7 @@ describe("the deferred discovery re-attempt", () => {
   function enable(...providers: ProviderModule[]): void {
 
     mockProviders = Object.fromEntries(providers.map((provider) => [ provider.slug, provider ]));
-    setEnabledServices(providers.map((provider) => provider.slug));
+    setServiceOrder(providers.map((provider) => provider.slug));
   }
 
   /* Builds a browser whose guide pages never finish loading: each page's goto never settles and the page shows no progress, so the session's guide load gives up
@@ -1677,7 +1677,7 @@ describe("the deferred discovery re-attempt", () => {
       const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
       mockProviders = { "login-kept": deferredProvider("login-kept"), "login-outside": deferredProvider("login-outside") };
-      setEnabledServices(["login-kept"]);
+      setServiceOrder(["login-kept"]);
 
       await startStubLogin();
 
@@ -1821,7 +1821,7 @@ describe("the deferred discovery re-attempt", () => {
 
       // The registry's order is the order the row registers the providers in, which is neither the filter's nor the alphabet's.
       mockProviders = Object.fromEntries([ "set-third", "set-first", "set-left-out", "set-second" ].map((slug) => [ slug, ordered(slug) ]));
-      setEnabledServices([ "set-first", "set-second", "set-third" ]);
+      setServiceOrder([ "set-first", "set-second", "set-third" ]);
 
       startPrecaching(deps);
 
@@ -1853,7 +1853,7 @@ describe("the deferred discovery re-attempt", () => {
       enable(deferredProvider("turn-first", async (): Promise<DiscoveredChannel[]> => {
 
         // A filter save lands while this walk runs.
-        setEnabledServices([ "turn-first", "turn-third" ]);
+        setServiceOrder([ "turn-first", "turn-third" ]);
 
         return ONE_CHANNEL;
       }), deferredProvider("turn-second"), deferredProvider("turn-third"));
@@ -1883,7 +1883,7 @@ describe("the deferred discovery re-attempt", () => {
       startPrecaching(deps);
 
       // The filter comes to name only a service with no guide inside the settle delay, which leaves no service in use.
-      setEnabledServices(["disneyplus"]);
+      setServiceOrder(["disneyplus"]);
 
       await fire(PRECACHE_DELAY);
 
@@ -1891,7 +1891,7 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, {}, "and walked nothing");
 
       // A later request arms. Its cycle is the positive control: the harness captures the start line a walking cycle logs.
-      setEnabledServices(["empty-listed"]);
+      setServiceOrder(["empty-listed"]);
 
       startPrecaching(deps);
 
@@ -1916,7 +1916,7 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "pass-kept": 1, "pass-removed": 1 }, "the cycle left each service unread, so the re-attempt owes each one");
 
       // In the interval the filter comes to leave one service out.
-      setEnabledServices(["pass-kept"]);
+      setServiceOrder(["pass-kept"]);
 
       await fire(PRECACHE_RETRY_DELAY);
 
@@ -3494,14 +3494,14 @@ describe("the deferred discovery re-attempt", () => {
 
       await initializeConfiguration(undefined, EMPTY_STORE);
 
-      setEnabledServices([]);
+      setServiceOrder([]);
       setServiceFilterObserver((change): void => { applyServiceFilterPicks(change, deps); });
 
       try {
 
         await inDataDir(async () => {
 
-          await mutateEnabledServices(["hulu"]);
+          await mutateServiceOrder(["hulu"]);
         });
 
         await settle(SETTLE_TURNS);
@@ -3525,7 +3525,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await initializeConfiguration(undefined, EMPTY_STORE);
 
-      setEnabledServices([]);
+      setServiceOrder([]);
       setServiceFilterObserver((change): void => { applyServiceFilterPicks(change, deps); });
 
       await startStubLogin();
@@ -3534,8 +3534,8 @@ describe("the deferred discovery re-attempt", () => {
 
         await inDataDir(async () => {
 
-          await mutateEnabledServices(["hulu"]);
-          await mutateEnabledServices([]);
+          await mutateServiceOrder(["hulu"]);
+          await mutateServiceOrder([]);
         });
       } finally {
 
@@ -5260,7 +5260,7 @@ describe("runPrecacheCycle - deps threading through the internal precacheService
       }
     };
 
-    setEnabledServices(["stub-check"]);
+    setServiceOrder(["stub-check"]);
 
     startPrecaching(fakeDeps);
 

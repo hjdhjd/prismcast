@@ -8,13 +8,15 @@
  * v3 (applyDvrHostNamespaceMigration): moves top-level dvrHost into channelsDvr.host, splitting any embedded host:port form at the LAST colon so bracketed
  *   IPv6 ([::1]:8089) survives. Invalid trailing portion (non-numeric, out-of-range port) falls back to host-only handling rather than fabricating a port.
  * v5 (applyPrecacheListRetirementMigration): drops the retired channel lineup precaching list from the channels block and keeps everything beside it.
+ * v6 (applyServiceOrderMigration): moves the service filter's list to the ordered list's name and marks the boot's one write of it in the default order; a settings
+ *   document at the import takes the same chain through migrateConfigDocument.
  *
  * Other migration framework behavior (audit-trail recording, schema-version stamping, version sequencing) is owned by the persistence framework and tested
  * in src/config/persistence.migrations.test.ts; this file covers each migration's transformation, and the newest migration's rows assert the current schema
  * version; the capture mode retirement's rows live in userConfig.test.ts.
  */
 import { CURRENT_CONFIG_SCHEMA_VERSION, applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration, applyPrecacheListRetirementMigration,
-  getSettingByPath } from "./userConfig.ts";
+  applyServiceOrderMigration, getSettingByPath, isSchemaVersion, migrateConfigDocument } from "./userConfig.ts";
 import { describe, test } from "node:test";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { MigrationNote } from "./persistence.ts";
@@ -291,18 +293,129 @@ describe("v5 precaching list retirement migration", () => {
     assert.deepEqual(data, { channels: { enabledServices: ["hulu"], setupCompleted: true } });
   });
 
-  test("leaves a file with no channels block untouched, and the schema version this build writes is the migration's", () => {
+  test("leaves a file with no channels block untouched", () => {
 
     const data: UserConfig = { server: { port: 6000 } };
 
     applyPrecacheListRetirementMigration(data);
 
     assert.deepEqual(data, { server: { port: 6000 } });
-    assert.equal(CURRENT_CONFIG_SCHEMA_VERSION, 5, "every file this build writes carries the version migration 5 brings it to");
   });
 
   test("the retired setting has no metadata, so nothing on the settings page or in the environment can set it again", () => {
 
     assert.equal(getSettingByPath("channels.precacheServices"), undefined);
+  });
+});
+
+// Migration 6, Your services: the list moves to the ordered name, and the boot that follows writes it in the default order.
+describe("v6 service order migration", () => {
+
+  test("moves the list to the new name, marks the ordering owed, and keeps every other channels value", () => {
+
+    const data = { channels: { enabledServices: [ "yttv", "hulu" ], setupCompleted: true } } as unknown as UserConfig;
+
+    applyServiceOrderMigration(data);
+
+    assert.deepEqual(data, { channels: { serviceOrder: [ "yttv", "hulu" ], servicesUpgrade: "order", setupCompleted: true } });
+  });
+
+  test("a present new name wins and the old name goes", () => {
+
+    const data = { channels: { enabledServices: ["old"], serviceOrder: ["new"] } } as unknown as UserConfig;
+
+    applyServiceOrderMigration(data);
+
+    assert.deepEqual(data, { channels: { serviceOrder: ["new"], servicesUpgrade: "order" } });
+  });
+
+  test("a channels block with no list gains none and still owes the ordering, which an empty list makes no write of", () => {
+
+    const data: UserConfig = { channels: { setupCompleted: true } };
+
+    applyServiceOrderMigration(data);
+
+    assert.deepEqual(data, { channels: { servicesUpgrade: "order", setupCompleted: true } });
+  });
+
+  test("a document with no channels block, or one that is not an object, gains none", () => {
+
+    const empty: UserConfig = { server: { port: 6000 } };
+    const wrong = { channels: "nope" } as unknown as UserConfig;
+
+    applyServiceOrderMigration(empty);
+    applyServiceOrderMigration(wrong);
+
+    assert.deepEqual(empty, { server: { port: 6000 } });
+    assert.deepEqual(wrong, { channels: "nope" });
+    assert.equal(CURRENT_CONFIG_SCHEMA_VERSION, 6, "every file this build writes carries the version migration 6 brings it to");
+  });
+});
+
+describe("migrateConfigDocument", () => {
+
+  test("chains an older document to the current schema, stamps it and drops its audit list", () => {
+
+    const document = {
+
+      channels: { enabledProviders: [ "yttv", "foxcom" ] },
+      dvrHost: "dvr.test:9000",
+      migrationsApplied: ["from the exporting install"],
+      schemaVersion: 1
+    } as unknown as UserConfig;
+
+    migrateConfigDocument(document);
+
+    assert.deepEqual(document, { channels: { serviceOrder: [ "yttv", "foxone" ], servicesUpgrade: "order" }, channelsDvr: { host: "dvr.test", port: 9000 },
+      schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+  });
+
+  test("leaves a current document and one with no numeric version as they arrived", () => {
+
+    const current: UserConfig = { channels: { serviceOrder: [ "yttv", "hulu" ] }, migrationsApplied: ["kept"], schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION };
+    const unversioned = { channels: { serviceOrder: ["yttv"] }, schemaVersion: "2" } as unknown as UserConfig;
+    const absent: UserConfig = { channels: { serviceOrder: ["hulu"] } };
+
+    migrateConfigDocument(current);
+    migrateConfigDocument(unversioned);
+    migrateConfigDocument(absent);
+
+    assert.deepEqual(current, { channels: { serviceOrder: [ "yttv", "hulu" ] }, migrationsApplied: ["kept"], schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+    assert.deepEqual(unversioned, { channels: { serviceOrder: ["yttv"] }, schemaVersion: "2" });
+    assert.deepEqual(absent, { channels: { serviceOrder: ["hulu"] } });
+  });
+
+  test("leaves a negative or fractional number as it arrived, so a chain that ran nothing stamps nothing", () => {
+
+    for(const schemaVersion of [ -1, 0.5, 2.5 ]) {
+
+      const document: UserConfig = { channels: { serviceOrder: ["hulu"] }, migrationsApplied: ["kept"], schemaVersion };
+
+      migrateConfigDocument(document);
+
+      assert.deepEqual(document, { channels: { serviceOrder: ["hulu"] }, migrationsApplied: ["kept"], schemaVersion }, String(schemaVersion) + " stands as it arrived");
+    }
+  });
+
+  test("a whole number from zero chains and stamps", () => {
+
+    const document = { channels: { enabledServices: ["hulu"] }, schemaVersion: 0 } as unknown as UserConfig;
+
+    migrateConfigDocument(document);
+
+    assert.deepEqual(document, { channels: { serviceOrder: ["hulu"], servicesUpgrade: "order" }, schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION });
+  });
+
+  test("a version reads as one only when it is a whole number at or above zero", () => {
+
+    for(const version of [ 0, 1, 7 ]) {
+
+      assert.equal(isSchemaVersion(version), true, String(version) + " reads as a version");
+    }
+
+    for(const value of [ -1, -1e308, 2.5, Number.NaN, Number.NEGATIVE_INFINITY, "2", null, undefined ]) {
+
+      assert.equal(isSchemaVersion(value), false, String(value) + " does not read as a version");
+    }
   });
 });

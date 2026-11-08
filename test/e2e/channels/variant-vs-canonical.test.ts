@@ -1,25 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * variant-vs-canonical.test.ts: Integration coverage for the rules governing variant resolution. A predefined channel can have multiple service variants (e.g., abc
- * has abc-hulu, abc-yttv, etc.); the user selects which service to use via setServiceSelection, and the resolved channel layers identity from the canonical
+ * has abc-hulu, abc-yttv, etc.); the user selects which service to use via setFirstSource, and the resolved channel layers identity from the canonical
  * with binding from the variant. Switching the active service must update the binding (url, channelSelector, channelSelection) without disturbing the
  * identity (name, channelNumber, stationId, tags, etc.).
  *
  * The unit tier covers the resolver functions in isolation; this suite verifies the full end-to-end flow: set selection -> resolve -> identity preserved,
  * binding updated.
  */
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
-import { clearChannelOverrides, getAllChannels, mutateChannels, mutateServiceSelections, setServiceSelection } from "../../../src/config/userChannels.ts";
+import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
+import { clearChannelOverrides, getAllChannels, initializeUserChannels, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
 import { describe, test } from "node:test";
-import { getServiceSelections, mutateEnabledServices } from "../../../src/config/services.ts";
+import { getChannelSources, getFirstSource, getServiceGroup, getServiceTagForChannel, mutateServiceOrder, setServiceOrder } from "../../../src/config/services.ts";
+import type { ChannelSourceChoice } from "../../../src/types/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
+import { mutateProfiles } from "../../../src/config/userProfiles.ts";
+import { stat } from "node:fs/promises";
 
 describe("variant resolution guarantees", () => {
 
   test("setting a service selection switches the resolved binding without touching identity", async () => {
 
-    /* Set up: abc canonical has predefined variants. Without a selection, abc resolves to the canonical. After setServiceSelection(abc, abc-hulu), it should
+    /* Set up: abc canonical has predefined variants. Without a selection, abc resolves to the canonical. After setFirstSource(abc, abc-hulu), it should
      * resolve to the abc-hulu variant - same identity (name="ABC"), different binding (url points at hulu's player).
      */
     await using ctx = await createIntegrationContext();
@@ -34,7 +37,7 @@ describe("variant resolution guarantees", () => {
     assert.equal(canonicalAbc.name, "ABC", "canonical name");
 
     // Switch to the hulu variant.
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     const afterMap = getAllChannels();
     const resolved = afterMap["abc"];
@@ -61,7 +64,7 @@ describe("variant resolution guarantees", () => {
     });
 
     // Switch to a variant.
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     const resolved = getAllChannels()["abc"];
 
@@ -69,26 +72,39 @@ describe("variant resolution guarantees", () => {
     assert.equal(resolved.channelNumber, 7, "user identity override on canonical applies through variant resolution");
   });
 
-  test("clearing a service selection (selection === canonical key) removes the override", async () => {
+  test("naming the canonical first after a variant resolves the channel as the canonical again", async () => {
 
-    /* Selection-equals-canonical-key is the documented "no override" convention; setServiceSelection treats it as removing the entry from serviceSelections.
-     * The on-disk file should have no selection for the canonical after the clear.
+    /* Naming a source first moves it to the front of the channel's named sources, so the canonical leads the variant named before it and the channel resolves as the
+     * canonical.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    // First set a non-canonical selection.
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
+    await setFirstSource("abc", "abc");
 
-    // Then clear by setting selection back to canonical.
-    await setServiceSelection("abc", "abc");
-
-    // After clearing, abc should resolve as the canonical (no variant binding active).
     const resolved = getAllChannels()["abc"];
 
-    assert.ok(resolved, "abc still resolves after clear");
-    assert.doesNotMatch(resolved.url, /hulu/i, "url should no longer reference hulu after clearing the selection");
+    assert.ok(resolved, "abc still resolves");
+    assert.doesNotMatch(resolved.url, /hulu/i, "the channel resolves as the canonical, with no variant binding active");
+  });
+
+  test("naming a source first takes it out of the channel's switched-off sources", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: [ "abc-hulu", "abc-yttv" ] };
+    });
+
+    await setFirstSource("abc", "abc-hulu");
+
+    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"], off: ["abc-yttv"] }, "the source comes back on, and the other stays off");
+    assert.equal(getFirstSource("abc"), "abc-hulu", "so the channel tunes the name its choice leads with");
   });
 });
 
@@ -168,10 +184,229 @@ describe("default canonical resolution for multi-service predefined channels", (
   });
 });
 
-describe("setServiceSelection: persistence and delete branch", () => {
+describe("the overlap heal chooses the sibling on the override's own service", () => {
 
-  /* The mutator routes through mutateChannels and writes to channels.json. The canonical-equals-service-key branch deletes the entry from serviceSelections
-   * rather than storing a redundant key->same-key mapping. We assert the on-disk shape directly via readPersistedJson.
+  // The URL an override of abc carries: on the domain of the catalog's abc-hulu, at a path of its own.
+  const OVERLAP_URL = "https://www.hulu.com/watch/abc-mine";
+
+  /**
+   * Maps a user profile to a service of its own, which puts a binding carrying that profile on that service whatever domain its URL is on.
+   */
+  async function mapProfileToOwnService(): Promise<void> {
+
+    await mutateProfiles((data) => {
+
+      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+    });
+  }
+
+  /**
+   * Finds a catalog channel holding no variants, and a URL of its own on its domain.
+   * @returns The channel's key and the URL.
+   */
+  function findSingleServiceChannel(): { key: string; url: string } {
+
+    const found = Object.entries(PREDEFINED_CHANNELS).find(([ candidate, channel ]) => (channel.canonicalKey === undefined) &&
+      !Object.values(PREDEFINED_CHANNELS).some((other) => other.canonicalKey === candidate));
+
+    assert.ok(found, "precondition: the catalog holds a single-service channel");
+
+    return { key: found[0], url: new URL("/mine", found[1].url).href };
+  }
+
+  test("an override whose profile puts it on another service stays on the canonical, though its URL shares a sibling's domain", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+    });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string; url?: string } | undefined>;
+
+    assert.equal(persisted["abc"]?.url, OVERLAP_URL, "the override keeps its URL");
+    assert.equal(persisted["abc"].profile, "fullscreenApi", "the override keeps its profile");
+    assert.equal("abc-hulu" in persisted, false, "no binding moves to the sibling on the domain");
+    assert.equal(getChannelSources()["abc"], undefined, "nothing is named first");
+    assert.equal(getServiceTagForChannel("abc"), "mappedservice", "the override reads its own service");
+  });
+
+  test("an override on its own service sharing a sibling's domain is a custom source, leading with the channel's original beside it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+    });
+
+    const entries = getServiceGroup("abc")?.variants ?? [];
+
+    assert.deepEqual(entries[0], { custom: true, key: "abc", label: "Custom (hulu.com)", listTag: "mappedservice", tag: "mappedservice" }, "the override is custom");
+    assert.equal(entries[1]?.key, "abc:predefined", "its original stands behind it");
+    assert.equal(entries[1].custom, false, "and the original is no custom source");
+    assert.equal(getFirstSource("abc"), "abc", "the custom source leads under a list not chosen");
+
+    setServiceOrder([ "direct", "hulu", "mappedservice" ]);
+
+    assert.equal(getFirstSource("abc"), "abc", "and leads a chosen list that ranks its service last");
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    assert.equal(getFirstSource("abc"), "abc:predefined", "a list leaving out its service tunes the original");
+
+    setServiceOrder([]);
+  });
+
+  test("a single-service channel's override on its own service, on the channel's own domain, is a custom source beside its original", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    const { key, url } = findSingleServiceChannel();
+
+    await mutateChannels((data) => {
+
+      data.channels[key] = { profile: "fullscreenApi", url };
+    });
+
+    assert.deepEqual(getServiceGroup(key)?.variants.map((entry) => ({ custom: entry.custom, key: entry.key })),
+      [ { custom: true, key }, { custom: false, key: key + ":predefined" } ], "the override stands as a custom source, with its original beside it");
+    assert.equal(getFirstSource(key), key, "the custom source leads");
+  });
+
+  test("an override carrying a profile no mapping names reads its domain's service, so it stays a property override", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { key, url } = findSingleServiceChannel();
+
+    await mutateChannels((data) => {
+
+      data.channels[key] = { profile: "fullscreenApi", url };
+    });
+
+    assert.equal(getServiceGroup(key), undefined, "the channel keeps its one entry");
+  });
+
+  test("the same override with no profile moves to the sibling on its service, the rule the profile's override is excepted from", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: OVERLAP_URL };
+    });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { url?: string } | undefined>;
+
+    assert.equal(persisted["abc"], undefined, "no binding stays on the canonical");
+    assert.equal(persisted["abc-hulu"]?.url, OVERLAP_URL, "the binding lands on the sibling");
+    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"] }, "the sibling is named first");
+  });
+
+  test("a boot reading an override on another service writes nothing, because no heal is owed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    const seeded = { abc: { profile: "fullscreenApi", url: OVERLAP_URL }, schemaVersion: 5 };
+
+    await writePersistedJson(ctx, "channels.json", seeded);
+
+    // The store writes through a rename, so a write of identical bytes still moves the inode, which is what tells no write from a write that changed nothing.
+    const { ino } = await stat(pathInDataDir(ctx, "channels.json"));
+
+    await initializeUserChannels();
+
+    assert.equal((await stat(pathInDataDir(ctx, "channels.json"))).ino, ino, "the boot wrote nothing");
+    assert.deepEqual(await readPersistedJson(ctx, "channels.json"), seeded, "the file stands as it was seeded");
+  });
+
+  test("an edit submitting a profile on another service stays on the canonical, though its URL shares a sibling's domain", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    const { urlFor } = await bootApp(ctx);
+    const response = await fetch(urlFor("/config/channels/abc"), {
+
+      body: JSON.stringify({ name: "ABC", profile: "fullscreenApi", url: OVERLAP_URL }),
+      headers: { "content-type": "application/json" },
+      method: "PUT"
+    });
+
+    assert.equal(response.status, 200, "the edit should succeed; body: " + (await response.clone().text()).slice(0, 200));
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string; url?: string } | undefined>;
+
+    assert.equal(persisted["abc"]?.url, OVERLAP_URL, "the override keeps its URL");
+    assert.equal(persisted["abc"].profile, "fullscreenApi", "the override keeps its profile");
+    assert.equal("abc-hulu" in persisted, false, "no binding moves to the sibling on the domain");
+  });
+
+  test("an override moves to the sibling reading its own service, past a sibling on the domain that reads another", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    // abc-hulu sorts first and shares the domain, and only abc-mine, a user's variant carrying the profile, reads the override's service.
+    await mutateChannels((data) => {
+
+      data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "Own Spelling", profile: "fullscreenApi", url: "https://www.hulu.com/watch/abc-own" };
+      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+    });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { url?: string } | undefined>;
+
+    assert.equal(persisted["abc"], undefined, "no binding stays on the canonical");
+    assert.equal("abc-hulu" in persisted, false, "the sibling on another service takes nothing");
+    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-mine"] }, "the sibling on the override's service is named first");
+  });
+
+  test("a sibling whose stored profile puts it on another service is no match for an override with no profile", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mapProfileToOwnService();
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-hulu"] = { profile: "fullscreenApi" };
+      data.channels["abc"] = { url: OVERLAP_URL };
+    });
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { url?: string } | undefined>;
+
+    assert.equal(persisted["abc"]?.url, OVERLAP_URL, "the override keeps its URL");
+    assert.equal(getChannelSources()["abc"], undefined, "nothing is named first");
+  });
+});
+
+describe("setFirstSource: persistence", () => {
+
+  /* The mutator routes through mutateChannels and writes to channels.json, naming the source ahead of whatever the channel named before. We assert the on-disk shape
+   * directly via readPersistedJson.
    */
 
   test("setting a non-canonical variant persists the selection to channels.json", async () => {
@@ -180,91 +415,50 @@ describe("setServiceSelection: persistence and delete branch", () => {
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
-    const persisted = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, string> };
+    const persisted = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
 
-    assert.deepEqual(persisted.serviceSelections, { abc: "abc-hulu" }, "variant selection persisted to disk");
+    assert.deepEqual(persisted.channelSources, { abc: { first: ["abc-hulu"] } }, "the named source persisted to disk");
   });
 
-  test("setting selection to the canonical key DELETES the entry from serviceSelections (no redundant mapping)", async () => {
+  test("naming the canonical moves it to the front, ahead of the source named before", async () => {
 
-    /* setServiceSelection's canonical-equals-key delete branch. When the user selects the canonical service explicitly, the function removes the
-     * selection rather than storing a redundant key->key entry. Confirm the on-disk entry disappears.
+    /* A chosen list could rank a variant ahead of the canonical, so a user naming the canonical is an order of its own and the name is stored, unlike a channel with no
+     * name, which follows the list as it moves.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
-    /* Confirm the prerequisite (entry on disk) before exercising the delete.
+    /* Confirm the prerequisite (entry on disk) before naming the canonical.
      */
-    const before = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, string> };
+    const before = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
 
-    assert.deepEqual(before.serviceSelections, { abc: "abc-hulu" });
+    assert.deepEqual(before.channelSources, { abc: { first: ["abc-hulu"] } });
 
-    await setServiceSelection("abc", "abc");
+    await setFirstSource("abc", "abc");
 
-    const after = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, string> };
+    const after = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
 
-    /* The serviceSelections key is omitted from the on-disk shape entirely once empty (per prepareChannelsForWrite's conditional emit).
-     */
-    assert.equal(after.serviceSelections, undefined, "empty serviceSelections is not emitted to disk");
+    assert.deepEqual(after.channelSources, { abc: { first: [ "abc", "abc-hulu" ] } }, "the canonical leads and the earlier name follows");
   });
 
-  test("post-write cache hydration: getServiceSelections reflects the persisted state immediately after the mutate", async () => {
+  test("post-write cache hydration: getChannelSources reflects the persisted state immediately after the mutate", async () => {
 
-    /* setServiceSelection routes through mutateChannels, which re-hydrates the serviceSelections cache from the same normalized data it just wrote. This asserts
-     * that after setServiceSelection resolves, the in-memory getServiceSelections() returns the just-written state, demonstrating the cache was hydrated as
+    /* setFirstSource routes through mutateChannels, which re-hydrates the choices cache from the same normalized data it just wrote. This asserts
+     * that after setFirstSource resolves, the in-memory getChannelSources() returns the just-written state, demonstrating the cache was hydrated as
      * part of the mutate.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
-    assert.deepEqual(getServiceSelections(), { abc: "abc-hulu" }, "in-memory cache reflects the persisted write");
-  });
-});
-
-describe("mutateServiceSelections: bulk variant", () => {
-
-  test("applies multiple selection changes in a single atomic write", async () => {
-
-    /* The bulk variant (mutateServiceSelections in services.ts) is documented to coalesce N changes into one write. We exercise it with two distinct canonical
-     * channels and verify both selections land on disk.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    await mutateServiceSelections({ abc: "abc-hulu", nbc: "nbc-yttv" });
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, string> };
-
-    assert.deepEqual(persisted.serviceSelections, { abc: "abc-hulu", nbc: "nbc-yttv" });
-  });
-
-  test("mixed delete/set entries: entries equal to canonical key are removed; non-canonical entries are stored", async () => {
-
-    /* The bulk variant honors the same canonical-equals-service-key delete convention as the single mutator. We seed two prior selections, then run a bulk
-     * update that deletes one (selection === canonical) and updates the other.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    await mutateServiceSelections({ abc: "abc-hulu", nbc: "nbc-yttv" });
-
-    /* Bulk update: delete abc (selection equals canonical) and update nbc to a different variant.
-     */
-    await mutateServiceSelections({ abc: "abc", nbc: "nbc-sling" });
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, string> };
-
-    assert.deepEqual(persisted.serviceSelections, { nbc: "nbc-sling" }, "abc removed via canonical-equals-key; nbc updated to new variant");
+    assert.deepEqual(getChannelSources(), { abc: { first: ["abc-hulu"] } }, "in-memory cache reflects the persisted write");
   });
 });
 
@@ -280,7 +474,7 @@ describe("clearChannelOverrides: dual-delete with canonical-precedence return", 
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     /* Seed canonical + variant entries directly via mutateChannels so we have something to delete.
      */
@@ -316,7 +510,7 @@ describe("clearChannelOverrides: dual-delete with canonical-precedence return", 
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     let returned: unknown;
 
@@ -352,15 +546,15 @@ describe("clearChannelOverrides: dual-delete with canonical-precedence return", 
   });
 });
 
-describe("mutateEnabledServices: post-write cache hydration", () => {
+describe("mutateServiceOrder: post-write cache hydration", () => {
 
-  /* After mutateEnabledServices writes config.json, the in-memory enabledServices cache is hydrated from the just-persisted value.
-   * This suite asserts that hydration via the service-filter HTTP route plus a subsequent in-memory getEnabledServices() read.
+  /* After mutateServiceOrder writes config.json, the in-memory serviceOrder cache is hydrated from the just-persisted value.
+   * This suite asserts that hydration via the service-order HTTP route plus a subsequent in-memory getServiceOrder() read.
    */
 
-  test("after mutateEnabledServices via the service-filter route, getEnabledServices reflects the new value", async () => {
+  test("after mutateServiceOrder via the service-order route, getServiceOrder reflects the new value", async () => {
 
-    /* Mutate via the public route, then assert the in-memory cache reads back the new state. If mutateEnabledServices' post-write cache hydration regressed, the cache
+    /* Mutate via the public route, then assert the in-memory cache reads back the new state. If mutateServiceOrder' post-write cache hydration regressed, the cache
      * would lag behind disk and this assertion would fail. The filter is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
@@ -368,25 +562,25 @@ describe("mutateEnabledServices: post-write cache hydration", () => {
     await initializePersistence(ctx);
 
     const { urlFor } = await bootApp(ctx);
-    const response = await fetch(urlFor("/config/service-filter"), {
+    const response = await fetch(urlFor("/config/service-order"), {
 
-      body: JSON.stringify({ enabledServices: [ "hulu", "yttv" ] }),
+      body: JSON.stringify({ services: [ "hulu", "yttv" ] }),
       headers: { "content-type": "application/json" },
       method: "POST"
     });
 
     try {
 
-      assert.equal(response.status, 200, "service-filter update should succeed");
+      assert.equal(response.status, 200, "service-order update should succeed");
 
-      /* In-memory cache: getEnabledServices imported from services.ts reads the same module-state cache that mutateEnabledServices hydrates.
+      /* In-memory cache: getServiceOrder imported from services.ts reads the same module-state cache that mutateServiceOrder hydrates.
        */
-      const { getEnabledServices } = await import("../../../src/config/services.ts");
+      const { getServiceOrder } = await import("../../../src/config/services.ts");
 
-      assert.deepEqual(getEnabledServices().toSorted(), [ "hulu", "yttv" ].toSorted(), "cache reflects the persisted state");
+      assert.deepEqual(getServiceOrder(), [ "direct", "hulu", "yttv" ], "cache reflects the persisted state");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 });

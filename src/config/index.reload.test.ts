@@ -859,14 +859,14 @@ describe("writeProcessFields - the process write", () => {
 
     let calls = 0;
 
-    registerConfigChangeHandler("channels.enabledServices", async () => {
+    registerConfigChangeHandler("channels.serviceOrder", async () => {
 
       calls++;
 
       return [];
     });
 
-    await write(() => ({ "channels.enabledServices": [...indexModule.CONFIG.channels.enabledServices] }));
+    await write(() => ({ "channels.serviceOrder": [...indexModule.CONFIG.channels.serviceOrder] }));
 
     assert.equal(calls, 1, "the handler re-derives its state from the written list even though CONFIG already held it");
   });

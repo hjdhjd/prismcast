@@ -39,7 +39,9 @@ import { describe, test } from "node:test";
 import { exportServicePack, importServicePack } from "../../../src/config/servicePacks.ts";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { LogEntry } from "../../../src/utils/logEmitter.ts";
+import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
+import { getServiceGroup } from "../../../src/config/services.ts";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
@@ -506,6 +508,32 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
 
     assert.ok(pack, "exportServicePack should return a pack for a known profile key");
     assert.equal(pack.channels, undefined, "channels section omitted when includeChannels is not explicitly true");
+  });
+
+  test("a pack holding a copy of a catalog entry adds no source, through the channels write its import lands", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const catalog = PREDEFINED_CHANNELS["abc-hulu"];
+    const entries = getServiceGroup("abc")?.variants.map((variant) => variant.key);
+
+    assert.ok(catalog, "precondition: the catalog holds abc-hulu");
+    assert.ok(entries?.includes("abc-hulu"), "precondition: the group lists it");
+
+    const summary = await importServicePack({
+
+      channels: { "abc-copy": { canonicalKey: "abc", channelSelector: catalog.channelSelector, url: catalog.url } },
+      name: "copy-pack",
+      profiles: { "copy-test-profile": { extends: "fullscreenApi" } },
+      version: 1
+    });
+
+    assert.ok(summary.success, "the import succeeded");
+    assert.equal(summary.channelsAdded, 1, "the pack's channel landed");
+    assert.deepEqual(getServiceGroup("abc")?.variants.map((variant) => variant.key), entries, "the copy adds no source");
+    assert.equal(getServiceGroup("abc-copy")?.canonicalKey, "abc", "and its key still resolves to its group");
   });
 
   test("importServicePack with options.skipChannels=true imports profiles but skips channels", async () => {

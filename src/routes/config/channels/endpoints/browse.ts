@@ -2,15 +2,16 @@
  *
  * browse.ts: Browse-channels modal endpoint.
  *
- * The browse modal on the Channels tab shows available channels from each service and lets the user add new channels, enable disabled predefineds, switch a
- * channel's active service, or revert a channel away from a service. Every supported operation is dispatched from a single request body so a bulk selection
- * is applied in one request, with the channel and service-selection changes landing as one write.
+ * The browse modal on the Channels tab shows available channels from each service and lets the user add new channels, enable disabled predefineds, let a channel
+ * use a service, or turn a service off for a channel. Every supported operation is dispatched from a single request body so a bulk selection is applied in one
+ * request, with the channel and source-choice changes landing as one write.
  */
 import type { Express, Request, Response } from "express";
-import { LOG, generateChannelKey, isPlainObject, sanitizeString } from "../../../../utils/index.ts";
+import { LOG, generateChannelKey, isPlainObject, ownEntry, sanitizeString } from "../../../../utils/index.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { findServiceEntry, getServiceTagForChannel, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
-import { isHeldChannel, isPredefinedChannel, mutateChannels, updatePredefinedChannels, validateChannelKey, validateChannelUrl } from "../../../../config/userChannels.ts";
+import { dropSourceNames, enablePredefinedChannels, isHeldChannel, isPredefinedChannel, mutateChannels, removeUserChannel, validateChannelKey,
+  validateChannelUrl } from "../../../../config/userChannels.ts";
+import { findServiceEntries, findServiceEntry, hasAlternativeService, resolveServiceTag } from "../../../../config/services.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
@@ -58,8 +59,8 @@ function describeUnusableUrl(name: string, url: string): string | undefined {
  * stationId, etc.).
  *
  * Per-affiliate identity (e.g., a local Fox affiliate such as WXXD that needs its own station ID) is modeled as a separate canonical channel rather than as a
- * variant carrying override identity. The browse modal's "add" action (no canonicalKey) is the path for that case; a "switch" or "enable" action to a service
- * other than the canonical's own creates a variant, which inherits identity from its canonical.
+ * variant carrying override identity. The browse modal's "add" action (no canonicalKey) is the path for that case; a "switch" or "enable" action on a service
+ * the channel holds no entry on creates a variant, which inherits identity from its canonical.
  * @param entry - The raw entry fields as submitted by the browse modal.
  * @param name - The sanitized display name (used for standalone canonicals only; variants inherit the name from the canonical).
  * @param url - The sanitized URL.
@@ -109,9 +110,8 @@ function buildUserChannel(entry: ModifyEntry, name: string, url: string, selecto
 export function registerBrowseRoutes(app: Express): void {
 
   // POST /config/channels/modify - Apply channel modifications from the browse modal. Every supported action type is handled here: 'add' creates new user
-  // channels, 'enable' re-enables a disabled predefined channel and sets its service, 'switch' changes the service selection for an existing channel, and
-  // 'remove' reverts a channel to its canonical service (disabling it if no alternative service is available). Channel writes and service selection changes
-  // are batched into single saves to avoid redundant file I/O.
+  // channels, 'enable' re-enables a disabled predefined channel and lets it use the service, 'switch' lets an existing channel use the service, and 'remove' turns
+  // the service off for the channel. Channel writes and source choices are batched into single saves to avoid redundant file I/O.
   app.post("/config/channels/modify", route("apply changes", async (req: Request, res: Response) => {
 
     const body = readRequestBody<{ channels?: unknown }>(req, res);
@@ -139,7 +139,6 @@ export function registerBrowseRoutes(app: Express): void {
     }
 
     const affectedKeys = new Set<string>();
-    const keysToDisable = new Set<string>();
     const keysToEnable: string[] = [];
     // Per-entry validation failures are collected here so an invalid entry skips itself without aborting the batch, but they are intentionally not surfaced in
     // the response. The envelope reports only what succeeded (the added/switched/removed counts) and falls back to "No changes made." when nothing applied,
@@ -155,10 +154,9 @@ export function registerBrowseRoutes(app: Express): void {
     // The channels the loop adds, by key. The service groups hold only what is committed, so a later add of a key this batch added reads the draft entry here.
     const addedChannels = new Map<string, UserChannel>();
 
-    // Process all entries inside a single transactional mutation. Channel changes and service-selection changes go through data.* directly, so that portion of the
-    // batch lands as one atomic write - the framework persists exactly what the fn produced. Atomicity covers only the channel and service-selection writes made
-    // here; the predefined enable/disable side effects run as one follow-up configuration write after this mutation, so the batch as a whole is not
-    // crash-consistent.
+    // Process all entries inside a single transactional mutation. Channel changes and source-choice changes go through data.* directly, so that portion of the
+    // batch lands as one atomic write - the framework persists exactly what the fn produced. Atomicity covers only the channel and source-choice writes made
+    // here; the predefined enable runs as one follow-up configuration write after this mutation, so the batch as a whole is not crash-consistent.
     await mutateChannels((data) => {
 
       const allKeys = new Set(Object.keys(PREDEFINED_CHANNELS)).union(new Set(Object.keys(data.channels)));
@@ -184,9 +182,9 @@ export function registerBrowseRoutes(app: Express): void {
           continue;
         }
 
-        // Enable re-enables a disabled predefined channel, then falls through to switch logic to set the service selection. Switch points the selection at the
-        // channel's entry on the browsed service: the canonical itself when the browsed service is the canonical's own, and otherwise the browsed service's variant,
-        // created as a user channel if needed.
+        // Enable re-enables a disabled predefined channel, then falls through to switch logic. A switch means the channel may use the browsed service: the entries
+        // it holds there come back on, and a channel holding none gets the browsed service's variant, created as a user channel. Neither ranks a source, because
+        // the channel's place in the order is the user's to set.
         if((action === "switch") || (action === "enable")) {
 
           if(!canonicalKey) {
@@ -197,7 +195,7 @@ export function registerBrowseRoutes(app: Express): void {
           }
 
           // A switch or an enable acts on a channel the listing holds, so a canonical key neither the catalog nor the store holds as its own entry skips the
-          // entry before it can write a variant or a selection.
+          // entry before it can write a variant or a choice.
           if(!isHeldChannel(canonicalKey, data.channels)) {
 
             errors.push("Entry for '" + name + "' must name a channel in the channel list.");
@@ -205,7 +203,7 @@ export function registerBrowseRoutes(app: Express): void {
             continue;
           }
 
-          // The selection points at the channel's entry on the browsed service, so an entry naming no service skips before it can write a variant or a selection.
+          // The check is of the browsed service, so an entry naming no service skips before it can write a variant or a choice.
           if(!serviceSlug) {
 
             errors.push("Entry for '" + name + "' missing service.");
@@ -213,14 +211,26 @@ export function registerBrowseRoutes(app: Express): void {
             continue;
           }
 
-          /* Selecting the canonical is stored as no selection, so a switch to the canonical's own service clears the selection and writes no variant. A variant
-           * there would duplicate the canonical, and beside a user override whose custom URL shares that service's domain the normalizer would move the selection
-           * to that variant and strip the custom URL. The tag is read from the committed service groups, as the remove's decision is: a switch names a
-           * channel the committed listing holds, and no earlier entry of the batch rebinds an existing canonical.
+          /* A channel holding entries on the service gets them back on and writes no variant. A variant there would repeat a source, and beside a user override whose
+           * custom URL shares that service's domain the normalizer would move the binding to that variant and strip the custom URL. The entries are read from the
+           * committed service groups, as the remove's are: a switch names a channel the committed listing holds, and no earlier entry of the batch rebinds an existing
+           * canonical.
            */
-          if(getServiceTagForChannel(canonicalKey) === serviceSlug) {
+          const heldEntries = findServiceEntries(canonicalKey, serviceSlug);
+          let changed = false;
 
-            Reflect.deleteProperty(data.serviceSelections, canonicalKey);
+          if(heldEntries.length > 0) {
+
+            const choice = ownEntry(data.channelSources, canonicalKey);
+
+            if(choice?.off?.some((key) => heldEntries.includes(key))) {
+
+              const { off, ...rest } = choice;
+              const stillOff = off.filter((key) => !heldEntries.includes(key));
+
+              data.channelSources[canonicalKey] = (stillOff.length > 0) ? { ...rest, off: stillOff } : rest;
+              changed = true;
+            }
           } else {
 
             const variantKey = canonicalKey + "-" + serviceSlug;
@@ -236,7 +246,8 @@ export function registerBrowseRoutes(app: Express): void {
 
             // If no variant exists for this service, create one as a user channel. The canonicalKey parameter tells buildUserChannel to produce a variant
             // (service-specific fields only, no identity fields). The variant is the channel's tuning on the service, so an entry whose URL cannot tune skips
-            // before it stores the variant or the selection that would point at it; a switch onto an existing variant needs no URL.
+            // before it stores the variant. A composed key already sitting on another service writes nothing, so it needs no URL. A name the choice still holds for
+            // the key, which an import that removed the variant leaves until a boot, goes with the creation, so the variant comes back on and unranked.
             if(!allKeys.has(variantKey)) {
 
               const urlRefusal = describeUnusableUrl(name, url);
@@ -250,10 +261,17 @@ export function registerBrowseRoutes(app: Express): void {
 
               data.channels[variantKey] = buildUserChannel(entry, name, url, channelSelector, canonicalKey);
               allKeys.add(variantKey);
+              dropSourceNames(data, canonicalKey, [variantKey]);
+              changed = true;
             }
+          }
 
-            // Selecting a variant: store the explicit selection. variantKey is canonicalKey + "-" + serviceSlug, so it's never equal to canonicalKey here.
-            data.serviceSelections[canonicalKey] = variantKey;
+          // A switch that changes nothing skips as a remove holding nothing does, so its entry counts nothing. An enable still counts, because it re-enables the channel.
+          if(!changed && (action === "switch")) {
+
+            errors.push("Switch entry for '" + name + "' changes nothing on the service.");
+
+            continue;
           }
 
           // The predefined enable runs after this mutation, so it takes exactly the enable entries the loop applied.
@@ -268,8 +286,8 @@ export function registerBrowseRoutes(app: Express): void {
           continue;
         }
 
-        // Service removal. The selection is cleared, and when the channel then keeps no service other than this one, as hasAlternativeService answers, the
-        // predefined channel is disabled or the user channel deleted.
+        // Service removal. Every entry the channel holds on the service goes off for that channel, deleting nothing and leaving its enable switch alone, so a check
+        // brings them back. A channel the user added on only this service has nothing else to tune, so it goes instead.
         if(action === "remove") {
 
           if(!canonicalKey) {
@@ -287,7 +305,7 @@ export function registerBrowseRoutes(app: Express): void {
             continue;
           }
 
-          // A remove reverts the channel away from the browsed service, so an entry naming no service skips before it can clear a selection or disable a channel.
+          // A remove turns the browsed service off, so an entry naming no service skips before it can write a choice or delete a channel.
           if(!serviceSlug) {
 
             errors.push("Remove entry for '" + name + "' missing service.");
@@ -295,22 +313,26 @@ export function registerBrowseRoutes(app: Express): void {
             continue;
           }
 
-          // Clear the selection by deleting it (selecting the canonical default is represented as no entry).
-          Reflect.deleteProperty(data.serviceSelections, canonicalKey);
+          const onService = findServiceEntries(canonicalKey, serviceSlug);
 
-          // hasAlternativeService resolves the channel with no selection stored, the state the deletion above leaves, rather than through the committed module
-          // cache, which still holds the just-removed selection and would wrongly disable a multi-service channel. The browse lineup reports the same answer to
-          // the client as the channel's alternatives, so the remove does what the modal showed.
-          if(!hasAlternativeService(canonicalKey, serviceSlug)) {
+          // A channel holding nothing on the service has nothing to turn off, so a modal older than the channel's last edit changes nothing and counts nothing.
+          if(onService.length === 0) {
 
-            // No alternative service exists. Disable predefined channels or delete user channels.
-            if(isPredefinedChannel(canonicalKey)) {
+            errors.push("Remove entry for '" + name + "' names a service the channel holds nothing on.");
 
-              keysToDisable.add(canonicalKey);
-            } else {
+            continue;
+          }
 
-              Reflect.deleteProperty(data.channels, canonicalKey);
-            }
+          // hasAlternativeService reads the channel's entries rather than its choice, and the browse lineup reports the same answer to the client as the channel's
+          // alternatives, so the remove does what the modal showed.
+          if(!isPredefinedChannel(canonicalKey) && !hasAlternativeService(canonicalKey, serviceSlug)) {
+
+            removeUserChannel(data.channels, canonicalKey);
+          } else {
+
+            const choice = ownEntry(data.channelSources, canonicalKey) ?? {};
+
+            data.channelSources[canonicalKey] = { ...choice, off: [...new Set([ ...(choice.off ?? []), ...onService ])] };
           }
 
           removed++;
@@ -390,21 +412,21 @@ export function registerBrowseRoutes(app: Express): void {
         added++;
         firstAddedChannel ??= newChannel;
 
+        // A name the choice still holds for a variant this creates goes with the creation, as it does on a switch, so the variant comes back on and unranked.
+        if(key !== baseKey) {
+
+          dropSourceNames(data, baseKey, [key]);
+        }
+
         // Variants are not rendered as separate rows in the channel table (getChannelListing() skips them), so when this add created a variant, the key the
         // UI needs to refresh is the canonical baseKey, not the variant key that was actually written to data.channels.
         affectedKeys.add(canonicalExists ? baseKey : key);
       }
     });
 
-    // Enable the predefined channels whose "enable" entries applied and disable the ones the batch reverted, in one configuration write after the channel
-    // mutation, since that write makes an enabled channel visible in the lineup. A key named in each list ends disabled, and a batch with no key to enable or
-    // disable writes nothing.
-    const { persisted } = await updatePredefinedChannels({ disable: [...keysToDisable], enable: keysToEnable });
-
-    for(const disabledKey of keysToDisable) {
-
-      affectedKeys.add(disabledKey);
-    }
+    // Enable the predefined channels whose "enable" entries applied, in one configuration write after the channel mutation, since that write makes an enabled channel
+    // visible in the lineup. A batch with no key to enable writes nothing.
+    const { persisted } = await enablePredefinedChannels(keysToEnable);
 
     const parts: string[] = [];
 

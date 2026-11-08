@@ -12,7 +12,7 @@ import { createIntegrationContext, initializePersistence, pathInDataDir, readPer
 import { deleteUserProfile, getProfilesParseErrorMessage, getUserDomains, getUserProfiles, hasProfilesParseError, initializeUserProfiles,
   mutateProfiles, subscribeToProfileWrites, validateProfile, validateProfileKey } from "../../../src/config/userProfiles.ts";
 import { describe, test } from "node:test";
-import { getAllServiceTags, getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceSelection,
+import { getAllServiceTags, getChannelServiceLabel, getChannelSources, getResolvedChannel, getServiceGroup,
   getServiceTagForChannel } from "../../../src/config/services.ts";
 import { getProfiles, resolveProfile } from "../../../src/config/profiles.ts";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -609,7 +609,7 @@ describe("the service groups on a profile write", () => {
 
       data.channels["mine"] = { name: "Mine", profile: "mappedProfile", url: "https://unmapped.example.test/watch" };
       data.channels["mine-other"] = { canonicalKey: "mine", url: "https://other.example.test/watch" };
-      data.serviceSelections["mine"] = "mine-other";
+      data.channelSources["mine"] = { first: ["mine-other"] };
     });
 
     assert.deepEqual(readMineEntry(), UNMAPPED_ENTRY, "precondition: no mapping names the channel's profile");
@@ -636,6 +636,22 @@ describe("the service groups on a profile write", () => {
 
     assert.deepEqual(readMineEntry(), MAPPED_ENTRY);
     assert.equal(getServiceTagForChannel("mine"), "mappedservice", "the key lookup reads the entry the rebuild moved");
+  });
+
+  test("a grouped channel's list tag moves with its tag on a landed write", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeGroupedChannel();
+
+    const listTag = (): string | undefined => getServiceGroup("mine")?.variants.find((variant) => (variant.key === "mine"))?.listTag;
+
+    assert.equal(listTag(), "direct", "precondition: no mapping names the channel's profile");
+
+    await writeMapping();
+
+    assert.equal(listTag(), "mappedservice", "the list ranks the channel under the service the write gave it");
   });
 
   test("a grouped channel's tag and label move back when deleting the profile removes its mapping", async () => {
@@ -700,7 +716,7 @@ describe("the service groups on a profile write", () => {
 
     await writeMapping();
 
-    assert.equal(getServiceSelection("mine"), "mine-other", "the selection stays");
+    assert.equal(getChannelSources()["mine"]?.first?.[0], "mine-other", "the selection stays");
     assert.equal(warn.mock.callCount(), 0, "no selection reads as stale");
   });
 });

@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck,
   reportLoginCheck } from "./loginAlert.ts";
-import { getAllServiceTags, setEnabledServices } from "../../config/services.ts";
+import { getAllServiceTags, setServiceOrder } from "../../config/services.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../../config/health.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
@@ -43,12 +43,12 @@ beforeEach(async () => {
 
   // Every row starts from an empty store on a test clock, so the flush a mark arms waits on virtual time, and from no service filter, so every service is enabled.
   dispose = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
-  setEnabledServices([]);
+  setServiceOrder([]);
 });
 
 afterEach(async () => {
 
-  setEnabledServices([]);
+  setServiceOrder([]);
   await dispose();
 });
 
@@ -103,7 +103,7 @@ describe("collectLoginAlerts", () => {
 
     markDomainAuthRequired(FIOS_DOMAIN);
     markDomainAuthRequired(HULU_DOMAIN);
-    setEnabledServices(["hulu"]);
+    setServiceOrder(["hulu"]);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "only the enabled service is named");
   });

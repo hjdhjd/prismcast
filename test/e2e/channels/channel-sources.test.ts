@@ -1,0 +1,570 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * channel-sources.test.ts: HTTP-level integration coverage for a channel's own source order: the whole-order route that saves one channel's order and switches, and the
+ * routes that reset every channel's own order and restore it. The rows read what each route leaves in channels.json, because the stored shape is what decides whether a
+ * channel keeps following the service list.
+ */
+import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { countOwnOrders, getChannelSource, mutateServiceOrder } from "../../../src/config/services.ts";
+import { describe, test } from "node:test";
+import type { BootedApp } from "../../helpers/integration.helpers.ts";
+import type { ChannelSourceChoice } from "../../../src/types/index.ts";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { mutateChannels } from "../../../src/config/userChannels.ts";
+
+// The list most rows run under, which holds four of cnn's sources and leaves out the rest of them, cnn-sling among them.
+const LIST = [ "direct", "cox", "hulu", "yttv" ];
+
+// The answer a whole-table write gives, the fields these rows read.
+interface OrdersAnswer {
+
+  count: number;
+  error?: string;
+  message?: string;
+  patch?: { counts: { ownOrders: number }; rows: { key: string }[] };
+  previous?: Record<string, ChannelSourceChoice>;
+  success: boolean;
+}
+
+// The answer a whole-order write gives, the fields these rows read.
+interface SourcesAnswer {
+
+  error?: string;
+  message?: string;
+  patch?: { rows: { key: string }[] };
+  success: boolean;
+}
+
+/**
+ * Sends a whole-order write for a channel.
+ * @param app - The booted app.
+ * @param key - The channel key the request names.
+ * @param body - The request body.
+ * @returns The response's status and body.
+ */
+async function putSources(app: BootedApp, key: string, body: Record<string, unknown>): Promise<{ body: SourcesAnswer; status: number }> {
+
+  const response = await fetch(app.urlFor("/config/channels/" + key + "/sources"), {
+
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json" },
+    method: "PUT"
+  });
+
+  return { body: await response.json() as SourcesAnswer, status: response.status };
+}
+
+/**
+ * Sends a whole-table order write.
+ * @param app - The booted app.
+ * @param route - The route.
+ * @param body - The request body.
+ * @returns The response's status and body.
+ */
+async function postOrders(app: BootedApp, route: string, body: unknown): Promise<{ body: OrdersAnswer; status: number }> {
+
+  return await postJson(app, route, body) as unknown as { body: OrdersAnswer; status: number };
+}
+
+describe("PUT /config/channels/:key/sources - the stored order", () => {
+
+  test("a moved source stores that source alone, and the answer carries the channel's row", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const { body, status } = await putSources(app, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+
+      assert.equal(status, 200);
+      assert.deepEqual(body.patch?.rows.map((row) => row.key), ["cnn"]);
+      assert.equal(body.message, undefined, "a channel that stays available carries no hint");
+
+      const file = await readPersistedJson(ctx, "channels.json") as { channelSources: Record<string, ChannelSourceChoice> };
+
+      assert.deepEqual(file.channelSources["cnn"], { first: ["cnn-yttv"] }, "the file holds the shortest first, so the rest keeps following the list");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("the order as the list reads it stores nothing, so the channel keeps following the list", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+
+      assert.equal((await putSources(app, "cnn", { order: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] })).status, 200);
+
+      const file = await readPersistedJson(ctx, "channels.json") as { channelSources?: Record<string, ChannelSourceChoice> };
+
+      assert.equal(file.channelSources?.["cnn"], undefined, "the choice goes from the file");
+      assert.equal(getChannelSource("cnn"), undefined, "and from the cache");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a body naming only switches leaves the order, and one naming only an order leaves the switches", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+      await putSources(app, "cnn", { off: ["cnn-cox"] });
+
+      assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-yttv"], off: ["cnn-cox"] });
+
+      await putSources(app, "cnn", { order: [ "cnn-hulu", "cnn", "cnn-cox", "cnn-yttv" ] });
+
+      assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-hulu"], off: ["cnn-cox"] });
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a name of a source the list has since left out survives a move and leads again when its service returns", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder([ ...LIST, "sling" ]);
+      await putSources(app, "cnn", { order: [ "cnn-sling", "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] });
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+
+      assert.deepEqual(getChannelSource("cnn"), { first: [ "cnn-yttv", "cnn-sling" ] }, "the unchecked source's name stands behind the move");
+
+      await mutateServiceOrder([ ...LIST, "sling" ]);
+
+      assert.deepEqual(getChannelSource("cnn")?.first?.slice(0, 2), [ "cnn-yttv", "cnn-sling" ]);
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a variant key saves under its canonical, and a channel's automatic-ranking choice stands", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      await mutateChannels((data) => {
+
+        data.channelSources["cnn"] = { automaticRanking: true };
+      });
+
+      const { body } = await putSources(app, "cnn-hulu", { order: [ "cnn-hulu", "cnn", "cnn-cox", "cnn-yttv" ] });
+
+      assert.deepEqual(body.patch?.rows.map((row) => row.key), ["cnn"]);
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: true, first: ["cnn-hulu"] });
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+});
+
+describe("PUT /config/channels/:key/sources - the playlist hint", () => {
+
+  test("a write that takes a channel's last eligible source adds the hint, and the write that brings it back adds it again", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const hint = "Reload the playlist in Channels DVR to see this change.";
+      const allOff = await putSources(app, "cnn", { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] });
+
+      assert.equal(allOff.status, 200);
+      assert.equal(allOff.body.message, hint);
+
+      const stillOff = await putSources(app, "cnn", { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] });
+
+      assert.equal(stillOff.body.message, undefined, "a write leaving the availability alone carries none");
+
+      const backOn = await putSources(app, "cnn", { off: [] });
+
+      assert.equal(backOn.body.message, hint);
+      assert.equal(getChannelSource("cnn"), undefined, "every switch on leaves no choice");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a channel with one source takes a switch as any other does", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const { body, status } = await putSources(app, "bloombergoriginals", { off: ["bloombergoriginals"] });
+
+    assert.equal(status, 200);
+    assert.deepEqual(body.patch?.rows.map((row) => row.key), ["bloombergoriginals"]);
+    assert.ok(body.message?.includes("Reload the playlist"), "the channel left the playlist, so the answer says so");
+    assert.deepEqual(getChannelSource("bloombergoriginals"), { off: ["bloombergoriginals"] });
+  });
+});
+
+describe("PUT /config/channels/:key/sources - refusals", () => {
+
+  test("a channel the store does not hold answers 404 and writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const { body, status } = await putSources(app, "no-such-channel", { off: ["no-such-channel"], order: ["no-such-channel"] });
+
+    assert.equal(status, 404);
+    assert.equal(body.error, "Only a channel in the channel list can be changed.");
+    assert.equal(getChannelSource("no-such-channel"), undefined);
+  });
+
+  test("each refused body answers 400 with its sentence and leaves the stored choice", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+
+      const rows: readonly { body: Record<string, unknown>; error: string }[] = [
+
+        { body: { order: "cnn" }, error: "order must be an array." },
+        { body: { off: "cnn" }, error: "off must be an array." },
+        { body: { order: [ "cnn", "cnn" ] }, error: "A source can be named only once." },
+        { body: { off: [ "cnn", "cnn" ] }, error: "A source can be named only once." },
+        { body: { order: ["abcnews-hulu"] }, error: "Each source must be one of the channel's sources." },
+        { body: { off: ["abcnews-hulu"] }, error: "Each source must be one of the channel's sources." },
+        { body: { order: [5] }, error: "Each source must be one of the channel's sources." },
+        { body: { order: [ "cnn-sling", "cnn" ] }, error: "This channel's sources changed. Open its editor again." }
+      ];
+
+      for(const { body, error } of rows) {
+
+        // eslint-disable-next-line no-await-in-loop
+        const answer = await putSources(app, "cnn", body);
+
+        assert.equal(answer.status, 400, JSON.stringify(body));
+        assert.equal(answer.body.error, error);
+      }
+
+      assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-yttv"] }, "no refused body moved the stored choice");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a switch on a source the list leaves out is accepted, since a switch needs no place in the order", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      assert.equal((await putSources(app, "cnn", { off: ["cnn-sling"] })).status, 200);
+      assert.deepEqual(getChannelSource("cnn"), { off: ["cnn-sling"] });
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+});
+
+describe("POST /config/channels/reset-sources", () => {
+
+  test("the whole-order route, a reset and a restore each make one write of the channels file", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const rename = t.mock.method(fs.promises, "rename");
+      const readWrites = (): number => {
+
+        const writes = rename.mock.calls.filter((call) => String(call.arguments[1]).endsWith("channels.json")).length;
+
+        rename.mock.resetCalls();
+
+        return writes;
+      };
+
+      const moved = await putSources(app, "cnn", { off: ["cnn-yttv"], order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ] });
+
+      assert.equal(moved.status, 200, JSON.stringify(moved.body));
+      assert.equal(readWrites(), 1, "an order and its switches go in one write");
+
+      const reset = await postOrders(app, "/config/channels/reset-sources", {});
+
+      assert.equal(reset.body.count, 1);
+      assert.equal(readWrites(), 1, "a reset is one write");
+
+      const restored = await postOrders(app, "/config/channels/restore-sources", { channelSources: reset.body.previous });
+
+      assert.equal(restored.body.count, 1);
+      assert.equal(readWrites(), 1, "a restore is one write");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("every channel's order and switches go, names of unlisted sources included, automatic ranking stands, and the answer carries what each held", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await mutateChannels((data) => {
+
+        data.channelSources["abcnews"] = { off: ["abcnews-hulu"] };
+        data.channelSources["amc"] = { automaticRanking: true };
+        data.channelSources["cnn"] = { automaticRanking: false, first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] };
+      });
+
+      assert.equal(countOwnOrders(), 2, "precondition: the automatic-ranking choice alone is no own order");
+
+      const { body, status } = await postOrders(app, "/config/channels/reset-sources", {});
+
+      assert.equal(status, 200);
+      assert.equal(body.count, 2);
+      assert.equal(body.message, "2 channels now follow your service order.");
+      assert.deepEqual(body.previous, { abcnews: { off: ["abcnews-hulu"] }, cnn: { first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] } },
+        "first and off per channel, with no automatic ranking");
+      assert.deepEqual(body.patch?.rows.map((row) => row.key).sort(), [ "abcnews", "cnn" ], "the rows that changed re-render");
+      assert.equal(body.patch.counts.ownOrders, 0, "the patch's count reads none left");
+      assert.equal(countOwnOrders(), 0);
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: false }, "the automatic-ranking choice stands, and the unlisted name is gone");
+      assert.deepEqual(getChannelSource("amc"), { automaticRanking: true }, "a channel with no order keeps its choice");
+      assert.equal(getChannelSource("abcnews"), undefined, "a choice left holding nothing goes");
+
+      const file = await readPersistedJson(ctx, "channels.json") as { channelSources: Record<string, ChannelSourceChoice> };
+
+      assert.deepEqual(file.channelSources, { amc: { automaticRanking: true }, cnn: { automaticRanking: false } }, "the file holds what the cache does");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("one channel reads as a sentence about one channel, and a reset of none answers no patch", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    await putSources(app, "cnn", { off: ["cnn-hulu"] });
+
+    const one = await postOrders(app, "/config/channels/reset-sources", {});
+
+    assert.equal(one.body.message, "1 channel now follows your service order.");
+
+    const none = await postOrders(app, "/config/channels/reset-sources", {});
+
+    assert.equal(none.body.count, 0);
+    assert.deepEqual(none.body.previous, {});
+    assert.equal(none.body.patch, undefined);
+  });
+
+  test("a reset bringing a channel back into the playlist adds the hint, and one leaving availability alone does not", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] });
+
+      const back = await postOrders(app, "/config/channels/reset-sources", {});
+
+      assert.equal(back.body.message, "1 channel now follows your service order. Reload the playlist in Channels DVR to see this change.");
+
+      await putSources(app, "cnn", { off: ["cnn-cox"] });
+
+      const same = await postOrders(app, "/config/channels/reset-sources", {});
+
+      assert.equal(same.body.message, "1 channel now follows your service order.");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+});
+
+describe("POST /config/channels/restore-sources", () => {
+
+  test("an Undo posts a reset's previous back, restoring each channel's order and switches", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await mutateChannels((data) => {
+
+        data.channelSources["abcnews"] = { off: ["abcnews-hulu"] };
+        data.channelSources["cnn"] = { automaticRanking: false, first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] };
+      });
+
+      const reset = await postOrders(app, "/config/channels/reset-sources", {});
+      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { channelSources: reset.body.previous });
+
+      assert.equal(status, 200);
+      assert.equal(body.count, 2);
+      assert.equal(body.message, "2 channels have their own order again.");
+      assert.deepEqual(body.patch?.rows.map((row) => row.key).sort(), [ "abcnews", "cnn" ]);
+      assert.equal(body.patch.counts.ownOrders, 2);
+      assert.deepEqual(getChannelSource("abcnews"), { off: ["abcnews-hulu"] });
+      assert.deepEqual(getChannelSource("cnn"), { automaticRanking: false, first: [ "cnn-sling", "cnn-yttv" ], off: ["cnn-sling"] });
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("each merges over the current choice, a removed channel is passed over, a name since gone prunes at the rebuild, and the singular reads as one", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+      await putSources(app, "cnn", { off: ["cnn-cox"] });
+
+      const { body } = await postOrders(app, "/config/channels/restore-sources", {
+
+        channelSources: { abcnews: {}, cnn: { first: [ "cnn-gone", "cnn-yttv" ] }, "no-such-channel": { first: ["no-such-channel"] } }
+      });
+
+      assert.equal(body.count, 1, "only the channel held with a name to restore counts");
+      assert.equal(body.message, "1 channel has its own order again.");
+      assert.deepEqual(body.patch?.rows.map((row) => row.key), ["cnn"]);
+      assert.deepEqual(getChannelSource("cnn"), { first: ["cnn-yttv"], off: ["cnn-cox"] }, "the switch stands, and the gone name prunes");
+      assert.equal(getChannelSource("no-such-channel"), undefined);
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a restore that brings a channel's switches back adds the hint when it leaves the playlist", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const { body } = await postOrders(app, "/config/channels/restore-sources", { channelSources: { cnn: { off: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ] } } });
+
+      assert.equal(body.message, "1 channel has its own order again. Reload the playlist in Channels DVR to see this change.");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
+  });
+
+  test("a body with no channelSources answers 400 and writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    for(const channelSources of [ undefined, "cnn", ["cnn"] ]) {
+
+      // eslint-disable-next-line no-await-in-loop
+      const { body, status } = await postOrders(app, "/config/channels/restore-sources", { channelSources });
+
+      assert.equal(status, 400);
+      assert.equal(body.error, "channelSources must be an object.");
+    }
+  });
+});

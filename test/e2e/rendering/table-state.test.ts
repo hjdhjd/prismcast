@@ -18,7 +18,7 @@ import { buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateTagManagerBody } from "../../../src/routes/config/channels/table.ts";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
-import { getServiceTagForChannel, setEnabledServices } from "../../../src/config/services.ts";
+import { getServiceTagForChannel, setServiceOrder } from "../../../src/config/services.ts";
 import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
@@ -40,7 +40,7 @@ describe("buildChannelTablePatch - composition against real channel state", () =
     // Reset the service filter to the no-filter state. Disabled-predefined state is per-test - each test that disables a channel re-enables it before
     // exiting because the process write to config.json lands in the per-test tmp data dir, but the in-memory CONFIG.channels.disabledPredefined list is
     // process-wide.
-    setEnabledServices([]);
+    setServiceOrder([]);
   });
 
   test("returns rows ONLY for the affected keys (not the full listing)", async () => {
@@ -123,7 +123,7 @@ describe("buildChannelTablePatch - composition against real channel state", () =
 
   test("a service-filtered channel renders with the channel-unavailable class in the patch row HTML", async () => {
 
-    /* The running service filter, which setEnabledServices sets below, hides channels whose service tag is not in the enabled list. Production keeps the row in the DOM
+    /* The running service filter, which setServiceOrder sets below, hides channels whose service tag is not in the enabled list. Production keeps the row in the DOM
      * with reduced visibility CSS (channel-unavailable) rather than removing it - the row stays sortable and the count totals stay consistent across filter
      * toggles. We use "amcthrillers" because it carries only sling and yttv variants - no "direct" tag. The "direct" tag is structurally always enabled
      * (isServiceTagEnabled returns true for "direct" regardless of the filter), so a channel like "abc" that has a direct/network-owned variant can never be
@@ -146,7 +146,7 @@ describe("buildChannelTablePatch - composition against real channel state", () =
     assert.doesNotMatch(displayRowOf(beforeRow), /\bclass="[^"]*\bchannel-unavailable\b/, "rows with no filter applied must NOT carry channel-unavailable");
 
     // Apply a filter that includes a deliberately unmatching tag - none of amcthrillers' service tags match "this-tag-matches-nothing".
-    setEnabledServices(["this-tag-matches-nothing"]);
+    setServiceOrder(["this-tag-matches-nothing"]);
 
     const afterRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY]).rows, "row after filter");
 

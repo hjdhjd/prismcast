@@ -137,13 +137,14 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     registeredPath: "/config/channels/display-prefs", requestPath: "/config/channels/display-prefs" },
 
   // Channel service - service.ts.
+  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/restore-sources",
+    requestPath: "/config/channels/restore-sources" },
+  { body: { order: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "PUT", registeredPath: "/config/channels/:key/sources",
+    requestPath: "/config/channels/test-key/sources" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "PUT", registeredPath: "/config/channels/:key/service",
     requestPath: "/config/channels/test-key/service" },
-  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/service-bulk-assign", requestPath: "/config/service-bulk-assign" },
-  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/service-bulk-restore",
-    requestPath: "/config/service-bulk-restore" },
-  { body: { enabledServices: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
-    registeredPath: "/config/service-filter", requestPath: "/config/service-filter" },
+  { body: { services: "not-an-array" }, expectedField: "error", expectedStatus: 400, method: "POST",
+    registeredPath: "/config/service-order", requestPath: "/config/service-order" },
 
   // Tags - tags.ts.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
@@ -228,6 +229,7 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
 
   // No validation: just sets a boolean flag, accepts any body.
   { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/setup-completed" },
+  { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/reset-sources" },
 
   // No body validation - signals end of test mode.
   { method: "POST", reason: "No body validation. Always succeeds.", registeredPath: "/config/profiles/test/done" },
@@ -655,10 +657,10 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/channels/bulk-toggle-predefined", requestPath: "/config/channels/bulk-toggle-predefined" },
 
   // Channel service - service.ts.
+  { method: "POST", registeredPath: "/config/channels/restore-sources", requestPath: "/config/channels/restore-sources" },
+  { method: "PUT", registeredPath: "/config/channels/:key/sources", requestPath: "/config/channels/test-key/sources" },
   { method: "PUT", registeredPath: "/config/channels/:key/service", requestPath: "/config/channels/test-key/service" },
-  { method: "POST", registeredPath: "/config/service-filter", requestPath: "/config/service-filter" },
-  { method: "POST", registeredPath: "/config/service-bulk-assign", requestPath: "/config/service-bulk-assign" },
-  { method: "POST", registeredPath: "/config/service-bulk-restore", requestPath: "/config/service-bulk-restore" },
+  { method: "POST", registeredPath: "/config/service-order", requestPath: "/config/service-order" },
 
   // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
   { method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
@@ -689,6 +691,7 @@ const READS_NO_BODY: readonly Omit<BodyRoute, "requestPath">[] = [
 
   { method: "POST", registeredPath: "/config/channels/:key/revert" },
   { method: "POST", registeredPath: "/config/channels/setup-completed" },
+  { method: "POST", registeredPath: "/config/channels/reset-sources" },
   { method: "POST", registeredPath: "/config/restart-now" },
   { method: "POST", registeredPath: "/config/profiles/test/done" },
   { method: "POST", registeredPath: "/auth/done" },

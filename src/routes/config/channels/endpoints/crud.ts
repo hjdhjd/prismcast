@@ -18,11 +18,11 @@ import type { Express, Request, Response } from "express";
 import { LOG, ownEntry, sanitizeString } from "../../../../utils/index.ts";
 import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
 import { NotFoundRefusalError, readRequestBody, readTextField, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { applyChannelDelta, clearChannelOverrides, getPredefinedChannel, inferTargetVariant, intersectBindingDeltas, isHeldChannel, isPredefinedChannel,
-  isUserChannel, mutateChannels, normalizeTags, parseTagInput, replaceVariantBinding, validateChannelKey, validateChannelName, validateChannelNumber,
-  validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
+import { admitCustomSource, applyChannelDelta, clearChannelOverrides, dropRevertedSources, getPredefinedChannel, inferTargetVariant, intersectBindingDeltas,
+  isHeldChannel, isPredefinedChannel, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource, removeUserChannel, replaceVariantBinding,
+  validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { channelMatches, computePredefinedDelta, findMatchingVariant } from "../../../../config/channelForm.ts";
-import { getResolvedChannel, resolveServiceKey } from "../../../../config/services.ts";
+import { getFirstSource, getResolvedChannel } from "../../../../config/services.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
 import type { ChannelFormValues } from "../../../../config/channelForm.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
@@ -58,8 +58,8 @@ type InlineEditValues = { readonly [F in InlineEditField]: Exclude<ChannelDelta[
  */
 type InlineEdit<F extends InlineEditField = InlineEditField> = { [K in F]: { readonly field: K; readonly update: Readonly<Record<K, InlineEditValues[K]>> } }[F];
 
-// The sentence PUT and PATCH on /config/channels/:key answer when neither the predefined catalog nor the channel store holds the key as its own entry.
-const UNHELD_CHANNEL_MESSAGE = "Only a channel in the channel list can be changed.";
+// The sentence a channel write answers when neither the predefined catalog nor the channel store holds the key as its own entry.
+export const UNHELD_CHANNEL_MESSAGE = "Only a channel in the channel list can be changed.";
 
 // Human-readable labels for inline-edit fields, used in the success message and log line. Record<InlineEditField, ...> enforces completeness at compile time.
 const INLINE_EDIT_LABELS: Record<InlineEditField, string> = {
@@ -336,14 +336,13 @@ function buildUserChannelFromForm(formValues: ChannelFormValues, tags: readonly 
 
 /**
  * Handles PUT /config/channels/:key for a channel that has a predefined base. Routes the submitted form values to the correct stored entry per field category:
- * identity fields go to the canonical entry; binding fields go to the active variant entry (when a non-canonical service is resolved via explicit selection or
- * service-filter fallback) or the canonical entry (when canonical service is active). All writes happen in a single atomic mutate so per-field routing is
- * indistinguishable from a single transaction.
+ * identity fields go to the canonical entry; binding fields go to the active variant entry (when another source leads the channel's effective order) or the canonical
+ * entry (when the canonical leads it). All writes happen in a single atomic mutate so per-field routing is indistinguishable from a single transaction.
  *
  * The form's "no changes" detection compares submitted values against the resolved display channel (which may be a variant), so saving without modifications is
  * a true no-op even when a variant is active. The "values match predefined" path is an implicit revert: with a variant active, both stored entries (canonical
- * override and variant override) are deleted; without a variant, only the canonical entry is deleted. The "values match a sibling variant" path is unchanged -
- * it switches the service selection to that variant and clears the canonical override.
+ * override and variant override) are deleted; without a variant, only the canonical entry is deleted. The "values match a sibling variant" path names that variant
+ * first, clears the canonical override and drops the names the revert made stale.
  * @param key - The canonical channel key being edited.
  * @param predefinedBase - The canonical predefined channel for this key.
  * @param formValues - The normalized form values.
@@ -354,7 +353,7 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
 
   // First check: does the submission match what the form showed? The edit form is pre-populated with the resolved display channel (which may be a variant), so
   // saving without modification should be a no-op - preserve all existing overrides on both entries.
-  const resolvedKey = resolveServiceKey(key);
+  const resolvedKey = getFirstSource(key);
   const displayChannel = getResolvedChannel(resolvedKey) ?? predefinedBase;
 
   if(channelMatches(displayChannel, formValues, tags)) {
@@ -387,6 +386,7 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
       await mutateChannels((data) => {
 
         clearedEntry = clearChannelOverrides(data.channels, key);
+        dropRevertedSources(data, key, activeVariantKey);
       });
 
       LOG.info("Channel '%s' reverted to predefined defaults (edit matched predefined values).", key);
@@ -401,9 +401,10 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
     return;
   }
 
-  /* Sibling variant match: the submitted values match a different variant's predefined definition exactly. That is an implicit revert to that variant - switch
-   * the service selection to it and clear every stored override that could still shadow it, so the resolved channel equals exactly what the user just saved:
-   * the canonical override, the matched variant's own override, and (when it differs) the previously-active variant's override.
+  /* Sibling variant match: the submitted values match a different variant's predefined definition exactly. That is an implicit revert to that variant - name it first
+   * and clear every stored override that could still shadow it, so the resolved channel equals exactly what the user just saved: the canonical override, the matched
+   * variant's own override, and (when it differs) the previously-active variant's override. The names those removals made stale go with them, as on any revert, so the
+   * file holds no name the rebuild would only prune again on every later write.
    *
    * The check runs unconditionally because findMatchingVariant self-guards - it returns undefined when the key has no service group - and because full-value
    * matching is strictly the better answer than the URL-domain inference further below: it compares every submitted field against the variant's pure predefined
@@ -430,7 +431,8 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
         Reflect.deleteProperty(data.channels, activeVariantKey);
       }
 
-      data.serviceSelections[key] = matchedVariantKey;
+      dropRevertedSources(data, key, activeVariantKey);
+      promoteSource(data, key, matchedVariantKey);
     });
 
     LOG.info("Channel '%s' reverted to variant '%s' (edit matched variant values).", key, matchedVariantKey);
@@ -441,12 +443,12 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
   }
 
   // Real edit. Resolve the target service variant for binding-field routing: an explicitly-selected variant takes precedence; otherwise infer from the
-  // submitted URL's domain via inferTargetVariant (the SSOT helper used by both the producer here and the storage normalizer). When a target resolves, route
+  // submitted URL and profile via inferTargetVariant (the SSOT helper used by both the producer here and the storage normalizer). When a target resolves, route
   // per-field - identity to canonical, binding to target variant - so the canonical never carries wholesale duplication of a sibling's binding. When no
   // sibling matches, the URL is genuinely custom and the full delta lands on the canonical (the existing Custom-URL path).
   await mutateChannels((data) => {
 
-    const targetVariantKey = activeVariantKey ?? inferTargetVariant(key, formValues.url, data.channels);
+    const targetVariantKey = activeVariantKey ?? inferTargetVariant(key, formValues.url, data.channels, formValues.profile);
     const targetPredefinedVariant = targetVariantKey ? ownEntry(PREDEFINED_CHANNELS, targetVariantKey) : undefined;
 
     if(targetVariantKey && targetPredefinedVariant) {
@@ -489,17 +491,17 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
         Reflect.deleteProperty(data.channels, targetVariantKey);
       }
 
-      // Record the redirect when the target was inferred from URL. When it was the explicitly-active variant, serviceSelections already points at it.
+      // Record the redirect when the target was inferred from URL. When it was the active variant, it already leads the channel's order.
       if(targetVariantKey !== activeVariantKey) {
 
-        data.serviceSelections[key] = targetVariantKey;
+        promoteSource(data, key, targetVariantKey);
       }
     } else {
 
-      // Truly custom URL - no sibling matches. Full delta lands on the canonical and serviceSelections is cleared so the dropdown reflects "Custom".
+      // Truly custom URL - no sibling matches. Full delta lands on the canonical, and the custom source leads so the dropdown reflects "Custom".
       data.channels[key] = canonicalRelativeDelta;
 
-      Reflect.deleteProperty(data.serviceSelections, key);
+      admitCustomSource(data, key);
     }
   });
 
@@ -714,7 +716,16 @@ export function registerCrudRoutes(app: Express): void {
 
     await mutateChannels((data) => {
 
-      Reflect.deleteProperty(data.channels, key);
+      // A channel the user added takes every entry naming it. A predefined channel's override or a variant's own entry removes that one key, because the channel stands.
+      const stored = ownEntry(data.channels, key);
+
+      if(isPredefinedChannel(key) || (stored && ("canonicalKey" in stored))) {
+
+        Reflect.deleteProperty(data.channels, key);
+      } else {
+
+        removeUserChannel(data.channels, key);
+      }
     });
 
     LOG.info("User channel '%s' deleted.", key);
@@ -730,8 +741,8 @@ export function registerCrudRoutes(app: Express): void {
 
   // POST /config/channels/:key/revert - Remove the override of a predefined channel, restoring it to defaults. Mirrors the PUT handler's per-field routing model
   // in reverse: revert clears both the canonical-stored override (identity fields) and the active-variant-stored override (binding fields), since either one
-  // alone would leave the channel in a partially-customized state. The active variant is determined by resolveServiceKey, so service-filter fallback and explicit
-  // service selection both surface the variant entry that needs clearing.
+  // alone would leave the channel in a partially-customized state. The active variant is the channel's first source, so whichever entry the form showed is the one
+  // that needs clearing.
   app.post("/config/channels/:key/revert", route("revert channel", async (req: Request, res: Response) => {
 
     const key = (req.params as { key?: string }).key?.trim();
@@ -750,9 +761,9 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    // Determine the active variant. Undefined when the canonical service is active (no variant override possible); otherwise the variant key the canonical
-    // resolves to via explicit service selection or service-filter fallback.
-    const resolvedKey = resolveServiceKey(key);
+    // Determine the active variant. Undefined when the canonical service is active (no variant override possible); otherwise the variant key that leads the channel's
+    // effective order.
+    const resolvedKey = getFirstSource(key);
     const activeVariantKey = (resolvedKey === key) ? undefined : resolvedKey;
 
     const hasCanonicalEntry = isUserChannel(key);
@@ -770,6 +781,7 @@ export function registerCrudRoutes(app: Express): void {
     await mutateChannels((data) => {
 
       clearedEntry = clearChannelOverrides(data.channels, key);
+      dropRevertedSources(data, key, activeVariantKey);
     });
 
     LOG.info("Channel '%s' reverted to predefined defaults.", key);

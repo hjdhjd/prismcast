@@ -6,7 +6,7 @@
  * warning payload tells the client to show a toast with a one-click enable action. Both the browse endpoint (bulk add) and the CRUD endpoint (single add) use this
  * helper so the warning policy is defined exactly once.
  */
-import { getChannelServiceLabel, getEnabledServices, isServiceTagEnabled, resolveServiceTag } from "../../../../config/services.ts";
+import { getChannelServiceLabel, getServiceOrder, isServiceTagEnabled, resolveServiceTag } from "../../../../config/services.ts";
 import type { ResolvedChannel } from "../../../../types/index.ts";
 
 /**
@@ -19,7 +19,7 @@ import type { ResolvedChannel } from "../../../../types/index.ts";
 export function buildServiceFilterWarning(channel: Pick<ResolvedChannel, "profile" | "url">): { serviceLabel: string; serviceTag: string } | undefined {
 
   // No active filter means every service is visible - no warning needed.
-  if(getEnabledServices().length === 0) {
+  if(getServiceOrder().length === 0) {
 
     return undefined;
   }

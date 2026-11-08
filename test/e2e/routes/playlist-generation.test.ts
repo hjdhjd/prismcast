@@ -9,10 +9,85 @@
  * filter/sort transformations. A regression where any of those layers stops being read correctly would still pass the unit tier but produce a wrong playlist
  * for users. This suite stresses the cross-layer composition.
  */
+import { afterEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
-import { describe, test } from "node:test";
+import { mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
-import { mutateChannels } from "../../../src/config/userChannels.ts";
+import { setServiceOrder } from "../../../src/config/services.ts";
+
+describe("GET /playlist?service= - the source the next tune tries first", () => {
+
+  afterEach(() => {
+
+    setServiceOrder([]);
+  });
+
+  /**
+   * Fetches the playlist for a service filter.
+   * @param urlFor - The booted app's URL builder.
+   * @param service - The filter's value.
+   * @returns The channel keys its stream URLs name.
+   */
+  async function playlistKeys(urlFor: (route: string) => string, service: string): Promise<string[]> {
+
+    const body = await (await fetch(urlFor("/playlist?service=" + service))).text();
+
+    return Array.from(body.matchAll(/\/hls\/([^/]+)\/stream\.m3u8/g)).map((match) => match[1] ?? "");
+  }
+
+  test("a saved filter on a channel website's own tag keeps its channels", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const keys = await playlistKeys(urlFor, "usa");
+
+    assert.equal(keys.includes("e"), true, "the first source's own tag still answers");
+  });
+
+  test("the Channel Website filter also finds a channel's own website on a tagged domain", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const keys = await playlistKeys(urlFor, "direct");
+
+    assert.equal(keys.includes("e"), true, "the first source's list tag answers");
+    assert.equal(keys.includes("abc"), true, "an untagged own website still answers");
+    assert.equal(keys.includes("amcthrillers"), false, "a channel on a service does not");
+  });
+
+  test("the filter reads the first source and not the canonical", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await setFirstSource("cnn", "cnn-yttv");
+
+    assert.equal((await playlistKeys(urlFor, "yttv")).includes("cnn"), true, "the channel's first source is on the filter's service");
+    assert.equal((await playlistKeys(urlFor, "direct")).includes("cnn"), false, "its own website is no longer first");
+  });
+
+  test("a chosen list moves the first source the filter reads", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    setServiceOrder([ "yttv", "direct" ]);
+
+    assert.equal((await playlistKeys(urlFor, "yttv")).includes("cnn"), true, "the list's first service leads the channel");
+  });
+});
 
 describe("GET /playlist - integration with mutated state", () => {
 

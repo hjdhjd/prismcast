@@ -300,14 +300,15 @@ describe("channelsMigrations.2 (apply): stamping loop body", () => {
      */
     const data = {
 
+      channelSources: {},
       channels: {
 
         "abc-hulu": { channelSelector: "ABC", url: "https://www.hulu.com/live" },
         "mychannel": { name: "My Channel", url: "https://example.com" }
       } as StoredChannelMap,
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 1,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
@@ -323,10 +324,11 @@ describe("channelsMigrations.2 (apply): stamping loop body", () => {
      */
     const data = {
 
+      channelSources: {},
       channels: { "mychannel": { name: "My Channel", url: "https://example.com" } } as StoredChannelMap,
+      legacySelections: {},
       migrationsApplied: [],
       schemaVersion: 1,
-      serviceSelections: {},
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
@@ -340,8 +342,8 @@ describe("channelsMigrations.3 (apply): foxcom -> foxone rename", () => {
 
   /* The v2 -> v3 migration handles three rename categories:
    *
-   *   - serviceSelections: "*-foxcom" -> "*-foxone"
-   *   - serviceSelections: special case "fox" -> "fox-foxone" (was "fox-site")
+   *   - legacySelections: "*-foxcom" -> "*-foxone"
+   *   - legacySelections: special case "fox" -> "fox-foxone" (was "fox-site")
    *   - data.channels keys: "*-foxcom" -> "*-foxone"
    */
 
@@ -349,50 +351,53 @@ describe("channelsMigrations.3 (apply): foxcom -> foxone rename", () => {
 
     const data = {
 
+      channelSources: {},
       channels: {} as StoredChannelMap,
-      migrationsApplied: [],
-      schemaVersion: 2,
-      serviceSelections: {
+      legacySelections: {
 
         abc: "abc-foxcom",
         nbc: "nbc-foxcom"
       } as Record<string, string>,
+      migrationsApplied: [],
+      schemaVersion: 2,
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
     channelsMigrations[3]?.apply(data);
 
-    assert.equal(data.serviceSelections["abc"], "abc-foxone", "abc-foxcom became abc-foxone");
-    assert.equal(data.serviceSelections["nbc"], "nbc-foxone", "nbc-foxcom became nbc-foxone");
+    assert.equal(data.legacySelections["abc"], "abc-foxone", "abc-foxcom became abc-foxone");
+    assert.equal(data.legacySelections["nbc"], "nbc-foxone", "nbc-foxcom became nbc-foxone");
   });
 
   test("special-cases fox-site -> fox-foxone (the v1.8.0 mis-keyed FoxOne variant)", () => {
 
     const data = {
 
+      channelSources: {},
       channels: {} as StoredChannelMap,
+      legacySelections: { fox: "fox-site" } as Record<string, string>,
       migrationsApplied: [],
       schemaVersion: 2,
-      serviceSelections: { fox: "fox-site" } as Record<string, string>,
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
     channelsMigrations[3]?.apply(data);
 
-    assert.equal(data.serviceSelections["fox"], "fox-foxone", "the fox-site -> fox-foxone special case fires");
+    assert.equal(data.legacySelections["fox"], "fox-foxone", "the fox-site -> fox-foxone special case fires");
   });
 
   test("renames foxcom channel keys to foxone", () => {
 
     const data = {
 
+      channelSources: {},
       channels: {
 
         "abc-foxcom": { canonicalKey: "abc", channelSelector: "ABC", url: "https://example.com" }
       } as StoredChannelMap,
+      legacySelections: {} as Record<string, string>,
       migrationsApplied: [],
       schemaVersion: 2,
-      serviceSelections: {} as Record<string, string>,
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
@@ -407,20 +412,21 @@ describe("channelsMigrations.3 (apply): foxcom -> foxone rename", () => {
 
     const data = {
 
+      channelSources: {},
       channels: {
 
         "abc-hulu": { canonicalKey: "abc", channelSelector: "ABC", url: "https://hulu.com" }
       } as StoredChannelMap,
+      legacySelections: { abc: "abc-hulu" } as Record<string, string>,
       migrationsApplied: [],
       schemaVersion: 2,
-      serviceSelections: { abc: "abc-hulu" } as Record<string, string>,
       tagRegistry: { deletedTags: [], tags: [] }
     };
 
     channelsMigrations[3]?.apply(data);
 
     assert.ok(data.channels["abc-hulu"], "non-foxcom key preserved");
-    assert.equal(data.serviceSelections["abc"], "abc-hulu", "non-foxcom selection preserved");
+    assert.equal(data.legacySelections["abc"], "abc-hulu", "non-foxcom selection preserved");
   });
 });
 
@@ -497,7 +503,7 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
       own: { name: "Own", url: OWN_URL },
       "own-a": { canonicalKey: "own", url: COPY_URL },
       "own-b": { canonicalKey: "own", url: COPY_URL }
-    }, { schemaVersion: 3, serviceSelections: { own: "own-b" } });
+    }, { legacySelections: { own: "own-b" }, schemaVersion: 3 });
   }
 
   test("removes the duplicate, moves the selection to the kept entry and writes one note", () => {
@@ -508,7 +514,7 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
     channelsMigrations[4]?.apply(data, notes);
 
     assert.deepEqual(Object.keys(data.channels).toSorted(), [ "own", "own-a" ]);
-    assert.deepEqual(data.serviceSelections, { own: "own-a" });
+    assert.deepEqual(data.legacySelections, { own: "own-a" });
     assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'own-b', which tunes exactly as 'own-a'." }]);
   });
 
@@ -527,11 +533,11 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
 
       own: { name: "Own", url: OWN_URL },
       "own-a": { canonicalKey: "own", url: OWN_URL }
-    }, { schemaVersion: 3, serviceSelections: { other: "other-a", own: "own-a" } });
+    }, { legacySelections: { other: "other-a", own: "own-a" }, schemaVersion: 3 });
 
     channelsMigrations[4]?.apply(data);
 
-    assert.deepEqual(data.serviceSelections, { other: "other-a" }, "another channel's selection stands");
+    assert.deepEqual(data.legacySelections, { other: "other-a" }, "another channel's selection stands");
   });
 
   test("a second apply finds nothing left to remove", () => {
@@ -543,6 +549,50 @@ describe("channelsMigrations.4 (apply): duplicate removal", () => {
     channelsMigrations[4]?.apply(data, notes);
 
     assert.deepEqual(notes, []);
-    assert.deepEqual(data.serviceSelections, { own: "own-a" });
+    assert.deepEqual(data.legacySelections, { own: "own-a" });
+  });
+});
+
+describe("channelsMigrations.5 (apply): the reset of every service selection", () => {
+
+  test("empties the selections and writes one warning naming the count", () => {
+
+    const data = makeChannelsData({}, { legacySelections: { abc: "abc-hulu", nbc: "nbc-yttv" }, schemaVersion: 4 });
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[5]?.apply(data, notes);
+
+    assert.deepEqual(data.legacySelections, {});
+    assert.deepEqual(data.channelSources, {}, "the reset names no source");
+    assert.deepEqual(notes, [{ level: "warn",
+      message: "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Channels tab." }]);
+  });
+
+  test("says channel in the singular for one", () => {
+
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[5]?.apply(makeChannelsData({}, { legacySelections: { abc: "abc-hulu" }, schemaVersion: 4 }), notes);
+
+    assert.deepEqual(notes, [{ level: "warn",
+      message: "The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Channels tab." }]);
+  });
+
+  test("writes no line for a file with no selections", () => {
+
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[5]?.apply(makeChannelsData({}, { schemaVersion: 4 }), notes);
+
+    assert.deepEqual(notes, []);
+  });
+
+  test("applies with no notes list", () => {
+
+    const data = makeChannelsData({}, { legacySelections: { abc: "abc-hulu" }, schemaVersion: 4 });
+
+    channelsMigrations[5]?.apply(data);
+
+    assert.deepEqual(data.legacySelections, {});
   });
 });

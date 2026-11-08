@@ -9,31 +9,36 @@
  * (canonicalKey set), the stored record carries binding-only fields (canonicalKey, url, channelSelector) and intentionally DROPS identity fields (name, stationId)
  * because identity is canonical-only. (2) A standalone add (no canonicalKey) preserves the submitted stationId on the identity-owning canonical record, and a batch entry
  * whose name yields no generatable key is skipped with a per-entry error while the rest of the batch still applies - the batch is not aborted. (3) The remove
- * action clears the service selection and, via hasAlternativeService, keeps a multi-service channel with an alternative service enabled or, when the channel
- * then resolves to the removed service (a single-service predefined channel, or a multi-service one whose default service is the removed one), disables the
- * predefined channel by adding it to disabledPredefined. (4) A batch's enables and disables of predefined channels land as one configuration write,
- * dispatched once, which leaves the disabled list sorted. (5) A switch or an enable on the canonical's own service clears the selection and writes no variant,
- * so a user override's custom URL survives the channel store's normalizer, while a switch to any other service selects the variant keyed by that service,
- * writing it as a user channel when no entry holds it. (6) An add for a channel that already holds the browsed service through any entry writes nothing, read
- * from the service groups for a committed channel and from the draft entry for a channel the batch added.
+ * action turns every entry the channel holds on the service off for that channel, deleting nothing and leaving its enable switch alone, apart from a channel the user
+ * added on only that service, which it deletes. (4) A batch's enables of predefined channels land as one configuration write, dispatched once. (5) A switch or an
+ * enable lets the channel use the service without ranking a source: the entries the channel holds there come back on and no variant is written, so a user override's
+ * custom URL survives the channel store's normalizer, and a channel holding none gets the service's variant as a user channel, named nowhere in its choice. (6) An add
+ * for a channel that already holds the browsed service through any entry writes nothing, read from the service groups for a committed channel and from the draft entry
+ * for a channel the batch added.
  *
  * Fixtures are real predefined channels from src/channels/index.ts, with the user entries a row stores beside them: "abc" (multi-service, canonical is its own
  * "site" so the canonical tag is "direct"), "bloombergoriginals" (single-service - only YouTube TV, so its canonical tag is "yttv" and removing "yttv" leaves no
  * alternative) and "amcthrillers" (multi-service, its canonical is its sling service beside a yttv variant, so with no selection removing "sling" leaves it on
  * the removed service, and once overridden on hulu.com its group carries a :predefined entry for the sling service).
  */
-import { PREDEFINED_SUFFIX, getServiceGroup, getServiceSelection, getServiceTagForChannel } from "../../../src/config/services.ts";
+import { PREDEFINED_SUFFIX, getEffectiveOrder, getFirstSource, getServiceGroup, getServiceTagForChannel,
+  isChannelAvailableByService } from "../../../src/config/services.ts";
 import { bootApp, createIntegrationContext, initializePersistence, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { disablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
+import { disablePredefinedChannels, isPredefinedChannelDisabled, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { registerConfigChangeHandler } from "../../../src/config/reactivity.ts";
 
+// channels.json as a row reads it: the channel records at the top level beside the source choices, which the index signature's records carry too.
+type PersistedFile = Record<string, { canonicalKey?: string; channelSelector?: string; url?: string } | undefined> & {
+  channelSources?: Record<string, { first?: string[]; off?: string[] } | undefined>;
+};
+
 /**
  * Reads the persisted disabledPredefined list from config.json, tolerating the file's absence. The browse endpoint makes its one configuration write through
- * updatePredefinedChannels, which writes nothing for a batch with no key to enable or disable, so a test that asserts a channel was NOT disabled must treat a
- * missing config.json as an empty disabled list rather than a read error.
+ * enablePredefinedChannels, which writes nothing for a batch with no key to enable, so a test that asserts a channel was NOT disabled must treat a missing
+ * config.json as an empty disabled list rather than a read error.
  * @param ctx - The integration context whose data directory holds config.json.
  * @returns The persisted disabled-predefined keys, or an empty array when config.json does not exist.
  */
@@ -162,6 +167,32 @@ describe("POST /config/channels/modify - add builds variant vs standalone record
     assert.equal((good as Record<string, unknown>)["stationId"], "555555", "the good sibling must carry its submitted stationId");
     assert.equal("" in persisted, false, "the empty-key bad entry must not be persisted under an empty key");
   });
+
+  test("a variant an add creates comes back on and unranked, past names an import left in the file", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+      data.channelSources["mine"] = { first: [ "mine-hulu", "mine" ], off: ["mine-hulu"] };
+    });
+
+    const { body, status } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: [
+      { action: "add", channelSelector: "Mine", name: "Mine", serviceSlug: "hulu", url: "https://www.hulu.com/live" }
+    ] });
+
+    assert.equal(status, 200, "the request should succeed");
+    assert.ok(String(body["message"]).includes("Added 1 channel."), "the response should report one added channel: " + String(body["message"]));
+
+    const file = await readPersistedJson(ctx, "channels.json") as PersistedFile;
+
+    assert.equal(file["mine-hulu"]?.canonicalKey, "mine", "the variant is written");
+    assert.deepEqual(file.channelSources?.["mine"], { first: ["mine"] }, "its names are gone and the rest of the order stands");
+    assert.ok(getEffectiveOrder("mine").includes("mine-hulu"), "the variant is on");
+  });
 });
 
 describe("POST /config/channels/modify - an add for a channel already on the service adds nothing", () => {
@@ -279,7 +310,7 @@ describe("POST /config/channels/modify - an add for a channel already on the ser
     assert.equal(channels["amcthrillers-hulu"]?.canonicalKey, "amcthrillers", "the variant binds to its canonical");
   });
 
-  test("an add on the service of a user override's original writes a variant, because the original is no entry on it", async () => {
+  test("an add on the service of a user override's original writes no variant, because the original answers for its service", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -295,8 +326,8 @@ describe("POST /config/channels/modify - an add for a channel already on the ser
 
     const { channels, message } = await postAdds(ctx, [addAmcThrillers("sling", SLING_GUIDE_URL)]);
 
-    assert.ok(message.includes("Added 1 channel."), "the response should report one added channel: " + message);
-    assert.equal(channels["amcthrillers-sling"]?.url, SLING_GUIDE_URL, "the variant is written");
+    assert.equal(message.includes("Added"), false, "the response reports no added channel: " + message);
+    assert.equal("amcthrillers-sling" in channels, false, "no copy of the original is written");
   });
 
   test("a second add of a channel the batch added on its own service writes nothing", async () => {
@@ -332,150 +363,212 @@ describe("POST /config/channels/modify - an add for a channel already on the ser
   });
 });
 
-describe("POST /config/channels/modify - remove keeps a channel that resolves to another service and disables one that does not", () => {
+describe("POST /config/channels/modify - remove turns the service off and deletes only a channel the user added on it alone", () => {
 
-  test("removing one service from a multi-service channel clears the selection and does not disable the channel", async () => {
+  /**
+   * Posts one remove to the modify endpoint and reads the channels.json it leaves on disk.
+   * @param ctx - The integration context whose data directory holds channels.json.
+   * @param canonicalKey - The channel the remove names.
+   * @param serviceSlug - The service being unchecked.
+   * @returns The response's message and the persisted file.
+   */
+  async function postRemove(ctx: Parameters<typeof bootApp>[0], canonicalKey: string, serviceSlug: string): Promise<{ file: PersistedFile; message: string }> {
+
+    const entry = { action: "remove", canonicalKey, name: canonicalKey, serviceSlug };
+    const { body, status } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: [entry] });
+
+    assert.equal(status, 200, "the request should succeed");
+
+    return { file: await readPersistedJson(ctx, "channels.json") as PersistedFile, message: String(body["message"]) };
+  }
+
+  test("removing one service from a multi-service channel turns its entry off, keeps the channel's order and disables nothing", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
-    /* Seed an explicit selection to the DirecTV variant of "abc", then remove the Hulu service. The remove handler clears data.serviceSelections["abc"] and
-     * resolves the channel with no selection stored, so resolveServiceKey falls back to the canonical key itself, whose own service tag ("direct") differs from
-     * the removed service ("hulu"), so the channel is NOT disabled. The endpoint always clears the selection, so on disk "abc" reverts to its canonical default.
-     * The persisted outcome we assert: the selection is gone and "abc" is not in disabledPredefined.
-     */
     await mutateChannels((data) => {
 
-      data.serviceSelections["abc"] = "abc-directv";
+      data.channelSources["abc"] = { first: ["abc-directv"] };
     });
 
-    const response = await fetch(urlFor("/config/channels/modify"), {
-
-      body: JSON.stringify({ channels: [
-        { action: "remove", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" }
-      ] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
-
-    assert.equal(response.status, 200, "remove should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const body = await response.json() as { message?: string };
-    const message = body.message ?? "";
+    const { file, message } = await postRemove(ctx, "abc", "hulu");
 
     assert.ok(message.includes("Reverted 1 channel."), "the response should report one reverted channel: " + message);
-
-    const persisted = await readPersistedJson(ctx, "channels.json") as { serviceSelections?: Record<string, unknown> };
-    const selections = persisted.serviceSelections ?? {};
-
-    assert.equal("abc" in selections, false, "the service selection for the multi-service channel must be cleared by remove");
-
-    const disabled = await readDisabledPredefined(ctx);
-
-    assert.equal(disabled.includes("abc"), false, "a multi-service channel with an alternative service must not be disabled by remove");
+    assert.deepEqual(file.channelSources?.["abc"], { first: ["abc-directv"], off: ["abc-hulu"] }, "the entry goes off and the named source stays");
+    assert.deepEqual(await readDisabledPredefined(ctx), [], "a remove writes no disabled list");
   });
 
-  test("removing the only service from a single-service predefined channel disables it", async () => {
+  test("removing the only service of a single-service predefined channel turns its source off, leaving its enable switch alone", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
+    assert.equal(getServiceGroup("bloombergoriginals"), undefined, "precondition: the catalog's bloombergoriginals has no group");
 
-    /* "bloombergoriginals" is a single-service predefined channel offered only via YouTube TV, so its canonical tag is "yttv" and no alternative variant exists.
-     * Removing the "yttv" service leaves resolveServiceKey resolving back to the same service, so the endpoint disables the predefined channel by adding it to
-     * disabledPredefined in config.json.
-     */
-    const response = await fetch(urlFor("/config/channels/modify"), {
+    const { file } = await postRemove(ctx, "bloombergoriginals", "yttv");
 
-      body: JSON.stringify({ channels: [
-        { action: "remove", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" }
-      ] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
-
-    assert.equal(response.status, 200, "remove should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const disabled = await readDisabledPredefined(ctx);
-
-    assert.ok(disabled.includes("bloombergoriginals"), "a single-service predefined channel must be disabled when its only service is removed");
+    assert.deepEqual(file.channelSources?.["bloombergoriginals"], { off: ["bloombergoriginals"] }, "its source goes off");
+    assert.equal((await readDisabledPredefined(ctx)).includes("bloombergoriginals"), false, "the channel's enable switch stays as it was");
+    assert.equal(isPredefinedChannelDisabled("bloombergoriginals"), false, "the running list holds the same answer");
+    assert.equal(isChannelAvailableByService("bloombergoriginals"), false, "with no source left the channel leaves the lineup");
   });
 
-  test("removing a multi-service channel's default service with no selection disables it, as the browse modal previews", async () => {
+  test("removing the service every entry of a predefined channel is on turns them all off and deletes none", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
-    /* "amcthrillers" defaults to its sling service beside a yttv variant and carries no selection, so with the sling service removed the channel still resolves
-     * to sling. The browse lineup previews that unchecking it disables the channel, and the endpoint disables it.
-     */
-    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
-      [ [ "amcthrillers", "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the catalog's amcthrillers group");
-
-    const response = await fetch(urlFor("/config/channels/modify"), {
-
-      body: JSON.stringify({ channels: [
-        { action: "remove", canonicalKey: "amcthrillers", name: "AMC Thrillers", serviceSlug: "sling" }
-      ] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
-
-    assert.equal(response.status, 200, "remove should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const disabled = await readDisabledPredefined(ctx);
-
-    assert.ok(disabled.includes("amcthrillers"), "a multi-service channel must be disabled when its default service is removed with no selection");
-  });
-
-  test("removing the currently-selected service of a multi-service channel reverts to its default and stays enabled", async () => {
-
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    /* Seed the selection to the Hulu variant of "abc", a multi-service predefined channel with several service variants plus its own direct canonical. The seed
-     * mutation commits and repopulates the module service-selection cache with abc -> abc-hulu.
-     */
     await mutateChannels((data) => {
 
-      data.serviceSelections["abc"] = "abc-hulu";
+      data.channels["bloombergoriginals-mine"] = { canonicalKey: "bloombergoriginals", channelSelector: "Own Spelling", url: "https://tv.youtube.com/live" };
     });
 
-    /* Removing the CURRENTLY-selected service must revert "abc" to an alternative variant or its canonical default and leave it enabled. The remove handler clears
-     * the selection and resolves the channel with no selection stored rather than through the committed module cache, so it falls back to the canonical "direct"
-     * service, whose tag differs from the removed "hulu" - the channel is not disabled. Resolving with no selection is what keeps the channel enabled here:
-     * resolving through the committed cache would bring back abc-hulu and wrongly disable the channel.
-     */
-    await fetch(urlFor("/config/channels/modify"), {
+    const { file } = await postRemove(ctx, "bloombergoriginals", "yttv");
 
-      body: JSON.stringify({ channels: [
-        { action: "remove", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" }
-      ] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
+    assert.deepEqual(file.channelSources?.["bloombergoriginals"], { off: [ "bloombergoriginals", "bloombergoriginals-mine" ] }, "both entries go off");
+    assert.equal(file["bloombergoriginals-mine"]?.channelSelector, "Own Spelling", "the user's variant stays with its selector");
+    assert.equal((await readDisabledPredefined(ctx)).includes("bloombergoriginals"), false, "the channel's enable switch stays as it was");
+  });
+
+  test("removing a service holding a user channel's variant keeps the variant and its selector, with the service off for that channel", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+      data.channels["mine-my"] = { canonicalKey: "mine", channelSelector: "Own Spelling", url: "https://www.hulu.com/watch/mine" };
     });
 
-    const disabled = await readDisabledPredefined(ctx);
+    const { file } = await postRemove(ctx, "mine", "hulu");
 
-    assert.equal(disabled.includes("abc"), false,
-      "abc reverts to its canonical default and stays enabled - removing a channel's currently-selected service must not disable a multi-service channel");
+    assert.equal(file["mine-my"]?.channelSelector, "Own Spelling", "the variant stays with its selector");
+    assert.deepEqual(file.channelSources?.["mine"], { off: ["mine-my"] }, "the variant goes off");
+    assert.equal(file["mine"]?.url, "https://example.test/mine", "the channel stays");
+  });
+
+  test("removing the only service of a channel the user added deletes the channel", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+    });
+
+    const { file, message } = await postRemove(ctx, "mine", "hulu");
+
+    assert.ok(message.includes("Reverted 1 channel."), "the response should report one reverted channel: " + message);
+    assert.equal("mine" in file, false, "the channel is deleted");
+    assert.equal(file.channelSources?.["mine"], undefined, "no choice is left for a recreated key");
+  });
+
+  test("removing the service every entry of a user channel is on deletes each of them", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+      data.channels["mine-my"] = { canonicalKey: "mine", channelSelector: "Own Spelling", url: "https://www.hulu.com/watch/other" };
+    });
+
+    const { file } = await postRemove(ctx, "mine", "hulu");
+
+    assert.equal("mine" in file, false, "the channel is deleted");
+    assert.equal("mine-my" in file, false, "its variant on the service goes with it");
+  });
+
+  test("removing the only service of a user channel takes a copy its group folds with it, so nothing is left naming a channel that is gone", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+      data.channels["mine-copy"] = { canonicalKey: "mine", url: "https://www.hulu.com/watch/mine" };
+    });
+
+    assert.deepEqual(getServiceGroup("mine")?.variants.map((variant) => variant.key), ["mine"], "precondition: the copy adds no entry to the group");
+
+    const { file } = await postRemove(ctx, "mine", "hulu");
+
+    assert.equal("mine" in file, false, "the channel is deleted");
+    assert.equal("mine-copy" in file, false, "the copy goes with it");
+  });
+
+  test("removing a user channel's own service keeps it while a variant on another service stands, its original turned off", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://www.hulu.com/watch/mine" };
+      data.channels["mine-my"] = { canonicalKey: "mine", url: "https://example.test/mine" };
+    });
+
+    const { file } = await postRemove(ctx, "mine", "hulu");
+
+    assert.equal(file["mine"]?.url, "https://www.hulu.com/watch/mine", "the channel stays");
+    assert.deepEqual(file.channelSources?.["mine"], { off: ["mine"] }, "its entry on the service goes off");
+    assert.equal(getFirstSource("mine"), "mine-my", "the variant on the other service tunes next");
+  });
+
+  test("a remove naming a service the channel holds nothing on changes nothing and counts nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
+      data.channelSources["mine"] = { first: ["mine"] };
+    });
+
+    const { file, message } = await postRemove(ctx, "mine", "hulu");
+
+    assert.equal(message, "No changes made.");
+    assert.deepEqual(file.channelSources?.["mine"], { first: ["mine"] }, "the channel's choice stands without an empty list beside it");
+    assert.equal(file["mine"]?.url, "https://example.test/mine", "the channel stays");
+  });
+
+  test("removing a user override's original turns off the :predefined entry and leaves the custom URL on", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { url: "https://www.hulu.com/watch/amc-thrillers" };
+    });
+
+    const { file } = await postRemove(ctx, "amcthrillers", "sling");
+
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { off: ["amcthrillers" + PREDEFINED_SUFFIX] }, "the original goes off under its own key");
+    assert.equal(file["amcthrillers"]?.url, "https://www.hulu.com/watch/amc-thrillers", "the custom URL stays");
+    assert.equal(getFirstSource("amcthrillers"), "amcthrillers", "the custom URL tunes next");
   });
 });
 
-describe("POST /config/channels/modify - a batch's enables and disables land as one configuration write", () => {
+describe("POST /config/channels/modify - a batch's enables land as one configuration write", () => {
 
-  test("a batch that enables one predefined channel and disables another writes the disabled list once, sorted", async () => {
+  test("a batch that enables two predefined channels and removes a service writes the disabled list once, holding only the key it kept", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -483,7 +576,7 @@ describe("POST /config/channels/modify - a batch's enables and disables land as 
 
     const { urlFor } = await bootApp(ctx);
 
-    await disablePredefinedChannels([ "abc", "nbc" ]);
+    await disablePredefinedChannels([ "abc", "cnn", "nbc" ]);
 
     let dispatches = 0;
 
@@ -494,27 +587,19 @@ describe("POST /config/channels/modify - a batch's enables and disables land as 
       return [];
     });
 
-    /* The batch enables "abc" and removes the only service of "bloombergoriginals", so the route's one updatePredefinedChannels call takes "abc" off the
-     * disabled list and adds "bloombergoriginals". The writer's set holds the kept "nbc" ahead of the added key, so a sorted list in the file shows the write
-     * sorted it.
-     */
-    const response = await fetch(urlFor("/config/channels/modify"), {
+    const { status } = await postJson({ urlFor }, "/config/channels/modify", { channels: [
+      { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" },
+      { action: "enable", canonicalKey: "nbc", name: "NBC", serviceSlug: "hulu" },
+      { action: "remove", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" }
+    ] });
 
-      body: JSON.stringify({ channels: [
-        { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" },
-        { action: "remove", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" }
-      ] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
-
-    assert.equal(response.status, 200, "the batch should succeed; body: " + (await response.clone().text()).slice(0, 200));
-    assert.equal(dispatches, 1, "the enables and disables were one write, dispatched once");
-    assert.deepEqual(await readDisabledPredefined(ctx), [ "bloombergoriginals", "nbc" ], "the file's disabled list holds the kept and the disabled keys, sorted");
+    assert.equal(status, 200, "the batch should succeed");
+    assert.equal(dispatches, 1, "the enables were one write, dispatched once");
+    assert.deepEqual(await readDisabledPredefined(ctx), ["cnn"], "the file's disabled list holds the kept key, and the remove added none");
   });
 });
 
-describe("POST /config/channels/modify - switch and enable select the canonical on its own service and the variant keyed by any other", () => {
+describe("POST /config/channels/modify - a switch or an enable lets the channel use the service without ranking a source", () => {
 
   // The guide URLs a switch from the Hulu, Sling and YouTube TV lineups carries, and a user override's custom URL on the hulu.com domain at a path of its own.
   const HULU_GUIDE_URL = "https://www.hulu.com/live";
@@ -526,107 +611,183 @@ describe("POST /config/channels/modify - switch and enable select the canonical 
   const switchToHulu = { action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", name: "AMC Thrillers", serviceSlug: "hulu",
     url: HULU_GUIDE_URL };
 
-  interface PersistedChannels {
-
-    channels: Record<string, { canonicalKey?: string; url?: string } | undefined>;
-    message: string;
-    selections: Record<string, string>;
-  }
-
-  interface PostOptions {
-
-    ctx: Parameters<typeof readPersistedJson>[0];
-    entry: Record<string, string>;
-    urlFor: (path: string) => string;
-  }
+  const switchToSling = { action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", name: "AMC Thrillers", serviceSlug: "sling",
+    url: SLING_GUIDE_URL };
 
   /**
    * Posts one browse entry to the modify endpoint, asserts the request succeeds, and reads the response's message and the channels.json the endpoint's write
-   * leaves on disk, whose channel records stand at the top level beside the service selections.
-   * @param options - The request and the app it goes to.
-   * @param options.ctx - The integration context whose data directory holds channels.json.
-   * @param options.entry - The browse entry, in the shape the modal's submit loop sends.
-   * @param options.urlFor - The booted app's URL builder.
-   * @returns The response's message and the persisted channel records and service selections.
+   * leaves on disk, whose channel records stand at the top level beside the source choices.
+   * @param ctx - The integration context whose data directory holds channels.json.
+   * @param entry - The browse entry, in the shape the modal's submit loop sends.
+   * @returns The response's message and the persisted file.
    */
-  async function postEntry({ ctx, entry, urlFor }: PostOptions): Promise<PersistedChannels> {
+  async function postEntry(ctx: Parameters<typeof bootApp>[0], entry: Record<string, string>): Promise<{ file: PersistedFile; message: string }> {
 
-    const response = await fetch(urlFor("/config/channels/modify"), {
+    const { body, status } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: [entry] });
 
-      body: JSON.stringify({ channels: [entry] }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+    assert.equal(status, 200, "the request should succeed");
 
-    assert.equal(response.status, 200, "the request should succeed; body: " + (await response.clone().text()).slice(0, 200));
-
-    const body = await response.json() as { message?: string };
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
-
-    return {
-
-      channels: persisted as PersistedChannels["channels"],
-      message: body.message ?? "",
-      selections: (persisted["serviceSelections"] ?? {}) as Record<string, string>
-    };
+    return { file: await readPersistedJson(ctx, "channels.json") as PersistedFile, message: String(body["message"]) };
   }
 
   /**
-   * Overrides amcthrillers with a custom URL on hulu.com, stores a service selection beside it, and asserts the user override group the write builds and the
-   * selection the store keeps.
-   * @param selection - The service selection to store for amcthrillers.
+   * Overrides amcthrillers with a custom URL on hulu.com and asserts the user override group the write builds.
+   * @param choice - The source choice to store for amcthrillers beside the override.
    */
-  async function overrideOnHulu(selection: string): Promise<void> {
+  async function overrideOnHulu(choice: { first?: string[]; off?: string[] } = {}): Promise<void> {
 
     await mutateChannels((data) => {
 
       data.channels["amcthrillers"] = { url: CUSTOM_URL };
-      data.serviceSelections["amcthrillers"] = selection;
+      data.channelSources["amcthrillers"] = choice;
     });
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
       [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the user override group");
-    assert.equal(getServiceSelection("amcthrillers"), selection, "precondition: the store keeps the selection");
   }
 
-  test("a switch to a user override's own service keeps its custom URL and clears its variant selection", async () => {
+  test("a switch to a service the channel lacks writes that service's variant and names nothing first", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
+    // The catalog's amcthrillers offers its sling canonical and its yttv variant alone, so a switch from the Hulu lineup writes a hulu variant.
+    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
+      [ [ "amcthrillers", "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the catalog's amcthrillers group");
 
-    /* The override's yttv variant is selected, so the Hulu lineup shows the channel as a switch. A hulu variant written for it would share the custom URL's
-     * domain, and the normalizer would move the selection to that variant and strip the custom URL, so the switch selects the canonical instead.
-     */
-    await overrideOnHulu("amcthrillers-yttv");
-
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchToHulu, urlFor });
+    const { file, message } = await postEntry(ctx, switchToHulu);
 
     assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal(channels["amcthrillers"]?.url, CUSTOM_URL, "the override keeps its custom URL");
-    assert.equal("amcthrillers-hulu" in channels, false, "no variant is written on the canonical's own service");
-    assert.equal("amcthrillers" in selections, false, "the selection is cleared, which selects the canonical");
+    assert.equal(file["amcthrillers-hulu"]?.canonicalKey, "amcthrillers", "the new variant binds to its canonical");
+    assert.equal(file["amcthrillers-hulu"].url, HULU_GUIDE_URL, "the new variant carries the switch's guide URL");
+    assert.equal(file.channelSources?.["amcthrillers"], undefined, "the new variant is not ranked");
+    assert.equal(getFirstSource("amcthrillers"), "amcthrillers", "the channel tunes what it tuned");
   });
 
-  test("a switch to a user override's own service keeps its custom URL and clears a stored :predefined selection", async () => {
+  test("a switch adding a variant to a channel with an order of its own leaves the order as it stood", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
+    await mutateChannels((data) => {
 
-    // A stored :predefined selection reads as the sling service, so the Hulu lineup shows the channel as a switch, which selects the canonical.
-    await overrideOnHulu("amcthrillers" + PREDEFINED_SUFFIX);
+      data.channelSources["amcthrillers"] = { first: ["amcthrillers-yttv"] };
+    });
 
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchToHulu, urlFor });
+    const { file } = await postEntry(ctx, switchToHulu);
+
+    assert.equal(file["amcthrillers-hulu"]?.url, HULU_GUIDE_URL, "the new variant is written");
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { first: ["amcthrillers-yttv"] }, "the channel's own order gains nothing");
+  });
+
+  test("a switch to the service of a user override's original writes no copy, because the original answers for its service", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await overrideOnHulu();
+
+    const { file, message } = await postEntry(ctx, switchToSling);
+
+    assert.equal(message, "No changes made.", "the original is already on");
+    assert.equal("amcthrillers-sling" in file, false, "no copy of the original is written");
+    assert.equal(file.channelSources?.["amcthrillers"], undefined, "nothing is named first");
+    assert.equal(file["amcthrillers"]?.url, CUSTOM_URL, "the override keeps its custom URL");
+  });
+
+  test("a switch to a user override's own service keeps its custom URL and leaves the channel's order", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    /* The override's yttv variant leads, so the Hulu lineup shows the channel as a switch. A hulu variant written for it would share the custom URL's domain, and the
+     * normalizer would move the binding to that variant and strip the custom URL, so the switch writes no variant.
+     */
+    await overrideOnHulu({ first: ["amcthrillers-yttv"] });
+
+    const { file, message } = await postEntry(ctx, switchToHulu);
+
+    assert.equal(message, "No changes made.", "the override is already on");
+    assert.equal(file["amcthrillers"]?.url, CUSTOM_URL, "the override keeps its custom URL");
+    assert.equal("amcthrillers-hulu" in file, false, "no variant is written on the canonical's own service");
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { first: ["amcthrillers-yttv"] }, "the channel's own order stands");
+  });
+
+  test("a switch turns the original back on under its own key", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await overrideOnHulu({ off: [ "amcthrillers" + PREDEFINED_SUFFIX, "amcthrillers-yttv" ] });
+
+    const { file } = await postEntry(ctx, switchToSling);
+
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { off: ["amcthrillers-yttv"] }, "only the entry on the service comes back on");
+    assert.equal("amcthrillers-sling" in file, false, "no copy of the original is written");
+  });
+
+  test("a switch restores every entry the service holds and leaves another service's off", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc-custom"] = { canonicalKey: "abc", url: "https://www.hulu.com/watch/abc-custom" };
+      data.channelSources["abc"] = { first: ["abc-yttv"], off: [ "abc-custom", "abc-directv", "abc-hulu" ] };
+    });
+
+    assert.deepEqual(getServiceGroup("abc")?.variants.filter((variant) => (variant.tag === "hulu")).map((variant) => variant.key), [ "abc-custom", "abc-hulu" ],
+      "precondition: two entries stand on the hulu service");
+
+    const switchAbc = { action: "switch", canonicalKey: "abc", channelSelector: "ABC", name: "ABC", serviceSlug: "hulu", url: HULU_GUIDE_URL };
+    const { file, message } = await postEntry(ctx, switchAbc);
 
     assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal(channels["amcthrillers"]?.url, CUSTOM_URL, "the override keeps its custom URL");
-    assert.equal("amcthrillers-hulu" in channels, false, "no variant is written on the canonical's own service");
-    assert.equal("amcthrillers" in selections, false, "the selection is cleared, which selects the canonical");
+    assert.deepEqual(file.channelSources?.["abc"], { first: ["abc-yttv"], off: ["abc-directv"] }, "both hulu entries come back on, and the rest of the choice stays");
+    assert.equal(file["abc-custom"]?.url, "https://www.hulu.com/watch/abc-custom", "the user's own variant stands as it was");
+    assert.equal("abc-hulu" in file, false, "no user entry is written for the catalog's variant");
+  });
+
+  test("a remove and then a switch of one service leaves the channel's choice as it stood", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
+    });
+
+    await postEntry(ctx, { action: "remove", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" });
+
+    assert.notEqual(getFirstSource("abc"), "abc-hulu", "the named source is off, so it does not lead");
+
+    const { file } = await postEntry(ctx, { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" });
+
+    assert.deepEqual(file.channelSources?.["abc"], { first: ["abc-hulu"] }, "the name comes back with no empty list beside it");
+    assert.equal(getFirstSource("abc"), "abc-hulu", "the named source leads again");
+  });
+
+  test("a remove and then a switch of a channel's only service leaves no choice", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await postEntry(ctx, { action: "remove", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" });
+
+    const { file } = await postEntry(ctx, { action: "switch", canonicalKey: "bloombergoriginals", name: "Bloomberg Originals", serviceSlug: "yttv" });
+
+    assert.equal(file.channelSources?.["bloombergoriginals"], undefined, "a choice holding nothing is no choice");
+    assert.equal(isChannelAvailableByService("bloombergoriginals"), true, "the channel returns to the lineup");
   });
 
   test("an enable on a disabled channel's own service enables it and writes no variant", async () => {
@@ -635,117 +796,149 @@ describe("POST /config/channels/modify - switch and enable select the canonical 
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
     await disablePredefinedChannels(["bloombergoriginals"]);
 
     assert.equal(getServiceTagForChannel("bloombergoriginals"), "yttv", "precondition: the canonical's own service is YouTube TV");
 
     const enable = { action: "enable", canonicalKey: "bloombergoriginals", channelSelector: "Bloomberg Originals", name: "Bloomberg Originals", serviceSlug: "yttv",
       url: YTTV_GUIDE_URL };
-    const { channels, message, selections } = await postEntry({ ctx, entry: enable, urlFor });
+    const { file, message } = await postEntry(ctx, enable);
 
     assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
     assert.equal((await readDisabledPredefined(ctx)).includes("bloombergoriginals"), false, "the enable takes the channel off the disabled list");
-    assert.equal("bloombergoriginals-yttv" in channels, false, "no variant is written on the canonical's own service");
-    assert.equal("bloombergoriginals" in selections, false, "no selection is stored, which selects the canonical");
+    assert.equal("bloombergoriginals-yttv" in file, false, "no variant is written on the canonical's own service");
+    assert.equal(file.channelSources?.["bloombergoriginals"], undefined, "nothing is named first");
   });
 
-  test("a switch to the canonical's own service clears the selection and leaves a duplicate an earlier switch stored", async () => {
+  test("a switch to the canonical's own service writes no choice and leaves a copy an earlier write stored", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
-    /* An earlier switch wrote amcthrillers-sling, a user variant on the canonical's own sling service, and the yttv variant is the stored selection. A switch from the
-     * Sling lineup selects the canonical, not the duplicate the variant key names, and the duplicate stays stored for the channel's dropdown.
-     */
+    // A copy of the canonical adds no entry to the group, so the switch from the Sling lineup finds the canonical and leaves the copy as it stands.
     await mutateChannels((data) => {
 
       data.channels["amcthrillers-sling"] = { canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", url: SLING_GUIDE_URL };
-      data.serviceSelections["amcthrillers"] = "amcthrillers-yttv";
+      data.channelSources["amcthrillers"] = { first: ["amcthrillers-yttv"] };
     });
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
-      [ [ "amcthrillers", "sling" ], [ "amcthrillers-sling", "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the group with the duplicate");
-    assert.equal(getServiceSelection("amcthrillers"), "amcthrillers-yttv", "precondition: the store keeps the selection");
+      [ [ "amcthrillers", "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the copy adds no entry to the group");
 
-    const switchToSling = { action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", name: "AMC Thrillers", serviceSlug: "sling",
-      url: SLING_GUIDE_URL };
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchToSling, urlFor });
+    const { file, message } = await postEntry(ctx, switchToSling);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal("amcthrillers" in selections, false, "the selection is cleared, which selects the canonical");
-    assert.equal(channels["amcthrillers-sling"]?.url, SLING_GUIDE_URL, "the duplicate stays stored");
+    assert.equal(message, "No changes made.", "the canonical is already on");
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { first: ["amcthrillers-yttv"] }, "the channel's own order stands");
+    assert.equal(file["amcthrillers-sling"]?.url, SLING_GUIDE_URL, "the copy stays stored");
   });
 
-  test("a switch to a service the channel lacks writes that service's variant and selects it", async () => {
+  test("a switch to a service whose variant the catalog holds writes no entry and names nothing", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
-    // The catalog's amcthrillers offers its sling canonical and its yttv variant alone, so a switch from the Hulu lineup writes a hulu variant and selects it.
-    assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
-      [ [ "amcthrillers", "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the catalog's amcthrillers group");
-
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchToHulu, urlFor });
-    const variant = channels["amcthrillers-hulu"];
-
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.ok(variant, "the switch writes a hulu variant");
-    assert.equal(variant.canonicalKey, "amcthrillers", "the new variant binds to its canonical");
-    assert.equal(variant.url, HULU_GUIDE_URL, "the new variant carries the switch's guide URL");
-    assert.equal(selections["amcthrillers"], "amcthrillers-hulu", "the new variant is selected");
-  });
-
-  test("a switch to a service whose variant the catalog holds selects that variant and writes no entry", async () => {
-
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    const { urlFor } = await bootApp(ctx);
-
-    // amcthrillers-yttv is a catalog variant in the channel's group, so a switch from the YouTube TV lineup selects it and stores no user entry for it.
     const switchToYttv = { action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", name: "AMC Thrillers", serviceSlug: "yttv",
       url: YTTV_GUIDE_URL };
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchToYttv, urlFor });
+    const { file, message } = await postEntry(ctx, switchToYttv);
 
-    assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal(selections["amcthrillers"], "amcthrillers-yttv", "the catalog variant is selected");
-    assert.equal("amcthrillers-yttv" in channels, false, "no user entry is written for a catalog variant");
+    assert.equal(message, "No changes made.", "the catalog variant is already on");
+    assert.equal(file.channelSources?.["amcthrillers"], undefined, "nothing is named first");
+    assert.equal("amcthrillers-yttv" in file, false, "no user entry is written for a catalog variant");
   });
 
-  test("a switch selects the variant keyed by the browsed service when a user's own variant on that service stands beside it", async () => {
+  test("a switch whose composed key already sits on another service writes nothing and counts nothing", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
-    /* abc-custom is a user variant whose URL is on hulu.com, so abc's group holds it ahead of the catalog's abc-hulu on the hulu service. A switch from the
-     * Hulu lineup selects abc-hulu, the variant its key names, and leaves the user's own variant as it stands.
-     */
+    // The user moved the catalog's yttv variant onto hulu.com, so the channel holds nothing on YouTube TV and the key a switch there composes is taken.
     await mutateChannels((data) => {
 
-      data.channels["abc-custom"] = { canonicalKey: "abc", url: "https://www.hulu.com/watch/abc-custom" };
+      data.channels["amcthrillers-yttv"] = { url: CUSTOM_URL };
     });
 
-    assert.deepEqual(getServiceGroup("abc")?.variants.filter((variant) => (variant.tag === "hulu")).map((variant) => variant.key), [ "abc-custom", "abc-hulu" ],
-      "precondition: the user's variant stands ahead of the catalog's on the hulu service");
+    assert.equal(getServiceTagForChannel("amcthrillers-yttv"), "hulu", "precondition: the variant reads another service");
 
-    const switchAbc = { action: "switch", canonicalKey: "abc", channelSelector: "ABC", name: "ABC", serviceSlug: "hulu", url: HULU_GUIDE_URL };
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchAbc, urlFor });
+    const { file, message } = await postEntry(ctx, { ...switchToHulu, serviceSlug: "yttv", url: YTTV_GUIDE_URL });
+
+    assert.equal(message, "No changes made.", "the batch answers that nothing changed");
+    assert.equal(file["amcthrillers-yttv"]?.url, CUSTOM_URL, "the variant keeps its URL");
+  });
+
+  test("a switch on a channel whose choice holds only another service's source off answers that nothing changed and writes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: ["abc-yttv"] };
+    });
+
+    const before = await readPersistedJson(ctx, "channels.json");
+    const { file, message } = await postEntry(ctx, { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" });
+
+    assert.equal(message, "No changes made.", "the channel's entry on the service is already on");
+    assert.deepEqual(file, before, "the file stands as it was");
+  });
+
+  test("a batch counts the switch that turns a source on and not the one that changes nothing", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abc"] = { off: ["abc-hulu"] };
+    });
+
+    const { body } = await postJson(await bootApp(ctx), "/config/channels/modify", { channels: [
+      { action: "switch", canonicalKey: "amcthrillers", name: "AMC Thrillers", serviceSlug: "yttv" },
+      { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "hulu" }
+    ] });
+
+    assert.ok(String(body["message"]).includes("Switched 1 channel."), "only the switch that changed something counts: " + String(body["message"]));
+    assert.ok(getEffectiveOrder("abc").includes("abc-hulu"), "and its source came back on");
+  });
+
+  test("a variant a check recreates comes back on and unranked, past names an import left in the file", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { first: [ "amcthrillers-hulu", "amcthrillers-yttv" ], off: ["amcthrillers-hulu"] };
+    });
+
+    const { file, message } = await postEntry(ctx, switchToHulu);
 
     assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal(selections["abc"], "abc-hulu", "the variant keyed by the browsed service is selected");
-    assert.equal(channels["abc-custom"]?.url, "https://www.hulu.com/watch/abc-custom", "the user's own variant stands as it was");
+    assert.equal(file["amcthrillers-hulu"]?.url, HULU_GUIDE_URL, "the variant is written");
+    assert.deepEqual(file.channelSources?.["amcthrillers"], { first: ["amcthrillers-yttv"] }, "its names are gone and the rest of the order stands");
+    assert.ok(getEffectiveOrder("amcthrillers").includes("amcthrillers-hulu"), "the variant is on");
+  });
+
+  test("a recreated variant's names leaving a choice empty take the choice with them", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["amcthrillers"] = { off: ["amcthrillers-hulu"] };
+    });
+
+    const { file } = await postEntry(ctx, switchToHulu);
+
+    assert.equal(file.channelSources?.["amcthrillers"], undefined, "no empty choice stays");
   });
 
   test("a switch to a service whose guide shares a channel's domain under another service tag writes that service's variant", async () => {
@@ -754,10 +947,8 @@ describe("POST /config/channels/modify - switch and enable select the canonical 
 
     await initializePersistence(ctx);
 
-    const { urlFor } = await bootApp(ctx);
-
     /* A user channel on www.youtube.com carries the "direct" tag, while the YouTube TV guide's URL shares its youtube.com domain under the "yttv" tag. The
-     * services differ by tag, so a switch from the YouTube TV lineup writes the yttv variant and selects it.
+     * services differ by tag, so a switch from the YouTube TV lineup writes the yttv variant, and the channel stays on what it tuned.
      */
     await mutateChannels((data) => {
 
@@ -768,10 +959,10 @@ describe("POST /config/channels/modify - switch and enable select the canonical 
 
     const switchExample = { action: "switch", canonicalKey: "examplelive", channelSelector: "Example Live", name: "Example Live", serviceSlug: "yttv",
       url: YTTV_GUIDE_URL };
-    const { channels, message, selections } = await postEntry({ ctx, entry: switchExample, urlFor });
+    const { file, message } = await postEntry(ctx, switchExample);
 
     assert.ok(message.includes("Switched 1 channel."), "the response should report one switched channel: " + message);
-    assert.equal(channels["examplelive-yttv"]?.url, YTTV_GUIDE_URL, "the yttv variant is written");
-    assert.equal(selections["examplelive"], "examplelive-yttv", "the yttv variant is selected");
+    assert.equal(file["examplelive-yttv"]?.url, YTTV_GUIDE_URL, "the yttv variant is written");
+    assert.equal(file.channelSources?.["examplelive"], undefined, "nothing is named first");
   });
 });

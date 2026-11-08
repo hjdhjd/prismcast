@@ -119,12 +119,12 @@ export interface ChannelServiceBinding {
  *
  * Sibling-variant non-overlap rule (a storage-layer rule that always holds): a canonical override's binding fields exist to customize the canonical
  * service's binding - NOT to express "I'd rather default this channel to a sibling service." When the user wants a sibling service to be the default
- * for a channel, that intent is expressed via serviceSelections (config/services.ts), not by overriding the canonical URL. The storage layer enforces
- * this: any canonical override whose binding URL extracts to a sibling variant's domain is normalized at write time by inferTargetVariant +
- * normalizeChannelDeltas in config/userChannels.ts. Binding fields are stripped from the canonical override, propagated to the matching variant entry
- * as a binding-only override (when they diverge from the variant's predefined defaults), and serviceSelections[canonicalKey] is set to the matching
- * variant key. The producer (the PUT handler in routes/config/channels/endpoints/crud.ts), the startup heal in initializeUserChannels, and the
- * normalizer all share one inferTargetVariant helper, so the rule lives in exactly one place.
+ * for a channel, that intent is expressed via channelSources (config/services.ts), not by overriding the canonical URL. The storage layer enforces
+ * this: any canonical override whose binding URL extracts to a sibling variant's domain and reads that sibling's service is normalized at write time by
+ * inferTargetVariant + normalizeChannelDeltas in config/userChannels.ts, and an override whose profile puts it on a service of its own stands as a custom source. Binding
+ * fields are stripped from the canonical override, propagated to the matching variant entry as a binding-only override (when they diverge from the variant's predefined
+ * defaults), and channelSources[canonicalKey] names the matching variant key. The producer (the PUT handler in routes/config/channels/endpoints/crud.ts), the startup
+ * heal in initializeUserChannels, and the normalizer all share one inferTargetVariant helper, so the rule lives in exactly one place.
  */
 export interface CanonicalChannel extends ChannelIdentity, ChannelServiceBinding {
 
@@ -436,6 +436,21 @@ export type StoredChannelMap = Record<string, StoredChannel>;
  */
 
 /**
+ * What a channel holds of its own about its sources, stored under the channel's canonical key in channels.json.
+ */
+export interface ChannelSourceChoice {
+
+  // The channel's automatic-ranking choice. Absent follows the global switch.
+  automaticRanking?: boolean;
+
+  // The sources this channel puts first, in order. Every other source follows in the service list's order.
+  first?: string[];
+
+  // The sources switched off for this channel.
+  off?: string[];
+}
+
+/**
  * Represents a group of service variants for the same content. Used by the UI to display service selection dropdowns for multi-service channels.
  */
 export interface ServiceGroup {
@@ -446,14 +461,21 @@ export interface ServiceGroup {
   // List of all service variants including the canonical entry. Each variant has a key, display label, and service tag computed at group-building time.
   variants: {
 
+    // Whether this entry is the channel's custom source, a URL the user entered on a domain none of the channel's services hold.
+    custom: boolean;
+
     // Channel key for this service variant. Example: "espn" or "espn-disneyplus".
     key: string;
 
     // UI display label derived from channel.service (if set) or auto-resolved from the URL domain via getServiceDisplayName(). Example: "ESPN.com" or "Disney+".
     label: string;
 
-    // Service tag for this variant, computed at group-building time. Used by the service filter to show/hide variants and by getChannelServiceTags to collect
-    // tags without re-deriving them from the channel key. For :predefined variants, this is derived from the predefined channel's URL (not the user override).
+    // The tag the service list ranks this entry under: Channel Website for a catalog channel's own website, and otherwise its service tag. A custom source's is its real
+    // tag.
+    listTag: string;
+
+    // Service tag for this variant, computed at group-building time. Providers and Browse read it, and it decides which service an entry is on. For :predefined
+    // variants, this is derived from the predefined channel's URL (not the user override).
     tag: string;
   }[];
 }

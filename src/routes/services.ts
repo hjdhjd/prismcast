@@ -8,8 +8,8 @@ import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, d
 import type { Express, Request, Response } from "express";
 import type { GuideRead, LoginVerdict, PrecachingDeps } from "../browser/precaching.ts";
 import { LOG, formatError, formatProseDuration } from "../utils/index.ts";
-import { findServiceEntry, getChannelServiceLabel, getResolvedChannel, getServiceTagForChannel, hasAlternativeService,
-  resolveServiceKey } from "../config/services.ts";
+import { findServiceEntries, findServiceEntry, getChannelServiceLabel, getEffectiveOrder, getResolvedChannel, getServiceTagForChannel,
+  hasAlternativeService, hasPredefinedSuffix } from "../config/services.ts";
 import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
 import { getProviderBySlug, normalizeChannelName, providerNeedsLogin } from "../browser/channelSelection.ts";
 import { sendError, sendNotFoundError } from "./config/http/envelope.ts";
@@ -379,8 +379,8 @@ interface LineupState {
   // Human-readable label for the currently active service (e.g., "Hulu", "Spectrum"). Displayed in the browse modal's state label.
   currentService: string;
 
-  // Service tag for the currently active service (e.g., "hulu", "spectrum"). Compared against the browsed service's slug to determine checked vs
-  // indeterminate state.
+  // The browsed service's slug when an entry the channel holds on it is in the channel's order, else the service tag of the source the channel tunes first, or
+  // empty when it has none. Compared against the browsed service's slug to determine checked vs indeterminate state.
   currentTag: string;
 
   // The canonical channel's display name from the predefined or user-defined definition (e.g., "Disney", "Disney (Pacific)", "A&E"). The client renders
@@ -390,9 +390,9 @@ interface LineupState {
   // Whether the channel is currently enabled in the lineup.
   enabled: boolean;
 
-  // Whether the channel keeps a service other than the browsed one once the browsed service is removed, as hasAlternativeService answers and the browse
-  // remove handler acts on. Used by the client to determine the visual state when unchecking a "current" channel: indeterminate if alternatives exist
-  // (channel persists), empty if not (channel will be disabled).
+  // Whether the channel stays once the browsed service is removed: a predefined channel always does, because the remove only turns its entries off, and a user channel
+  // does while it holds an entry on another service, as the browse remove handler decides. Used by the client to determine the visual state when unchecking a "current"
+  // channel: indeterminate if the channel persists, empty if it will be deleted.
   hasAlternatives: boolean;
 
   // Channel logo URL from the DVR logo cache. Used by the client to render logos alongside channel names via channelDisplayHtml.
@@ -430,9 +430,9 @@ interface AnnotatedChannel extends DiscoveredChannel {
  */
 function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: string): AnnotatedChannel[] {
 
-  // Build a channelSelector -> lineup state mapping for the browsed service. For each canonical entry in the listing, we find the variant that corresponds
-  // to this service (if one exists) and index by that variant's channelSelector. This ensures matching works even when predefined keys don't match the
-  // normalized channel name (e.g., "axstv" vs generateChannelKey("AXS TV") -> "axs-tv").
+  // Build a channelSelector -> lineup state mapping for the browsed service. For each canonical entry in the listing, we find the entries it holds on this service
+  // (if any) and index by each one's channelSelector. This ensures matching works even when predefined keys don't match the normalized channel name (e.g., "axstv" vs
+  // generateChannelKey("AXS TV") -> "axs-tv").
   //
   // When two canonicals share the same channelSelector for a service (East/Pacific pairs like "Disney Channel"), the map stores an array of states. The
   // annotation step then uses the discovery entry's stationId to disambiguate which canonical to assign.
@@ -458,14 +458,16 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
   for(const entry of listing) {
 
     const canonicalKey = entry.key;
-    const resolvedKey = resolveServiceKey(canonicalKey);
-    const currentTag = getServiceTagForChannel(resolvedKey);
+    const order = getEffectiveOrder(canonicalKey);
+    const entriesOnService = findServiceEntries(canonicalKey, serviceSlug);
+    const onBrowsedService = entriesOnService.some((key) => order.includes(key));
+    const currentTag = onBrowsedService ? serviceSlug : (order[0] ? getServiceTagForChannel(order[0]) : "");
     const currentService = getChannelServiceLabel(entry.channel);
     const displayName = entry.channel.name ?? canonicalKey;
     const source = isPredefinedChannel(canonicalKey) ? "predefined" : "user";
 
-    // Whether the channel keeps a service other than the browsed one once the browsed service is removed, the decision the browse remove handler acts on.
-    const hasAlternatives = hasAlternativeService(canonicalKey, serviceSlug);
+    // Whether the channel stays once the browsed service is removed, the decision the browse remove handler acts on.
+    const hasAlternatives = isPredefinedChannel(canonicalKey) || hasAlternativeService(canonicalKey, serviceSlug);
 
     const state: LineupState = {
 
@@ -474,21 +476,18 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
       source, stationId: entry.channel.stationId
     };
 
-    // Find the channel's entry on the browsed service and store by its channelSelector. findServiceEntry never answers with the :predefined entry...a stored
-    // :predefined selection that resolveServiceKey keeps matches below instead, through the listing entry getChannelListing resolves to that channel.
+    // Store by the channelSelector of every real entry the channel holds on the browsed service, so a row finds the channel through any of them and a check never adds a
+    // second channel beside it. findServiceEntry answers a channel's original when nothing else is on the service, so the original's own selector annotates its service's
+    // lineup, and past a real entry it annotates nothing. Each selector is stored once.
     const serviceEntry = findServiceEntry(canonicalKey, serviceSlug);
-    const serviceEntryChannel = serviceEntry ? getResolvedChannel(serviceEntry) : undefined;
+    const indexedEntries = [ ...entriesOnService.filter((key) => !hasPredefinedSuffix(key)), ...(serviceEntry ? [serviceEntry] : []) ];
 
-    if(serviceEntryChannel?.channelSelector) {
+    for(const selector of new Set(indexedEntries.map((key) => getResolvedChannel(key)?.channelSelector))) {
 
-      indexState(serviceEntryChannel.channelSelector, state);
-    }
+      if(selector) {
 
-    // Also match the channel's active entry - the canonical, or the variant its selection or the filter fallback resolves to - when its service tag is the
-    // browsed one. This is how a stored :predefined selection, which findServiceEntry skips, still annotates the predefined service's lineup.
-    if((currentTag === serviceSlug) && entry.channel.channelSelector) {
-
-      indexState(entry.channel.channelSelector, state);
+        indexState(selector, state);
+      }
     }
 
     // Index by display name when it differs from the channelSelector, so discovered channels whose names don't match any predefined channelSelector can still

@@ -8,8 +8,8 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getServiceSelection, setEnabledServices } from "../../../../config/services.ts";
-import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, setServiceSelection } from "../../../../config/userChannels.ts";
+import { getChannelSources, setServiceOrder } from "../../../../config/services.ts";
+import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, setFirstSource } from "../../../../config/userChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
@@ -154,7 +154,7 @@ describe("POST /config/channels/modify", () => {
 
   test("counts and reports a switch action", async () => {
 
-    const channels = [{ action: "switch", canonicalKey: "abc", channelSelector: "ABC", serviceSlug: "hulu", url: "https://www.hulu.com/live" }];
+    const channels = [{ action: "switch", canonicalKey: "amcthrillers", channelSelector: "AMC Thrillers", serviceSlug: "hulu", url: "https://www.hulu.com/live" }];
     const { json, req, res } = makeReqRes({ body: { channels } });
 
     await modify(req, res, () => undefined);
@@ -168,7 +168,7 @@ describe("POST /config/channels/modify", () => {
   test("an enable whose predefined-list write the configuration file refuses answers its success with the unsaved-change warning", async () => {
 
     // A directory standing where the configuration file belongs fails the store's read, so the enable applies to the running configuration alone, while the
-    // selection the enable also sets lands in the channels file, which the refusal does not touch. Any file the boot already wrote there is removed first.
+    // channels file the enable also writes is one the refusal does not touch. Any file the boot already wrote there is removed first.
     await rm(path.join(dir, "config.json"), { force: true });
     await mkdir(path.join(dir, "config.json"));
 
@@ -237,7 +237,7 @@ describe("POST /config/channels/modify", () => {
     assert.equal(body["message"], "No changes made.");
   });
 
-  test("skips a switch, an enable or a remove whose canonical key no store holds, writing no variant and no selection", async () => {
+  test("skips a switch, an enable or a remove whose canonical key no store holds, writing no variant and no choice", async () => {
 
     // Each action acts on a channel the listing holds, so a canonical key neither the catalog nor the store holds is skipped before any write.
     const canonicalKey = "not-a-held-channel";
@@ -251,7 +251,7 @@ describe("POST /config/channels/modify", () => {
     assert.equal(body["success"], true);
     assert.equal(body["message"], "No changes made.", "every entry is skipped");
     assert.equal(isUserChannel(canonicalKey + "-hulu"), false, "no variant is written");
-    assert.equal(getServiceSelection(canonicalKey), undefined, "no selection is written");
+    assert.equal(getChannelSources()[canonicalKey], undefined, "no choice is written");
   });
 
   test("skips a switch or an add whose composed key falls outside the channel key rule", async () => {
@@ -279,8 +279,8 @@ describe("POST /config/channels/modify", () => {
     assert.equal(body["message"], "No changes made.", "every entry is skipped");
     assert.equal(isUserChannel("abc-My_Slug"), false, "no variant is written under the slug");
     assert.equal(isUserChannel("Legacy_Key-hulu"), false, "no variant is written under the held key");
-    assert.equal(getServiceSelection("abc"), undefined, "no selection is written for abc");
-    assert.equal(getServiceSelection("Legacy_Key"), undefined, "no selection is written for the held key");
+    assert.equal(getChannelSources()["abc"], undefined, "no choice is written for abc");
+    assert.equal(getChannelSources()["Legacy_Key"], undefined, "no choice is written for the held key");
   });
 
   test("an entry field that is not text reads as empty, skipping the entry", async () => {
@@ -334,8 +334,8 @@ describe("POST /config/channels/modify", () => {
     }
   });
 
-  // A selection stands on abc, so a remove that applied would show as the selection cleared, and each switch or enable carries a usable URL for the variant it
-  // would create, so only the service check keeps it from applying.
+  // A choice stands on abc, so a remove that applied would show in it, and each switch or enable carries a usable URL for the variant it would create, so only the
+  // service check keeps it from applying.
   for(const [ description, entry ] of [
 
     [ "a switch whose service is a number", { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: 7, url: "https://www.hulu.com/live" } ],
@@ -344,9 +344,9 @@ describe("POST /config/channels/modify", () => {
     [ "a remove whose service is a number", { action: "remove", canonicalKey: "abc", name: "ABC", serviceSlug: 7 } ]
   ] as const) {
 
-    test("skips " + description + ", writing no variant and leaving the selection as it stood", async () => {
+    test("skips " + description + ", writing no variant and leaving the choice as it stood", async () => {
 
-      await setServiceSelection("abc", "abc-hulu");
+      await setFirstSource("abc", "abc-hulu");
 
       const { json, req, res } = makeReqRes({ body: { channels: [entry] } });
 
@@ -354,7 +354,7 @@ describe("POST /config/channels/modify", () => {
 
       assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.");
       assert.equal(isUserChannel("abc-"), false, "no variant is written under an empty slug");
-      assert.equal(getServiceSelection("abc"), "abc-hulu", "the selection stands");
+      assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"] }, "the choice stands");
       assert.equal(isPredefinedChannelDisabled("abc"), false, "the channel stays enabled");
     });
   }
@@ -367,7 +367,7 @@ describe("POST /config/channels/modify", () => {
     [ "an enable with no URL", { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: "zzz" } ]
   ] as const) {
 
-    test("skips " + description + " onto a service with no variant, writing no variant and no selection", async () => {
+    test("skips " + description + " onto a service with no variant, writing no variant and no choice", async () => {
 
       const { json, req, res } = makeReqRes({ body: { channels: [entry] } });
 
@@ -375,7 +375,7 @@ describe("POST /config/channels/modify", () => {
 
       assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.");
       assert.equal(isUserChannel("abc-zzz"), false, "no variant is written");
-      assert.equal(getServiceSelection("abc"), undefined, "no selection is written");
+      assert.equal(getChannelSources()["abc"], undefined, "no choice is written");
     });
   }
 
@@ -383,7 +383,7 @@ describe("POST /config/channels/modify", () => {
 
     // The first entry the batch marks as an add carries no URL and is skipped, and the add that applies carries no action, so only the applied add names the
     // service the filter hides.
-    setEnabledServices(["sling"]);
+    setServiceOrder(["sling"]);
 
     try {
 
@@ -398,7 +398,7 @@ describe("POST /config/channels/modify", () => {
       assert.deepEqual(body["serviceWarning"], { serviceLabel: "Hulu", serviceTag: "hulu" });
     } finally {
 
-      setEnabledServices([]);
+      setServiceOrder([]);
     }
   });
 });

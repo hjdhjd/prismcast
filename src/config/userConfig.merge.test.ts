@@ -116,12 +116,12 @@ describe("mergeConfiguration", () => {
     assert.deepEqual(result.streaming.captureCodecs, [ "h264", "hevc" ]);
   });
 
-  test("user-supplied enabledServices array survives the merge", () => {
+  test("user-supplied serviceOrder array survives the merge", () => {
 
-    const userConfig: UserConfig = { channels: { enabledServices: [ "hulu", "yttv" ] } };
+    const userConfig: UserConfig = { channels: { serviceOrder: [ "hulu", "yttv" ] } };
     const result = mergeConfiguration(userConfig);
 
-    assert.deepEqual(result.channels.enabledServices, [ "hulu", "yttv" ]);
+    assert.deepEqual(result.channels.serviceOrder, [ "hulu", "yttv" ]);
   });
 
   test("non-string sortField values are ignored (defensive)", () => {
@@ -726,7 +726,7 @@ describe("the fields the process writes are kept and restored by their known ans
       [ false, "name" ]
     ],
     "channels.disabledPredefined": EMPTY_ARRAY_DEFAULT,
-    "channels.enabledServices": EMPTY_ARRAY_DEFAULT,
+    "channels.serviceOrder": EMPTY_ARRAY_DEFAULT,
     "channels.setupCompleted": [
       [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ false, false ], [ true, true ], [ false, false ], [ false, false ]
     ],

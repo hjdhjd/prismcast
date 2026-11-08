@@ -10,10 +10,10 @@ import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { compareChannelSort, getChannelSortKey } from "../../../config/channelSort.ts";
+import { countOwnOrders, getAllServiceTags, getChannelServiceLabel, getChannelServiceTags, getEffectiveOrder, getFirstSource, getPredefinedDomainMap, getServiceGroup,
+  getServiceOrder, hasMultipleServices, isChannelAvailableByService, resolveChannelAuthDomain, resolvePredefinedVariant } from "../../../config/services.ts";
 import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
-import { getAllServiceTags, getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getPredefinedDomainMap, getServiceGroup, hasMultipleServices,
-  isChannelAvailableByService, isServiceTagEnabled, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey } from "../../../config/services.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelHealth, getDomainAuthState } from "../../../config/health.ts";
 import { ACTIONS } from "../../clientActions.ts";
@@ -714,7 +714,7 @@ function generateBrowseModal(): string {
  */
 function generateSetupWizardModal(): string {
 
-  const enabled = getEnabledServices();
+  const enabled = getServiceOrder();
 
   // Build service data with enabled state from the current service filter. getAllServiceTags is the single source of truth for service metadata
   // (domain, iconUrl, displayName). The enabled field lets the client pre-check services on re-run without reading DOM state.
@@ -870,7 +870,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry)
     // Multi-service: render ALL variants with data-provider-tag attributes so client-side JS can filter options when the service selection changes. Filtered-out
     // options get the hidden attribute for immediate filtering in Chrome. Safari ignores hidden on option elements, so the page-load JS init calls channelTable.filter()
     // to remove them from the DOM.
-    const currentSelection = resolveServiceKey(key);
+    const currentSelection = getFirstSource(key);
+    const eligible = getEffectiveOrder(key);
 
     displayLines.push("<select class=\"provider-select\" data-channel=\"" + escapedKey +
       "\" title=\"Choose which streaming service delivers this channel\" data-change-action=\"" + ACTIONS.updateServiceSelection + "\"" + contentHidden + ">");
@@ -878,9 +879,9 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry)
     for(const variant of serviceGroup.variants) {
 
       const selected = (variant.key === currentSelection) ? " selected" : "";
-      const optionHidden = !isServiceTagEnabled(variant.tag) ? " hidden" : "";
+      const optionHidden = !eligible.includes(variant.key) ? " hidden" : "";
 
-      displayLines.push("<option value=\"" + escapeHtml(variant.key) + "\" data-provider-tag=\"" + escapeHtml(variant.tag) + "\"" + selected + optionHidden + ">" +
+      displayLines.push("<option value=\"" + escapeHtml(variant.key) + "\" data-provider-tag=\"" + escapeHtml(variant.listTag) + "\"" + selected + optionHidden + ">" +
         escapeHtml(variant.label) + "</option>");
     }
 
@@ -1200,6 +1201,9 @@ export interface ChannelTableCounts {
   // Number of channels that are enabled and available by service filter.
   enabled: number;
 
+  // Number of channels holding an order of their own, which do not follow the service list.
+  ownOrders: number;
+
   // Number of predefined channels (regardless of disabled state).
   predefined: number;
 
@@ -1276,7 +1280,7 @@ export function buildChannelTableState(listing?: ChannelListingEntry[]): { count
 
   return {
 
-    counts: { disabled, enabled, predefined, total, user },
+    counts: { disabled, enabled, ownOrders: countOwnOrders(), predefined, total, user },
     scopeCounts: getPredefinedScopeCounts()
   };
 }
@@ -1411,7 +1415,7 @@ export function buildChannelTablePatch(affectedKeys: readonly string[]): Channel
 export function generateServiceFilterToolbar(): string {
 
   const allTags = getAllServiceTags();
-  const enabled = getEnabledServices();
+  const enabled = getServiceOrder();
   const hasFilter = enabled.length > 0;
 
   const lines: string[] = [];
@@ -1599,30 +1603,6 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
       s.label + "<span class=\"quick-action-count\" data-scope=\"" + s.scope + "\" data-enabled=\"" + String(s.count) + "\" data-total=\"" + String(s.total) +
       "\">" + String(s.count) + " of " + String(s.total) + " enabled</span></label>");
   }
-
-  lines.push("<div class=\"dropdown-divider\"></div>");
-
-  // Bulk assign select - switch all multi-service channels to a single service.
-  const allTags = getAllServiceTags();
-  const enabled = getEnabledServices();
-  const hasFilter = enabled.length > 0;
-
-  lines.push("<div class=\"bulk-assign-row\">");
-  lines.push("<span>Set all channels to:</span>");
-  lines.push("<select id=\"bulk-assign-select\" class=\"bulk-assign-select\" title=\"Switch all multi-service channels to this service\" " +
-    "data-change-action=\"" + ACTIONS.bulkAssignService + "\">");
-  lines.push("<option value=\"\">Select service</option>");
-
-  for(const tagInfo of allTags) {
-
-    const hidden = (hasFilter && !enabled.includes(tagInfo.tag) && (tagInfo.tag !== "direct")) ? " hidden" : "";
-
-    lines.push("<option value=\"" + escapeHtml(tagInfo.tag) + "\" data-provider-tag=\"" + escapeHtml(tagInfo.tag) + "\"" + hidden + ">" +
-      escapeHtml(tagInfo.displayName) + "</option>");
-  }
-
-  lines.push("</select>");
-  lines.push("</div>");
 
   // Divider before column-gated quick actions. Hidden when neither the channel number nor HDHR column is visible.
   const dividerVisible = (visibleCols.has("channelNumber") || visibleCols.has("hdhrEnabled")) ? "" : " style=\"display: none;\"";

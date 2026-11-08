@@ -2,7 +2,7 @@
  *
  * settings-preservation.test.ts: HTTP-level integration coverage for the settings-form save path. The handler at POST /config receives a form-shape body
  * (CONFIG_METADATA fields), merges it into the existing config via mergeConfigValues, and persists. Because the save merges into the existing config, fields
- * the form does not carry (disabledPredefined, enabledServices, hdhr.deviceId) survive it.
+ * the form does not carry (disabledPredefined, serviceOrder, hdhr.deviceId) survive it.
  *
  * persistence/upgrade-preservation.test.ts already covers the same rules by driving mutateConfig directly. This suite adds end-to-end HTTP coverage so a
  * regression in the route-handler path (e.g., the body parsing, the validation step, the merge call site) surfaces here even when the underlying
@@ -10,7 +10,7 @@
  *
  * The preservation coverage is split into cohesive blocks:
  *
- *   1. Hand-picked named-fingerprint tests for the highest-leverage non-form fields (disabledPredefined, enabledServices, hdhr.deviceId,
+ *   1. Hand-picked named-fingerprint tests for the highest-leverage non-form fields (disabledPredefined, serviceOrder, hdhr.deviceId,
  *      channelsDvr.host) plus the empty-form-body no-op boundary. These remain on purpose, even though the parameterized sweep below also covers each of those
  *      fields - the named tests give the most user-visible fields their own failure messages and serve as low-cost belt-and-suspenders against the most
  *      user-visible regression class. If the parameterized sweep ever skips or mis-seeds one of those fields, the named test still catches the underlying bug.
@@ -30,7 +30,7 @@ import { bootApp, createIntegrationContext, initializePersistence, readPersisted
 import { describe, test } from "node:test";
 import { SEEDED_DEVICE_ID } from "../../../src/config/index.helpers.ts";
 import assert from "node:assert/strict";
-import { mutateEnabledServices } from "../../../src/config/services.ts";
+import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 // The DVR host the host rows seed. A save hands a host it changes to the live channelsDvr. handler, which starts a logo population against it, so those rows
 // answer its lookups through the shared DVR host stub, each at once with an empty list, and its disposal clears the host and the show-info caches at the end.
@@ -72,7 +72,7 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
     assert.deepEqual(persisted.channels.disabledPredefined, [ "abc-hulu", "nbc-yttv" ], "disabledPredefined must survive the form save");
   });
 
-  test("enabledServices (the service filter) survives a settings-form POST", async () => {
+  test("serviceOrder (the service filter) survives a settings-form POST", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -83,7 +83,7 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
     await mutateConfig((config) => {
 
       config.channels ??= {};
-      config.channels.enabledServices = [ "hulu", "sling" ];
+      config.channels.serviceOrder = [ "hulu", "sling" ];
     });
 
     // The filter is cleared at the end, since it outlives the context.
@@ -98,12 +98,12 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
 
       assert.equal(response.status, 200);
 
-      const persisted = await readPersistedJson(ctx, "config.json") as { channels: { enabledServices: string[] } };
+      const persisted = await readPersistedJson(ctx, "config.json") as { channels: { serviceOrder: string[] } };
 
-      assert.deepEqual(persisted.channels.enabledServices, [ "hulu", "sling" ], "enabledServices must survive the form save");
+      assert.deepEqual(persisted.channels.serviceOrder, [ "hulu", "sling" ], "serviceOrder must survive the form save");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -213,7 +213,8 @@ const SEED_VALUES: Record<string, unknown> = {
   "channels.channelSortDirection": "desc",
   "channels.channelSortField": "channelNumber",
   "channels.disabledPredefined": [ "abc-hulu", "nbc-yttv" ],
-  "channels.enabledServices": [ "hulu", "sling" ],
+  "channels.serviceOrder": [ "hulu", "sling" ],
+  "channels.servicesUpgrade": "prompt",
   "channels.setupCompleted": true,
   "channels.visibleColumns": [ "channelNumber", "name", "service" ],
   "channelsDvr.host": UNRESOLVABLE_DVR_HOST,
@@ -284,7 +285,7 @@ describe("POST /config - parameterized preservation sweep over PROCESS_FIELDS", 
         assert.deepEqual(persistedValue, seed, "field " + fieldPath + " must survive a settings-form POST byte-identical to the seeded value");
       } finally {
 
-        await mutateEnabledServices([]);
+        await mutateServiceOrder([]);
       }
     });
   }

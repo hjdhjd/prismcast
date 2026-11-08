@@ -2,15 +2,15 @@
  *
  * services.ts: Service group management for multi-service channels.
  */
-import type { BuiltinDomainConfig, Channel, ChannelMap, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
+import type { BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
+import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
+import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
-import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import { getDomainConfig } from "./profiles.ts";
-import { pickIdentity } from "./channelIdentity.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
 import { writeProcessFields } from "./index.ts";
 
@@ -20,13 +20,13 @@ import { writeProcessFields } from "./index.ts";
  * variant entries, the browse modal sets it on user variant entries, and the schema-version migration stamps it on entries that lack it. buildServiceGroups
  * scans all channels once and groups by canonicalKey. One field, one mechanism, one code path.
  *
- * User overrides: When a user defines a channel with the same key as a predefined channel, the override's URL domain decides what the service dropdown shows. A
+ * User overrides: When a user defines a channel with the same key as a predefined channel, the override's URL domain decides what the channel's sources show. A
  * same-domain property override (its URL on the predefined channel's domain or one of its variants') keeps the service's own label and gets no :predefined
  * entry, and a single-service channel overridden this way gets no service group at all. An override on a foreign domain is shown first, labeled "Custom
  * (domain)", and is the default; the original predefined version follows under a special key suffix (PREDEFINED_SUFFIX) that distinguishes it from the user's
  * version, so the user can switch between their custom definition and the original at any time.
  *
- * User selections are stored in channels.json (in the data directory) under the `serviceSelections` key and persist across restarts.
+ * Each channel's source choices are stored in channels.json (in the data directory) under the `channelSources` key and persist across restarts.
  */
 
 // Suffix appended to channel keys to reference the original predefined channel when a user has overridden it. For example, "espn:predefined" references the original
@@ -47,7 +47,7 @@ export function hasPredefinedSuffix(key: string): boolean {
 
 /**
  * Strips the :predefined suffix from a channel key if present, returning the base key. Synthetic keys like "pbs:predefined" are created when a user overrides a
- * predefined channel - the original predefined entry gets this suffix to coexist with the user's custom version in the service dropdown. The base key finds the
+ * predefined channel - the original predefined entry gets this suffix to coexist with the user's custom version among the channel's sources. The base key finds the
  * service group a synthetic key belongs to, but the channel stored under the base key is the user's custom version, so a lookup that needs the original
  * predefined channel resolves the synthetic key through getResolvedChannel instead.
  * @param key - The channel key, possibly with :predefined suffix.
@@ -65,14 +65,23 @@ const serviceGroups = new Map<string, ServiceGroup>();
 // every entry has both identity and binding populated.
 let channelsRef: Record<string, ResolvedChannel> = {};
 
-// User's service selections, keyed by canonical channel key. Values are the selected service key (e.g., "espn-disneyplus").
-let serviceSelections = new Map<string, string>();
+// Each channel's source choices, keyed by canonical channel key. A choice names its sources by key (e.g., "espn-disneyplus").
+let channelSources = new Map<string, ChannelSourceChoice>();
+
+// One of a channel's sources, as its service group lists it.
+export type SourceEntry = ServiceGroup["variants"][number];
+
+// A source as a channel's own order shows it: in rank, its switch read.
+export type SourceRow = SourceEntry & { readonly off: boolean };
+
+// Why a channel can or cannot be tuned: it has an eligible source, every source the list holds is switched off, or the list holds none of its sources.
+export type ChannelAvailability = "available" | "sourcesOff" | "unlisted";
 
 // Service Tag System.
 
-// The running service filter, the one copy every filter reader consults: the persisted list in CONFIG.channels.enabledServices, restricted to the tags the loaded
-// channels and user domains know. Empty means no filter (every service shown); non-empty means only these tags are active.
-let enabledServices: string[] = [];
+// The running service list, the one copy every reader of it consults: the persisted list in CONFIG.channels.serviceOrder, restricted to the tags the loaded channels and
+// user domains know. Empty is a list the user has not chosen (every service shown); non-empty means only these tags are active, and each one's position is its rank.
+let serviceOrder: string[] = [];
 
 /**
  * Derives the service tag for a channel from its URL domain, falling back to "direct" if no service tag is configured. Checks the channel's explicit profile
@@ -97,6 +106,18 @@ export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): st
   const config = getDomainConfig(channel.url);
 
   return config?.serviceTag ?? "direct";
+}
+
+/**
+ * Reports whether two bindings tune through one service, each read as resolveServiceTag reads it, so a profile mapped to its own service tells apart two URLs that
+ * share a domain.
+ * @param a - One binding's profile and URL.
+ * @param b - The other binding's profile and URL.
+ * @returns True when both read the same service tag.
+ */
+export function isSameService(a: Pick<Channel, "profile" | "url">, b: Pick<Channel, "profile" | "url">): boolean {
+
+  return resolveServiceTag(a) === resolveServiceTag(b);
 }
 
 /**
@@ -160,55 +181,46 @@ export function getAuthDomainForChannel(key: string): string {
 }
 
 /**
- * Returns the auth domain a channel resolves to under its current service selection: the domain of the service variant resolveServiceKey selects for the
- * canonical key. A channel's auth domain is derived here and nowhere else, because the health store's marks, the capture-surface decision and the delivered-size
- * records are all held to it, and a second derivation that drifted from this one would file a channel's records under a domain its reads never ask for.
+ * Returns the auth domain a channel resolves to under its current service order: the domain of the source getFirstSource names for the canonical key. A channel's auth
+ * domain is derived here and nowhere else, because the health store's marks, the capture-surface decision and the delivered-size records are all held to it, and a second
+ * derivation that drifted from this one would file a channel's records under a domain its reads never ask for.
  * @param canonicalKey - The canonical channel key.
  * @returns The auth domain of the selected service variant, or empty string if the channel or its URL cannot be resolved.
  */
 export function resolveChannelAuthDomain(canonicalKey: string): string {
 
-  return getAuthDomainForChannel(resolveServiceKey(canonicalKey));
+  return getAuthDomainForChannel(getFirstSource(canonicalKey));
 }
 
 /**
- * Returns all service tags for a channel (canonical tag + all variant suffix tags). Used to determine which services offer this channel.
+ * Returns the tags the service list ranks a channel's sources under, each source that is not switched off counting, the channel's original included. This is the client's
+ * copy of what makes a channel available, so it reads the same tag the rank does.
  * @param canonicalKey - The canonical channel key.
  * @returns Array of service tag strings.
  */
 export function getChannelServiceTags(canonicalKey: string): string[] {
 
-  const group = serviceGroups.get(canonicalKey);
+  const off = new Set(channelSources.get(canonicalKey)?.off);
 
-  // For grouped channels, collect tags directly from the pre-computed variant entries.
-  if(group) {
+  return [...new Set(listSources(canonicalKey).filter((source) => !off.has(source.key)).map((source) => source.listTag))];
+}
 
-    const tags = new Set<string>();
+/**
+ * Finds every entry a channel holds on a service, in group order, its original included, which is what a Browse check or uncheck of that service covers.
+ * @param canonicalKey - The canonical channel key.
+ * @param serviceTag - The service tag.
+ * @returns The entries' keys, empty when the channel holds none on the service.
+ */
+export function findServiceEntries(canonicalKey: string, serviceTag: string): string[] {
 
-    for(const variant of group.variants) {
-
-      // Skip predefined suffix variants - the :predefined variant represents the original service being reverted to, not an independently offered
-      // service, so its tag is excluded even when it differs from the canonical's current tag.
-      if(hasPredefinedSuffix(variant.key)) {
-
-        continue;
-      }
-
-      tags.add(variant.tag);
-    }
-
-    return [...tags];
-  }
-
-  // Standalone channel - derive tag from the channel directly.
-  return [getServiceTagForChannel(canonicalKey)];
+  return listSources(canonicalKey).filter((source) => source.tag === serviceTag).map((source) => source.key);
 }
 
 /**
  * Finds a channel's entry on a service: the first of its group's entries with the service's tag, in group order, the canonical and then its variants sorted by key.
  * The answer is the group's order and never the key convention a Browse switch composes, so a user's variant that sorts ahead of the catalog's answers for the
- * service. The :predefined entry is the path back to the original service and answers for none. A channel with no group answers by its own tag, and a group with
- * no entry on the tag answers none.
+ * service. The channel's original answers only when no other entry does, so a real entry beside it on the service wins and an add finds the original and copies nothing.
+ * A channel with no group answers by its own tag, and a group with no entry on the tag answers none.
  * @param canonicalKey - The canonical channel key.
  * @param serviceTag - The service tag.
  * @returns The entry's key, or undefined when the channel holds no entry on the service.
@@ -219,7 +231,9 @@ export function findServiceEntry(canonicalKey: string, serviceTag: string): stri
 
   if(group) {
 
-    return group.variants.find((variant) => !hasPredefinedSuffix(variant.key) && (variant.tag === serviceTag))?.key;
+    const onService = findServiceEntries(canonicalKey, serviceTag);
+
+    return onService.find((key) => !hasPredefinedSuffix(key)) ?? onService[0];
   }
 
   const channel = resolveLookupChannel(canonicalKey);
@@ -241,7 +255,7 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
 
   for(const key of allKeys) {
 
-    // Skip variant keys - they are covered by getChannelServiceTags() on the canonical.
+    // Skip variant keys - they are covered by their canonical's group.
     const group = serviceGroups.get(key);
 
     if(group && (group.canonicalKey !== key)) {
@@ -249,11 +263,10 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
       continue;
     }
 
-    const channelTags = getChannelServiceTags(key);
+    // Every entry's own tag counts, the original included, so a list can name the service of any source a channel holds.
+    for(const source of listSources(key)) {
 
-    for(const tag of channelTags) {
-
-      tags.add(tag);
+      tags.add(source.tag);
     }
   }
 
@@ -320,23 +333,23 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
 }
 
 /**
- * Gets the current enabled service tags.
- * @returns Copy of the enabled services array. Empty means no filter (all shown).
+ * Gets the running service list.
+ * @returns Copy of the list, in rank order. Empty means the user has not chosen one (all shown).
  */
-export function getEnabledServices(): string[] {
+export function getServiceOrder(): string[] {
 
-  return [...enabledServices];
+  return [...serviceOrder];
 }
 
 /**
  * Sets the running service filter, the module cache every filter reader consults, and writes nothing else. The cache is the running filter and
- * CONFIG.channels.enabledServices is the persisted list: applyServiceFilter derives the filter from the list, at boot and in the handler a save or a process
+ * CONFIG.channels.serviceOrder is the persisted list: applyServiceOrder derives the filter from the list, at boot and in the handler a save or a process
  * write of the list dispatches.
  * @param tags - The service tags the filter enables. Empty array means "no filter" (all services shown).
  */
-export function setEnabledServices(tags: readonly string[]): void {
+export function setServiceOrder(tags: readonly string[]): void {
 
-  enabledServices = [...tags];
+  serviceOrder = [...tags];
 }
 
 /**
@@ -347,12 +360,12 @@ export function setEnabledServices(tags: readonly string[]): void {
  * that are legitimate once every store loads. A list whose every tag is unknown restricts to the empty filter, which shows every service.
  * @param tags - The persisted service list.
  */
-export function applyServiceFilter(tags: readonly string[]): void {
+export function applyServiceOrder(tags: readonly string[]): void {
 
   // An empty list is no filter, so there is nothing to restrict and no reason to collect the known tags.
   if(tags.length === 0) {
 
-    setEnabledServices([]);
+    setServiceOrder([]);
 
     return;
   }
@@ -366,7 +379,26 @@ export function applyServiceFilter(tags: readonly string[]): void {
     LOG.warn("Ignoring unrecognized service tags in configuration: %s.", ignored.join(", "));
   }
 
-  setEnabledServices(configured.filter((tag) => knownTags.has(tag)));
+  setServiceOrder(configured.filter((tag) => knownTags.has(tag)));
+}
+
+/**
+ * Puts a list in the default order: every known tag it holds in the order getAllServiceTags answers, Channel Website first whether the list names it or not, and the tags
+ * no store knows last, for applyServiceOrder to warn about. An empty list is one the user has not chosen, so it stays empty.
+ * @param tags - The list to order.
+ * @returns The list in the default order.
+ */
+export function defaultServiceOrder(tags: readonly string[]): string[] {
+
+  if(tags.length === 0) {
+
+    return [];
+  }
+
+  const held = new Set(tags);
+  const known = getAllServiceTags().map((tag) => tag.tag);
+
+  return [ ...known.filter((tag) => (tag === "direct") || held.has(tag)), ...[...held].filter((tag) => !known.includes(tag)) ];
 }
 
 /**
@@ -374,15 +406,20 @@ export function applyServiceFilter(tags: readonly string[]): void {
  * refuses the write, which the answer reports and leaves the list in effect until the next restart. The write dispatches the registered handler, which makes
  * the list the running filter restricted to the tags known at that moment, as the boot and an import restrict it, so the route's same-request counts read the
  * new filter; it dispatches the handler even when the list equals the persisted one, which re-derives a running filter left narrower than the list. Empty
- * array means "no filter" (all services shown).
+ * array means "no filter" (all services shown). A write that finds the upgrade's ordering still owed on disk takes it off: this list is the user's order, so a later boot
+ * must not sort it.
  * @param tags - The new enabled service tags.
  * @returns Whether the file took the write.
  */
-export async function mutateEnabledServices(tags: readonly string[]): Promise<ProcessWriteResult> {
+export async function mutateServiceOrder(tags: readonly string[]): Promise<ProcessWriteResult> {
 
   const list = [...tags];
 
-  return writeProcessFields(() => ({ "channels.enabledServices": list }));
+  return writeProcessFields((stored) => ({
+
+    "channels.serviceOrder": list,
+    ...((stored.channels?.servicesUpgrade === "order") ? { "channels.servicesUpgrade": "prompt" } : {})
+  }));
 }
 
 /**
@@ -405,9 +442,10 @@ let serviceFilterObserver: Nullable<(change: ServiceFilterChange) => void> = nul
 
 /**
  * Registers the observer invoked when the running service filter changes. It fires from the handler a save or a process write of the list dispatches, once for
- * each write that changes the running filter, never for a write that leaves it as it was, and never at boot, where applyServiceFilter sets the filter directly.
- * It runs before the dispatch commits the list to CONFIG, so a consumer reads the running filter, through isServiceTagEnabled or getEnabledServices, rather
- * than CONFIG.channels.enabledServices. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot refuse the write.
+ * each write that changes the running filter and never for a write that leaves it as it was. An ordinary boot sets the filter directly through applyServiceOrder, and
+ * the composition root wires this after the channels load, so an upgrade boot's write of the list reaches no observer.
+ * It runs before the dispatch commits the list to CONFIG, so a consumer reads the running filter, through isServiceTagEnabled or getServiceOrder, rather
+ * than CONFIG.channels.serviceOrder. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot refuse the write.
  * @param observer - Function to call with the change.
  */
 export function setServiceFilterObserver(observer: (change: ServiceFilterChange) => void): void {
@@ -425,11 +463,11 @@ export function setServiceFilterObserver(observer: (change: ServiceFilterChange)
  */
 async function applyServiceFilterChange(_changes: readonly ConfigChange[], next: Readonly<Config>): Promise<readonly ChangeRejection[]> {
 
-  const previous = new Set(enabledServices);
+  const previous = new Set(serviceOrder);
 
-  applyServiceFilter(next.channels.enabledServices);
+  applyServiceOrder(next.channels.serviceOrder);
 
-  const current = new Set(enabledServices);
+  const current = new Set(serviceOrder);
   const change: ServiceFilterChange = { added: current.difference(previous), removed: previous.difference(current) };
 
   // A write that leaves the running filter as it was, a repeat of the persisted list among them, changes nothing a consumer reads, so it notifies no one.
@@ -449,7 +487,7 @@ async function applyServiceFilterChange(_changes: readonly ConfigChange[], next:
 
 // Module-load side effect: register the handler once per process, as every config-change handler registers, so it is in place before the first save can reach
 // the reconcile.
-registerConfigChangeHandler("channels.enabledServices", applyServiceFilterChange);
+registerConfigChangeHandler("channels.serviceOrder", applyServiceFilterChange);
 
 /**
  * Checks if a service tag is currently enabled. Returns true if the tag is enabled, if no filter is active (empty set), or if the tag is "direct".
@@ -459,7 +497,7 @@ registerConfigChangeHandler("channels.enabledServices", applyServiceFilterChange
 export function isServiceTagEnabled(tag: string): boolean {
 
   // No filter active - all services are enabled.
-  if(enabledServices.length === 0) {
+  if(serviceOrder.length === 0) {
 
     return true;
   }
@@ -470,25 +508,17 @@ export function isServiceTagEnabled(tag: string): boolean {
     return true;
   }
 
-  return enabledServices.includes(tag);
+  return serviceOrder.includes(tag);
 }
 
 /**
- * Centralized availability check for the service filter. Returns true if the channel has at least one variant whose service tag is enabled.
+ * Centralized availability check for the service list. A channel is available while it has a source a tune could try.
  * @param canonicalKey - The canonical channel key.
- * @returns True if the channel passes the service filter.
+ * @returns True if the channel's effective order holds a source.
  */
 export function isChannelAvailableByService(canonicalKey: string): boolean {
 
-  // No filter active - all channels are available.
-  if(enabledServices.length === 0) {
-
-    return true;
-  }
-
-  const tags = getChannelServiceTags(canonicalKey);
-
-  return tags.some((tag) => isServiceTagEnabled(tag));
+  return getEffectiveOrder(canonicalKey).length > 0;
 }
 
 /**
@@ -508,17 +538,79 @@ function isUserOverride(key: string, channels: ChannelMap): boolean {
 }
 
 /**
+ * Reads the tag the service list ranks an entry under. A catalog channel's own website on a domain with no tag or one that carries channelWebsite is Channel Website,
+ * because it has no login or a TV Everywhere sign-in. A subscription service's site ranks as that service, and an entry on any other domain ranks by its own tag.
+ * @param key - The entry's key.
+ * @param channel - The entry's profile and URL.
+ * @param tag - The entry's service tag.
+ * @returns The tag the list ranks it under.
+ */
+function listTagOf(key: string, channel: Pick<Channel, "profile" | "url">, tag: string): string {
+
+  const baseKey = stripPredefinedSuffix(key);
+  const onOwnDomain = hasSiteEntry(baseKey) && (extractDomain(channel.url) === extractDomain(PREDEFINED_CHANNELS[baseKey]?.url ?? ""));
+
+  return (onOwnDomain && (readBuiltinDomainField(channel.url, "channelWebsite") === true)) ? "direct" : tag;
+}
+
+/**
+ * Builds a group's entry for a channel. A custom source's list tag is its real tag, so unticking the service its URL is on takes it off like any other source.
+ * @param key - The entry's key.
+ * @param label - The entry's display label.
+ * @param channel - The entry's profile and URL.
+ * @param custom - Whether the entry is the channel's custom source.
+ * @returns The entry.
+ */
+export function sourceEntry(key: string, label: string, channel: Pick<Channel, "profile" | "url">, custom: boolean): SourceEntry {
+
+  const tag = resolveServiceTag(channel);
+
+  return { custom, key, label, listTag: custom ? tag : listTagOf(key, channel, tag), tag };
+}
+
+/**
+ * Reports whether a user override sits on a service its channel already reaches: an entry shares its URL's domain and reads the same service. A profile a user mapped to
+ * a service of its own sets the override apart from an entry on the same domain, so it is a custom source beside them whatever domain its URL is on.
+ * @param override - The override's profile and URL.
+ * @param entries - The channel's catalog entry and its variants.
+ * @returns True when the override reads as one of those entries' service.
+ */
+function isOnEntryService(override: Pick<Channel, "profile" | "url">, entries: readonly Pick<Channel, "profile" | "url">[]): boolean {
+
+  const domain = extractDomain(override.url);
+
+  return entries.some((entry) => (extractDomain(entry.url) === domain) && isSameService(override, entry));
+}
+
+/**
+ * Reports whether a binding written on a catalog channel's own entry would read as its custom source, the same test buildServiceGroups makes when it reads an override: a
+ * binding on a service the channel's catalog entry or a variant already reaches reads as that service. A channel the catalog does not hold has no original for a custom
+ * source to sit beside, so it answers false.
+ * @param canonicalKey - The canonical channel key.
+ * @param binding - The binding's profile and URL.
+ * @returns True when the binding would make a custom source.
+ */
+export function wouldBeCustomSource(canonicalKey: string, binding: Pick<Channel, "profile" | "url">): boolean {
+
+  const predefined = ownEntry(PREDEFINED_CHANNELS, canonicalKey);
+
+  return Boolean(predefined) && !isOnEntryService(binding, [ ...(predefined ? [predefined] : []),
+    ...Object.values(channelsRef).filter((channel) => channel.canonicalKey === canonicalKey) ]);
+}
+
+/**
  * Builds service groups by scanning all channels and grouping by canonicalKey. The flattener sets canonicalKey on predefined variants, the browse modal sets it
  * on user variants, and the schema-version migration stamps it on entries that lack it. One field, one mechanism, one pass.
  *
- * User overrides of predefined channels (same key, different object reference) split by URL domain. A same-domain property override keeps the service's own
- * label and gets no :predefined entry, and for a single-service channel with no canonicalKey-based variants it gets no group at all. An override on a foreign
- * domain gets a "Custom (domain)" entry plus the :predefined path back to the original service, forming a two-entry group even for a single-service channel.
+ * User overrides of predefined channels (same key, different object reference) split by whether they sit on a service the channel already reaches. A property override
+ * on such a service keeps the service's own label and gets no :predefined entry, and for a single-service channel with no canonicalKey-based variants it gets no group
+ * at all. Any other override gets a "Custom (domain)" entry plus the :predefined path back to the original service, forming a two-entry group even for a single-service
+ * channel.
  *
- * After grouping, every stored service selection is validated against the rebuilt variant structure. Selections that no longer correspond to a real variant are
- * reverted to the canonical default. This is the single resolution boundary for stale selections; read-side resolvers stay pure.
+ * After grouping, every stored source choice is read against the rebuilt variant structure: a name the channel's group no longer holds is pruned, and an entry whose
+ * channel is gone or that holds nothing is dropped. This is the single resolution boundary for stale names; read-side resolvers stay pure.
  * @param channels - The merged channel map (predefined + user channels).
- * @returns Canonical keys whose service selections were stale and reverted. Empty array if all selections are valid. The caller decides whether to persist.
+ * @returns Canonical keys whose choices were pruned or dropped. Empty array if every choice is current. The caller decides whether to persist.
  */
 export function buildServiceGroups(channels: Record<string, ResolvedChannel>): string[] {
 
@@ -558,48 +650,47 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
     }
 
     const variants: ServiceGroup["variants"] = [];
+    const tunings = new Set([tuningOf(canonical)]);
 
-    // Handle user override of the canonical entry. Two scenarios: (A) the user customized properties (station ID, tags, etc.) but the URL still matches a known
-    // service domain - no "Custom" variant needed, just the normal service label with a visual override indicator in the table; (B) the user set a genuinely
-    // non-standard URL - "Custom (domain)" is a real service variant and the :predefined entry gives access to the original service URL.
+    // Handle user override of the canonical entry. In Scenario A the user customized properties (station ID, tags, etc.) but the binding still reads a service the
+    // channel reaches - no "Custom" variant needed, just the normal service label with a visual override indicator in the table. In Scenario B the user set a genuinely
+    // non-standard binding - "Custom (domain)" is a real service variant and the :predefined entry gives access to the original service URL.
     // isUserOverride returned true means predefined exists for canonicalKey (it's defined as `Boolean(predefined) && (channels[key] !== predefined)`). Look it
     // up here and narrow away the undefined so the scenarios below can rely on the predefined reference.
     const predefined = isUserOverride(canonicalKey, channels) ? PREDEFINED_CHANNELS[canonicalKey] : undefined;
 
     if(predefined) {
 
-      const userDomain = extractDomain(canonical.url);
-      const knownDomains = new Set([extractDomain(predefined.url)]);
-
-      for(const variantKey of variantKeys) {
-
-        const variantChannel = channels[variantKey];
-
-        if(variantChannel) {
-
-          knownDomains.add(extractDomain(variantChannel.url));
-        }
-      }
-
-      if(knownDomains.has(userDomain)) {
+      if(isOnEntryService(canonical, [ predefined, ...variantKeys.flatMap((variantKey) => channels[variantKey] ?? []) ])) {
 
         // Scenario A: property override on a known service. The canonical gets the same label as if it weren't overridden. The modified-dot indicator in the
         // table renderer handles the visual distinction.
-        variants.push({ key: canonicalKey, label: getChannelServiceLabel(canonical), tag: resolveServiceTag(canonical) });
+        variants.push(sourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
       } else {
 
-        // Scenario B: genuinely custom URL. "Custom (domain)" is a real service variant. The :predefined entry gives the user a path back to the original
+        // Scenario B: genuinely custom binding. "Custom (domain)" is a real service variant. The :predefined entry gives the user a path back to the original
         // predefined service URL without permanently reverting their other customizations.
-        variants.push({ key: canonicalKey, label: "Custom (" + extractDomain(canonical.url) + ")", tag: resolveServiceTag(canonical) });
-        variants.push({ key: canonicalKey + PREDEFINED_SUFFIX, label: predefined.service ?? getServiceDisplayName(predefined.url),
-          tag: resolveServiceTag(predefined) });
+        variants.push(sourceEntry(canonicalKey, "Custom (" + extractDomain(canonical.url) + ")", canonical, true));
+        variants.push(sourceEntry(canonicalKey + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false));
+        tunings.add(tuningOf(predefined));
       }
     } else {
 
-      variants.push({ key: canonicalKey, label: getChannelServiceLabel(canonical), tag: resolveServiceTag(canonical) });
+      variants.push(sourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
     }
 
     variantKeys.sort();
+
+    // Every catalog variant's tuning is held before the walk, so a user-keyed copy adds no source whichever key sorts first, and the walk keeps the variants' order.
+    for(const variantKey of variantKeys) {
+
+      const variant = channels[variantKey];
+
+      if(variant && Object.hasOwn(PREDEFINED_CHANNELS, variantKey)) {
+
+        tunings.add(tuningOf(variant));
+      }
+    }
 
     for(const variantKey of variantKeys) {
 
@@ -608,7 +699,15 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
       // Defensive: every variantKey in variantKeys came from Pass 1's scan of this same channels map, so the lookup succeeds. The narrowing keeps the types exact.
       if(variant) {
 
-        variants.push({ key: variantKey, label: getChannelServiceLabel(variant), tag: resolveServiceTag(variant) });
+        // A user-keyed copy of an entry the group holds adds no source, because two sources tuning exactly the same thing would only repeat a failed tune. The key stays
+        // in the group map below, so it still resolves to the group, and a catalog variant always adds its entry.
+        if(!Object.hasOwn(PREDEFINED_CHANNELS, variantKey) && tunings.has(tuningOf(variant))) {
+
+          continue;
+        }
+
+        tunings.add(tuningOf(variant));
+        variants.push(sourceEntry(variantKey, getChannelServiceLabel(variant), variant, false));
       }
     }
 
@@ -625,9 +724,9 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
     LOG.debug("config:general", "Service group '%s': variants=%s.", canonicalKey, variants.map((v) => v.key).join(", "));
   }
 
-  // Pass 3: Create groups for user overrides of single-service predefined channels. Only Scenario B (genuinely custom URL) gets a service group - the user needs
-  // a dropdown to switch between their custom URL and the predefined service. Scenario A (property override on the same domain) skips group creation entirely
-  // because there is only one service and no dropdown is needed; the modified-dot indicator in the table renderer signals the override.
+  // Pass 3: Create groups for user overrides of single-service predefined channels. Only Scenario B (genuinely custom binding) gets a service group - the channel
+  // holds two sources, the custom URL and the predefined service, for the user to rank. Scenario A (property override on the channel's own service) skips group creation
+  // entirely because there is only one source to rank; the modified-dot indicator in the table renderer signals the override.
   for(const key of Object.keys(channels)) {
 
     if(serviceGroups.has(key)) {
@@ -650,16 +749,16 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
       continue;
     }
 
-    // Scenario A: URL domain matches the predefined service. No service group needed - renders as a single-service channel with a modified-dot indicator.
-    if(extractDomain(userChannel.url) === extractDomain(predefined.url)) {
+    // Scenario A: the binding reads the predefined service. No service group needed - renders as a single-service channel with a modified-dot indicator.
+    if(isOnEntryService(userChannel, [predefined])) {
 
       continue;
     }
 
-    // Scenario B: genuinely custom URL. Create a 2-entry group so the user can switch between their custom URL and the predefined service.
+    // Scenario B: genuinely custom binding. Create a 2-entry group so the user can switch between their custom URL and the predefined service.
     const variants: ServiceGroup["variants"] = [
-      { key, label: "Custom (" + extractDomain(userChannel.url) + ")", tag: resolveServiceTag(userChannel) },
-      { key: key + PREDEFINED_SUFFIX, label: predefined.service ?? getServiceDisplayName(predefined.url), tag: resolveServiceTag(predefined) }
+      sourceEntry(key, "Custom (" + extractDomain(userChannel.url) + ")", userChannel, true),
+      sourceEntry(key + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false)
     ];
 
     const group: ServiceGroup = { canonicalKey: key, variants };
@@ -694,27 +793,64 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
     }
   }
 
-  // Validate stored service selections against the rebuilt groups. Any selection whose variant key is not present in the group is stale and reverted to the
-  // canonical default. The caller decides whether to persist based on whether any keys were cleaned.
+  // Read the stored choices against the rebuilt groups, in the cache. The caller decides whether to persist based on whether any keys were cleaned.
   const staleKeys: string[] = [];
 
-  for(const [ canonicalKey, selection ] of serviceSelections) {
+  for(const [ canonicalKey, choice ] of channelSources) {
 
-    const group = serviceGroups.get(canonicalKey);
+    // A choice whose channel is gone drops whatever it holds, because no channel is left for any of it to apply to.
+    const pruned = ownEntry(channels, canonicalKey) ? pruneChoice(choice, new Set(listSources(canonicalKey).map((source) => source.key))) : null;
 
-    if(!group?.variants.some((v) => v.key === selection)) {
+    if(!pruned) {
 
-      LOG.warn("Service selection '%s' for channel '%s' is no longer valid. Reverting to default.", selection, canonicalKey);
-      serviceSelections.delete(canonicalKey);
+      channelSources.delete(canonicalKey);
+      staleKeys.push(canonicalKey);
+    } else if(pruned !== choice) {
+
+      channelSources.set(canonicalKey, pruned);
       staleKeys.push(canonicalKey);
     }
+  }
+
+  if(staleKeys.length > 0) {
+
+    LOG.warn("Dropped the channel source choices that name sources their channels no longer hold: %s.", staleKeys.join(", "));
   }
 
   return staleKeys;
 }
 
-// Module-load side effect: a profile or domain write moves the tags and labels a group holds and leaves its keys alone, so the rebuild reads the last merged map and
-// finds no selection stale.
+/**
+ * Prunes a choice to the sources held. A list left empty goes, and a choice left holding nothing answers null.
+ * @param choice - The choice to prune.
+ * @param held - The source keys it may name.
+ * @returns The choice unchanged when it names only held sources, its pruned copy otherwise, or null when nothing is left.
+ */
+export function pruneChoice(choice: ChannelSourceChoice, held: ReadonlySet<string>): Nullable<ChannelSourceChoice> {
+
+  const first = choice.first?.filter((key) => held.has(key));
+  const off = choice.off?.filter((key) => held.has(key));
+
+  if(!first?.length && !off?.length && (choice.automaticRanking === undefined)) {
+
+    return null;
+  }
+
+  if((first?.length === choice.first?.length) && (off?.length === choice.off?.length)) {
+
+    return choice;
+  }
+
+  return {
+
+    ...((choice.automaticRanking === undefined) ? {} : { automaticRanking: choice.automaticRanking }),
+    ...(first?.length ? { first } : {}),
+    ...(off?.length ? { off } : {})
+  };
+}
+
+// Module-load side effect: a profile or domain write moves the tags and labels a group holds, so the rebuild reads the last merged map. Only an override whose service
+// the write moves can change a group's keys, and a name that change prunes leaves the cache at once and the file at the next boot.
 subscribeToProfileWrites(() => {
 
   buildServiceGroups(channelsRef);
@@ -783,7 +919,7 @@ function readBuiltinDomainField<K extends keyof BuiltinDomainConfig>(url: string
 /**
  * Resolves a URL to a friendly service display name. Checks builtin DOMAIN_CONFIG first for a stable, well-known service name, then falls back to
  * getDomainConfig() which includes user domain mappings. This ordering prevents user domain overrides from corrupting display labels for predefined channel
- * variants - a user mapping a builtin domain to a custom profile should not rename every service dropdown entry that uses that domain.
+ * variants - a user mapping a builtin domain to a custom profile should not rename every channel source on that domain.
  * @param url - The URL to resolve a service display name for.
  * @returns The service display name, or the concise domain if no service name is configured.
  */
@@ -927,134 +1063,292 @@ export function getCanonicalKey(key: string): string {
 }
 
 /**
- * Hydrates the in-memory selections cache from a serialized record. Called by mutateChannels' post-write hook (with the freshly-written disk state) and by
- * initializeUserChannels at startup. Never called by route code directly - mutations go through setServiceSelection (single) or mutateServiceSelections (bulk).
- * @param selections - Service selections keyed by canonical channel key.
+ * Hydrates the in-memory choices cache from a serialized record. Called by mutateChannels' post-write hook (with the freshly-written disk state) and by
+ * initializeUserChannels at startup. Never called by route code directly - mutations go through setFirstSource or a mutateChannels of their own.
+ * @param sources - Source choices keyed by canonical channel key.
  */
-export function setServiceSelections(selections: Record<string, string>): void {
+export function setChannelSources(sources: Record<string, ChannelSourceChoice>): void {
 
-  serviceSelections = new Map(Object.entries(selections));
+  channelSources = new Map(Object.entries(sources));
 }
 
 /**
- * Gets all service selections from the in-memory cache. The cache is hydrated from the written data on every successful mutate, and buildServiceGroups may
- * then revert stale selections in the cache ahead of the file. Startup persists that cleanup.
- * @returns Copy of the service selections object.
+ * Gets every channel's source choice from the in-memory cache. The cache is hydrated from the written data on every successful mutate, and buildServiceGroups may
+ * then prune stale names in the cache ahead of the file. Startup persists that cleanup.
+ * @returns Copy of the choices object.
  */
-export function getServiceSelections(): Record<string, string> {
+export function getChannelSources(): Record<string, ChannelSourceChoice> {
 
-  return Object.fromEntries(serviceSelections);
+  return Object.fromEntries(channelSources);
 }
 
 /**
- * Gets the service selection for a specific channel.
+ * Gets a channel's stored source choice from the cache, the one read a table row takes, so a row copies no record.
  * @param canonicalKey - The canonical channel key.
- * @returns The selected service key, or undefined if using the default.
+ * @returns The cached choice itself, or undefined when the channel holds none.
  */
-export function getServiceSelection(canonicalKey: string): string | undefined {
+export function getChannelSource(canonicalKey: string): Readonly<ChannelSourceChoice> | undefined {
 
-  return serviceSelections.get(canonicalKey);
-}
-
-/* The default selection lookup consults the module-level serviceSelections cache, which mirrors the last committed configuration. Injecting it as a default
- * parameter of resolveServiceKey keeps every read-only caller (the tuning, playlist, and table-rendering hot paths) unchanged, while letting a caller resolve a
- * channel under a selection the cache does not hold. It is a stable module const so the default carries no per-call allocation on the hot path.
- */
-const readModuleServiceSelection = (canonicalKey: string): string | undefined => serviceSelections.get(canonicalKey);
-
-// The selection lookup that finds no selection for any channel, so resolveServiceKey resolves a channel the way it resolves once its selection is cleared.
-const readNoServiceSelection = (): undefined => undefined;
-
-/**
- * Resolves a canonical channel key to the actual channel key based on the current service selection. If a specific service is selected for this channel, returns
- * that service's key; otherwise the canonical key (default service). When the service filter is active, falls back to the first enabled variant if the selected
- * service is filtered out.
- *
- * The selection source is injected via getSelection, defaulting to the committed module cache. Stale-selection cleanup belongs to buildServiceGroups(), which
- * validates stored selections against the rebuilt variant structure on startup and after runtime mutations. A caller that needs the resolution under a
- * selection the cache does not hold passes its own lookup: hasAlternativeService passes readNoServiceSelection to resolve a channel as it stands once its
- * selection is cleared, which is how the browse remove decides inside the mutation that clears the selection, where the committed cache would still resolve
- * to the just-removed variant.
- * @param canonicalKey - The canonical channel key.
- * @param getSelection - Looks up the stored selection for a canonical key. Defaults to the committed module cache; pass another lookup to resolve under a
- *   selection the cache does not hold.
- * @returns The resolved service key to use for streaming.
- */
-export function resolveServiceKey(canonicalKey: string, getSelection: (canonicalKey: string) => string | undefined = readModuleServiceSelection): string {
-
-  const selection = getSelection(canonicalKey);
-
-  // No selection stored - use the canonical key (default service). If the canonical's service tag is filtered out, fall back to the first enabled variant.
-  if(!selection) {
-
-    if((enabledServices.length > 0) && !isServiceTagEnabled(getServiceTagForChannel(canonicalKey))) {
-
-      return findFirstEnabledVariant(canonicalKey) ?? canonicalKey;
-    }
-
-    return canonicalKey;
-  }
-
-  // Valid selection - if its service tag is filtered out, fall back to the first enabled variant.
-  if((enabledServices.length > 0) && !isServiceTagEnabled(getServiceTagForChannel(selection))) {
-
-    return findFirstEnabledVariant(canonicalKey) ?? selection;
-  }
-
-  return selection;
+  return channelSources.get(canonicalKey);
 }
 
 /**
- * Reports whether a channel resolves to a service other than the given one once its service selection is cleared: to the first enabled variant other than a
- * :predefined entry when the filter excludes the canonical's service and such a variant exists, and to the canonical default otherwise. The browse modal's
- * remove action clears the selection and disables or deletes the channel when this is false, and the browse lineup reports the same answer to the client as the
- * channel's alternatives, so the modal's preview of an uncheck and the remove read one decision.
- * @param canonicalKey - The canonical channel key.
- * @param serviceTag - The service tag being removed.
- * @returns True when the channel keeps a service other than serviceTag with no selection stored.
+ * Reports whether a choice holds an order of the channel's own: a `first` or an `off` with a name in it. Every reader of an own order takes this test, because a
+ * stored empty list or a lone automatic-ranking choice leaves the channel following the list.
+ * @param choice - The stored choice, undefined for a channel with none.
+ * @returns True when the choice names a source.
  */
-export function hasAlternativeService(canonicalKey: string, serviceTag: string): boolean {
+export function hasOwnOrder(choice: Readonly<ChannelSourceChoice> | undefined): boolean {
 
-  return getServiceTagForChannel(resolveServiceKey(canonicalKey, readNoServiceSelection)) !== serviceTag;
+  return ((choice?.first?.length ?? 0) > 0) || ((choice?.off?.length ?? 0) > 0);
 }
 
 /**
- * Finds the first enabled variant for a channel when the current selection's service is filtered out. Iterates the group's variants and returns the first whose
- * service tag is enabled.
- * @param canonicalKey - The canonical channel key.
- * @returns The first enabled variant key, or undefined if none are enabled.
+ * Counts the channels holding an order of their own.
+ * @returns The number of stored choices that name a source.
  */
-function findFirstEnabledVariant(canonicalKey: string): string | undefined {
+export function countOwnOrders(): number {
+
+  return Array.from(channelSources.values()).filter((choice) => hasOwnOrder(choice)).length;
+}
+
+/**
+ * Lists a channel's sources: its group's entries in group order, or the one entry a channel with no group is.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The sources.
+ */
+function listSources(canonicalKey: string): ServiceGroup["variants"] {
 
   const group = serviceGroups.get(canonicalKey);
 
-  if(!group) {
+  if(group) {
 
-    return undefined;
+    return group.variants;
   }
 
-  for(const variant of group.variants) {
+  const channel = resolveLookupChannel(canonicalKey);
+  const tag = getServiceTagForChannel(canonicalKey);
 
-    // The :predefined entry is the path back to the original service rather than a service the channel offers, so the filter fallback never lands on it.
-    if(hasPredefinedSuffix(variant.key)) {
+  return [{ custom: false, key: canonicalKey, label: "", listTag: channel ? listTagOf(canonicalKey, channel, tag) : tag, tag }];
+}
 
-      continue;
-    }
+// A group's entries carry the labels buildServiceGroups computed, and the one entry a channel with no group is carries none, so a surface that names a source fills it
+// here.
+function withSourceLabels<T extends SourceEntry>(canonicalKey: string, sources: readonly T[]): readonly T[] {
 
-    if(isServiceTagEnabled(variant.tag)) {
+  const channel = serviceGroups.has(canonicalKey) ? undefined : resolveLookupChannel(canonicalKey);
 
-      return variant.key;
+  return channel ? sources.map((source) => ({ ...source, label: getChannelServiceLabel(channel) })) : sources;
+}
+
+/**
+ * Lists a channel's sources for a surface that names them: its group's entries in group order, or the one entry a channel with no group is, labeled.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The sources.
+ */
+export function listChannelSources(canonicalKey: string): readonly SourceEntry[] {
+
+  return withSourceLabels(canonicalKey, listSources(canonicalKey));
+}
+
+// A source's place in the rank: a custom source ahead of everything, then the list's position, which a list leaving out Channel Website reads as first.
+function sourceRank(source: SourceEntry): number {
+
+  return source.custom ? -2 : serviceOrder.indexOf(source.listTag);
+}
+
+/**
+ * Ranks the entries the list holds: the named ones lead in the order they are named, then a custom source, then the rest by the list's position in a stable sort. The
+ * rank reads the list on each call and holds no state, so a boundary moves only what it reads. A list not chosen yet holds no tag, so every other source ties and the
+ * group's own order stands, canonical first, which is how such an install tunes with no branch for it. A chosen list that leaves out Channel Website ranks it first,
+ * since the list cannot unlist it. A write ranks the entries it is about to leave through this as well, so what it stores reads the same order back.
+ * @param sources - The channel's entries in group order.
+ * @param first - The keys the channel names first.
+ * @returns The entries the list holds, ranked.
+ */
+export function rankListedSources(sources: readonly SourceEntry[], first: readonly string[] | undefined): SourceEntry[] {
+
+  const listed = new Map(sources.filter((source) => isServiceTagEnabled(source.listTag)).map((source) => [ source.key, source ]));
+  const named: SourceEntry[] = [];
+
+  for(const key of new Set(first)) {
+
+    const source = listed.get(key);
+
+    if(source) {
+
+      named.push(source);
+      listed.delete(key);
     }
   }
 
-  return undefined;
+  return [ ...named, ...Array.from(listed.values()).toSorted((a, b) => sourceRank(a) - sourceRank(b)) ];
+}
+
+// The sources the list holds for a channel, ranked, the ones switched off held in the place they would take.
+function orderSources(canonicalKey: string, choice: Readonly<ChannelSourceChoice> | undefined = channelSources.get(canonicalKey)): SourceEntry[] {
+
+  return rankListedSources(listSources(canonicalKey), choice?.first);
+}
+
+// Eligible is what a tune may try: a listed source not switched off.
+function rankSources(canonicalKey: string): readonly string[] {
+
+  const off = new Set(channelSources.get(canonicalKey)?.off);
+
+  return orderSources(canonicalKey).filter((source) => !off.has(source.key)).map((source) => source.key);
+}
+
+/**
+ * Gets a channel's sources as its own order shows them: every source the list holds, ranked, each switched-off one in its place.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The rows in order, each with its switch read.
+ */
+export function getSourceRows(canonicalKey: string): readonly SourceRow[] {
+
+  const off = new Set(channelSources.get(canonicalKey)?.off);
+
+  return withSourceLabels(canonicalKey, orderSources(canonicalKey).map((source) => ({ ...source, off: off.has(source.key) })));
+}
+
+/**
+ * Gets the rows a channel with no order of its own would show: what a reset of its order leaves, every source on.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The rows in the list's order, every switch on.
+ */
+export function getDefaultSourceRows(canonicalKey: string): readonly SourceRow[] {
+
+  return withSourceLabels(canonicalKey, orderSources(canonicalKey, {}).map((source) => ({ ...source, off: false })));
+}
+
+/**
+ * Gets the sources of a channel the list leaves out, in group order.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The sources on services the list does not hold.
+ */
+export function getUnlistedSources(canonicalKey: string): readonly SourceEntry[] {
+
+  return listChannelSources(canonicalKey).filter((source) => !isServiceTagEnabled(source.listTag));
+}
+
+/**
+ * Gets the sources a tune of this key walks, in order: its effective order, cut to its head while no list is saved, because no list means no fallback. This is the one
+ * read of what a tune walks, for every surface that names what follows the first source.
+ * @param key - The canonical channel key or a variant key.
+ * @returns The source keys in order, empty when the channel has no eligible source.
+ */
+export function getTuneWalk(key: string): readonly string[] {
+
+  const order = getEffectiveOrder(key);
+
+  return (serviceOrder.length === 0) ? order.slice(0, 1) : order;
+}
+
+/**
+ * Reads whether a channel has a source a tune could try, and when it has none, why. A channel with a source off and the rest on unchecked services reads as sources off,
+ * because a source the list holds is there for the user to switch back on.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The channel's availability.
+ */
+export function getChannelAvailability(canonicalKey: string): ChannelAvailability {
+
+  if(isChannelAvailableByService(canonicalKey)) {
+
+    return "available";
+  }
+
+  return listSources(canonicalKey).some((source) => isServiceTagEnabled(source.listTag)) ? "sourcesOff" : "unlisted";
+}
+
+/**
+ * Computes the shortest `first` that reproduces an order: the longest tail of the order already in the default rank (the rank, then group order) stays unnamed, so a
+ * service checked later or a list reordered later still moves through it. The answer reads the running list, and the sources are the caller's, so a write ranks what it
+ * leaves.
+ * @param order - The whole order asked for, every key one of the sources.
+ * @param sources - The channel's entries in group order.
+ * @returns The keys to name first.
+ */
+export function shortestFirst(order: readonly string[], sources: readonly SourceEntry[]): string[] {
+
+  const positions = new Map(sources.map((source, index) => [ source.key, { index, rank: sourceRank(source) } ]));
+  const placed = order.map((key) => positions.get(key));
+  let tail = order.length - 1;
+
+  while(tail > 0) {
+
+    const left = placed[tail - 1];
+    const right = placed[tail];
+
+    if(!left || !right || (left.rank > right.rank) || ((left.rank === right.rank) && (left.index > right.index))) {
+
+      break;
+    }
+
+    tail--;
+  }
+
+  return order.slice(0, Math.max(tail, 0));
+}
+
+/**
+ * Gets the sources a tune of this key walks, in order: every eligible source of the channel, ranked. A variant key answers itself first when it is eligible, so a URL
+ * naming a source tunes that source.
+ * @param key - The canonical channel key or a variant key.
+ * @returns The source keys in order, empty when the channel has no eligible source.
+ */
+export function getEffectiveOrder(key: string): readonly string[] {
+
+  const group = serviceGroups.get(key);
+
+  if(group && (group.canonicalKey !== key)) {
+
+    const order = rankSources(group.canonicalKey);
+
+    return order.includes(key) ? [ key, ...order.filter((source) => source !== key) ] : order;
+  }
+
+  return rankSources(key);
+}
+
+/**
+ * Gets the source the next tune of this key tries first.
+ * @param key - The canonical channel key or a variant key.
+ * @returns The head of the effective order, or the key itself when the channel has no eligible source.
+ */
+export function getFirstSource(key: string): string {
+
+  return getEffectiveOrder(key)[0] ?? key;
+}
+
+/**
+ * Gets the tag the service list ranks a source under.
+ * @param sourceKey - The source's key, from an effective order.
+ * @returns The source's list tag, or its service tag for a key its channel's group does not list.
+ */
+export function getSourceListTag(sourceKey: string): string {
+
+  const baseKey = stripPredefinedSuffix(sourceKey);
+
+  return listSources(baseKey).find((source) => source.key === sourceKey)?.listTag ?? getServiceTagForChannel(sourceKey);
+}
+
+/**
+ * Reports whether a channel holds an entry on a service other than the given one, eligible or not, which decides whether removing the service leaves a user channel
+ * anything to tune.
+ * @param canonicalKey - The canonical channel key.
+ * @param serviceTag - The service tag being removed.
+ * @returns True when the channel holds a source on another service.
+ */
+export function hasAlternativeService(canonicalKey: string, serviceTag: string): boolean {
+
+  return listSources(canonicalKey).some((source) => source.tag !== serviceTag);
 }
 
 /**
  * Gets a channel with inheritance applied. Variant inheritance is resolved at load time by getMergedChannelMap in userChannels.ts (through resolveVariant) -
  * entries in channelsRef are already fully merged with their canonical (variant values win when set, canonical fills in the rest). This function is a thin
- * accessor that also handles the synthetic :predefined suffix used when a user overrides a canonical but the service dropdown references the original
- * predefined variant.
+ * accessor that also handles the synthetic :predefined suffix used when a user overrides a canonical and the channel's sources keep the original
+ * predefined variant beside it.
  * @param key - The channel key (canonical, variant, or :predefined suffix).
  * @returns The complete channel, or undefined if the channel doesn't exist.
  */

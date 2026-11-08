@@ -7,7 +7,7 @@
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mutateEnabledServices } from "../../../src/config/services.ts";
+import { mutateServiceOrder } from "../../../src/config/services.ts";
 
 describe("POST /config/channels/auto-number", () => {
 
@@ -176,7 +176,7 @@ describe("bulk operations × service filter scoping", () => {
    * and then running a bulk operation expects the bulk to apply to what they see, not to the full catalog. This is the UX contract that a filter-scoping
    * regression would violate.
    *
-   * The canonical fixture for this suite: enabledServices = ["hulu"]. abcnews has variants { cox, directv, hulu, sling, xfinity, yttv } and no site, so its
+   * The canonical fixture for this suite: serviceOrder = ["hulu"]. abcnews has variants { cox, directv, hulu, sling, xfinity, yttv } and no site, so its
    * service tag set excludes "direct"; the service filter is the only thing that determines whether abcnews appears in getVisibleChannels. amcthrillers has
    * only { sling, yttv } and no site, so it has no overlap with the filter and falls out of getVisibleChannels. Channels with a "site" entry (e.g., abc) are
    * excluded from this fixture because their "direct" service tag is structurally always enabled by design, which would mask the filter-scoping rule under
@@ -193,9 +193,9 @@ describe("bulk operations × service filter scoping", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    // Apply a filter that includes abcnews (has a hulu variant) and excludes amcthrillers (sling + yttv only). mutateEnabledServices owns both the persistence
+    // Apply a filter that includes abcnews (has a hulu variant) and excludes amcthrillers (sling + yttv only). mutateServiceOrder owns both the persistence
     // write and the in-memory cache that getVisibleChannels reads through, so isPredefinedChannelDisabled / isChannelAvailableByService take effect immediately.
-    await mutateEnabledServices(["hulu"]);
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
@@ -216,7 +216,7 @@ describe("bulk operations × service filter scoping", () => {
       assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers (filtered out) must not receive a channelNumber");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -228,7 +228,7 @@ describe("bulk operations × service filter scoping", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    await mutateEnabledServices(["hulu"]);
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
@@ -249,7 +249,7 @@ describe("bulk operations × service filter scoping", () => {
       assert.equal(amcThrillers?.hdhrEnabled, undefined, "amcthrillers (filtered out) must remain at the predefined default (no entry needed)");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -261,7 +261,7 @@ describe("bulk operations × service filter scoping", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    await mutateEnabledServices(["hulu"]);
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
@@ -286,7 +286,7 @@ describe("bulk operations × service filter scoping", () => {
       assert.equal(amcThrillers?.tags?.includes("Sports") ?? false, false, "amcthrillers (filtered out) must not have Sports added");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 
@@ -303,7 +303,7 @@ describe("bulk operations × service filter scoping", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    await mutateEnabledServices(["hulu"]);
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
@@ -317,7 +317,7 @@ describe("bulk operations × service filter scoping", () => {
 
       // Clear the filter, whether or not the auto-number call answered. Subsequent reads see the union of visible (numbered) and previously-filtered-out
       // (un-numbered) channels.
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
 
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;

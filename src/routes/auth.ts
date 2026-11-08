@@ -4,7 +4,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
-import { getAllServiceTags, getResolvedChannel, resolveServiceKey } from "../config/services.ts";
+import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config/services.ts";
 import { getProviderBySlug, resolveProviderAuthDomain } from "../browser/channelSelection.ts";
 import { readRequestBody, readTextField, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
@@ -113,8 +113,8 @@ export function setupAuthEndpoint(app: Express): void {
 
     if(channelKey) {
 
-      // Resolve service selection and get the channel. This respects both user-defined channel overrides and service selections (e.g., Disney+ vs ESPN.com).
-      const resolvedKey = resolveServiceKey(channelKey);
+      // Take the channel's first source and get the channel. This respects both user-defined channel overrides and its source order (e.g., Disney+ vs ESPN.com).
+      const resolvedKey = getFirstSource(channelKey);
       const channel = getResolvedChannel(resolvedKey);
 
       if(!channel) {

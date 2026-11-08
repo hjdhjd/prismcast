@@ -1582,7 +1582,7 @@ describe("config.ts: the columns and the service filter a page is served with", 
 
       tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").getAttribute('data-tag')") as string;
       await postJson(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
-      await postJson(saving, "/config/service-filter", { enabledServices: [tag] });
+      await postJson(saving, "/config/service-order", { services: [tag] });
     }
 
     await using ctx = await setupConfigRuntime();
@@ -1598,7 +1598,7 @@ describe("config.ts: the columns and the service filter a page is served with", 
       assert.deepEqual(checkedServices(), [tag], "precondition: the served menu checks the saved service alone");
 
       routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false },
-        "/config/service-filter": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
+        "/config/service-order": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
       ctx.evaluate("(() => { const cb = document.querySelector('.column-picker-menu input[data-col-field=\"stationId\"]'); cb.checked = true;" +
         " window.toggleColumn(cb); })();");
       await ctx.flushAsync();
@@ -1617,7 +1617,7 @@ describe("config.ts: the columns and the service filter a page is served with", 
     } finally {
 
       await postJson(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
-      await postJson(ctx, "/config/service-filter", { enabledServices: [] });
+      await postJson(ctx, "/config/service-order", { services: [] });
     }
   });
 });

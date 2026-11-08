@@ -103,6 +103,7 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
       clientAddress: req.ip ?? req.socket.remoteAddress ?? null,
       mpegTsClient: true,
       profileOverride: req.query["profile"] as string | undefined,
+      sourceKey: validation.sourceKey,
       url: validation.channel.url
     });
   } catch(error) {

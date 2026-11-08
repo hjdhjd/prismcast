@@ -249,11 +249,6 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "that Channels DVR imports &mdash; set it before adding the playlist source in the <a href=\"#overview\">Quick Start</a>. You can also filter ",
     "programmatically using the <code>?service=</code> query parameter on the playlist URL.</p>",
 
-    "<h4>Bulk Operations</h4>",
-    "<p>The <strong>Set all channels to</strong> dropdown on the <a href=\"#channels\">Channels tab</a> toolbar switches every multi-service channel ",
-    "to a single service at once. This is useful when you want all channels routed through one streaming service. The operation can be undone by ",
-    "switching individual channels back or selecting a different service from the same dropdown.</p>",
-
     "<h4>User-Defined Channels</h4>",
     "<p>You can add custom channels for any streaming site. Provide a URL, select a site profile, and PrismCast will capture it. For sites with ",
     "multiple live channels (like a live TV service), the <strong>Channel Selector</strong> field tells PrismCast which channel to tune to &mdash; ",
@@ -510,7 +505,7 @@ export function generateApiReferenceContent(): string {
     "<span class=\"api-index-desc\">Channel discovery, service selection, and playlist filtering.</span>",
     "<a href=\"#api-services\"><code>GET /services/:slug/channels</code></a>",
     "<a href=\"#api-services\"><code>PUT /config/channels/:key/service</code></a>",
-    "<a href=\"#api-services\"><code>POST /config/service-filter</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/service-order</code></a>",
     "</div>",
 
     "<div class=\"api-index-group\">",
@@ -705,20 +700,10 @@ export function generateApiReferenceContent(): string {
     "<td>Update service selection for a multi-service channel. Body: <code>{ \"service\": \"nbc-hulu\" }</code></td>",
     "</tr>",
     "<tr>",
-    "<td class=\"endpoint\"><code>POST /config/service-filter</code></td>",
-    "<td>Set enabled service tags. Body: <code>{ \"enabledServices\": [\"hulu\", \"yttv\"] }</code>. An empty array enables every service, and " +
+    "<td class=\"endpoint\"><code>POST /config/service-order</code></td>",
+    "<td>Set your services, in rank order. Body: <code>{ \"services\": [\"direct\", \"hulu\", \"yttv\"] }</code>. An empty array enables every service, and " +
     "<code>[\"direct\"]</code> the channel websites alone. " +
     "Each service the new list adds has its channel guide read at once, even while a stream runs.</td>",
-    "</tr>",
-    "<tr>",
-    "<td class=\"endpoint\"><code>POST /config/service-bulk-assign</code></td>",
-    "<td>Assign a service to all multi-service channels. Body: <code>{ \"service\": \"hulu\" }</code>. " +
-    "Returns <code>{ affected, previousSelections, selections }</code></td>",
-    "</tr>",
-    "<tr>",
-    "<td class=\"endpoint\"><code>POST /config/service-bulk-restore</code></td>",
-    "<td>Restore previous service selections (undo bulk assign). Body: <code>{ \"selections\": { \"nbc\": \"nbc-hulu\", \"fox\": null } }</code>. " +
-    "A <code>null</code> value restores the channel to its default service.</td>",
     "</tr>",
     "</table>",
     "</div>",

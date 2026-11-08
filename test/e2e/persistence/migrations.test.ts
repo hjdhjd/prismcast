@@ -18,20 +18,20 @@ import type { CanonicalChannel, VariantChannel } from "../../../src/types/index.
 import { createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { ensureAllMigrated, snapshotAllForRelease } from "../../../src/config/persistence.ts";
-import { getServiceGroup, getServiceSelection } from "../../../src/config/services.ts";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { mutateChannels, readChannels } from "../../../src/config/userChannels.ts";
 import { CURRENT_CONFIG_SCHEMA_VERSION } from "../../../src/config/userConfig.ts";
 import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
+import { getServiceGroup } from "../../../src/config/services.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 describe("persistence migrations", () => {
 
-  test("v1 channels file with no schemaVersion field migrates to v4 and records the audit trail", async () => {
+  test("v1 channels file with no schemaVersion field migrates to v5 and records the audit trail", async () => {
 
     /* Seed: a v1-shape channels.json (no schemaVersion key). The framework's parser treats absent schemaVersion as 1, so the runner must apply every migration
-     * in sequence. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 4 and a migrationsApplied
+     * in sequence. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 5 and a migrationsApplied
      * audit list with every description in order.
      */
     await using ctx = await createIntegrationContext();
@@ -46,18 +46,19 @@ describe("persistence migrations", () => {
     const persisted = await readPersistedJson(ctx, "channels.json");
 
     assert.ok((typeof persisted === "object") && (persisted !== null), "channels.json should be a JSON object");
-    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 4, "schemaVersion should be at the current version");
+    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 5, "schemaVersion should be at the current version");
 
     const migrationsApplied = (persisted as { migrationsApplied?: unknown }).migrationsApplied;
 
     assert.ok(Array.isArray(migrationsApplied), "migrationsApplied audit trail should be present");
-    assert.equal(migrationsApplied.length, 3, "every migration should have been applied (v1->v2, v2->v3 and v3->v4)");
+    assert.equal(migrationsApplied.length, 4, "every migration should have been applied (v1->v2, v2->v3, v3->v4 and v4->v5)");
     assert.match(migrationsApplied[0] as string, /canonicalKey/i, "first migration should be the canonicalKey stamping");
     assert.match(migrationsApplied[1] as string, /foxcom|foxone/i, "second migration should be the foxcom rename");
     assert.match(migrationsApplied[2] as string, /duplicate/i, "third migration should be the duplicate removal");
+    assert.match(migrationsApplied[3] as string, /selection/i, "fourth migration should be the selection reset");
   });
 
-  test("v2 channels with foxcom service selection rename to foxone after migration", async () => {
+  test("v2 channels with a foxcom service selection chain through the rename and the reset, which counts it once", async () => {
 
     /* Seed a v2-shape channels.json with a serviceSelection referencing a -foxcom variant on the fox canonical. The v2->v3 migration renames it to -foxone.
      * We use the fox canonical specifically because it's a real predefined canonical with a real fox-foxone variant - any other canonical would have its
@@ -72,13 +73,24 @@ describe("persistence migrations", () => {
       serviceSelections: { fox: "fox-foxcom" }
     });
 
+    const warnings: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.level === "warn") {
+
+        warnings.push(entry.message);
+      }
+    });
+
     await initializePersistence(ctx);
+    unsubscribe();
 
-    const persisted = await readPersistedJson(ctx, "channels.json");
-    const selections = (persisted as { serviceSelections?: Record<string, string> }).serviceSelections;
+    const persisted = await readPersistedJson(ctx, "channels.json") as { channelSources?: unknown; serviceSelections?: unknown };
 
-    assert.ok(selections, "serviceSelections should still be present after migration");
-    assert.equal(selections["fox"], "fox-foxone", "fox-foxcom should rename to fox-foxone");
+    assert.equal(persisted.serviceSelections, undefined, "the selections are gone from the file");
+    assert.equal(persisted.channelSources, undefined, "and the reset names no source for the channel");
+    assert.equal(warnings.filter((line) => line.startsWith("The upgrade to channel sources reset the service choice of 1 channel.")).length, 1,
+      "one warning counts the selection");
   });
 
   test("foxcom-suffixed channel keys are renamed to foxone-suffixed during v2->v3", async () => {
@@ -107,7 +119,7 @@ describe("persistence migrations", () => {
 
   test("a file already at the current schema version is a no-op (repeat-safe)", async () => {
 
-    /* Seed a file that already declares schemaVersion: 4. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
+    /* Seed a file that already declares schemaVersion: 5. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
      * also re-call initializePersistence a second time to prove no migrations are re-applied even after a full reload cycle.
      */
     await using ctx = await createIntegrationContext();
@@ -115,14 +127,14 @@ describe("persistence migrations", () => {
     await writePersistedJson(ctx, "channels.json", {
 
       migrationsApplied: ["seeded-historical-entry"],
-      schemaVersion: 4
+      schemaVersion: 5
     });
 
     await initializePersistence(ctx);
 
     const after = await readPersistedJson(ctx, "channels.json") as { migrationsApplied: unknown[]; schemaVersion: number };
 
-    assert.equal(after.schemaVersion, 4, "schemaVersion should still be 4");
+    assert.equal(after.schemaVersion, 5, "schemaVersion should still be 5");
     assert.deepEqual(after.migrationsApplied, ["seeded-historical-entry"], "no new migrations should be appended when already at current");
   });
 
@@ -158,7 +170,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
    *      that carries migrations (config.json's enabledProviders/foxcom/dvrHost migrations and channels.json's canonicalKey/foxcom-rename/duplicate-removal
    *      migrations) so the runner's contract holds independent of which store registers it.
    *
-   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v4 channels.json must skip every one. The skip-fully-current
+   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v5 channels.json must skip every one. The skip-fully-current
    *      case is covered by the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the
    *      runner's version-walking loop is asserted end-to-end.
    *
@@ -174,15 +186,17 @@ describe("persistence migrations - chain ordering and repeat safety across store
   const CONFIG_V3_DESCRIPTION = "Move dvrHost into channelsDvr.host (split legacy host:port format)";
   const CONFIG_V4_DESCRIPTION = "Drop the retired capture mode setting";
   const CONFIG_V5_DESCRIPTION = "Drop the retired channel lineup precaching list";
+  const CONFIG_V6_DESCRIPTION = "Rename the service filter to the ordered service list and mark the upgrade to order it";
   const CHANNELS_V2_DESCRIPTION = "Stamp canonicalKey on legacy user channel variant entries";
   const CHANNELS_V3_DESCRIPTION = "Rename foxcom service references to foxone and persist legacy field name cleanup";
   const CHANNELS_V4_DESCRIPTION = "Remove duplicate channel variants and repoint their selections";
+  const CHANNELS_V5_DESCRIPTION = "Reset every channel's service selection to the new source order";
 
   test("v1 config.json with v2 + v3 legacy fields chains both transformations and records descriptions in version order", async () => {
 
-    /* Seed a config.json with no schemaVersion (treated as v1), an enabledProviders array (v2 renames to enabledServices and remaps foxcom -> foxone), AND a
-     * legacy dvrHost with an embedded port (v3 splits into channelsDvr.host + channelsDvr.port). After ensureAllMigrated runs, all three transformations must be
-     * visible together and migrationsApplied must list every migration's description from v2 on, in version order.
+    /* Seed a config.json with no schemaVersion (treated as v1), an enabledProviders array (v2 renames to enabledServices and remaps foxcom -> foxone, and v6 renames that
+     * to serviceOrder), AND a legacy dvrHost with an embedded port (v3 splits into channelsDvr.host + channelsDvr.port). After ensureAllMigrated runs, all three
+     * transformations must be visible together and migrationsApplied must list every migration's description from v2 on, in version order.
      */
     await using ctx = await createIntegrationContext();
 
@@ -197,7 +211,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
     await initializePersistence(ctx);
 
     const persisted = await readPersistedJson(ctx, "config.json") as {
-      channels?: { enabledServices?: unknown[]; enabledProviders?: unknown };
+      channels?: { enabledProviders?: unknown; enabledServices?: unknown; serviceOrder?: unknown[] };
       channelsDvr?: { host?: string; port?: number };
       migrationsApplied?: unknown[];
       schemaVersion?: number;
@@ -207,7 +221,8 @@ describe("persistence migrations - chain ordering and repeat safety across store
 
     // v2's transformations: enabledProviders renamed AND foxcom remapped to foxone.
     assert.equal(persisted.channels?.enabledProviders, undefined, "legacy enabledProviders key should be deleted by v2");
-    assert.deepEqual(persisted.channels?.enabledServices, [ "hulu", "foxone" ], "v2 should rename enabledProviders and remap foxcom to foxone");
+    assert.deepEqual(persisted.channels?.serviceOrder, [ "hulu", "foxone" ], "v2 and v6 should rename enabledProviders and v2 remap foxcom to foxone");
+    assert.equal(persisted.channels.enabledServices, undefined, "v6 should delete the name v2 gave it");
 
     // v3's transformation: dvrHost split into channelsDvr.host + channelsDvr.port.
     const channelsDvr = persisted.channelsDvr ?? {};
@@ -217,7 +232,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
     assert.equal((persisted as { dvrHost?: unknown }).dvrHost, undefined, "legacy dvrHost field should be deleted by v3");
 
     // Application order is the runner's structural rule: applied[0] is the version it ran first.
-    assert.deepEqual(persisted.migrationsApplied, [ CONFIG_V2_DESCRIPTION, CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION ],
+    assert.deepEqual(persisted.migrationsApplied, [ CONFIG_V2_DESCRIPTION, CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION, CONFIG_V6_DESCRIPTION ],
       "migrationsApplied should list every migration from v2 on, in version order");
   });
 
@@ -250,7 +265,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
       serviceSelections?: Record<string, string>;
     };
 
-    assert.equal(persisted.schemaVersion, 4, "channels.json should be at the current schema version after the chain");
+    assert.equal(persisted.schemaVersion, 5, "channels.json should be at the current schema version after the chain");
 
     // v2's transformation: canonicalKey stamped on the hyphenated entry whose prefix matches a predefined canonical.
     const abcEntry = persisted["abc-custom"] as { canonicalKey?: string; url?: string } | undefined;
@@ -259,10 +274,10 @@ describe("persistence migrations - chain ordering and repeat safety across store
     assert.equal(abcEntry.canonicalKey, "abc", "v2 should stamp canonicalKey on the hyphenated user entry");
 
     // v3's transformation: foxcom selection renamed to foxone.
-    assert.equal(persisted.serviceSelections?.["fox"], "fox-foxone", "v3 should rename fox-foxcom to fox-foxone");
+    assert.equal(persisted.serviceSelections, undefined, "v5 should reset the selection v3 renamed");
 
     // Application order: each description in version order in migrationsApplied.
-    assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION, CHANNELS_V4_DESCRIPTION ],
+    assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION, CHANNELS_V4_DESCRIPTION, CHANNELS_V5_DESCRIPTION ],
       "migrationsApplied should list every migration in version order");
   });
 
@@ -298,13 +313,13 @@ describe("persistence migrations - chain ordering and repeat safety across store
 
     // The structural rule: migrationsApplied carries the descriptions from v3 on only - never v2's. The seeded historical entry is preserved by the recordMigration
     // hook's append-only contract.
-    assert.deepEqual(persisted.migrationsApplied, [ "seeded-v2-applied", CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION ],
+    assert.deepEqual(persisted.migrationsApplied, [ "seeded-v2-applied", CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION, CONFIG_V6_DESCRIPTION ],
       "the seeded v2-applied entry should be preserved and only the descriptions from v3 on appended, in version order");
     assert.equal(persisted.migrationsApplied.includes(CONFIG_V2_DESCRIPTION), false,
       "v2 was already declared as applied; its description must not be re-appended");
   });
 
-  test("v4 channels.json skips every migration (full-chain repeat safety)", async () => {
+  test("v5 channels.json skips every migration (full-chain repeat safety)", async () => {
 
     /* A file already at the current schema version must not have any migration re-applied. The existing no-op-on-repeat test in the prior describe block covers an
      * empty fixture; here we use a richer fixture whose contents would be visibly mutated if a migration ran erroneously. We seed a -foxcom-suffixed key (which v3
@@ -318,7 +333,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
       "abc-copy": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       "abc-foxcom": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       migrationsApplied: ["seeded-historical"],
-      schemaVersion: 4
+      schemaVersion: 5
     });
 
     await initializePersistence(ctx);
@@ -328,7 +343,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
       schemaVersion?: number;
     };
 
-    assert.equal(persisted.schemaVersion, 4, "schemaVersion should still be 4 (no migration ran)");
+    assert.equal(persisted.schemaVersion, 5, "schemaVersion should still be 5 (no migration ran)");
     assert.deepEqual(persisted.migrationsApplied, ["seeded-historical"], "no new migration entries should be appended when already at current");
 
     // The negative case: v3 and v4 were skipped. The -foxcom-suffixed key and the copy survive.
@@ -406,7 +421,8 @@ describe("persistence migrations - a config step's warning logs through the writ
 
 describe("persistence migrations - schema v3 -> v4 removes provable duplicate variants", () => {
 
-  /* A row seeds a v3 channels.json and runs the boot's migration step, ensureAllMigrated, alone, so the file it reads holds what the step wrote: the load functions
+  /* A row seeds a v3 channels.json and runs the boot's migration step, ensureAllMigrated, alone, so the file it reads holds what the steps wrote, the reset following
+   * this step and counting what it left: the load functions
    * that follow in a boot can rewrite it through the normalizer. A row's channels are the catalog's amcthrillers, read from the catalog, where the catalog's entries
    * are what it compares against, and otherwise a user channel on an invented domain. Each removal is one line, read off the log as an operator reads it.
    */
@@ -430,7 +446,8 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
   }
 
   /* What a row seeds and what the step leaves. A row names its removals as [ removed, kept ] pairs, and every other entry the seed holds must stay as the seed holds
-   * it, so each row also reads as a check that the step touched nothing else. A row with a selection names the selections it expects after the step.
+   * it, so each row also reads as a check that the step touched nothing else. A row with a selection names the selections it expects after the step, which the reset that
+   * follows reads as its count: a selection the step moved to the canonical is stored as none, so the reset counts it no longer.
    */
   interface DuplicateRow {
 
@@ -617,14 +634,30 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
 
       await writePersistedJson(ctx, "channels.json", { ...channels, migrationsApplied: ["seeded-historical"], schemaVersion: 3, serviceSelections: selections ?? {} });
 
+      const resetLines: string[] = [];
+      const stopReading = subscribeToLogs((entry) => {
+
+        if(entry.message.startsWith("The upgrade to channel sources")) {
+
+          resetLines.push(entry.message);
+        }
+      });
       const lines = await collectRemovalLines(ensureAllMigrated);
+
+      stopReading();
+
       const { migrationsApplied, schemaVersion, serviceSelections, ...entries } = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
       const removedKeys = new Set(removals.map(([removed]) => removed));
 
-      assert.equal(schemaVersion, 4, "the step stamps the file");
-      assert.deepEqual(migrationsApplied, [ "seeded-historical", "Remove duplicate channel variants and repoint their selections" ], "the audit trail gains one entry");
+      assert.equal(schemaVersion, 5, "the steps stamp the file");
+      assert.deepEqual(migrationsApplied, [ "seeded-historical", "Remove duplicate channel variants and repoint their selections",
+        "Reset every channel's service selection to the new source order" ], "the audit trail gains each step's entry");
       assert.deepEqual(entries, Object.fromEntries(Object.entries(channels).filter(([key]) => !removedKeys.has(key))), "every entry but the removals stands as seeded");
-      assert.deepEqual(serviceSelections ?? {}, expectedSelections ?? {}, "the selections read as the row names");
+      const resetCount = Object.keys(expectedSelections ?? {}).length;
+
+      assert.equal(serviceSelections, undefined, "the reset leaves no selection in the file");
+      assert.deepEqual(resetLines, (resetCount === 0) ? [] : ["The upgrade to channel sources reset the service choice of " + String(resetCount) +
+        ((resetCount === 1) ? " channel" : " channels") + ". Set your service order on the Channels tab."], "the reset counts the selections the step left");
       assert.deepEqual(lines, removals.map(([ removed, kept ]) => removalLine(removed, kept)), "each removal logs one line");
     });
   }
@@ -654,8 +687,10 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     await initializePersistence(ctx);
     unsubscribe();
 
-    assert.equal(getServiceSelection("mine"), "mine-a", "the selection reads the entry that stays");
-    assert.deepEqual(warnings.filter((line) => line.includes("no longer valid")), [], "the group's check finds nothing stale");
+    assert.deepEqual(warnings.filter((line) => line.includes("no longer hold")), [], "the group's check finds nothing stale");
+    assert.deepEqual(warnings.filter((line) => line.startsWith("The upgrade to channel sources")),
+      ["The upgrade to channel sources reset the service choice of 1 channel. Set your service order on the Channels tab."],
+      "the reset counts the selection the step moved");
     assert.deepEqual(getServiceGroup("mine")?.variants.map((variant) => variant.key), [ "mine", "mine-a" ], "the group holds the entries that stay");
   });
 
@@ -688,7 +723,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
 
     assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
-    assert.equal(file.schemaVersion, 4, "the main file is at the current version");
+    assert.equal(file.schemaVersion, 5, "the main file is at the current version");
     assert.equal("amcthrillers-sling" in file, false, "the backup's copy is gone from the main file");
     assert.equal(file.serviceSelections, undefined, "the backup's selection on the copy cleared");
   });
@@ -738,7 +773,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
 
     assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
-    assert.equal(file.schemaVersion, 4);
+    assert.equal(file.schemaVersion, 5);
     assert.equal("amcthrillers-sling" in file, false);
   });
 

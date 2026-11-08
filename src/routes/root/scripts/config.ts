@@ -1418,8 +1418,8 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     /* Show a service filter the server has saved, record it as the filter last accepted, and apply the patch its save answered with. Every box in the menu is
-     * set to the filter first, so a save made from outside the menu checks the boxes of the services it names, and then the chips, the rows, the bulk select and
-     * the button follow. The patch applies last, once the record holds the filter, so a refilter it runs reads the saved filter rather than the one before it.
+     * set to the filter first, so a save made from outside the menu checks the boxes of the services it names, and then the chips, the rows and the button follow.
+     * The patch applies last, once the record holds the filter, so a refilter it runs reads the saved filter rather than the one before it.
      * This is the one function a landed filter save goes through: the menu's own save calls it once its save lands, and so does the Setup Wizard's service step,
      * which saves the filter itself.
      */
@@ -1428,7 +1428,6 @@ export function generateConfigSubtabScript(): string {
     "    channelTable.setEnabledFilterTags(enabledTags);",
     "    updateServiceChips(enabledTags);",
     "    channelTable.filter(enabledTags);",
-    "    updateBulkAssignOptions(enabledTags);",
     "    updateServiceFilterButton(enabledTags);",
     "    if(patch) { channelTable.applyPatch(patch); }",
     "  };",
@@ -1437,20 +1436,20 @@ export function generateConfigSubtabScript(): string {
     // opens, and Browse Channels offers them. The answer is a copy, so a caller's change to it never reaches the record.
     "  window.readSavedServiceFilter = () => [ ...savedServiceFilter ];",
 
-    /* Save the service filter. A save that lands shows the filter it saved, so a save made from outside the menu, the filter warning's Enable action among them,
-     * checks its service's box. A save the server refuses, or one whose request fails, shows why and sets every box back to the filter last accepted, the one the
-     * chips and the button still show, so the next save starts from that filter rather than carrying the change that failed.
+    /* Save the service filter. A save that lands shows the list the server answers it wrote, so a save made from outside the menu, the filter warning's Enable action
+     * among them, checks its service's box. A save the server refuses, or one whose request fails, shows why and sets every box back to the filter last accepted, the one
+     * the chips and the button still show, so the next save starts from that filter rather than carrying the change that failed.
      */
     "  async function saveServiceFilter(enabledTags) {",
     "    try {",
-    "      const r = await fetch('/config/service-filter', {",
-    "        body: JSON.stringify({ enabledServices: enabledTags }),",
+    "      const r = await fetch('/config/service-order', {",
+    "        body: JSON.stringify({ services: enabledTags }),",
     "        headers: { 'Content-Type': 'application/json' },",
     "        method: 'POST'",
     "      });",
     "      const result = await r.json();",
     "      if(result.success) {",
-    "        applySavedServiceFilter(enabledTags, result.patch);",
+    "        applySavedServiceFilter(result.services, result.patch);",
     "        showToast('Service filter updated.' + PLAYLIST_HINT, 'success');",
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "        return;",
@@ -1544,62 +1543,6 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "    processServiceDisplays();",
     "  };",
-
-    // Update bulk assign options in the Quick Actions select to only show enabled services, through the option filter the row selects share.
-    "  function updateBulkAssignOptions(enabledTags) {",
-    "    const select = document.getElementById('bulk-assign-select');",
-    "    if(select) channelTable.filterSelectOptions(select, enabledTags);",
-    "  };",
-
-    // Bulk assign all channels to a specific service. The response carries the channel-table patch that re-renders every reassigned row, along with the snapshot
-    // of prior selections that backs the undo action on the toast.
-    "  window.bulkAssignService = async (serviceTag) => {",
-    "    if(!serviceTag) return;",
-    "    try {",
-    "      const r = await fetch('/config/service-bulk-assign', {",
-    "        body: JSON.stringify({ service: serviceTag }),",
-    "        headers: { 'Content-Type': 'application/json' },",
-    "        method: 'POST'",
-    "      });",
-    "      const result = await r.json();",
-    "      if(result.success) {",
-    "        const msg = result.affected + ' of ' + result.total + ' channel(s) updated.';",
-    "        let undoAction = null;",
-    "        if((result.affected > 0) && result.previousSelections) {",
-    "          const prevSelections = result.previousSelections;",
-    "          undoAction = { label: 'Undo', onclick: () => { restoreBulkServices(prevSelections); } };",
-    "        }",
-    "        showToast(msg, 'success', undoAction ? 10000 : undefined, undoAction);",
-    "        if(result.patch) { channelTable.applyPatch(result.patch); }",
-    "      } else {",
-    "        showToast(extractErrorMessage(result, 'Failed to assign.'), 'error');",
-    "      }",
-    "    } catch(err) {",
-    "      console.error('Bulk service assignment failed.', err);",
-    "      showToast('Failed to assign: ' + err.message, 'error');",
-    "    }",
-    "  };",
-
-    // Restore previous service selections (undo bulk assign). Sends the previousSelections map to the server and applies the channel-table patch that comes back.
-    "  async function restoreBulkServices(prevSelections) {",
-    "    try {",
-    "      const r = await fetch('/config/service-bulk-restore', {",
-    "        body: JSON.stringify({ selections: prevSelections }),",
-    "        headers: { 'Content-Type': 'application/json' },",
-    "        method: 'POST'",
-    "      });",
-    "      const result = await r.json();",
-    "      if(result.success) {",
-    "        showToast('Bulk assign reverted.', 'success');",
-    "        if(result.patch) { channelTable.applyPatch(result.patch); }",
-    "      } else {",
-    "        showToast(extractErrorMessage(result, 'Failed to revert.'), 'error');",
-    "      }",
-    "    } catch(err) {",
-    "      console.error('Bulk service restore failed.', err);",
-    "      showToast('Failed to revert: ' + err.message, 'error');",
-    "    }",
-    "  }",
 
     // Close dropdowns when clicking outside. After portaling, menus live on <body> outside .dropdown containers, so we also check .dropdown-menu to prevent
     // clicks on menu items (like column picker checkboxes) from triggering close.
@@ -1811,9 +1754,8 @@ export function generateConfigSubtabScript(): string {
     "    for(const tagToggle of tagToggles) tagToggle.indeterminate = true;",
 
     // Run channelTable.filter() on page load when a service filter is active. The server renders filtered options with the hidden attribute, but Safari ignores it on
-    // option elements. This initial pass removes those options from the channel rows' selects and from the bulk assign select to enforce the filter the record
-    // holds.
-    "    if(savedServiceFilter.length > 0) { channelTable.filter(savedServiceFilter); updateBulkAssignOptions(savedServiceFilter); }",
+    // option elements. This initial pass removes those options from the channel rows' selects to enforce the filter the record holds.
+    "    if(savedServiceFilter.length > 0) { channelTable.filter(savedServiceFilter); }",
     "    const addUrlInput = document.getElementById('add-url');",
     "    if(addUrlInput) {",
     "      addUrlInput.addEventListener('input', () => {",
@@ -2059,9 +2001,6 @@ export function generateConfigSubtabScript(): string {
      * forms' data-submit-prevent-default already does.
      */
     "  window.registerAction('" + ACTIONS.autoNumberChannels + "', () => autoNumberChannels());",
-    "  window.registerAction('" + ACTIONS.bulkAssignService + "', (target) => {",
-    "    if(target.value) { window.dropdowns.close(); bulkAssignService(target.value); target.value = ''; }",
-    "  });",
     "  window.registerAction('" + ACTIONS.bulkToggleHdhr + "', () => bulkToggleHdhr());",
     "  window.registerAction('" + ACTIONS.bulkTogglePredefined + "', (target) => {",
     "    bulkTogglePredefined(!target.querySelector('input').checked, target.dataset.scope);",

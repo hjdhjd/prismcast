@@ -141,14 +141,14 @@ describe("generateConfigSubtabScript", () => {
 
   test("exposes the bulk action handlers", () => {
 
-    // The bulk action set includes auto-numbering, hdhr toggling, tag toggling, predefined-by-scope, and service bulk assignment.
+    // The bulk action set includes auto-numbering, hdhr toggling, tag toggling, and predefined-by-scope.
     const script = generateConfigSubtabScript();
 
     assert.match(script, /window\.autoNumberChannels\s*=/);
     assert.match(script, /window\.bulkToggleHdhr\s*=/);
     assert.match(script, /window\.bulkToggleTag\s*=/);
     assert.match(script, /window\.bulkTogglePredefined\s*=/);
-    assert.match(script, /window\.bulkAssignService\s*=/);
+    assert.doesNotMatch(script, /[Bb]ulk-?[Aa]ssign/, "the bulk service switch left the Channels tab");
   });
 
   test("exposes the inline edit and inline tag dropdown handlers", () => {

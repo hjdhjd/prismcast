@@ -2,30 +2,34 @@
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
  * getCanonicalKey, isServiceTagEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain, resolvePredefinedVariant,
- * findPredefinedByDomain, getChannelServiceLabel, isServiceVariant, hasMultipleServices, getEnabledServices defensive copy, and getServiceTagForChannel,
- * getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators (setEnabledServices,
- * setServiceSelections), the restriction rule that makes a persisted service list the running filter (applyServiceFilter), and the persisting mutator
- * mutateEnabledServices against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in
+ * findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, hasMultipleServices, getServiceOrder defensive copy, and getServiceTagForChannel,
+ * getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators (setServiceOrder,
+ * setChannelSources), the restriction rule that makes a persisted service list the running filter (applyServiceOrder), and the persisting mutator
+ * mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in
  * channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
-import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, findServiceEntry, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
-  getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceSelections,
-  getServiceTagForChannel, hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant,
-  mutateEnabledServices, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceFilterObserver,
-  setServiceSelections } from "./services.ts";
+import type { ChannelSourceChoice, ResolvedChannelMap } from "../types/index.ts";
+import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry, getAllServiceTags,
+  getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
+  getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
+  getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasMultipleServices, hasOwnOrder, hasPredefinedSuffix, isChannelAvailableByService,
+  isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources, resolveChannelAuthDomain, resolvePredefinedVariant,
+  setChannelSources, setServiceFilterObserver, setServiceOrder, shortestFirst, wouldBeCustomSource } from "./services.ts";
+import type { ServiceFilterChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
+import type { ChannelsFileData } from "./userChannels.ts";
 import type { ConfigStore } from "./index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
-import type { ResolvedChannelMap } from "../types/index.ts";
-import type { ServiceFilterChange } from "./services.ts";
+import { applySourceOrder } from "./userChannels.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "./paths.ts";
 import { makeChannel } from "./userChannels.helpers.ts";
 import os from "node:os";
 import { readConfig } from "./userConfig.ts";
+import { readFile } from "node:fs/promises";
 
 describe("PREDEFINED_SUFFIX", () => {
 
@@ -122,59 +126,59 @@ describe("isServiceTagEnabled", () => {
     originalEnabled = [];
 
     // Reset the enabled-services filter to empty before each case; afterEach restores the same empty baseline.
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
   });
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
   });
 
   test("returns true for any tag when no filter is active", () => {
 
-    setEnabledServices([]);
+    setServiceOrder([]);
     assert.equal(isServiceTagEnabled("hulu"), true);
     assert.equal(isServiceTagEnabled("yttv"), true);
   });
 
   test("returns true for 'direct' even when filter is active", () => {
 
-    setEnabledServices(["hulu"]);
+    setServiceOrder(["hulu"]);
     assert.equal(isServiceTagEnabled("direct"), true, "direct is always enabled");
   });
 
   test("returns true for tags in the filter and false for others", () => {
 
-    setEnabledServices([ "hulu", "yttv" ]);
+    setServiceOrder([ "hulu", "yttv" ]);
     assert.equal(isServiceTagEnabled("hulu"), true);
     assert.equal(isServiceTagEnabled("yttv"), true);
     assert.equal(isServiceTagEnabled("sling"), false);
   });
 });
 
-describe("setEnabledServices and setServiceSelections", () => {
+describe("setServiceOrder and setChannelSources", () => {
 
   let originalEnabled: string[];
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
     originalEnabled = [];
-    originalSelections = getServiceSelections();
-    setEnabledServices(originalEnabled);
+    originalSelections = getChannelSources();
+    setServiceOrder(originalEnabled);
   });
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
-    setServiceSelections(originalSelections);
+    setServiceOrder(originalEnabled);
+    setChannelSources(originalSelections);
   });
 
-  test("setEnabledServices defensively copies the input (mutating the caller's array does not leak)", () => {
+  test("setServiceOrder defensively copies the input (mutating the caller's array does not leak)", () => {
 
     const input = [ "hulu", "yttv" ];
 
-    setEnabledServices(input);
+    setServiceOrder(input);
     input.push("sling");
 
     // After the setter, internal state should still hold the original two tags. We exercise via isServiceTagEnabled which reads the same state.
@@ -183,13 +187,13 @@ describe("setEnabledServices and setServiceSelections", () => {
     assert.equal(isServiceTagEnabled("sling"), false, "post-setter mutation of the input did not leak");
   });
 
-  test("setServiceSelections replaces the cache contents wholesale", () => {
+  test("setChannelSources replaces the cache contents wholesale", () => {
 
-    setServiceSelections({ abc: "abc-hulu", nbc: "nbc-hulu" });
-    assert.deepEqual(getServiceSelections(), { abc: "abc-hulu", nbc: "nbc-hulu" });
+    setChannelSources({ abc: { first: ["abc-hulu"] }, nbc: { first: ["nbc-hulu"] } });
+    assert.deepEqual(getChannelSources(), { abc: { first: ["abc-hulu"] }, nbc: { first: ["nbc-hulu"] } });
 
-    setServiceSelections({});
-    assert.deepEqual(getServiceSelections(), {});
+    setChannelSources({});
+    assert.deepEqual(getChannelSources(), {});
   });
 });
 
@@ -200,17 +204,17 @@ describe("isChannelAvailableByService", () => {
   beforeEach(() => {
 
     originalEnabled = [];
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
   });
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
   });
 
   test("returns true for any channel when no filter is active", () => {
 
-    setEnabledServices([]);
+    setServiceOrder([]);
     assert.equal(isChannelAvailableByService("any-key"), true);
   });
 });
@@ -223,6 +227,23 @@ describe("getAllServiceTags", () => {
 
     assert.equal(first.tag, "direct");
     assert.equal(first.displayName, "Channel Website");
+  });
+
+  test("counts a service only a channel's original holds, so a list can name it", () => {
+
+    // Every catalog channel on HBO Max moves to a URL elsewhere, which leaves the service to their :predefined entries alone.
+    const overrides = Object.fromEntries(Object.entries(PREDEFINED_CHANNELS).filter(([key]) => getServiceTagForChannel(key) === "hbomax")
+      .map(([ key, channel ]) => [ key, { ...channel, url: "https://example.test/" + key } ]));
+
+    buildServiceGroups({ ...PREDEFINED_CHANNELS, ...overrides });
+
+    const holders = Object.keys(overrides).flatMap((key) => getServiceGroup(key)?.variants ?? []).filter((entry) => entry.tag === "hbomax");
+
+    assert.ok(holders.length > 0, "precondition: the originals hold the service");
+    assert.ok(holders.every((entry) => hasPredefinedSuffix(entry.key)), "precondition: only the originals do");
+    assert.equal(getAllServiceTags().some((entry) => entry.tag === "hbomax"), true);
+
+    buildServiceGroups({});
   });
 
   test("returns each tag with displayName and tag fields populated", () => {
@@ -267,7 +288,7 @@ describe("resolveChannelAuthDomain", () => {
     for(const key of keys) {
 
       // The reference is the helper's composition read apart: the service key the selection resolves to, then that key's auth domain.
-      const variantKey = resolveServiceKey(key);
+      const variantKey = getFirstSource(key);
 
       assert.equal(resolveChannelAuthDomain(key), getAuthDomainForChannel(variantKey), key + " answers its selected service key's auth domain");
     }
@@ -382,27 +403,46 @@ describe("getChannelServiceLabel", () => {
   });
 });
 
+describe("isSameService", () => {
+
+  test("two URLs read their domains' service, whichever path each carries", () => {
+
+    assert.equal(isSameService({ url: "https://www.hulu.com/live" }, { url: "https://www.hulu.com/watch/abc" }), true);
+    assert.equal(isSameService({ url: "https://www.hulu.com/live" }, { url: "https://tv.youtube.com/live" }), false);
+  });
+
+  test("two domains with no service tag both read as a channel's own website", () => {
+
+    assert.equal(isSameService({ url: "https://example.test/one" }, { url: "https://example.org/two" }), true);
+  });
+
+  test("a profile no user domain maps to a service leaves the URL's domain to answer", () => {
+
+    assert.equal(isSameService({ profile: "fullscreenApi", url: "https://www.hulu.com/live" }, { url: "https://www.hulu.com/live" }), true);
+  });
+});
+
 describe("isServiceVariant", () => {
 
   /* The predicate consults the runtime serviceGroups map. Without a buildServiceGroups call seeding state, the map is empty and every key returns false. We
    * exercise both a true case (post-seeding) and a false case.
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("returns false for a key not in any service group", () => {
 
-    setServiceSelections({});
+    setChannelSources({});
     buildServiceGroups({});
 
     assert.equal(isServiceVariant("nonexistent-key"), false);
@@ -427,21 +467,21 @@ describe("isServiceVariant", () => {
 
 describe("hasMultipleServices", () => {
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("returns false for a key not in any service group", () => {
 
-    setServiceSelections({});
+    setChannelSources({});
     buildServiceGroups({});
 
     assert.equal(hasMultipleServices("nonexistent-key"), false);
@@ -466,39 +506,58 @@ describe("hasMultipleServices", () => {
   });
 });
 
-describe("getEnabledServices: defensive copy", () => {
+describe("getServiceOrder: defensive copy", () => {
 
   let originalEnabled: string[];
 
   beforeEach(() => {
 
     originalEnabled = [];
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
   });
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
+  });
+
+  test("defaultServiceOrder puts Channel Website first, the known tags in display order and a tag no store knows last, and keeps an empty list empty", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      const knownOrder = getAllServiceTags().map((tag) => tag.tag).filter((tag) => [ "direct", "hulu", "yttv" ].includes(tag));
+
+      assert.deepEqual(knownOrder, [ "direct", "hulu", "yttv" ], "precondition: the display order these rows expect");
+      assert.deepEqual(defaultServiceOrder([ "yttv", "hulu" ]), [ "direct", "hulu", "yttv" ], "Channel Website comes first though the list leaves it out");
+      assert.deepEqual(defaultServiceOrder([ "unknown-tag-f", "yttv", "direct", "unknown-tag-a" ]), [ "direct", "yttv", "unknown-tag-f", "unknown-tag-a" ],
+        "tags no store knows follow, in the list's order");
+      assert.deepEqual(defaultServiceOrder([]), [], "a list the user has not chosen stays empty");
+    } finally {
+
+      buildServiceGroups({});
+    }
   });
 
   test("mutating the returned array does not leak into module state", () => {
 
-    /* The accessor returns [...enabledServices]. Tests assert the spread - if a future refactor removed it, mutations on the returned array would leak into the
+    /* The accessor returns [...serviceOrder]. Tests assert the spread - if a future refactor removed it, mutations on the returned array would leak into the
      * module-level state and corrupt downstream filter behavior.
      */
-    setEnabledServices([ "hulu", "yttv" ]);
+    setServiceOrder([ "hulu", "yttv" ]);
 
-    const snapshot1 = getEnabledServices();
+    const snapshot1 = getServiceOrder();
 
     snapshot1.push("MUTATED");
 
-    const snapshot2 = getEnabledServices();
+    const snapshot2 = getServiceOrder();
 
     assert.deepEqual(snapshot2.toSorted(), [ "hulu", "yttv" ].toSorted(), "second read does not include the mutation");
   });
 });
 
-/* The running filter is the services module's cache and the persisted list is CONFIG.channels.enabledServices. Each row starts from the defaults, CONFIG
+/* The running filter is the services module's cache and the persisted list is CONFIG.channels.serviceOrder. Each row starts from the defaults, CONFIG
  * re-initialized from an empty in-memory store and the running filter emptied, so no row inherits the list or the filter another row left.
  */
 describe("the running filter and the persisted list", () => {
@@ -515,7 +574,7 @@ describe("the running filter and the persisted list", () => {
   beforeEach(async () => {
 
     await initializeConfiguration(undefined, emptyStore);
-    setEnabledServices([]);
+    setServiceOrder([]);
   });
 
   /**
@@ -539,89 +598,89 @@ describe("the running filter and the persisted list", () => {
     });
   }
 
-  test("setEnabledServices sets the running filter and leaves the persisted list in CONFIG untouched", () => {
+  test("setServiceOrder sets the running filter and leaves the persisted list in CONFIG untouched", () => {
 
-    CONFIG.channels.enabledServices = [ "hulu", "sling" ];
-    setEnabledServices(["yttv"]);
+    CONFIG.channels.serviceOrder = [ "hulu", "sling" ];
+    setServiceOrder(["yttv"]);
 
-    assert.deepEqual(getEnabledServices(), ["yttv"], "the running filter is the list the setter was handed");
-    assert.deepEqual(CONFIG.channels.enabledServices, [ "hulu", "sling" ], "the persisted list is not the setter's to write");
+    assert.deepEqual(getServiceOrder(), ["yttv"], "the running filter is the list the setter was handed");
+    assert.deepEqual(CONFIG.channels.serviceOrder, [ "hulu", "sling" ], "the persisted list is not the setter's to write");
   });
 
-  test("applyServiceFilter keeps the known tags in their order, warns once naming the ignored ones, and leaves the persisted list untouched", (t) => {
+  test("applyServiceOrder keeps the known tags in their order, warns once naming the ignored ones, and leaves the persisted list untouched", (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const persisted = [ "sling", "unknown-tag-a", "hulu", "unknown-tag-b" ];
 
-    CONFIG.channels.enabledServices = [...persisted];
-    applyServiceFilter(CONFIG.channels.enabledServices);
+    CONFIG.channels.serviceOrder = [...persisted];
+    applyServiceOrder(CONFIG.channels.serviceOrder);
 
-    assert.deepEqual(getEnabledServices(), [ "sling", "hulu" ], "the running filter is the known tags in their persisted order");
+    assert.deepEqual(getServiceOrder(), [ "sling", "hulu" ], "the running filter is the known tags in their persisted order");
     assert.equal(warn.mock.callCount(), 1, "one warning");
     assert.equal(warn.mock.calls[0]?.arguments[1], "unknown-tag-a, unknown-tag-b", "the warning names every ignored tag");
-    assert.deepEqual(CONFIG.channels.enabledServices, persisted, "the persisted list keeps the user's tags");
+    assert.deepEqual(CONFIG.channels.serviceOrder, persisted, "the persisted list keeps the user's tags");
   });
 
-  test("applyServiceFilter turns an all-unknown list into no filter, and an empty list into no filter without a warning", (t) => {
+  test("applyServiceOrder turns an all-unknown list into no filter, and an empty list into no filter without a warning", (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
-    setEnabledServices(["hulu"]);
-    applyServiceFilter(["unknown-tag-c"]);
+    setServiceOrder(["hulu"]);
+    applyServiceOrder(["unknown-tag-c"]);
 
-    assert.deepEqual(getEnabledServices(), [], "nothing known is left, so no filter runs");
+    assert.deepEqual(getServiceOrder(), [], "nothing known is left, so no filter runs");
     assert.equal(warn.mock.callCount(), 1, "precondition: the unknown tag was named");
 
-    setEnabledServices(["hulu"]);
-    applyServiceFilter([]);
+    setServiceOrder(["hulu"]);
+    applyServiceOrder([]);
 
-    assert.deepEqual(getEnabledServices(), [], "an empty list replaces the running filter with none");
+    assert.deepEqual(getServiceOrder(), [], "an empty list replaces the running filter with none");
     assert.equal(warn.mock.callCount(), 1, "an empty list ignores nothing, so it adds no warning");
   });
 
-  test("mutateEnabledServices writes the list through one process write, so the file, the persisted list in CONFIG and the running filter all hold it",
+  test("mutateServiceOrder writes the list through one process write, so the file, the persisted list in CONFIG and the running filter all hold it",
     async () => {
 
       await inDataDir(async () => {
 
-        await mutateEnabledServices([ "hulu", "yttv" ]);
+        await mutateServiceOrder([ "hulu", "yttv" ]);
 
-        assert.deepEqual((await readConfig()).config.channels?.enabledServices, [ "hulu", "yttv" ], "the file holds the list");
-        assert.deepEqual(CONFIG.channels.enabledServices, [ "hulu", "yttv" ], "the persisted list in CONFIG holds it too");
-        assert.deepEqual(getEnabledServices(), [ "hulu", "yttv" ], "the handler the write dispatched made it the running filter");
+        assert.deepEqual((await readConfig()).config.channels?.serviceOrder, [ "hulu", "yttv" ], "the file holds the list");
+        assert.deepEqual(CONFIG.channels.serviceOrder, [ "hulu", "yttv" ], "the persisted list in CONFIG holds it too");
+        assert.deepEqual(getServiceOrder(), [ "hulu", "yttv" ], "the handler the write dispatched made it the running filter");
       });
     });
 
-  test("mutateEnabledServices of a list holding an unknown tag writes the list as given and runs only the known tags, with one warning naming the unknown one",
+  test("mutateServiceOrder of a list holding an unknown tag writes the list as given and runs only the known tags, with one warning naming the unknown one",
     async (t) => {
 
       await inDataDir(async () => {
 
         const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
-        await mutateEnabledServices([ "hulu", "unknown-tag-d" ]);
+        await mutateServiceOrder([ "hulu", "unknown-tag-d" ]);
 
-        assert.deepEqual((await readConfig()).config.channels?.enabledServices, [ "hulu", "unknown-tag-d" ], "the file keeps the list as given");
-        assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter holds the known tags alone");
+        assert.deepEqual((await readConfig()).config.channels?.serviceOrder, [ "hulu", "unknown-tag-d" ], "the file keeps the list as given");
+        assert.deepEqual(getServiceOrder(), ["hulu"], "the running filter holds the known tags alone");
         assert.equal(warn.mock.callCount(), 1, "one warning");
         assert.equal(warn.mock.calls[0]?.arguments[1], "unknown-tag-d", "the warning names the unknown tag");
       });
     });
 
-  test("mutateEnabledServices of a list equal to the persisted one makes it the running filter when the running filter is narrower", async () => {
+  test("mutateServiceOrder of a list equal to the persisted one makes it the running filter when the running filter is narrower", async () => {
 
     // The write dispatches the list's handler whatever CONFIG held before, so a running filter left narrower than the persisted list is re-derived from the list
     // even though the write changes nothing CONFIG holds.
     await inDataDir(async () => {
 
-      await mutateEnabledServices([ "hulu", "yttv" ]);
-      setEnabledServices(["hulu"]);
+      await mutateServiceOrder([ "hulu", "yttv" ]);
+      setServiceOrder(["hulu"]);
 
-      assert.deepEqual(CONFIG.channels.enabledServices, [ "hulu", "yttv" ], "precondition: the persisted list is the one the call below writes");
+      assert.deepEqual(CONFIG.channels.serviceOrder, [ "hulu", "yttv" ], "precondition: the persisted list is the one the call below writes");
 
-      await mutateEnabledServices([ "hulu", "yttv" ]);
+      await mutateServiceOrder([ "hulu", "yttv" ]);
 
-      assert.deepEqual(getEnabledServices(), [ "hulu", "yttv" ], "the running filter is the persisted list again");
+      assert.deepEqual(getServiceOrder(), [ "hulu", "yttv" ], "the running filter is the persisted list again");
     });
   });
 
@@ -650,8 +709,8 @@ describe("the running filter and the persisted list", () => {
 
       await inDataDir(async () => {
 
-        await mutateEnabledServices([ "hulu", "yttv" ]);
-        await mutateEnabledServices([ "sling", "yttv" ]);
+        await mutateServiceOrder([ "hulu", "yttv" ]);
+        await mutateServiceOrder([ "sling", "yttv" ]);
       });
 
       assert.deepEqual(changes, [ { added: [ "hulu", "yttv" ], removed: [] }, { added: ["sling"], removed: ["hulu"] } ]);
@@ -663,21 +722,44 @@ describe("the running filter and the persisted list", () => {
 
       await inDataDir(async () => {
 
-        await mutateEnabledServices(["hulu"]);
-        await mutateEnabledServices(["hulu"]);
+        await mutateServiceOrder(["hulu"]);
+        await mutateServiceOrder(["hulu"]);
 
         // An unknown tag never reaches the running filter, so a list that adds only one changes nothing a consumer reads.
-        await mutateEnabledServices([ "hulu", "unknown-tag-e" ]);
+        await mutateServiceOrder([ "hulu", "unknown-tag-e" ]);
       });
 
       assert.deepEqual(changes, [{ added: ["hulu"], removed: [] }], "only the first write changed the running filter");
     });
 
-    test("is not called by applyServiceFilter, the boot's call", () => {
+    test("is not called for a reorder of a chosen list, and a first write from the empty list reports every tag it lists as added", async () => {
 
-      applyServiceFilter(["hulu"]);
+      await inDataDir(async () => {
 
-      assert.deepEqual(getEnabledServices(), ["hulu"], "precondition: the boot's call set the running filter");
+        await mutateServiceOrder([ "hulu", "yttv" ]);
+        await mutateServiceOrder([ "yttv", "hulu" ]);
+      });
+
+      assert.deepEqual(changes, [{ added: [ "hulu", "yttv" ], removed: [] }], "only the first write changes the list's membership");
+      assert.deepEqual(getServiceOrder(), [ "yttv", "hulu" ], "the reorder still moved the running list");
+    });
+
+    test("the composition root wires the observer after the channels load, so the upgrade boot's order write requests no patch", async () => {
+
+      // The upgrade boot writes the list through its handler, which notifies a wired observer, so only this order keeps that write from requesting a guide read.
+      const app = await readFile(new URL("../app.ts", import.meta.url), "utf8");
+      const loaded = app.indexOf("await initializeUserChannels();");
+      const wired = app.indexOf("setServiceFilterObserver(");
+
+      assert.ok((loaded >= 0) && (wired >= 0), "precondition: the composition root holds each call");
+      assert.ok(loaded < wired, "the observer is wired once the boot's write has landed");
+    });
+
+    test("is not called by applyServiceOrder, an ordinary boot's call", () => {
+
+      applyServiceOrder(["hulu"]);
+
+      assert.deepEqual(getServiceOrder(), ["hulu"], "precondition: the boot's call set the running filter");
       assert.deepEqual(changes, [], "the boot sets the filter without notifying the observer");
     });
 
@@ -692,14 +774,14 @@ describe("the running filter and the persisted list", () => {
 
       await inDataDir(async () => {
 
-        await mutateEnabledServices(["hulu"]);
+        await mutateServiceOrder(["hulu"]);
       });
 
       assert.equal(warn.mock.callCount(), 1, "one warning, and no handler refusal");
       assert.equal(warn.mock.calls[0]?.arguments[0], "The service filter observer failed: %s.");
       assert.match(String(warn.mock.calls[0].arguments[1]), /observer fault/, "the warning carries the observer's error");
-      assert.deepEqual(CONFIG.channels.enabledServices, ["hulu"], "the dispatch committed the list, so the handler answered no rejection");
-      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter holds the list");
+      assert.deepEqual(CONFIG.channels.serviceOrder, ["hulu"], "the dispatch committed the list, so the handler answered no rejection");
+      assert.deepEqual(getServiceOrder(), ["hulu"], "the running filter holds the list");
     });
   });
 });
@@ -712,22 +794,22 @@ describe("getServiceTagForChannel: missing-channel fallback", () => {
    * channel map so channelsRef is empty and no group matches, then assert an obviously-unknown key yields "direct".
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("returns 'direct' (does not throw) for a key absent from both channelsRef and PREDEFINED_CHANNELS", () => {
 
     // Reset selections and rebuild groups from an empty map so the unknown key cannot resolve via a group or via channelsRef.
-    setServiceSelections({});
+    setChannelSources({});
     buildServiceGroups({});
 
     // The key is not in PREDEFINED_CHANNELS either, so both lookup sources miss and the getServiceTagForChannel fallback for an
@@ -746,12 +828,12 @@ describe("the :predefined entry of a user override group", () => {
    */
 
   let originalEnabled: string[];
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalEnabled = getEnabledServices();
-    originalSelections = getServiceSelections();
+    originalEnabled = getServiceOrder();
+    originalSelections = getChannelSources();
 
     const predefined = PREDEFINED_CHANNELS["amcthrillers"];
 
@@ -763,8 +845,8 @@ describe("the :predefined entry of a user override group", () => {
       "amcthrillers-yttv": makeChannel({ canonicalKey: "amcthrillers", url: "https://tv.youtube.com/live" })
     };
 
-    setEnabledServices([]);
-    setServiceSelections({});
+    setServiceOrder([]);
+    setChannelSources({});
     buildServiceGroups(channels);
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
@@ -774,8 +856,8 @@ describe("the :predefined entry of a user override group", () => {
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
-    setServiceSelections(originalSelections);
+    setServiceOrder(originalEnabled);
+    setChannelSources(originalSelections);
   });
 
   test("getServiceTagForChannel returns the :predefined entry's own tag for a :predefined key", () => {
@@ -784,28 +866,24 @@ describe("the :predefined entry of a user override group", () => {
     assert.equal(getServiceTagForChannel("amcthrillers"), "hulu", "the canonical key reads the custom URL's tag");
   });
 
-  test("getChannelServiceTags leaves out the :predefined entry's tag", () => {
+  test("getChannelServiceTags holds the :predefined entry's tag, because the original counts as a source", () => {
 
-    assert.deepEqual(getChannelServiceTags("amcthrillers"), [ "hulu", "yttv" ]);
+    assert.deepEqual(getChannelServiceTags("amcthrillers"), [ "hulu", "sling", "yttv" ]);
   });
 
-  test("hasAlternativeService answers with the channel's selection cleared", () => {
+  test("hasAlternativeService reads the group's entries, whatever the channel's selection names", () => {
 
-    setServiceSelections({ amcthrillers: "amcthrillers" + PREDEFINED_SUFFIX });
+    setChannelSources({ amcthrillers: { first: ["amcthrillers" + PREDEFINED_SUFFIX] } });
 
-    assert.equal(hasAlternativeService("amcthrillers", "hulu"), false, "with no selection the channel falls back to the custom canonical");
-    assert.equal(hasAlternativeService("amcthrillers", "sling"), true, "the stored :predefined selection is not read");
+    assert.equal(hasAlternativeService("amcthrillers", "hulu"), true, "the original and the variant are on other services");
+    assert.equal(hasAlternativeService("amcthrillers", "sling"), true, "the custom canonical and the variant are on other services");
   });
 
-  test("hasAlternativeService falls back through the first enabled variant other than the :predefined entry", () => {
+  test("hasAlternativeService counts an entry whatever the list reads of it", () => {
 
-    setEnabledServices(["yttv"]);
+    setServiceOrder(["yttv"]);
 
-    assert.equal(hasAlternativeService("amcthrillers", "yttv"), false, "the first enabled variant is the browsed service");
-
-    setEnabledServices(["sling"]);
-
-    assert.equal(hasAlternativeService("amcthrillers", "sling"), true, "no other variant is enabled, so the channel falls back to the canonical");
+    assert.equal(hasAlternativeService("amcthrillers", "yttv"), true, "the custom canonical and the original are on other services, though neither is eligible");
   });
 
   test("getAuthDomainForChannel resolves a :predefined key to the original predefined channel's domain", () => {
@@ -820,21 +898,21 @@ describe("the :predefined entry of a user override group", () => {
      * the filter excluding the canonical's own service, which falls back to the first enabled variant. Every case names a different domain than the one before
      * it, so a helper that read the canonical key's own domain, or read the selection without the filter, answers a case wrongly.
      */
-    const cases: { readonly domain: string; readonly enabled: string[]; readonly selections: Record<string, string> }[] = [
+    const cases: { readonly domain: string; readonly enabled: string[]; readonly selections: Record<string, ChannelSourceChoice> }[] = [
 
       { domain: "hulu.com", enabled: [], selections: {} },
-      { domain: "youtube.com", enabled: [], selections: { amcthrillers: "amcthrillers-yttv" } },
-      { domain: "sling.com", enabled: [], selections: { amcthrillers: "amcthrillers" + PREDEFINED_SUFFIX } },
+      { domain: "youtube.com", enabled: [], selections: { amcthrillers: { first: ["amcthrillers-yttv"] } } },
+      { domain: "sling.com", enabled: [], selections: { amcthrillers: { first: ["amcthrillers" + PREDEFINED_SUFFIX] } } },
       { domain: "youtube.com", enabled: ["yttv"], selections: {} }
     ];
 
     for(const { domain, enabled, selections } of cases) {
 
-      setEnabledServices(enabled);
-      setServiceSelections(selections);
+      setServiceOrder(enabled);
+      setChannelSources(selections);
 
       // The reference is the helper's composition read apart under the same selection and filter.
-      const variantKey = resolveServiceKey("amcthrillers");
+      const variantKey = getFirstSource("amcthrillers");
       const label = JSON.stringify({ enabled, selections });
 
       assert.equal(resolveChannelAuthDomain("amcthrillers"), domain, label + " resolves to " + domain);
@@ -852,11 +930,11 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
    * entry of its own there, so it resolves through getResolvedChannel to the original predefined channel, the sling service a stream of that key tunes.
    */
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
+    originalSelections = getChannelSources();
 
     const predefined = PREDEFINED_CHANNELS["amcthrillers"];
 
@@ -868,7 +946,7 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
       "amcthrillers-yttv": makeChannel({ canonicalKey: "amcthrillers", url: "https://tv.youtube.com/live" })
     };
 
-    setServiceSelections({});
+    setChannelSources({});
     buildServiceGroups(channels);
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
@@ -877,7 +955,7 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("getServiceTagForChannel resolves the :predefined key to the original predefined channel's tag", () => {
@@ -906,17 +984,17 @@ describe("findServiceEntry", () => {
   const HULU_URL = "https://www.hulu.com/live";
   const UNTAGGED_URL = "https://example.test/mine";
 
-  let originalSelections: Record<string, string>;
+  let originalSelections: Record<string, ChannelSourceChoice>;
 
   beforeEach(() => {
 
-    originalSelections = getServiceSelections();
-    setServiceSelections({});
+    originalSelections = getChannelSources();
+    setChannelSources({});
   });
 
   afterEach(() => {
 
-    setServiceSelections(originalSelections);
+    setChannelSources(originalSelections);
   });
 
   test("a group answers with its first entry on the tag in group order, ahead of the variant its key convention names", () => {
@@ -943,7 +1021,7 @@ describe("findServiceEntry", () => {
     assert.equal(findServiceEntry("mine", "hulu"), "mine");
   });
 
-  test("the :predefined entry answers for no service, and the walk goes on past it to a later entry", () => {
+  test("the :predefined entry answers for its service when no other entry does, and the walk reaches a later entry", () => {
 
     const predefined = PREDEFINED_CHANNELS["amcthrillers"];
 
@@ -957,7 +1035,7 @@ describe("findServiceEntry", () => {
 
     assert.deepEqual(getServiceGroup("amcthrillers")?.variants.map((variant) => [ variant.key, variant.tag ]),
       [ [ "amcthrillers", "hulu" ], [ "amcthrillers" + PREDEFINED_SUFFIX, "sling" ], [ "amcthrillers-yttv", "yttv" ] ], "precondition: the user override group");
-    assert.equal(findServiceEntry("amcthrillers", "sling"), undefined, "the original's tag finds no entry");
+    assert.equal(findServiceEntry("amcthrillers", "sling"), "amcthrillers" + PREDEFINED_SUFFIX, "the original answers for its own tag");
     assert.equal(findServiceEntry("amcthrillers", "hulu"), "amcthrillers", "the custom canonical answers for its own tag");
     assert.equal(findServiceEntry("amcthrillers", "yttv"), "amcthrillers-yttv", "the walk reaches the variant past the :predefined entry");
   });
@@ -1006,5 +1084,367 @@ describe("findServiceEntry", () => {
 
     assert.equal(getServiceTagForChannel("no-such-channel"), "direct", "precondition: such a key reads the direct tag");
     assert.equal(findServiceEntry("no-such-channel", "direct"), undefined);
+  });
+});
+
+describe("a channel's source order", () => {
+
+  /* The rows a channel's own order reads, over one group whose every entry carries a tag of its own: chan on Hulu, chan-sling on Sling and chan-yttv on YouTube TV. The
+   * channel has no Channel Website source, so a list can leave out every source it holds.
+   */
+  let originalEnabled: string[];
+  let originalSelections: Record<string, ChannelSourceChoice>;
+
+  const rowKeys = (rows: readonly { key: string }[]): string[] => rows.map((row) => row.key);
+
+  beforeEach(() => {
+
+    originalEnabled = getServiceOrder();
+    originalSelections = getChannelSources();
+
+    setServiceOrder([]);
+    setChannelSources({});
+    buildServiceGroups({
+
+      chan: makeChannel({ name: "Chan", url: "https://www.hulu.com/live" }),
+      "chan-sling": makeChannel({ canonicalKey: "chan", url: PREDEFINED_CHANNELS["amcthrillers"]?.url ?? "" }),
+      "chan-yttv": makeChannel({ canonicalKey: "chan", url: "https://tv.youtube.com/live" }),
+      solo: makeChannel({ name: "Solo", url: "https://www.hulu.com/live" })
+    });
+
+    assert.deepEqual(getServiceGroup("chan")?.variants.map((variant) => [ variant.key, variant.listTag ]),
+      [ [ "chan", "hulu" ], [ "chan-sling", "sling" ], [ "chan-yttv", "yttv" ] ], "precondition: each entry reads its own service");
+  });
+
+  afterEach(() => {
+
+    setServiceOrder(originalEnabled);
+    setChannelSources(originalSelections);
+  });
+
+  describe("getChannelSource", () => {
+
+    test("answers the cached choice itself, with no copy, and undefined for a channel holding none", () => {
+
+      const choice: ChannelSourceChoice = { first: ["chan-yttv"] };
+
+      setChannelSources({ chan: choice });
+
+      assert.strictEqual(getChannelSource("chan"), choice);
+      assert.equal(getChannelSource("solo"), undefined);
+    });
+  });
+
+  describe("countOwnOrders", () => {
+
+    test("counts a choice whose first or off names a source, and neither an empty list nor a lone automatic-ranking choice", () => {
+
+      setChannelSources({
+
+        emptyLists: { first: [], off: [] },
+        justRanking: { automaticRanking: true },
+        namedFirst: { first: ["a"] },
+        namedOff: { first: [], off: ["b"] }
+      });
+
+      assert.equal(countOwnOrders(), 2);
+      assert.equal(hasOwnOrder(undefined), false);
+    });
+  });
+
+  describe("listChannelSources", () => {
+
+    test("answers a group's entries in group order, and fills the label of the one entry a channel with no group is", () => {
+
+      assert.deepEqual(rowKeys(listChannelSources("chan")), [ "chan", "chan-sling", "chan-yttv" ]);
+      assert.deepEqual(listChannelSources("solo").map((source) => [ source.key, source.label ]), [[ "solo", "Hulu" ]]);
+    });
+  });
+
+  describe("getSourceRows and getDefaultSourceRows", () => {
+
+    test("a switched-off source keeps its place in the rows, and the rows leave out a source the list does not hold", () => {
+
+      setServiceOrder([ "direct", "yttv", "hulu" ]);
+      setChannelSources({ chan: { off: ["chan-yttv"] } });
+
+      assert.deepEqual(getSourceRows("chan").map((row) => [ row.key, row.off ]), [ [ "chan-yttv", true ], [ "chan", false ] ]);
+      assert.deepEqual(getEffectiveOrder("chan"), ["chan"], "a tune walks past the switched-off source, and the reading is the rows less it");
+    });
+
+    test("named sources lead the rows in the order named, and a name the list leaves out takes no row", () => {
+
+      setServiceOrder([ "direct", "hulu", "yttv" ]);
+      setChannelSources({ chan: { first: [ "chan-sling", "chan-yttv" ] } });
+
+      assert.deepEqual(rowKeys(getSourceRows("chan")), [ "chan-yttv", "chan" ]);
+    });
+
+    test("the default rows read no choice, with every switch on", () => {
+
+      setServiceOrder([ "direct", "yttv", "sling", "hulu" ]);
+      setChannelSources({ chan: { first: ["chan"], off: ["chan-yttv"] } });
+
+      assert.deepEqual(getDefaultSourceRows("chan").map((row) => [ row.key, row.off ]), [ [ "chan-yttv", false ], [ "chan-sling", false ], [ "chan", false ] ]);
+    });
+
+    test("a channel with no group shows one labeled row", () => {
+
+      setChannelSources({ solo: { off: ["solo"] } });
+
+      assert.deepEqual(getSourceRows("solo").map((row) => [ row.key, row.label, row.off ]), [[ "solo", "Hulu", true ]]);
+    });
+  });
+
+  describe("getUnlistedSources", () => {
+
+    test("answers the sources the list leaves out, in group order, and none with no list", () => {
+
+      assert.deepEqual(getUnlistedSources("chan"), []);
+
+      setServiceOrder([ "direct", "hulu" ]);
+
+      assert.deepEqual(rowKeys(getUnlistedSources("chan")), [ "chan-sling", "chan-yttv" ]);
+    });
+  });
+
+  describe("getTuneWalk", () => {
+
+    test("with a list saved it is the whole effective order", () => {
+
+      setServiceOrder([ "direct", "yttv", "hulu" ]);
+
+      assert.deepEqual(getTuneWalk("chan"), [ "chan-yttv", "chan" ]);
+    });
+
+    test("with no list saved it is the head alone, the head a stored name leads", () => {
+
+      assert.deepEqual(getTuneWalk("chan"), ["chan"], "no list means no fallback");
+      assert.deepEqual(getEffectiveOrder("chan"), [ "chan", "chan-sling", "chan-yttv" ], "while the effective order keeps every source");
+
+      setChannelSources({ chan: { first: ["chan-yttv"] } });
+
+      assert.deepEqual(getTuneWalk("chan"), ["chan-yttv"]);
+    });
+
+    test("every source off leaves nothing to walk", () => {
+
+      setServiceOrder([ "direct", "hulu" ]);
+      setChannelSources({ chan: { off: ["chan"] } });
+
+      assert.deepEqual(getTuneWalk("chan"), []);
+    });
+  });
+
+  describe("getChannelAvailability", () => {
+
+    test("a channel with an eligible source is available", () => {
+
+      setServiceOrder([ "direct", "hulu" ]);
+
+      assert.equal(getChannelAvailability("chan"), "available");
+    });
+
+    test("a channel whose listed sources are all off reads sourcesOff, its other sources on unchecked services", () => {
+
+      setServiceOrder([ "direct", "hulu" ]);
+      setChannelSources({ chan: { off: ["chan"] } });
+
+      assert.equal(getChannelAvailability("chan"), "sourcesOff");
+    });
+
+    test("a channel the list holds no source of reads unlisted, a stored switch on an unlisted source aside", () => {
+
+      setServiceOrder([ "direct", "cox" ]);
+
+      assert.equal(getChannelAvailability("chan"), "unlisted");
+
+      setChannelSources({ chan: { off: ["chan-yttv"] } });
+
+      assert.equal(getChannelAvailability("chan"), "unlisted");
+    });
+  });
+
+  describe("wouldBeCustomSource", () => {
+
+    test("a binding on a service the catalog entry or a variant reaches is no custom source, and a binding on any other is one", () => {
+
+      const predefined = PREDEFINED_CHANNELS["amcthrillers"];
+
+      assert.ok(predefined, "precondition: amcthrillers is a predefined channel");
+
+      buildServiceGroups({
+
+        amcthrillers: makeChannel({ ...predefined }),
+        "amcthrillers-yttv": makeChannel({ canonicalKey: "amcthrillers", url: "https://tv.youtube.com/live" })
+      });
+
+      assert.equal(wouldBeCustomSource("amcthrillers", { url: predefined.url }), false, "the channel's own service");
+      assert.equal(wouldBeCustomSource("amcthrillers", { url: "https://tv.youtube.com/other" }), false, "a sibling's service");
+      assert.equal(wouldBeCustomSource("amcthrillers", { url: "https://www.hulu.com/live" }), true, "a service the channel does not reach");
+      assert.equal(wouldBeCustomSource("no-such-catalog-channel", { url: "https://www.hulu.com/live" }), false, "a channel the catalog does not hold has no original");
+    });
+  });
+});
+
+describe("shortestFirst", () => {
+
+  const entry = (key: string, listTag: string, custom = false): SourceEntry => ({ custom, key, label: key, listTag, tag: listTag });
+  const CNN = [ entry("cnn", "direct"), entry("cnn-cox", "cox"), entry("cnn-hulu", "hulu"), entry("cnn-yttv", "yttv") ];
+  const CUSTOM = [ entry("cnn", "sling", true), entry("cnn:predefined", "direct"), entry("cnn-cox", "cox"), entry("cnn-hulu", "hulu") ];
+  const LISTED = [ "direct", "cox", "hulu", "yttv" ];
+  const CUSTOM_LISTED = [ "direct", "cox", "hulu", "sling" ];
+
+  let originalEnabled: string[];
+
+  beforeEach(() => {
+
+    originalEnabled = getServiceOrder();
+  });
+
+  afterEach(() => {
+
+    setServiceOrder(originalEnabled);
+  });
+
+  const rows: readonly { first: readonly string[]; list: readonly string[]; name: string; order: readonly string[]; sources: readonly SourceEntry[] }[] = [
+
+    { first: [], list: LISTED, name: "as listed", order: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ], sources: CNN },
+    { first: ["cnn-yttv"], list: LISTED, name: "the last source moved first", order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: CNN },
+    { first: [ "cnn", "cnn-cox", "cnn-yttv" ], list: LISTED, name: "the last two swapped", order: [ "cnn", "cnn-cox", "cnn-yttv", "cnn-hulu" ], sources: CNN },
+    { first: ["cnn-hulu"], list: [], name: "no list, one moved", order: [ "cnn-hulu", "cnn", "cnn-cox", "cnn-yttv" ], sources: CNN },
+    { first: [], list: CUSTOM_LISTED, name: "a custom source first by default", order: [ "cnn", "cnn:predefined", "cnn-cox", "cnn-hulu" ], sources: CUSTOM },
+    { first: ["cnn:predefined"], list: CUSTOM_LISTED, name: "a custom source as a fallback", order: [ "cnn:predefined", "cnn", "cnn-cox", "cnn-hulu" ], sources: CUSTOM }
+  ];
+
+  for(const { first, list, name, order, sources } of rows) {
+
+    test(name + " stores the shortest first, and that first reads the order back", () => {
+
+      setServiceOrder(list);
+
+      assert.deepEqual(shortestFirst(order, sources), first);
+      assert.deepEqual(rankListedSources(sources, first).map((source) => source.key), order, "the rank reproduces the order");
+    });
+  }
+
+  test("an empty order and a one-source order name nothing", () => {
+
+    setServiceOrder(LISTED);
+
+    assert.deepEqual(shortestFirst([], CNN), []);
+    assert.deepEqual(shortestFirst(["cnn-hulu"], CNN), []);
+  });
+});
+
+describe("applySourceOrder", () => {
+
+  const entry = (key: string, listTag: string): SourceEntry => ({ custom: false, key, label: key, listTag, tag: listTag });
+  const SOURCES = [ entry("cnn", "direct"), entry("cnn-cox", "cox"), entry("cnn-hulu", "hulu"), entry("cnn-sling", "sling"), entry("cnn-yttv", "yttv") ];
+  const draft = (choice?: ChannelSourceChoice): ChannelsFileData => ({ channelSources: choice ? { cnn: choice } : {} }) as unknown as ChannelsFileData;
+
+  let originalEnabled: string[];
+
+  beforeEach(() => {
+
+    originalEnabled = getServiceOrder();
+    setServiceOrder([ "direct", "cox", "hulu", "yttv" ]);
+  });
+
+  afterEach(() => {
+
+    setServiceOrder(originalEnabled);
+  });
+
+  test("a moved source stores that source alone, so the rest keeps following the list", () => {
+
+    const data = draft();
+
+    applySourceOrder(data, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { first: ["cnn-yttv"] });
+  });
+
+  test("the order asked as the list reads it stores nothing, and a stored order goes", () => {
+
+    const data = draft({ first: ["cnn-hulu"] });
+
+    applySourceOrder(data, "cnn", { order: [ "cnn", "cnn-cox", "cnn-hulu", "cnn-yttv" ], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], {});
+  });
+
+  test("listed sources an order leaves out follow it in rank", () => {
+
+    const data = draft();
+
+    applySourceOrder(data, "cnn", { order: ["cnn-yttv"], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { first: ["cnn-yttv"] });
+  });
+
+  test("the rank reads the caller's entries, so an order those entries already rank names nothing though the cached group differs", () => {
+
+    const data = draft();
+    const moved = [ entry("cnn", "yttv"), entry("cnn-cox", "cox"), entry("cnn-hulu", "hulu"), entry("cnn-yttv", "direct") ];
+
+    applySourceOrder(data, "cnn", { order: [ "cnn-yttv", "cnn-cox", "cnn-hulu", "cnn" ], sources: moved });
+
+    assert.deepEqual(data.channelSources["cnn"], {}, "a URL fix that moved a source's service stores no name");
+  });
+
+  test("an absent order leaves first, and an absent off leaves off", () => {
+
+    const orderOnly = draft({ first: ["cnn-hulu"], off: ["cnn-cox"] });
+
+    applySourceOrder(orderOnly, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
+
+    assert.deepEqual(orderOnly.channelSources["cnn"], { first: ["cnn-yttv"], off: ["cnn-cox"] });
+
+    const offOnly = draft({ first: ["cnn-hulu"], off: ["cnn-cox"] });
+
+    applySourceOrder(offOnly, "cnn", { off: ["cnn"], sources: SOURCES });
+
+    assert.deepEqual(offOnly.channelSources["cnn"], { first: ["cnn-hulu"], off: ["cnn"] });
+  });
+
+  test("a stored name of an unlisted source stands beside a new order and new switches, and leads again when its service returns", () => {
+
+    const data = draft({ first: [ "cnn-sling", "cnn-hulu" ], off: [ "cnn-sling", "cnn-cox" ] });
+
+    applySourceOrder(data, "cnn", { off: ["cnn-hulu"], order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { first: [ "cnn-yttv", "cnn-sling" ], off: [ "cnn-hulu", "cnn-sling" ] });
+
+    setServiceOrder([ "direct", "cox", "hulu", "sling", "yttv" ]);
+
+    assert.deepEqual(rankListedSources(SOURCES, data.channelSources["cnn"].first).map((source) => source.key).slice(0, 2), [ "cnn-yttv", "cnn-sling" ]);
+  });
+
+  test("a reset clears the order and the switches, names of unlisted sources included, and leaves automatic ranking", () => {
+
+    const data = draft({ automaticRanking: false, first: [ "cnn-sling", "cnn-hulu" ], off: ["cnn-sling"] });
+
+    applySourceOrder(data, "cnn", { reset: true, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: false });
+  });
+
+  test("a reset clears before an order applies, so the order stands alone", () => {
+
+    const data = draft({ first: ["cnn-sling"], off: ["cnn-sling"] });
+
+    applySourceOrder(data, "cnn", { order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], reset: true, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { first: ["cnn-yttv"] });
+  });
+
+  test("a stored automatic-ranking choice stands through an order and a switch", () => {
+
+    const data = draft({ automaticRanking: true });
+
+    applySourceOrder(data, "cnn", { off: ["cnn"], order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: true, first: ["cnn-yttv"], off: ["cnn"] });
   });
 });

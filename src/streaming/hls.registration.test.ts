@@ -24,16 +24,17 @@
  */
 import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
+import { buildServiceGroups, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "../config/services.ts";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
 import { createDeliveredSizeRecorder, createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
-import { getServiceSelections, resolveChannelAuthDomain, setServiceSelections } from "../config/services.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { DeliveredSizeEvent } from "./recovery.ts";
 import { LOG } from "../utils/index.ts";
+import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { PrerollVariantKey } from "./preroll.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -522,11 +523,14 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     /* abc's Hulu variant is on hulu.com, so a recorder built while that variant is selected files under hulu.com. The selection then moves back to abc's own
      * domain before the event arrives, and the record still lands under hulu.com, the source the stream was delivered from.
      */
-    const originalSelections = getServiceSelections();
+    const originalSelections = getChannelSources();
+
+    // A selection ranks only a source its group lists, so the catalog's groups stand behind this row.
+    buildServiceGroups(PREDEFINED_CHANNELS);
 
     try {
 
-      setServiceSelections({ abc: "abc-hulu" });
+      setChannelSources({ abc: { first: ["abc-hulu"] } });
 
       const domain = resolveChannelAuthDomain(CHANNEL_KEY);
 
@@ -534,7 +538,7 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
       const recorder = makeRecorder(domain);
 
-      setServiceSelections(originalSelections);
+      setChannelSources(originalSelections);
 
       assert.notEqual(resolveChannelAuthDomain(CHANNEL_KEY), domain, "precondition: with the selection moved back, the channel resolves to another domain");
 
@@ -543,7 +547,8 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
       assert.deepEqual(getLearnedSize(CHANNEL_KEY, "hulu.com"), DELIVERED, "the size is learned under the domain the recorder was built with");
     } finally {
 
-      setServiceSelections(originalSelections);
+      setChannelSources(originalSelections);
+      buildServiceGroups({});
     }
   });
 });

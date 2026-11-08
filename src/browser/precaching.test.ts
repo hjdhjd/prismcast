@@ -34,7 +34,7 @@ import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
-import { getEnabledServices, setEnabledServices } from "../config/services.ts";
+import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
@@ -91,13 +91,13 @@ describe("startPrecaching", () => {
   beforeEach(() => {
 
     // The cycle reads the running service filter when it fires, so each row starts from no filter and states the one it needs.
-    originalEnabled = getEnabledServices();
-    setEnabledServices([]);
+    originalEnabled = getServiceOrder();
+    setServiceOrder([]);
   });
 
   afterEach(() => {
 
-    setEnabledServices(originalEnabled);
+    setServiceOrder(originalEnabled);
 
     // Drain whatever a row left scheduled, so a pending cycle or tick cannot outlive the test that armed it. A no-op when nothing is pending.
     stopPrecaching();
@@ -243,7 +243,7 @@ describe("startPrecaching", () => {
       unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
     };
 
-    setEnabledServices(["context-retry"]);
+    setServiceOrder(["context-retry"]);
 
     await runWithStreamContext({ streamId: "tune-retry" }, async () => {
 
@@ -709,12 +709,12 @@ describe("recordDiscoveryOutcome", () => {
 
     beforeEach(() => {
 
-      originalEnabled = getEnabledServices();
+      originalEnabled = getServiceOrder();
     });
 
     afterEach(() => {
 
-      setEnabledServices(originalEnabled);
+      setServiceOrder(originalEnabled);
       stopPrecaching();
     });
 
@@ -750,7 +750,7 @@ describe("recordDiscoveryOutcome", () => {
         syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ }
       };
 
-      setEnabledServices([provider.slug]);
+      setServiceOrder([provider.slug]);
       armDeferredRetry(provider, "rejected", deps);
 
       await record(deps);
@@ -808,12 +808,12 @@ describe("recordDiscoveryOutcome", () => {
 
     beforeEach(() => {
 
-      originalEnabled = getEnabledServices();
+      originalEnabled = getServiceOrder();
     });
 
     afterEach(() => {
 
-      setEnabledServices(originalEnabled);
+      setServiceOrder(originalEnabled);
       stopPrecaching();
     });
 
@@ -840,7 +840,7 @@ describe("recordDiscoveryOutcome", () => {
       };
 
       t.mock.method(LOG, "debug", () => { /* The pass's debug lines are not what this row reads. */ });
-      setEnabledServices([provider.slug]);
+      setServiceOrder([provider.slug]);
       armDeferredRetry(provider, "rejected", deps);
       clock.advance(PRECACHE_RETRY_DELAY_MS);
 

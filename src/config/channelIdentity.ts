@@ -2,7 +2,7 @@
  *
  * channelIdentity.ts: Identity and binding projections for channel definitions.
  */
-import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS } from "../types/index.ts";
+import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS } from "../types/index.ts";
 import type { ChannelDelta, ChannelIdentity, ResolvedChannel } from "../types/index.ts";
 
 /* A channel definition splits into two halves: identity, which describes the channel itself (name, station ID, channel number, tags), and binding, which
@@ -90,4 +90,14 @@ export function pickIdentityFields(delta: ChannelDelta): ChannelDelta {
 export function pickBindingFields(delta: ChannelDelta): ChannelDelta {
 
   return filterDeltaFields(delta, BINDING_FIELDS);
+}
+
+/**
+ * What an entry tunes, as a comparable value: the binding fields a stored entry can carry, an absent field reading as null.
+ * @param channel - The resolved entry.
+ * @returns The comparable value.
+ */
+export function tuningOf(channel: Pick<ResolvedChannel, "channelSelector" | "profile" | "url">): string {
+
+  return JSON.stringify(DELTA_ELIGIBLE_BINDING_KEYS.map((field) => channel[field] ?? null));
 }

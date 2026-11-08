@@ -1,14 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * channelMap.test.ts: Unit tests for the HDHomeRun channel-number mapping. The module exposes two surfaces - buildChannelMap (rebuild on every call) and
- * getChannelKeyByNumber (lookup) - both of which derive their state from getAllChannels(). The tests exercise the live predefined channel set (no in-test
+ * derives its state from getAllChannels(). The tests exercise the live predefined channel set (no in-test
  * fixtures because the resolver state lives behind a closed module boundary), asserting the structural rules the assignment algorithm must hold: monotonic
  * sort, unique numbers, AUTO_ASSIGN_START floor, deterministic alphabetical ordering on auto-assigned keys, and the name-fallback contract (channel.name ?? key).
  */
-import { buildChannelMap, getChannelKeyByNumber } from "./channelMap.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { firstOf } from "../testing.helpers.ts";
+import { buildChannelMap } from "./channelMap.ts";
 import { getAllChannels } from "../config/userChannels.ts";
 
 // AUTO_ASSIGN_START is a private constant in channelMap.ts. The tests duplicate the value here rather than re-export it because the constant defines the
@@ -151,58 +150,6 @@ describe("buildChannelMap", () => {
 
       assert.ok(source, "every entry corresponds to a source channel");
       assert.equal(entry.stationId, source.stationId, "stationId mirrors the source for " + entry.key);
-    }
-  });
-});
-
-describe("getChannelKeyByNumber", () => {
-
-  test("returns the key for a number that exists in the map", () => {
-
-    // Round-trip: pick the first map entry, look up by its number, expect its key.
-    const map = buildChannelMap();
-    const first = firstOf(map, "buildChannelMap returns at least one entry");
-
-    assert.equal(getChannelKeyByNumber(first.number), first.key);
-  });
-
-  test("returns undefined for a number that is not in the map", () => {
-
-    // Boundary: a number well below AUTO_ASSIGN_START can never be assigned by the auto path and (in the current predefined set) is not used by any explicit
-    // assignment, so the lookup returns undefined.
-    assert.equal(getChannelKeyByNumber(1), undefined);
-  });
-
-  test("returns undefined for a number above the assigned range", () => {
-
-    // Boundary: a number larger than any entry's number falls off the end of the sorted list.
-    const map = buildChannelMap();
-    const last = map[map.length - 1];
-
-    assert.ok(last, "map has at least one entry");
-    assert.equal(getChannelKeyByNumber(last.number + 1000000), undefined);
-  });
-
-  test("returns undefined for a negative number", () => {
-
-    assert.equal(getChannelKeyByNumber(-1), undefined);
-  });
-
-  test("round-trips correctly across a sample of map entries", () => {
-
-    // Sampling across the map (front, middle, back) catches any partial-array bug in the lookup that might pass for the edge cases alone.
-    const map = buildChannelMap();
-
-    if(map.length < 3) {
-
-      return;
-    }
-
-    const samples = [ map[0]!, map[Math.floor(map.length / 2)]!, map[map.length - 1]! ];
-
-    for(const entry of samples) {
-
-      assert.equal(getChannelKeyByNumber(entry.number), entry.key, "lookup matches for " + entry.key);
     }
   });
 });

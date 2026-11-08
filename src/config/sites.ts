@@ -351,7 +351,7 @@ export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = {
   "tv.verizon.com": { iconUrl: "https://tv.verizon.com/favicon.ico", loginUrl: "https://tv.verizon.com/watch/home/", profile: "fiosTV", service: "Fios TV",
     serviceTag: "fios" },
   "tv.youtube.com": { iconUrl: "https://www.youtube.com/yts/img/favicon_144-vfliLAfaB.png", profile: "youtubeTV", service: "YouTube TV", serviceTag: "yttv" },
-  "usanetwork.com": { iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
+  "usanetwork.com": { channelWebsite: true, iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
     profile: "keyboardDynamicMultiVideo", service: "USA Network", serviceTag: "usa" },
   "vh1.com": { profile: "fullscreenApi", service: "VH1.com" },
   "watch.sling.com": { profile: "slingLive",

@@ -12,7 +12,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../config/paths.ts";
-import { mutateEnabledServices } from "../../../config/services.ts";
+import { mutateServiceOrder } from "../../../config/services.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../../../streaming/statusEmitter.ts";
@@ -290,7 +290,7 @@ describe("domain fan-out across rows the listing hides", () => {
      * filter naming another service excludes it; a channel carrying the "direct" tag could not be excluded by any filter at all, since that tag counts as
      * enabled whatever the filter says.
      */
-    await mutateEnabledServices(["hulu"]);
+    await mutateServiceOrder(["hulu"]);
 
     try {
 
@@ -307,7 +307,7 @@ describe("domain fan-out across rows the listing hides", () => {
       assert.ok(buildSnapshotChannelPatch().rows.some((row) => row.key === "msg"), "the catch-up snapshot patch carries the service-filtered channel's row");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 });

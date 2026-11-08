@@ -14,7 +14,7 @@
  *   boundary and only care about the merged shape.
  *
  * - makeChannelsData builds a minimal ChannelsFileData envelope (the compound shape mutateChannels and normalizeChannelDeltas operate on). Tests that need to
- *   assert on serviceSelections or other envelope fields use this; tests that only assert on the channels map use the convenience normalize() wrapper below.
+ *   assert on channelSources or other envelope fields use this; tests that only assert on the channels map use the convenience normalize() wrapper below.
  *
  * - normalize wraps normalizeChannelDeltas with envelope construction so tests focused on the channels map don't have to build the envelope themselves.
  *
@@ -90,22 +90,23 @@ export function makeChannelDelta(overrides: Partial<ChannelDelta>): StoredChanne
 }
 
 /**
- * Builds a minimal ChannelsFileData envelope around a stored channels map. Used by tests that need to assert on serviceSelections (or any envelope field other
+ * Builds a minimal ChannelsFileData envelope around a stored channels map. Used by tests that need to assert on channelSources (or any envelope field other
  * than channels). The defaults are the empty-state envelope: schemaVersion=1, no migrations applied, no service selections, empty tag registry. Callers
  * override anything they care about via the second argument; the channels map is required because every test passes a different one. Centralizing the
  * envelope shape here keeps tests focused on what they're customizing.
  * @param channels - The channels map for this test. Defensively shallow-copied so callers can mutate freely.
- * @param overrides - Optional envelope-field overrides (serviceSelections, tagRegistry, schemaVersion, migrationsApplied).
+ * @param overrides - Optional envelope-field overrides (channelSources, legacySelections, tagRegistry, schemaVersion, migrationsApplied).
  * @returns A fully-populated ChannelsFileData envelope.
  */
 export function makeChannelsData(channels: StoredChannelMap, overrides: Partial<Omit<ChannelsFileData, "channels">> = {}): ChannelsFileData {
 
   return {
 
+    channelSources: {},
     channels: { ...channels },
+    legacySelections: {},
     migrationsApplied: [],
     schemaVersion: 1,
-    serviceSelections: {},
     tagRegistry: { deletedTags: [], tags: [] },
     ...overrides
   };
@@ -113,7 +114,7 @@ export function makeChannelsData(channels: StoredChannelMap, overrides: Partial<
 
 /**
  * Convenience wrapper: builds a minimal ChannelsFileData envelope, runs the in-place normalizer, and returns just the channels map. Tests focused on channel
- * behavior (the majority) use this; tests that need to assert on serviceSelections build the envelope via makeChannelsData and call normalizeChannelDeltas
+ * behavior (the majority) use this; tests that need to assert on channelSources build the envelope via makeChannelsData and call normalizeChannelDeltas
  * directly. Both paths share makeChannelsData's defaults so the envelope-construction rule lives in one place.
  * @param channels - The stored channels map to normalize.
  * @returns The normalized channels map (post-heal, post-delta-minimization).

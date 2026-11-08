@@ -10,7 +10,7 @@
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getChannelCustomizations, mutateChannels, setServiceSelection } from "../../../src/config/userChannels.ts";
+import { getChannelCustomizations, mutateChannels, setFirstSource } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 
 describe("getChannelCustomizations - provenance reporting", () => {
@@ -103,7 +103,7 @@ describe("getChannelCustomizations - provenance reporting", () => {
 
     /* Set a service selection to switch active variant from canonical (abc) to abc-hulu, then write a stored binding override on abc-hulu.
      */
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     await mutateChannels((data) => {
 
@@ -129,7 +129,7 @@ describe("getChannelCustomizations - provenance reporting", () => {
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     /* Write a stored variant entry with both binding (channelSelector, allowed) and identity (name, NOT allowed on variants). Pass 2 should surface only the
      * binding field.
@@ -154,7 +154,7 @@ describe("getChannelCustomizations - provenance reporting", () => {
 
     await initializePersistence(ctx);
 
-    await setServiceSelection("abc", "abc-hulu");
+    await setFirstSource("abc", "abc-hulu");
 
     await mutateChannels((data) => {
 

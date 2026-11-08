@@ -27,7 +27,6 @@ export const ACTIONS = {
   authSkip: "auth-skip",
   authStart: "auth-start",
   autoNumberChannels: "auto-number-channels",
-  bulkAssignService: "bulk-assign-service",
   bulkToggleHdhr: "bulk-toggle-hdhr",
   bulkTogglePredefined: "bulk-toggle-predefined",
   bulkToggleTag: "bulk-toggle-tag",

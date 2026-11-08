@@ -744,7 +744,7 @@ describe("the pending view of the gap", () => {
 
     const cases: readonly (readonly [ SettingMetadata, string ])[] = [
       [ settingAt("streaming.captureCodecs"), "Default: h264, hevc" ],
-      [ { ...settingAt("streaming.captureCodecs"), path: "channels.enabledServices" }, "Default: none" ],
+      [ { ...settingAt("streaming.captureCodecs"), path: "channels.serviceOrder" }, "Default: none" ],
       [ settingAt("browser.executablePath"), "Default: autodetect" ],
       [ settingAt("browser.initTimeout"), "Default: 15 seconds" ],
       [ settingAt("recovery.backoffJitter"), "Default: 1 second" ],

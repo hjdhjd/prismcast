@@ -813,17 +813,14 @@ export function generateSharedUtilitiesScript(): string {
     "      this.applyPatch((held.logo === null) ? { rows: [held.row] } : { logos: { [key]: held.logo }, rows: [held.row] });",
     "    },",
 
-    /* Rebuild a service select with only the options whose service the filter enables, the one option filter every service select shares: the row selects of
-     * multi-service channels and the Quick Actions bulk-assign select. Uses a persistent _allOptions array on the select to remember all server-rendered options
-     * across filter applications - the server marks disabled options with the hidden attribute, but Safari ignores hidden on option elements, so we rebuild the
-     * select with only enabled options each time and clear the attribute on each option shown, which a later filter may enable. An option with no provider tag,
-     * such as the bulk select's placeholder, is always shown. Selection restore priority: (1) saved server choice (HTML selected attribute), (2) previous visual
-     * selection, (3) first option.
+    /* Rebuild a multi-service channel's row select with only the options whose service the filter enables. Uses a persistent _allOptions array on the select to remember
+     * all server-rendered options across filter applications - the server marks disabled options with the hidden attribute, but Safari ignores hidden on option elements,
+     * so we rebuild the select with only enabled options each time and clear the attribute on each option shown, which a later filter may enable. An option with no
+     * provider tag is always shown. Selection restore priority: (1) saved server choice (HTML selected attribute), (2) previous visual selection, (3) first option.
      *
      * Cache lifecycle: _allOptions is attached to the DOM select element itself, so its lifetime is tied to that element. Row replacement via insertRow() drops
      * the old row (and its select) and inserts fresh server-rendered HTML, which transparently resets the cache with whatever option set the server just sent.
-     * Refactoring insertRow() into an in-place row update would silently keep the stale _allOptions cache - add explicit invalidation if you do. The bulk select
-     * is rendered once with the page, so its cache lives as long as the page.
+     * Refactoring insertRow() into an in-place row update would silently keep the stale _allOptions cache - add explicit invalidation if you do.
      */
     "    filterSelectOptions(sel, enabledTags) {",
     "      sel._allOptions ??= [ ...sel.querySelectorAll('option') ];",

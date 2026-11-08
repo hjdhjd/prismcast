@@ -9,7 +9,7 @@
  * The detectIdentityFieldLoss function compares array-valued identity fields structurally via isDeepStrictEqual. The array-equality branch matrix is an easy place
  * for a subtle regression, so the equal-array and unequal-array cases are exercised here directly.
  */
-import type { CanonicalChannel, StoredChannelMap } from "../types/index.ts";
+import type { CanonicalChannel, ChannelSourceChoice, StoredChannelMap } from "../types/index.ts";
 import { describe, test } from "node:test";
 import type { ChannelsFileData } from "./userChannels.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
@@ -37,7 +37,7 @@ describe("detectIdentityFieldLoss", () => {
 
   test("returns empty array when the entire entry was deleted (intentional removal, not silent drop)", () => {
 
-    /* Whole-entry deletion is the user-driven path (deleteUserChannel, clearChannelOverrides). The validator treats the absence of an after-entry as legitimate
+    /* Whole-entry deletion is the user-driven path (removeUserChannel, clearChannelOverrides). The validator treats the absence of an after-entry as legitimate
      * and never flags it.
      */
     const before: StoredChannelMap = { abc: { name: "ABC Custom", stationId: "12345", url: "https://abc.com" } };
@@ -178,13 +178,14 @@ describe("validateChannelsIntegrity", () => {
    * alone: the selection map and the tag registry lists empty through ordinary keyed edits, so an emptied collection is no issue.
    */
 
-  /* Thin positional wrapper around the shared makeChannelsData helper. Local because the integrity tests favor a (channels, selections, tagRegistry) triple
+  /* Thin positional wrapper around the shared makeChannelsData helper. Local because the integrity tests favor a (channels, channelSources, tagRegistry) triple
    * over keyword overrides for readability - every test sets all three explicitly. Routing through makeChannelsData keeps the envelope shape (schemaVersion,
    * migrationsApplied, defaults) defined in exactly one place.
    */
-  function makeData(channels: StoredChannelMap, serviceSelections: Record<string, string>, tagRegistry: { tags: string[]; deletedTags: string[] }): ChannelsFileData {
+  function makeData(channels: StoredChannelMap, channelSources: Record<string, ChannelSourceChoice>,
+    tagRegistry: { tags: string[]; deletedTags: string[] }): ChannelsFileData {
 
-    return makeChannelsData(channels, { serviceSelections, tagRegistry });
+    return makeChannelsData(channels, { channelSources, tagRegistry });
   }
 
   test("returns empty issues for a no-op write", () => {
@@ -214,7 +215,7 @@ describe("validateChannelsIntegrity", () => {
     /* Reverting the last service selection, deleting the last user tag and restoring the last deleted predefined tag each empty a collection in one write, and
      * each is an ordinary edit, so the validator reads none of the collections.
      */
-    const before = makeData({}, { abc: "abc-hulu" }, { deletedTags: ["Sports"], tags: ["Custom"] });
+    const before = makeData({}, { abc: { first: ["abc-hulu"] } }, { deletedTags: ["Sports"], tags: ["Custom"] });
     const after = makeData({}, {}, { deletedTags: [], tags: [] });
 
     assert.deepEqual(validateChannelsIntegrity(before, after), []);
@@ -224,7 +225,7 @@ describe("validateChannelsIntegrity", () => {
 
     const before = makeData(
       { first: { name: "First", stationId: "11111", url: "https://example.com/1" }, second: { name: "Second", stationId: "22222", url: "https://example.com/2" } },
-      { abc: "abc-hulu" },
+      { abc: { first: ["abc-hulu"] } },
       { deletedTags: ["Sports"], tags: [] }
     );
     const after = makeData(

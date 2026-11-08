@@ -6,7 +6,7 @@ import type { ChannelSortField, SortDirection } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { VALID_SORT_FIELDS, compareChannelSort, isChannelSortField } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
-import { getAllServiceTags, getServiceTagForChannel, resolveServiceKey } from "../config/services.ts";
+import { getAllServiceTags, getFirstSource, getServiceTagForChannel, getSourceListTag } from "../config/services.ts";
 import { readTextField, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
 import { escapeM3uAttribute } from "../utils/m3u.ts";
@@ -167,11 +167,12 @@ export function generatePlaylistContent(baseUrl: string, serviceFilter?: Include
     // Apply the service filter if specified.
     if(serviceFilter) {
 
-      const selectedKey = resolveServiceKey(name);
-      const selectedTag = getServiceTagForChannel(selectedKey);
-      const hasMatch = serviceFilter.tags.includes(selectedTag);
+      // The filter reads the first source's own tag or the tag the list ranks it under, so a saved ?service=usa keeps its channels and ?service=direct also finds a
+      // channel's own website.
+      const firstSource = getFirstSource(name);
+      const hasMatch = serviceFilter.tags.includes(getServiceTagForChannel(firstSource)) || serviceFilter.tags.includes(getSourceListTag(firstSource));
 
-      // In include mode, skip channels whose selected service doesn't match any filter tag. In exclude mode, skip channels whose selected service matches.
+      // In include mode, skip channels whose first source doesn't match any filter tag. In exclude mode, skip channels whose first source matches.
       if(serviceFilter.exclude ? hasMatch : !hasMatch) {
 
         continue;

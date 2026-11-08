@@ -6,7 +6,7 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEnt
   SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
-import { getEnabledServices, isServiceTagEnabled } from "../config/services.ts";
+import { getServiceOrder, isServiceTagEnabled } from "../config/services.ts";
 import { resolveMatchSelector, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -250,7 +250,7 @@ export function getProviderSlugs(): string[] {
  */
 export function isProviderInUse(provider: ProviderModule): boolean {
 
-  if(getEnabledServices().length > 0) {
+  if(getServiceOrder().length > 0) {
 
     return isServiceTagEnabled(provider.slug);
   }

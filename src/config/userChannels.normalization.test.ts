@@ -336,17 +336,17 @@ describe("normalizeChannelDeltas", () => {
 /* Sibling-variant non-overlap rule (a storage rule the normalizer enforces). A canonical override's binding fields exist to customize the canonical
  * service's binding - never to express "default this channel to a sibling service." When a canonical override's URL extracts to a sibling variant's
  * domain, the normalizer redirects:
- * binding stripped from canonical, propagated as binding-only override on the matching variant when divergent, serviceSelections updated. The producer
+ * binding stripped from canonical, propagated as binding-only override on the matching variant when divergent, channelSources updated. The producer
  * (handlePredefinedEdit) and the normalizer share the inferTargetVariant helper as the single source of truth for the rule.
  *
- * Tests assert on the full ChannelsFileData envelope (not just channels) because the rule touches both data.channels and data.serviceSelections atomically.
+ * Tests assert on the full ChannelsFileData envelope (not just channels) because the rule touches both data.channels and data.channelSources atomically.
  */
 describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
 
-  test("typical heal: canonical override with binding matching predefined sibling exactly heals to identity-only canonical + serviceSelections redirect", () => {
+  test("typical heal: canonical override with binding matching predefined sibling exactly heals to identity-only canonical + channelSources redirect", () => {
 
     /* The user's production data shape: ABC canonical override carries the full binding from the Hulu sibling variant (channelSelector + url) plus a stationId
-     * the user added for guide data. The heal strips binding, sets serviceSelections.abc = "abc-hulu", creates no variant override (binding matches predefined
+     * the user added for guide data. The heal strips binding, sets channelSources.abc = "abc-hulu", creates no variant override (binding matches predefined
      * variant exactly), and leaves the identity (stationId) on the canonical.
      */
     const data = makeChannelsData({ abc: { channelSelector: "ABC", stationId: "20456", url: "https://www.hulu.com/live" } });
@@ -354,7 +354,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
     normalizeChannelDeltas(data);
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456" }, "canonical retains identity-only delta");
-    assert.equal(data.serviceSelections["abc"], "abc-hulu", "serviceSelections records the redirect");
+    assert.equal(data.channelSources["abc"]?.first?.[0], "abc-hulu", "channelSources records the redirect");
     assert.equal("abc-hulu" in data.channels, false, "no variant override created when binding matches predefined exactly");
   });
 
@@ -367,7 +367,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
     normalizeChannelDeltas(data);
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456" }, "canonical retains identity-only delta");
-    assert.equal(data.serviceSelections["abc"], "abc-hulu", "serviceSelections records the redirect");
+    assert.equal(data.channelSources["abc"]?.first?.[0], "abc-hulu", "channelSources records the redirect");
     assert.deepEqual(data.channels["abc-hulu"], { url: "https://www.hulu.com/live/east-coast" },
       "divergent URL persisted as binding-only variant override (canonicalKey not stored - resolved via predefined variant's canonicalKey)");
   });
@@ -379,7 +379,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
     normalizeChannelDeltas(data);
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456" }, "identity-only canonical passes through untouched");
-    assert.deepEqual(data.serviceSelections, {}, "no redirect because no binding to overlap with");
+    assert.deepEqual(data.channelSources, {}, "no redirect because no binding to overlap with");
   });
 
   test("custom URL with no sibling match: canonical override remains on canonical, no redirect", () => {
@@ -392,7 +392,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456", url: "https://example.com/abc-mirror" },
       "custom-URL canonical override preserved as-is");
-    assert.deepEqual(data.serviceSelections, {}, "no redirect for custom URL");
+    assert.deepEqual(data.channelSources, {}, "no redirect for custom URL");
   });
 
   test("running the heal twice on the same input yields the same result", () => {
@@ -401,12 +401,12 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
 
     normalizeChannelDeltas(dataOnce);
 
-    const dataTwice = makeChannelsData(dataOnce.channels, { serviceSelections: { ...dataOnce.serviceSelections } });
+    const dataTwice = makeChannelsData(dataOnce.channels, { channelSources: { ...dataOnce.channelSources } });
 
     normalizeChannelDeltas(dataTwice);
 
     assert.deepEqual(dataOnce.channels, dataTwice.channels, "channels stable across normalizations");
-    assert.deepEqual(dataOnce.serviceSelections, dataTwice.serviceSelections, "serviceSelections stable across normalizations");
+    assert.deepEqual(dataOnce.channelSources, dataTwice.channelSources, "channelSources stable across normalizations");
   });
 
   test("multiple siblings sharing a domain: deterministic alphabetical pick", () => {
@@ -423,14 +423,14 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
 
     normalizeChannelDeltas(data);
 
-    assert.equal(data.serviceSelections["abc"], "abc-custom1",
+    assert.equal(data.channelSources["abc"]?.first?.[0], "abc-custom1",
       "alphabetically-first sibling wins when multiple siblings share the matching domain");
   });
 
   test("existing variant override preserved through the heal (heal does not clobber prior variant work)", () => {
 
     /* Edge case: user already has a variant-stored override on abc-hulu (e.g., custom channelSelector) AND a canonical override that overlaps with hulu's
-     * domain. The heal redirects the canonical's serviceSelections without destroying the variant's prior override. The heal uses preserve-existing merge
+     * domain. The heal redirects the canonical's channelSources without destroying the variant's prior override. The heal uses preserve-existing merge
      * semantics (mergeVariantBinding): when the canonical-derived binding delta is non-null, existing variant fields take precedence on conflicts. When the
      * canonical's binding fully matches the predefined variant (as in this test), the binding delta is null and no variant-level write happens at all - the
      * existing override is left intact except for the standard normalize-against-base pass that strips canonicalKey when it matches the predefined variant.
@@ -444,7 +444,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
     normalizeChannelDeltas(data);
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456" });
-    assert.equal(data.serviceSelections["abc"], "abc-hulu");
+    assert.equal(data.channelSources["abc"]?.first?.[0], "abc-hulu");
     assert.deepEqual(data.channels["abc-hulu"], { channelSelector: "MyCustomABC" },
       "prior variant override survives the heal (canonicalKey stripped because it matches predefined variant - documented existing convention)");
   });
@@ -462,7 +462,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
      *
      * Expected after heal:
      *   - canonical: { stationId } only (binding stripped).
-     *   - serviceSelections.abc = "abc-hulu" (redirect recorded).
+     *   - channelSources.abc = "abc-hulu" (redirect recorded).
      *   - abc-hulu: { channelSelector: "MyCustomABC", url: "hulu.com/live/east-coast" } - the canonical's URL fills the gap (variant didn't declare it),
      *     the prior channelSelector survives. canonicalKey stripped by the variant-branch normalize-against-base pass since it matches the predefined.
      */
@@ -475,7 +475,7 @@ describe("normalizeChannelDeltas: sibling-variant non-overlap rule", () => {
     normalizeChannelDeltas(data);
 
     assert.deepEqual(data.channels["abc"], { stationId: "20456" }, "canonical retains identity-only delta");
-    assert.equal(data.serviceSelections["abc"], "abc-hulu", "serviceSelections records the redirect");
+    assert.equal(data.channelSources["abc"]?.first?.[0], "abc-hulu", "channelSources records the redirect");
     assert.deepEqual(data.channels["abc-hulu"], { channelSelector: "MyCustomABC", url: "https://www.hulu.com/live/east-coast" },
       "merge preserves existing channelSelector and adds canonical-derived URL");
   });

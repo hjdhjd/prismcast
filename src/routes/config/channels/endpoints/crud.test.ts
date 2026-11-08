@@ -6,8 +6,10 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
+import { getChannelSources, getFirstSource, setServiceOrder } from "../../../../config/services.ts";
+import { initializeUserChannels, mutateChannels, readChannels } from "../../../../config/userChannels.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { LOG } from "../../../../utils/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
@@ -103,7 +105,7 @@ async function setupTempDataDir(): Promise<string> {
 }
 
 /* Reads channels.json from the temp data dir. Returns the stored entries map (channel-key -> stored fields) by stripping the framework's metadata fields. The
- * file format spreads each channel entry at the top level alongside framework keys (schemaVersion, migrationsApplied, serviceSelections, tagRegistry). We
+ * file format spreads each channel entry at the top level alongside framework keys (schemaVersion, migrationsApplied, channelSources, tagRegistry). We
  * extract just the channel entries so test assertions can index by channel key without dancing around metadata.
  */
 async function readChannelsFile(dir: string): Promise<Record<string, Record<string, unknown>>> {
@@ -113,7 +115,7 @@ async function readChannelsFile(dir: string): Promise<Record<string, Record<stri
     const raw = await readFile(path.join(dir, "channels.json"), "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const result: Record<string, Record<string, unknown>> = {};
-    const metaFields = new Set([ "migrationsApplied", "schemaVersion", "serviceSelections", "tagRegistry" ]);
+    const metaFields = new Set([ "migrationsApplied", "schemaVersion", "channelSources", "tagRegistry" ]);
 
     for(const [ key, value ] of Object.entries(parsed)) {
 
@@ -130,7 +132,7 @@ async function readChannelsFile(dir: string): Promise<Record<string, Record<stri
   }
 }
 
-/* Reads the serviceSelections map from channels.json. The stored-entry reader above strips framework metadata, so selection assertions need their own accessor
+/* Reads the channelSources map from channels.json. The stored-entry reader above strips framework metadata, so selection assertions need their own accessor
  * rather than re-parsing the file inline at each call site.
  */
 async function readServiceSelections(dir: string): Promise<Record<string, string>> {
@@ -140,7 +142,8 @@ async function readServiceSelections(dir: string): Promise<Record<string, string
     const raw = await readFile(path.join(dir, "channels.json"), "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
 
-    return (parsed["serviceSelections"] ?? {}) as Record<string, string>;
+    return Object.fromEntries(Object.entries((parsed["channelSources"] ?? {}) as Record<string, ChannelSourceChoice>)
+      .map(([ key, choice ]) => [ key, choice.first?.[0] ?? "" ]));
   } catch {
 
     return {};
@@ -239,12 +242,12 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     // Switch the active service for ABC to Hulu via the channels file (we set the selection before the test exercises the PUT). We don't go through the
     // /config/channels/:key/service endpoint because the test surface is the PUT handler, not the service selector. Writing the selection file directly mirrors
-    // what setServiceSelection would persist.
+    // what setFirstSource would persist.
     const { mutateChannels } = await import("../../../../config/userChannels.ts");
 
     await mutateChannels((data) => {
 
-      data.serviceSelections["abc"] = "abc-hulu";
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
     // Submit a save that customizes both an identity field (name -> "ABC Custom") and a binding field (channelSelector -> "ABC-CUSTOM"). The handler must split
@@ -283,7 +286,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     await mutateChannels((data) => {
 
-      data.serviceSelections["abc"] = "abc-hulu";
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
     const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC Identity Only", tags: "Local", url: "https://www.hulu.com/live" });
@@ -406,9 +409,9 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal((await readChannelsFile(dir))["abc"]?.["guideTitle"], "Kept Title", "the stored override is unchanged");
   });
 
-  /* Sibling-variant inference (no variant pre-selected). The earlier identity-vs-binding routing tests above set serviceSelections[key] = variantKey before
-   * invoking PUT, exercising the explicit-variant branch. The tests below cover the URL-inferred branch: no serviceSelections entry exists, but the submitted
-   * URL's domain matches a sibling variant. The handler routes per-field exactly like the variant-active branch and records serviceSelections[key] = inferred
+  /* Sibling-variant inference (no variant pre-selected). The earlier identity-vs-binding routing tests above set channelSources[key] = variantKey before
+   * invoking PUT, exercising the explicit-variant branch. The tests below cover the URL-inferred branch: no channelSources entry exists, but the submitted
+   * URL's domain matches a sibling variant. The handler routes per-field exactly like the variant-active branch and records channelSources[key] = inferred
    * variant. This is the producer-side enforcement of the sibling-variant non-overlap rule documented in types/channels.ts (CanonicalChannel block).
    */
 
@@ -417,7 +420,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     /* User opens the Edit form for ABC (no service selection set). Form pre-populates with the canonical (site URL = abc.com/watch-live). User adds a
      * stationId AND changes the URL to hulu.com/live (intending "default ABC to Hulu"). Expected: stationId lands on the canonical entry, URL is recognized as
      * matching the abc-hulu sibling and is NOT stored on the canonical (binding matches predefined exactly so no variant override is created either),
-     * serviceSelections.abc = "abc-hulu".
+     * channelSources.abc = "abc-hulu".
      */
     const formBody = makeFormBody({ name: "ABC", stationId: "20456", tags: "Local", url: "https://www.hulu.com/live" });
     const { json, req, res } = makeReqRes({ body: formBody, params: { key: "abc" } });
@@ -441,9 +444,9 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     const raw = await readFile(path.join(dir, "channels.json"), "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const selections = (parsed["serviceSelections"] ?? {}) as Record<string, string>;
+    const selections = (parsed["channelSources"] ?? {}) as Record<string, ChannelSourceChoice>;
 
-    assert.equal(selections["abc"], "abc-hulu", "serviceSelections records the URL-inferred redirect");
+    assert.deepEqual(selections["abc"], { first: ["abc-hulu"] }, "channelSources records the URL-inferred redirect");
   });
 
   test("PUT with submitted URL matching a sibling AND a divergent binding field persists the divergence as a variant binding-only override", async () => {
@@ -470,10 +473,10 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     assert.equal(variantEntry["url"], undefined, "URL not stored on variant - it matches the predefined Hulu URL");
   });
 
-  test("PUT with a truly custom URL (no sibling match) leaves the full delta on the canonical and clears serviceSelections", async () => {
+  test("PUT with a truly custom URL (no sibling match) leaves the full delta on the canonical and clears channelSources", async () => {
 
     /* The legitimate Custom-URL case: user enters a URL whose domain matches no sibling variant. The handler treats this as a real custom override - full
-     * delta lands on the canonical, serviceSelections is cleared so the dropdown reflects the "Custom (domain)" state via buildServiceGroups Scenario B. This
+     * delta lands on the canonical, channelSources is cleared so the dropdown reflects the "Custom (domain)" state via buildServiceGroups Scenario B. This
      * preserves backward-compatible behavior for users who have genuinely customized URLs.
      */
     const formBody = makeFormBody({ name: "ABC", stationId: "20456", tags: "Local", url: "https://example.com/abc-mirror" });
@@ -494,9 +497,9 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     const raw = await readFile(path.join(dir, "channels.json"), "utf8");
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const selections = (parsed["serviceSelections"] ?? {}) as Record<string, string>;
+    const selections = (parsed["channelSources"] ?? {}) as Record<string, ChannelSourceChoice>;
 
-    assert.equal(selections["abc"], undefined, "serviceSelections cleared for the custom-URL case");
+    assert.equal(selections["abc"], undefined, "channelSources cleared for the custom-URL case");
   });
 
   /* Full-value sibling matching (the implicit revert-to-a-sibling path). The submission is compared against every sibling's PURE predefined definition, so a save
@@ -514,7 +517,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     await mutateChannels((data) => {
 
-      data.serviceSelections["abc"] = "abc-cox";
+      data.channelSources["abc"] = { first: ["abc-cox"] };
     });
 
     const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
@@ -547,7 +550,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     await mutateChannels((data) => {
 
       data.channels["abc-cox"] = { canonicalKey: "abc", channelSelector: "COX-CUSTOM" };
-      data.serviceSelections["abc"] = "abc-cox";
+      data.channelSources["abc"] = { first: ["abc-cox"] };
     });
 
     const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
@@ -577,10 +580,10 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
      * the enabled siblings. A submission matching Hulu's predefined values exactly still reverts to Hulu, and the resolution is written back as an explicit
      * stored selection.
      */
-    const { getEnabledServices, setEnabledServices } = await import("../../../../config/services.ts");
-    const previousServices = getEnabledServices();
+    const { getServiceOrder, setServiceOrder } = await import("../../../../config/services.ts");
+    const previousServices = getServiceOrder();
 
-    setEnabledServices([ "cox", "hulu" ]);
+    setServiceOrder([ "cox", "hulu" ]);
 
     try {
 
@@ -606,7 +609,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     } finally {
 
       // The enabled-services filter is module state shared by every test in this process, so restore it even when an assertion above throws.
-      setEnabledServices(previousServices);
+      setServiceOrder(previousServices);
     }
   });
 
@@ -620,7 +623,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
       data.channels["abc"] = { name: "ABC Custom" };
       data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "MyCustomABC" };
-      data.serviceSelections["abc"] = "abc-hulu";
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
     const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
@@ -652,7 +655,7 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     await mutateChannels((data) => {
 
       data.channels["abc-hulu"] = { canonicalKey: "abc", channelSelector: "MyCustomABC" };
-      data.serviceSelections["abc"] = "abc-hulu";
+      data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
     const formBody = makeFormBody({ channelSelector: "ABC", name: "ABC", tags: "Local", url: "https://www.hulu.com/live" });
@@ -732,6 +735,143 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     const selections = await readServiceSelections(dir);
 
     assert.equal(selections["abc"], "abc-hulu", "the selection lands on the full-value match, not the alphabetically-first domain match");
+  });
+});
+
+describe("a custom URL's place in the channel's choices", () => {
+
+  /* The rank leads with a custom source, so an edit to one names it only when the channel has an order of its own to lead, and a channel with no order keeps following
+   * the service list. A revert drops the names it made stale. Each row walks the same real channel, abcnews, whose catalog canonical sits on Cox.
+   */
+  let dir: string;
+  let put: RequestHandler;
+  let revert: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await setupTempDataDir();
+
+    const { app, routes } = makeMockApp();
+
+    registerCrudRoutes(app);
+    put = findRoute(routes, "put", "/config/channels/:key");
+    revert = findRoute(routes, "post", "/config/channels/:key/revert");
+  });
+
+  afterEach(async () => {
+
+    setServiceOrder([]);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  const CUSTOM_BODY = { name: "ABC News Live", tags: "News", url: "https://example.test/my-feed" };
+
+  /**
+   * Runs one handler over a request naming abcnews.
+   * @param handler - The route handler.
+   * @param body - The request body.
+   */
+  async function onAbcNews(handler: RequestHandler, body: Record<string, string> = {}): Promise<void> {
+
+    const { json, req, res } = makeReqRes({ body, params: { key: "abcnews" } });
+
+    await handler(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as { success?: boolean }).success, true, "the request succeeds");
+  }
+
+  test("a custom URL on a channel with no order names nothing, so the channel still follows the list after a revert", async () => {
+
+    setServiceOrder([ "direct", "cox", "hulu" ]);
+
+    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+
+    assert.equal(getChannelSources()["abcnews"], undefined, "the rank already leads with the custom source");
+    assert.equal(getFirstSource("abcnews"), "abcnews");
+
+    await onAbcNews(revert);
+
+    assert.equal(getChannelSources()["abcnews"], undefined, "the revert leaves no name behind");
+    assert.equal(getFirstSource("abcnews"), "abcnews", "Cox leads while the list ranks it first");
+
+    setServiceOrder([ "direct", "hulu", "cox" ]);
+
+    assert.equal(getFirstSource("abcnews"), "abcnews-hulu", "ranking Hulu above Cox moves the channel, because no name holds it");
+  });
+
+  test("a custom URL on a channel with an order leads that order", async () => {
+
+    // The list leaves Hulu off, so the canonical is the channel's first source and the edit lands on it rather than on the active variant.
+    setServiceOrder([ "direct", "cox" ]);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { first: [ "abcnews-hulu", "abcnews" ] };
+    });
+
+    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+
+    assert.deepEqual(getChannelSources()["abcnews"], { first: [ "abcnews", "abcnews-hulu" ] }, "the custom source leads the channel's order");
+  });
+
+  test("a custom URL on a channel with only a switched-off source comes back on and names nothing", async () => {
+
+    // With every eligible source off the channel's first source is its own key, so the edit lands on the canonical.
+    setServiceOrder([ "direct", "hulu" ]);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { off: [ "abcnews", "abcnews-hulu" ] };
+    });
+
+    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+
+    assert.deepEqual(getChannelSources()["abcnews"], { off: ["abcnews-hulu"] });
+  });
+
+  test("a revert drops the custom source and the original it stood beside, and keeps the other names", async () => {
+
+    await onAbcNews(put, makeFormBody(CUSTOM_BODY));
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { first: [ "abcnews", "abcnews-hulu" ], off: ["abcnews:predefined"] };
+    });
+
+    await onAbcNews(revert);
+
+    assert.deepEqual(getChannelSources()["abcnews"], { first: ["abcnews-hulu"] });
+  });
+
+  test("an edit matching the predefined values drops the custom source and the original it stood beside, and keeps the other names", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { url: "https://example.test/my-feed" };
+      data.channelSources["abc"] = { first: [ "abc", "abc-hulu" ], off: ["abc:predefined"] };
+    });
+
+    const { json, req, res } = makeReqRes({ body: makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), params: { key: "abc" } });
+
+    await put(req, res, () => undefined);
+
+    assert.match((json.mock.calls[0]?.arguments[0] as { message: string }).message, /reverted to defaults/, "precondition: the edit took the revert path");
+    assert.deepEqual((await readChannels()).channelSources["abc"], { first: ["abc-hulu"] }, "the file drops the names");
+    assert.deepEqual(getChannelSources()["abc"], { first: ["abc-hulu"] }, "and so do the running choices");
+  });
+
+  test("a revert drops a user-keyed variant it deleted and keeps a catalog variant's name", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["abcnews-mine"] = { canonicalKey: "abcnews", channelSelector: "Own Spelling", url: "https://www.hulu.com/live" };
+      data.channelSources["abcnews"] = { first: [ "abcnews-mine", "abcnews-yttv" ] };
+    });
+
+    await onAbcNews(revert);
+
+    assert.equal("abcnews-mine" in (await readChannels()).channels, false, "the revert deleted the variant");
+    assert.deepEqual(getChannelSources()["abcnews"], { first: ["abcnews-yttv"] });
   });
 });
 

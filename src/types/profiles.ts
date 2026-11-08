@@ -435,6 +435,9 @@ export type ProfilePicker = ProfilePickerOverlay | ProfilePickerRoute;
  */
 export interface BuiltinDomainConfig extends DomainConfig {
 
+  // Whether a catalog channel's own site on this tagged domain is a channel website, one with no login or a TV Everywhere sign-in, rather than a subscription service.
+  readonly channelWebsite?: boolean;
+
   // The site's profile selection screen. Omit for sites that never ask which profile is watching.
   readonly profilePicker?: ProfilePicker;
 }

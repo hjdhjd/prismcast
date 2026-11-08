@@ -11,7 +11,7 @@
  *   3. Every loss path the configuration layer's operations close stays closed: a process write started beside a save, queued behind a waiting save, or landing
  *      on a leaf a save is dispatching, and overlapping display-preference writes, each leave the file and CONFIG holding every written value.
  *
- *   4. The predefined writer's enables and disables land as one write and one dispatch, and a predefined call with no key to change, like a display-preference
+ *   4. A predefined enable or disable lands as one write and one dispatch, and a predefined call with no key to change, like a display-preference
  *      call with no field, writes and dispatches nothing.
  *
  * The in-memory double of index.helpers.ts models no chain, so every row here runs on the real store in a temporary data directory the row initializes, and
@@ -21,7 +21,7 @@
  */
 import { CONFIG, ConfigurationRejectedError, getLoadedConfiguration, initializeConfiguration, saveConfiguration } from "./index.ts";
 import { beforeEach, describe, test } from "node:test";
-import { disablePredefinedChannels, markSetupCompleted, mutateChannelDisplayPrefs, updatePredefinedChannels } from "./userChannels.ts";
+import { disablePredefinedChannels, enablePredefinedChannels, markSetupCompleted, mutateChannelDisplayPrefs } from "./userChannels.ts";
 import { getConfigFilePath, initializeDataDir } from "./paths.ts";
 import { mutateConfig, readConfig } from "./userConfig.ts";
 import { registerConfigChangeHandler, resetConfigChangeHandlers } from "./reactivity.ts";
@@ -313,7 +313,7 @@ describe("the loss paths - every write lands in the file and in CONFIG", () => {
   });
 });
 
-describe("updatePredefinedChannels - one write of the disabled list", () => {
+describe("enablePredefinedChannels - one write of the disabled list", () => {
 
   /**
    * Registers a handler on the disabled list that counts its calls and refuses nothing.
@@ -333,30 +333,30 @@ describe("updatePredefinedChannels - one write of the disabled list", () => {
     return () => calls;
   }
 
-  test("the enables are applied before the disables, so a key named in each list ends disabled, all in one write and one dispatch", async () => {
+  test("every key a batch enables leaves the list in one write and one dispatch", async () => {
 
     await inDataDir(async () => {
 
-      await disablePredefinedChannels(["nbc"]);
+      await disablePredefinedChannels([ "abc", "cnn", "nbc" ]);
 
       const dispatches = countDisabledListDispatches();
 
-      await updatePredefinedChannels({ disable: ["abc"], enable: [ "abc", "nbc" ] });
+      await enablePredefinedChannels([ "abc", "nbc" ]);
 
-      assert.deepEqual((await readConfig()).config.channels?.disabledPredefined, ["abc"], "the file holds the key named in each list and not the key only enabled");
-      assert.deepEqual(CONFIG.channels.disabledPredefined, ["abc"], "CONFIG holds the same list");
+      assert.deepEqual((await readConfig()).config.channels?.disabledPredefined, ["cnn"], "the file holds only the key not enabled");
+      assert.deepEqual(CONFIG.channels.disabledPredefined, ["cnn"], "CONFIG holds the same list");
       assert.equal(dispatches(), 1, "the change was one write, dispatched once");
     });
   });
 
-  test("a call with no key to enable or disable writes nothing and dispatches nothing", async () => {
+  test("a call with no key to enable writes nothing and dispatches nothing", async () => {
 
     await inDataDir(async () => {
 
       const dispatches = countDisabledListDispatches();
       const inode = await configFileInode();
 
-      await updatePredefinedChannels({ disable: [], enable: [] });
+      await enablePredefinedChannels([]);
 
       assert.equal(await configFileInode(), inode, "the store wrote nothing");
       assert.equal(dispatches(), 0, "nothing was dispatched");

@@ -24,8 +24,8 @@ import { armSessionRenewal, defaultSessionRenewalDeps, resumeSessionRenewal, sto
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getDomainAuthState, getDomainsNeedingLogin, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
-import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
+import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { SessionRenewalDeps } from "./sessionRenewal.ts";
@@ -1329,12 +1329,12 @@ describe("session renewal - the confirmed login", () => {
 
   test("with nothing picked, a renewal finding the login live a day before an older mark expires keeps the provider in use a day past that expiry", async (t) => {
 
-    const originalEnabled = getEnabledServices();
+    const originalEnabled = getServiceOrder();
 
-    setEnabledServices([]);
+    setServiceOrder([]);
     t.after(() => {
 
-      setEnabledServices(originalEnabled);
+      setServiceOrder(originalEnabled);
     });
 
     // The real in-use rule, so the gate reads the health store's marks and their age. The store keeps its own clock, so the row moves it across the days while the

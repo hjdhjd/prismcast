@@ -2,18 +2,20 @@
  *
  * importExport.ts: Channel import/export endpoints for JSON and M3U formats.
  *
- * Export produces a JSON snapshot of user channels with deltas resolved to full definitions (backward compatibility for the import validator that requires url).
- * Import JSON replaces all user channels atomically. Import M3U parses an M3U playlist, validates each entry, and applies a skip/replace conflict policy.
+ * Export produces a JSON snapshot of user channels with deltas resolved to full definitions (backward compatibility for the import validator that requires url), beside
+ * the channels' source choices. Import JSON replaces all user channels atomically, and the source choices when the file carries them. Import M3U parses an M3U playlist,
+ * validates each entry, and applies a skip/replace conflict policy.
  */
 import type { Channel, StoredChannelMap } from "../../../../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, generateChannelKey, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
-import { getDefinedChannelKeys, getUserChannels, mutateChannels, resolveStoredChannel, validateChannelName, validateChannelUrl,
-  validateImportedChannels } from "../../../../config/userChannels.ts";
+import { LOG, generateChannelKey, isPlainObject, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
+import { describeVariantRefusal, getDefinedChannelKeys, getUserChannels, mutateChannels, parseChannelSources, resolveStoredChannel, validateChannelName,
+  validateChannelProfile, validateChannelUrl, validateImportedChannels } from "../../../../config/userChannels.ts";
+import { hasProfilesParseError, isKnownProfile } from "../../../../config/userProfiles.ts";
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
-import { isKnownProfile } from "../../../../config/userProfiles.ts";
+import { getChannelSources } from "../../../../config/services.ts";
 import { route } from "../http/handler.ts";
 
 type ConflictMode = "replace" | "skip";
@@ -25,7 +27,9 @@ type ConflictMode = "replace" | "skip";
 export function registerImportExportRoutes(app: Express): void {
 
   // GET /config/channels/export - Export user channels as JSON. Deltas are resolved to full definitions for backward compatibility with the import validator which
-  // requires url as a required field.
+  // requires url as a required field. The source choices sit beside them under a name the channel key rule keeps from any channel, and an export with none has no
+  // such member, so a file exported before any choice was made reads as it always has. The import refuses a file whole, so a stored variant it would refuse stays out,
+  // and unless the profiles file failed to parse, an entry naming a profile it would refuse, one deleted on the Profiles tab, leaves that name out and keeps the rest.
   app.get("/config/channels/export", route("export channels", (_req: Request, res: Response): void => {
 
     const storedChannels: StoredChannelMap = getUserChannels();
@@ -33,15 +37,29 @@ export function registerImportExportRoutes(app: Express): void {
 
     for(const [ key, stored ] of Object.entries(storedChannels)) {
 
-      resolved[key] = resolveStoredChannel(key, stored);
+      const channel = resolveStoredChannel(key, stored);
+
+      // The profile is read as the import reads it, so a value the import takes or passes over crosses as it stands. Only this copy loses the name, so the running
+      // channel keeps it. A profiles file that fails to parse leaves every custom name unknown, so each stays in the file, because a backup taken during that fault must
+      // not lose them.
+      if(!hasProfilesParseError() && (typeof channel.profile === "string") && validateChannelProfile(sanitizeString(channel.profile), isKnownProfile)) {
+
+        Reflect.deleteProperty(channel, "profile");
+      }
+
+      resolved[key] = channel;
     }
 
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Content-Disposition", "attachment; filename=\"prismcast-channels.json\"");
-    res.send(stringifySorted(resolved) + "\n");
+    const channelSources = getChannelSources();
+    const importable = Object.fromEntries(Object.entries(resolved).filter(([ key, { canonicalKey } ]) => (canonicalKey === undefined) ||
+      !describeVariantRefusal(key, canonicalKey, resolved)));
+
+    res.send(stringifySorted((Object.keys(channelSources).length > 0) ? { ...importable, channelSources } : importable) + "\n");
   }));
 
-  // POST /config/channels/import - Import channels from JSON, replacing all existing user channels.
+  // POST /config/channels/import - Import channels from JSON, replacing all existing user channels, and the source choices when the file carries them.
   app.post("/config/channels/import", route("import channels", async (req: Request, res: Response) => {
 
     const rawData = readRequestBody<Record<string, unknown>>(req, res);
@@ -51,9 +69,22 @@ export function registerImportExportRoutes(app: Express): void {
       return;
     }
 
+    // The source choices are no channel, so they come apart from the channels before the validator reads them. A file carrying a choices member that is not an object
+    // is refused, because reading it as no choices would clear every order the store holds.
+    const { channelSources: rawSources, ...rawChannels } = rawData;
+
+    if((rawSources !== undefined) && !isPlainObject(rawSources)) {
+
+      sendValidationError(res, "A channels file's channelSources must be a JSON object.");
+
+      return;
+    }
+
+    const importedSources = (rawSources === undefined) ? undefined : parseChannelSources(rawSources);
+
     // A channel may name any profile that exists: a builtin from any source through the single lookup, or one of the user's own. Profile existence questions go
     // through that lookup rather than the UI profile catalog, which omits the provider profiles a channel may legitimately reference.
-    const validationResult = validateImportedChannels(rawData, isKnownProfile);
+    const validationResult = validateImportedChannels(rawChannels, isKnownProfile);
 
     if(!validationResult.valid) {
 
@@ -63,10 +94,11 @@ export function registerImportExportRoutes(app: Express): void {
     }
 
     // The validator refuses every entry it cannot import, a wrong file's among them, so a valid result with no channels is an empty object. The import replaces
-    // every user channel, so such a file is refused before anything is removed.
+    // every user channel, so such a file is refused before anything is removed, unless it carries source choices: an install whose orders are all on catalog channels
+    // exports exactly that.
     const channelCount = Object.keys(validationResult.channels).length;
 
-    if(channelCount === 0) {
+    if((channelCount === 0) && (Object.keys(importedSources ?? {}).length === 0)) {
 
       sendValidationError(res, "This file holds no channels.");
 
@@ -77,11 +109,17 @@ export function registerImportExportRoutes(app: Express): void {
     // union below is what lets the patch builder resolve it to a remove action...a key it cannot find in the current listing is a row that has to go.
     const previousKeys = getDefinedChannelKeys();
 
-    // Replace the channels map outright. Reassigning preserves the surrounding metadata fields (migrationsApplied, schemaVersion, serviceSelections,
-    // tagRegistry); the framework's post-mutate normalize step requires data.channels to remain defined.
+    // Replace the channels map outright. Reassigning preserves the surrounding metadata fields (migrationsApplied, schemaVersion, tagRegistry); the framework's
+    // post-mutate normalize step requires data.channels to remain defined. The choices are replaced when the file carries them and kept otherwise, so an export from
+    // before they existed clears no order, and the same write drops a kept choice whose channel the replacement removed.
     await mutateChannels((data) => {
 
       data.channels = { ...validationResult.channels };
+
+      if(importedSources) {
+
+        data.channelSources = importedSources;
+      }
     });
 
     // A bulk JSON import replaces every user channel, so the patch covers both key sets: the rows that stood before the replacement and the listing after it.

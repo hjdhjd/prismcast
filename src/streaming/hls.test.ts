@@ -16,6 +16,7 @@ import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
   handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { buildServiceGroups, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
@@ -26,6 +27,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/index.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
+import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { PassThrough } from "node:stream";
 import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
@@ -44,7 +46,6 @@ import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-import { setServiceSelections } from "../config/services.ts";
 
 /**
  * Captures the termination summaries terminateStream writes, intercepted at withStreamId, which is where it obtains its bound logger.
@@ -80,7 +81,7 @@ describe("validateChannel", () => {
   afterEach(() => {
 
     CONFIG.channels.disabledPredefined = savedDisabled;
-    setServiceSelections({});
+    setChannelSources({});
   });
 
   test("returns valid: false with status 404 for an unknown channel", () => {
@@ -133,28 +134,25 @@ describe("validateChannel", () => {
     assert.equal(result.body, "Channel is disabled.");
   });
 
-  test("returns valid: true with the resolved channel and resolvedKey for a known enabled predefined channel (success path)", () => {
+  test("returns valid: true with the resolved channel and sourceKey for a known enabled predefined channel (success path)", () => {
 
     /* The discriminated-union success arm: a predefined channel that is not disabled, has at least one variant whose service tag is enabled, and is not
      * blocked by login mode. With CONFIG.channels.disabledPredefined empty, no service filter active, and login mode off, "abc" resolves cleanly. The success
-     * branch returns { channel, resolvedKey, valid: true }; we lock both projections so a future change that drops a field surfaces here.
+     * branch returns { channel, sourceKey, valid: true }; we lock both projections so a future change that drops a field surfaces here.
      */
     const result = validateChannel("abc");
 
     assert.equal(result.valid, true);
     assert.ok(result.channel, "resolved channel surfaced");
-    assert.equal(result.resolvedKey, "abc", "no service selection -> resolvedKey is the canonical key");
+    assert.equal(result.sourceKey, "abc", "no source choice -> sourceKey is the canonical key");
   });
 
-  test("warns and falls back to the canonical channel when a service selection points at a missing variant", () => {
+  test("a stored name its group does not list ranks nothing, and the canonical tunes with no warning", () => {
 
-    /* The missing-variant fallback warning in validateChannel. When serviceSelections maps a canonical to a variant key that no longer resolves to a real channel
-     * (e.g., the variant was removed after the selection was saved), validateChannel logs a LOG.warn and falls back to getAllChannels()[channelName] -
-     * effectively serving the canonical's URL instead of failing the request. The test seeds a synthetic missing variant via setServiceSelections, captures
-     * LOG.warn via mock.method, and asserts both the fallback channel surface AND the warning. Without the warning assertion, a refactor that quietly dropped
-     * the log line would leave operators without the diagnostic signal that originally motivated the warning.
+    /* buildServiceGroups prunes such a name at every rebuild, and the rank reads only the sources a group lists, so a tune finds a real first source whichever the
+     * selection names. A first source always exists, so no warning has anything to say.
      */
-    setServiceSelections({ abc: "abc-nonexistent-variant" });
+    setChannelSources({ abc: { first: ["abc-nonexistent-variant"] } });
 
     const warnSpy = mock.method(LOG, "warn", () => undefined);
 
@@ -162,19 +160,38 @@ describe("validateChannel", () => {
 
       const result = validateChannel("abc");
 
-      assert.equal(result.valid, true, "fallthrough yields a valid result, not a 404");
-      assert.equal(result.resolvedKey, "abc-nonexistent-variant", "resolvedKey reflects the user's selection even though it didn't resolve");
-      assert.ok(result.channel, "channel populated from the canonical fallback via getAllChannels()");
-
-      assert.equal(warnSpy.mock.callCount(), 1, "exactly one warning emitted for the missing-variant fallback");
-
-      // The warning is emitted as LOG.warn(format, ...args). The first argument is the format string which contains the diagnostic copy we want to lock.
-      const message = warnSpy.mock.calls[0]!.arguments[0]!;
-
-      assert.match(message, /not found/i, "warning message identifies the missing-service condition");
+      assert.equal(result.valid, true, "the channel validates");
+      assert.equal(result.sourceKey, "abc", "the first source is the canonical");
+      assert.ok(result.channel, "the channel is populated");
+      assert.equal(warnSpy.mock.callCount(), 0, "nothing warns");
     } finally {
 
       warnSpy.mock.restore();
+    }
+  });
+
+  test("a variant key in the URL tunes itself while it is eligible, and otherwise the head of the rank", () => {
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      const variant = validateChannel("cnn-yttv");
+
+      assert.equal(variant.valid, true);
+      assert.equal(variant.sourceKey, "cnn-yttv", "the variant key answers itself");
+      assert.equal(variant.channel.url, PREDEFINED_CHANNELS["cnn-yttv"]?.url, "the tune reads the variant's own URL");
+
+      setServiceOrder([ "direct", "hulu" ]);
+
+      const filtered = validateChannel("cnn-yttv");
+
+      assert.equal(filtered.valid, true);
+      assert.equal(filtered.sourceKey, "cnn", "a variant off the list gives way to the channel's head");
+    } finally {
+
+      setServiceOrder([]);
+      buildServiceGroups({});
     }
   });
 });

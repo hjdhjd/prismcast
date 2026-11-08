@@ -26,7 +26,7 @@ import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir
   stubDvrHostFetch } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { getAllChannels, getPredefinedChannels, isPredefinedChannelDisabled, markSetupCompleted } from "../../../src/config/userChannels.ts";
-import { getEnabledServices, mutateEnabledServices } from "../../../src/config/services.ts";
+import { getServiceOrder, mutateServiceOrder } from "../../../src/config/services.ts";
 import { getStatusSnapshot, subscribeToStatus } from "../../../src/streaming/statusEmitter.ts";
 import assert from "node:assert/strict";
 import { getDvrHost } from "../../../src/streaming/showInfo.ts";
@@ -187,24 +187,24 @@ describe("POST /config/import - the service filter and the DVR host take effect 
     const app = await boot(ctx);
     const importedHost = "settings-dvr.example.invalid";
 
-    assert.deepEqual(getEnabledServices(), [], "precondition: no service filter is running");
+    assert.deepEqual(getServiceOrder(), [], "precondition: no service filter is running");
     assert.equal(getDvrHost(), null, "precondition: no DVR host is known");
 
     await using dvrStub = stubDvrHostFetch(importedHost);
 
     try {
 
-      const { body, status } = await postJson(app, "/config/import", { channels: { enabledServices: ["hulu"] }, channelsDvr: { host: importedHost } });
+      const { body, status } = await postJson(app, "/config/import", { channels: { serviceOrder: ["hulu"] }, channelsDvr: { host: importedHost } });
 
       assert.equal(status, 200);
-      assert.deepEqual(changesOf(body).applied, [ "channels.enabledServices", "channelsDvr.host" ], "the filter and the host are realized live");
+      assert.deepEqual(changesOf(body).applied, [ "channels.serviceOrder", "channelsDvr.host" ], "the filter and the host are realized live");
       assert.deepEqual(changesOf(body).deferred, [], "nothing is held for a restart");
       assert.equal(body["willRestart"], false, "no restart is scheduled");
-      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter follows the import");
+      assert.deepEqual(getServiceOrder(), ["hulu"], "the running filter follows the import");
       assert.equal(getDvrHost(), importedHost, "the running DVR host follows the import");
     } finally {
 
-      await mutateEnabledServices([]);
+      await mutateServiceOrder([]);
     }
   });
 });

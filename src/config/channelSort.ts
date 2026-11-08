@@ -4,7 +4,7 @@
  */
 import type { ChannelSortField, ResolvedChannel, SortDirection } from "../types/index.ts";
 import { getChannelEffectiveTags, getEffectiveHdhrEnabled } from "./userChannels.ts";
-import { getChannelServiceLabel, getResolvedChannel, resolveServiceKey } from "./services.ts";
+import { getChannelServiceLabel } from "./services.ts";
 import { getProfileForChannel } from "./profiles.ts";
 
 /* Every surface that orders channels - the server-rendered config table, the client re-sort it feeds, the M3U playlist, and the bulk-selection endpoint - shares
@@ -41,17 +41,17 @@ export function isChannelSortField(value: string): value is ChannelSortField {
  * Extracts a sortable string value from a channel for the specified sort field. Channel numbers are zero-padded to 6 digits for correct numeric ordering within a
  * string comparison. Service values use the display label for human-meaningful sort order. This is the single source of truth for channel sort key extraction,
  * shared by both the server-side table renderer and the M3U playlist generator.
- * @param channel - Fallback channel definition, used only when the selected service variant cannot be resolved (e.g., key not in the merged channel map).
- * @param key - The canonical channel key. Used for key-based sorting and to resolve the selected service variant internally.
+ * @param channel - The channel every key reads: the listing's channel, whose binding is its first source's.
+ * @param key - The canonical channel key. Used for key-based sorting.
  * @param field - The sort field to extract.
  * @returns A lowercase string suitable for comparison-based sorting.
  */
 export function getChannelSortKey(channel: ResolvedChannel, key: string, field: ChannelSortField): string {
 
-  // Resolve the selected service variant so all sort keys reflect the user's service selection. For URL-dependent fields (profile, service), this is essential -
-  // a canonical's URL may differ from the selected variant's (e.g., bbcnews canonical uses cox but the user selected the directv variant). For identity fields
-  // (name, stationId, channelNumber), the flattener eagerly sets these on all entries, so the resolved channel has identical values regardless of variant.
-  const effective = getResolvedChannel(resolveServiceKey(key)) ?? channel;
+  // Every caller holds the listing's channel, whose binding is already its first source's, so the sort keys reflect the source the next tune tries without resolving it
+  // again. A sort reads these keys about twice per comparison, which keeps the rank off the playlist's hot path. For identity fields (name, stationId, channelNumber),
+  // the flattener eagerly sets these on all entries, so the values are the same whichever source the listing holds.
+  const effective = channel;
 
   switch(field) {
 
