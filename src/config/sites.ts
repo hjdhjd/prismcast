@@ -312,8 +312,10 @@ export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = {
   // of the capture. The bar's close control sits inside a cross-origin checkout iframe, which a synthetic dismissal click cannot reach.
   "cnn.com": { hideSelector: "#piano-bottom-bar", profile: "fullscreenApi", service: "CNN.com" },
   "disneynow.com": { profile: "disneyNow", service: "DisneyNOW" },
+  // Disney+'s profile selection screen lists its profiles as list items, each holding one button, and the first profile's list item comes first in the
+  // document (measured 2026-11-13), so the tile's first match is the first profile's button.
   "disneyplus.com": { iconUrl: "https://static-assets.bamgrid.com/product/disneyplus/favicons/apple-touch-icon-aurora.d3af81fe0571b495a3c80ff8c3d0c8e7.png",
-    profile: "disneyPlus", profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/select-profile", tile: "[data-testid=\"profile-avatar-0\"]" },
+    profile: "disneyPlus", profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/profiles/select", tile: "[role=\"listitem\"] button" },
     service: "Disney+", serviceTag: "disneyplus" },
   "espn.com": { profile: "keyboardMultiVideo", service: "ESPN.com" },
   "foodnetwork.com": { profile: "fullscreenApi", service: "Food Network" },

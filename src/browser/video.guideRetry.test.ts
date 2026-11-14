@@ -43,7 +43,7 @@ const VIDEO_WAIT_FAILURE = "the video wait is where this row stops";
 // The Disney+ addresses the profile selection screen rows run on: the live page the tune loaded, the screen the site routes to in its place, a locked profile's
 // PIN prompt and the home page a pick lands on.
 const DISNEY_URL = "https://www.disneyplus.com/browse/live";
-const DISNEY_PICKER_URL = "https://www.disneyplus.com/select-profile";
+const DISNEY_PICKER_URL = "https://www.disneyplus.com/profiles/select";
 const DISNEY_PIN_URL = "https://www.disneyplus.com/enter-pin";
 const DISNEY_HOME_URL = "https://www.disneyplus.com/home";
 

@@ -100,6 +100,23 @@ describe("getProfilePicker", () => {
     assert.equal(declared.picker.kind, "overlay", "Hulu lays its screen over the page");
   });
 
+  test("answers Disney+'s live page the route picker at the profile selection screen's address, labeled with the service's display name", () => {
+
+    const declared = getProfilePicker("https://www.disneyplus.com/browse/live");
+
+    assert.ok(declared, "disneyplus.com declares a screen");
+    assert.equal(declared.label, "Disney+", "the label is the service's display name");
+    assert.equal((declared.picker.kind === "route") ? declared.picker.path : null, "/profiles/select", "Disney+ routes to the address its screen is met at");
+  });
+
+  test("answers Disney+'s screen a tile that names the button inside a profile's list item", () => {
+
+    const declared = getProfilePicker("https://www.disneyplus.com/browse/live");
+
+    assert.ok(declared, "disneyplus.com declares a screen");
+    assert.equal(declared.picker.tile, "[role=\"listitem\"] button", "the declared tile is the button inside a profile's list item");
+  });
+
   test("answers null for a host whose site declares no screen", () => {
 
     assert.equal(getProfilePicker("https://www.nbc.com/live"), null, "a site with an entry but no screen");
