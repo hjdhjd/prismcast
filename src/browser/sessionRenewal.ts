@@ -5,12 +5,12 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse, isProviderStreaming, providerNeedsLogin } from "./channelSelection.ts";
-import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isDomainStreaming, isSignInInUse, providerNeedsLogin } from "./channelSelection.ts";
+import { isBackgroundPageHeld, withBackgroundPage } from "./precaching.ts";
+import type { BackgroundPageDeps } from "./precaching.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import type { ProviderPageDeps } from "./precaching.ts";
 import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
 import { getAllStreams } from "../streaming/registry.ts";
@@ -117,24 +117,24 @@ const slots = new Map<string, RenewalSlot>();
  */
 let stopController = new AbortController();
 
-/* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, and every gate a cycle reads before it
- * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the provider
- * registry's in-use rule, the login session, the stream registry and the domain match it is read through, the helper's record of held pages, and the registry
- * of declaring providers - and the cookie carry a cycle asks for once it has read the login live. It is injected as a default parameter threaded through the
- * module's functions, so a test drives the whole schedule on a virtual clock with stub gates and a stub browser - no loader mock - while production uses
- * defaultSessionRenewalDeps, built from the functions this module already imports.
+/* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, every gate a cycle reads before it
+ * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the in-use rule
+ * over a sign-in record, the login session, the stream registry, the helper's record of held pages, and the registry of declaring providers - the provider
+ * registry's domain match a login's end resumes renewal through, and the cookie carry a cycle asks for once it has read the login live. It is injected as a
+ * default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock with stub gates and a stub browser - no
+ * loader mock - while production uses defaultSessionRenewalDeps, built from the functions this module already imports.
  */
-export interface SessionRenewalDeps extends ProviderPageDeps {
+export interface SessionRenewalDeps extends BackgroundPageDeps {
 
   readonly getAllStreams: typeof getAllStreams;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
   readonly getProvidersForDomain: typeof getProvidersForDomain;
   readonly getSessionRenewalProviders: typeof getSessionRenewalProviders;
+  readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly isBrowserConnected: typeof isBrowserConnected;
   readonly isGracefulShutdown: typeof isGracefulShutdown;
   readonly isLoginModeActive: typeof isLoginModeActive;
-  readonly isProviderInUse: typeof isProviderInUse;
-  readonly isProviderPageHeld: typeof isProviderPageHeld;
+  readonly isSignInInUse: typeof isSignInInUse;
   readonly requestCookieCarry: typeof requestCookieCarry;
 }
 
@@ -148,11 +148,11 @@ export const defaultSessionRenewalDeps: SessionRenewalDeps = {
   getCurrentBrowser,
   getProvidersForDomain,
   getSessionRenewalProviders,
+  isBackgroundPageHeld,
   isBrowserConnected,
   isGracefulShutdown,
   isLoginModeActive,
-  isProviderInUse,
-  isProviderPageHeld,
+  isSignInInUse,
   registerManagedPage,
   requestCookieCarry,
   startOverlayHandling,
@@ -379,7 +379,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   // Renewing a service nobody uses serves no one, and a renewal records the login state it finds: one that finds its session gone would mark it as needing login, and
   // with nothing picked in Service Setup one that finds it live would count it as in use on its own. A provider not in use is read again at every fire, so one that comes
   // into use resumes its renewal within the re-arm delay.
-  if(!deps.isProviderInUse(provider)) {
+  if(!deps.isSignInInUse(provider.signIn)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: PrismCast does not count it as in use. Re-arming in %ds.", name, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);
@@ -397,11 +397,11 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   }
 
   /* A stream with a page on the provider, the page it plays or one still tuning, holds a page of its site, and that page renews the session inside its own window
-   * while it is open. The match is the provider registry's domain match over each page the stream holds, as the registry's page reader names them, so a pending
-   * stream counts before its page exists. The gate is read again after the re-arm delay, so a pending stream that fails before its page loads holds the renewal
-   * back no longer than that. The match is the module's, by its site, so the gate reads the module's slug rather than a sign-in slot's key.
+   * while it is open. The match is each page the stream holds, as the registry's page reader names them, whose registrable domain is the sign-in record's state
+   * key, so the gate reads the record's state key and a pending stream counts before its page exists. The gate is read again after the re-arm delay, so a
+   * pending stream that fails before its page loads holds the renewal back no longer than that.
    */
-  if(isProviderStreaming(provider.slug, deps)) {
+  if(isDomainStreaming(provider.signIn.stateKey, deps)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: a stream on it holds its site open. Re-arming in %ds.", name, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);
@@ -411,7 +411,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
 
   // A precache walk, a login check's among them, or an on-demand discovery of the provider holds a page of its site, and a second page loaded beside it could
   // renew the session twice with one refresh token.
-  if(deps.isProviderPageHeld(id)) {
+  if(deps.isBackgroundPageHeld(id)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: another page of its site is open. Re-arming in %ds.", name, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);
@@ -430,7 +430,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   try {
 
     // The renewal reads local storage rather than the rendered page, so the load waits only for the document, and the hold after it is the real wait.
-    outcome = await withProviderPage({ provider, signal, url: renewal.url, waitUntil: "domcontentloaded",
+    outcome = await withBackgroundPage({ holder: id, signal, url: renewal.url, waitUntil: "domcontentloaded",
       work: async ({ page }): Promise<CycleOutcome> => holdRenewalPage(page, provider, signal, deps) }, deps);
   } catch(error) {
 

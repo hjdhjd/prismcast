@@ -10,7 +10,7 @@ import { closeServicesPrompt, getChannelListing, initializeUserChannels, mutateC
 import { createIntegrationContext, pathInDataDir, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { getChannelSources, getFirstSource, getServiceOrder, isChannelAvailableByService, mutateServiceOrder, setChannelSources,
   setServiceOrder } from "../../../src/config/services.ts";
-import { getProviderBySlug, isProviderInUse } from "../../../src/browser/channelSelection.ts";
+import { getProviderBySlug, isSignInInUse } from "../../../src/browser/channelSelection.ts";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { CURRENT_CONFIG_SCHEMA_VERSION } from "../../../src/config/userConfig.ts";
 import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
@@ -324,7 +324,7 @@ describe("the upgrade to Your services across boots", () => {
     const provider = getProviderBySlug("hulu");
 
     assert.ok(provider, "precondition: the provider is registered");
-    assert.equal(isProviderInUse(provider), false, "a provider with no sign-in evidence does not count in use");
+    assert.equal(isSignInInUse(provider.signIn), false, "a provider with no sign-in evidence does not count in use");
 
     await bootAsTheApp();
 

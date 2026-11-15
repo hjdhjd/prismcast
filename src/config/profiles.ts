@@ -127,53 +127,46 @@ function mergeDomainProperties(profile: ResolvedSiteProfile, config: DomainConfi
 }
 
 /**
- * Resolves a URL to its domain configuration entry by precedence: user full hostname, then builtin full hostname (for subdomain-specific overrides), then user
- * concise domain, then builtin concise domain (last two hostname parts). User mappings override builtins, and full-hostname entries like "tv.youtube.com" override
- * the base "youtube.com" entry.
+ * Answers every domain configuration entry a URL matches, first match first, and is the one statement of the lookup order: the user mapping on the URL's full
+ * hostname, the builtin row on that hostname, the user mapping on its concise domain as extractDomain reads it, then the builtin row on that domain. A user
+ * mapping takes precedence over the builtin row on the same key, and a full-hostname entry like "tv.youtube.com" over the base "youtube.com" entry, so a user
+ * can override a subdomain's mapping or a base domain's independently. A URL that does not parse skips the hostname pair. Each call reads every table, one URL
+ * parse more than a lookup that stops at its first match, so every reader takes the entries in this one order.
+ * @param url - The URL to match.
+ * @returns The matching entries in lookup order, empty when none matches.
+ */
+function matchDomainConfigs(url: string): DomainConfig[] {
+
+  const userDomains = getUserDomains();
+  const hostname = URL.parse(url)?.hostname;
+  const conciseDomain = extractDomain(url);
+  const hostnameEntries = (hostname === undefined) ? [] : [ userDomains[hostname], DOMAIN_CONFIG[hostname] ];
+
+  return [ ...hostnameEntries, userDomains[conciseDomain], DOMAIN_CONFIG[conciseDomain] ].filter((entry) => entry !== undefined);
+}
+
+/**
+ * Resolves a URL to its domain configuration entry: the first entry matchDomainConfigs answers, in the lookup order it states. That one entry answers every
+ * field a caller reads, so a user mapping hides the builtin row on the same key whole, and a full-hostname entry hides the concise domain's.
  * @param url - The URL to resolve a domain configuration for.
  * @returns The matching DomainConfig entry, or undefined if no match is found.
  */
 export function getDomainConfig(url: string): DomainConfig | undefined {
 
-  // User domain mappings take precedence over builtin mappings. The lookup order is: user full hostname -> builtin full hostname -> user concise domain ->
-  // builtin concise domain. This allows users to override specific subdomain mappings or base domain mappings independently.
-  const userDomains = getUserDomains();
+  return matchDomainConfigs(url).at(0);
+}
 
-  try {
+/**
+ * Resolves the page a login started on a URL opens, and is the one login page override: the loginUrl of the first entry matchDomainConfigs answers that
+ * declares one, or the URL itself when none does. Unlike getDomainConfig, it reads past an entry that names no login page, so a user mapping with no loginUrl
+ * of its own leaves the builtin row's login page in place, and a mapping with its own wins. A person's login, by channel, by service or by URL, and an
+ * automatic login's attempt each open the page this answers.
+ * @param url - The page the login was started on: a channel's address, a sign-in record's start page or a posted URL.
+ * @returns The page the login opens.
+ */
+export function resolveLoginPage(url: string): string {
 
-    const hostname = new URL(url).hostname;
-
-    // Try user domains for the full hostname first.
-    const userHostnameMatch = userDomains[hostname];
-
-    if(userHostnameMatch) {
-
-      return userHostnameMatch;
-    }
-
-    // Try the builtin full hostname for subdomain-specific overrides (e.g., "tv.youtube.com" before "youtube.com").
-    const hostnameMatch = DOMAIN_CONFIG[hostname];
-
-    if(hostnameMatch) {
-
-      return hostnameMatch;
-    }
-  } catch {
-
-    // Invalid URL - fall through to concise domain lookup.
-  }
-
-  const conciseDomain = extractDomain(url);
-
-  // Try user domains for the concise domain.
-  const userConciseMatch = userDomains[conciseDomain];
-
-  if(userConciseMatch) {
-
-    return userConciseMatch;
-  }
-
-  return DOMAIN_CONFIG[conciseDomain];
+  return matchDomainConfigs(url).find((config) => Boolean(config.loginUrl))?.loginUrl ?? url;
 }
 
 /**

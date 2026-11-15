@@ -3,49 +3,63 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
-import type { Nullable, ServiceAsk } from "../../types/index.ts";
+import type { Nullable, ResolvedChannel, ServiceAsk } from "../../types/index.ts";
 import { assertNever, escapeHtml, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
-import { getAllServiceTags, getAuthDomainForChannel, getServiceDisplayName, isAutomaticLoginEnabled, isServiceTagEnabled,
-  listChannelSources } from "../../config/services.ts";
-import { getDomainAuthState, getDomainsNeedingLogin, getLoginAttemptEnd, subscribeToHealth } from "../../config/health.ts";
+import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginEnabled, isServiceTagEnabled } from "../../config/services.ts";
+import { getDomainAuthState, getDomainsNeedingLogin, getDomainsWithStoppedLoginAttempts, getLoginAttemptEnd, isLoginAttemptStop,
+  subscribeToHealth } from "../../config/health.ts";
+import { getSignIn, getSignInsForStateKey } from "../../providers/index.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAttemptStop } from "../../config/health.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
-import { getChannelListing } from "../../config/userChannels.ts";
-import { getProvidersForDomain } from "../../browser/channelSelection.ts";
-import { getSignIn } from "../../providers/index.ts";
+import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
+import { readListedDomainChannels } from "../../config/userChannels.ts";
 import { serviceDisplaySpan } from "../components.ts";
 
-/* The login alert names each service the user needs to log in to again: a provider whose domain the health store reads as needing login, among the services the
- * running service list enables, since a service the user has turned off serves no channels, and a site no provider owns whose domain reads so, a channel website
- * among them, while a channel lists a source on that domain under a tag the running list enables. One renderer builds the alert's view, the header badge's text, the
- * badge menu's rows and the Overview's lines, and the status stream carries the view whole, in the snapshot a connecting page receives and in the loginAlert
- * event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the rows
- * generateChannelRowHtml renders.
+/* The login alert names each service the user needs to log in to again: a sign-in record, a provider's or a row's, whose state key the health store reads as
+ * needing login, among the services the running service list enables, since a service the user has turned off serves no channels, a record among them whose
+ * automatic login stopped on a domain no entry stands on, while its automatic login is on, and a site no record holds whose domain reads as needing login, a
+ * channel website among them, while a channel lists a source on that domain under a tag the running list enables. One renderer builds the alert's view, the
+ * header badge's text, the badge menu's rows and the Overview's lines, and the status stream carries the view whole, in the snapshot a connecting page receives
+ * and in the loginAlert event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the
+ * rows generateChannelRowHtml renders.
  *
  * The view changes when the domains needing login change, which the health store announces with an event for every such change, when the running service
- * list changes, which the service list's observer announces, and when an automatic login writes a stop, which the automatic login's stop observer announces.
- * The bridge refreshes on the first, and the composition root wires refreshLoginAlert to the others. A change to the automatic login setting is announced by
- * none, so it shows at the next refresh. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last
- * one it sent.
+ * list changes, which the service list's observer announces, and when an automatic login writes a stop or its too-slow line starts or ends, which the
+ * automatic login's stop observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to the others. A change to
+ * the automatic login setting is announced by none, so it shows at the next refresh. Nothing announces a record's lift, and nothing needs to, because the
+ * confirmed login check that lifts it marks the domain verified first, and a verified entry already hides the stop. Every health event refreshes, a tune's
+ * success among them, so the refresh sends only a view that differs from the last one it sent.
  *
  * A service's line and its logged-out pop-up say one thing for a needs-login entry with no ask and another for one carrying an ask. For the first they say the
  * service needs you to log in, and for the second, raised by a page asking a person for something besides a login, they say the login is unfinished and its page
  * asks for something PrismCast can't complete on its own. The line reads the ask from the entry of the domain collectLoginAlerts walks, which the alert's entry
  * carries, and the pop-up reads it from the entry under the state key of the service's sign-in record, because the check's own answer carries none; the menu
- * row, the badge and the buttons read as a login's whatever the entry carries.
+ * row and the badge read as a login's whatever the entry carries, and the buttons offer Log in alone for an entry carrying a stop.
  *
  * A line says a third thing for a service whose automatic login could not finish, while that service's automatic login is on: it needs you to log in,
  * PrismCast couldn't finish logging in to it automatically, and the reason the attempt stopped. collectLoginAlerts reads the stop from the record of the
- * attempt on the domain it walks, which stands until a confirmed login check lifts it, so the words show for as long as the flag does, survive a restart, and
- * leave with the flag dismissed, or at the next render after the setting is turned off. An ask's words take the line's place first, and no pop-up carries the
- * stop, since no person's login check reported it.
+ * attempt on the domain it walks, which stands until a confirmed login check lifts it and blocks the next attempt meanwhile, so the alert walks every domain whose
+ * record ends in a stop as well as every flagged one. The words show for as long as the record stands, through a restart and through a dismissal of the flag
+ * beside it, which clears the flag and leaves the record, so a row the stop alone holds stays on the stop's words; they leave once a confirmed check lifts the
+ * record, once a verified entry stands on the domain, or at the next render after the setting is turned off. An ask's words take the line's place first, and
+ * no pop-up carries the stop, since no person's login check reported it. A row whose entry carries a stop, an ask's among them, offers Log in alone in its
+ * line and its menu row, because a dismissal never lifts the stop, which only a confirmed login check does.
  *
- * A login check, the guide read the precache scheduler makes when a login window closes, reaches the page as pop-ups rather than in the alert: Checking when the
- * check starts, and then its result, with one more result alone, later, when the check could not confirm the login and its re-attempt reads the guide again.
+ * A line says the too-slow words for a service whose automatic login has met a login page too slow to load on enough tries in a row that
+ * isAutomaticLoginTooSlow reads true, while its domain needs login with no ask and no stop and its automatic login is on: it needs you to log in, PrismCast
+ * couldn't finish logging in to it automatically, and TOO_SLOW_REASON, that its login page is too slow to load and PrismCast will try again. The words hold through
+ * each try that follows, since a try begun from such a record keeps them while it runs, and they leave when a try ends any other way, when a confirmed check
+ * or a verified reading lifts the record, at the next render after the setting is turned off, and at a dismissal, which clears the flag the words stand on, so
+ * the row leaves with it and the tries wait for the next lapse. The row keeps a login's Log in and Dismiss. At the automatic login's ceiling of slow tries in a
+ * row the words give way to the stop's: the slow end that reaches it writes the stop stayedSlow, and the row reads as any stopped automatic login's.
+ *
+ * A login check, the guide read the precache scheduler makes when a login window closes or, for a sign-in row's service, which has no guide, its page reading,
+ * reaches the page as pop-ups rather than in the alert: Checking when the check starts, and then its result, with one more result alone, later, when a guide
+ * read could not confirm the login and its re-attempt reads the guide again.
  * Only a service's newest check answers: once a newer check of the service is requested, an older one reports nothing more, its result and its re-attempt's
  * alike, so a Checking it left stands until the newer check's own reports follow it. The composition root wires the scheduler's login check observer to
  * reportLoginCheck, so the scheduler stays free of the page and this module renders every login text, naming a service in a pop-up through the same lookup the
@@ -72,7 +86,7 @@ interface ServiceDisplay {
 }
 
 /**
- * A service the login alert names: a provider's, by its service tag, or a site no provider owns, by the domain its needs-login flag is kept under.
+ * A service the login alert names: a sign-in record's, by its service tag, or a site no record holds, by the domain its needs-login flag is kept under.
  */
 export type LoginAlertEntry = ServiceDisplay & {
 
@@ -84,8 +98,12 @@ export type LoginAlertEntry = ServiceDisplay & {
   // login is on.
   readonly stop?: LoginAttemptStop;
 
-  // The service tag, a provider's slug, which the alert's buttons carry to the login and the dismissal.
+  // The service tag, the id of the service's sign-in record, which the alert's buttons carry to the login and the dismissal.
   readonly tag: string;
+
+  // Whether the service's automatic login has met a login page too slow to load on enough tries in a row for the line to say so, present only on a domain
+  // needing login whose entry carries no ask and whose record no stop, while the service's automatic login is on.
+  readonly tooSlow?: true;
 } | {
 
   // The site's domain, the one its needs-login flag is kept under, which names it and draws its icon, and which its Log in opens and its Dismiss carries.
@@ -101,10 +119,10 @@ export interface LoginAlertView {
   // The header badge's text: the count of services that need login, in words. The stylesheet draws the badge's dot, so the text carries no sign of its own.
   readonly badge: string;
 
-  // The Overview's lines, one warning per service with its Log in and Dismiss buttons.
+  // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless the service's entry carries a stop.
   readonly lines: string;
 
-  // The badge menu's rows, one per service with its Log in and Dismiss buttons.
+  // The badge menu's rows, one per service with the same buttons as its line.
   readonly menu: string;
 }
 
@@ -117,7 +135,7 @@ export interface LoginCheckView {
   // The pop-up's text.
   readonly message: string;
 
-  // The checked provider's slug, which the page holds a Checking pop-up by.
+  // The id of the checked service's sign-in record, which the page holds a Checking pop-up by.
   readonly service: string;
 
   // Checking once the check has started, and then the check's verdict.
@@ -139,8 +157,13 @@ const ASK_LINE_WORDS = " <span class=\"login-alert-words\">needs you to finish l
 const STOP_REASONS: Readonly<Record<LoginAttemptStop, string>> = {
 
   needsPerson: "Its login page asked for something PrismCast can't complete on its own.",
+  stayedSlow: "Its login page stayed too slow to load.",
   unrecognized: "Its login page showed something PrismCast didn't recognize."
 };
+
+// The reason a line gives for a service whose automatic login has met a login page too slow to load on enough tries in a row, after the same words a stop's
+// line opens with, saying the automatic login goes on trying.
+const TOO_SLOW_REASON = "Its login page is too slow to load right now, and PrismCast will try again later.";
 
 /* The view the open pages hold, which a refresh compares against. Installing the bridge seeds it with the current render, the view a page that connects receives
  * in its snapshot, so the first refresh after boot sends nothing those pages already hold, and each view a refresh emits replaces it. A connecting page's
@@ -163,7 +186,7 @@ const checksInProgress = new Set<string>();
  * when the service list has none, and the tag itself for a tag no record holds, with the domain and icon URL the service list carries for the service, the
  * ones the Services link reads. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every
  * service its caller asks for from that one read.
- * @returns The lookup, which takes a service tag, a provider's slug, and answers the service as the alert shows it.
+ * @returns The lookup, which takes a service tag, a sign-in record's id, and answers the service as the alert shows it.
  */
 function readServiceDisplays(): (tag: string) => ServiceDisplay {
 
@@ -173,66 +196,56 @@ function readServiceDisplays(): (tag: string) => ServiceDisplay {
 }
 
 /**
- * Reads the domains a channel lists a source on under a tag the running list enables, Channel Website's always among them, each read as the health store keys a
- * needs-login flag by. The read walks every channel's sources, so a caller makes it once for all the domains it asks about.
- * @returns The domains.
- */
-function readListedDomains(): ReadonlySet<string> {
-
-  const domains = new Set<string>();
-
-  for(const { key } of getChannelListing()) {
-
-    for(const source of listChannelSources(key)) {
-
-      if(isServiceTagEnabled(source.listTag)) {
-
-        domains.add(getAuthDomainForChannel(source.key));
-      }
-    }
-  }
-
-  return domains;
-}
-
-/**
- * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running list enables,
- * each shown as readServiceDisplays shows it, with the domain's ask, and the stop its automatic login attempt's record ends in while the service's automatic
- * login is on, and every such domain no provider owns that a channel lists a source on under an enabled tag, a site named by the name the service list gives
- * its domain, drawn by the domain and carrying the domain's ask.
- * @returns The services, sorted by name, and empty when no domain needs login.
+ * Collects the services the login alert names: every sign-in record, a provider's or a row's, whose state key the health store reads as needing login and
+ * whose service the running list enables, keyed and named by the record's id and shown as readServiceDisplays shows it, with the domain's ask, and the stop
+ * its automatic login attempt's record ends in while the service's automatic login is on, or with neither, the too-slow mark while that login is on and
+ * isAutomaticLoginTooSlow reads true; every such record on a domain no entry stands on whose attempt's record ends in a stop, while its automatic login is
+ * on, with that stop; and every domain needing login that no record holds and a channel lists a source on under an enabled tag, a site named by the name the
+ * service list gives its domain, drawn by the domain and carrying the domain's ask. A record's row shows while the list enables its tag, so with no list saved
+ * a flagged record shows whether or not a channel lists its service. A verified entry hides a stop, and a site never carries a stop or the mark, since
+ * automatic login runs for a sign-in record's service alone.
+ * @returns The services, sorted by name, and empty when no domain needs login and no stop stands on a domain with no entry.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
 
-  const domains = getDomainsNeedingLogin();
+  const flagged = getDomainsNeedingLogin();
+  const stopped = getDomainsWithStoppedLoginAttempts().filter((domain) => getDomainAuthState(domain) === null);
 
-  // Every health event reaches here, and almost always no domain needs login, so the service list is read only when one does, and then once for the collect.
-  if(domains.length === 0) {
+  // Every health event reaches here, and almost always no domain needs login and no stop stands on a domain with no entry, so the service list is read only when
+  // a domain needs login or such a stop stands, and then once for the collect.
+  if((flagged.length === 0) && (stopped.length === 0)) {
 
     return [];
   }
 
   const serviceOf = readServiceDisplays();
   const entries: LoginAlertEntry[] = [];
-  let listed: Nullable<ReadonlySet<string>> = null;
+  let listed: Nullable<ReadonlyMap<string, Nullable<ResolvedChannel>>> = null;
 
-  for(const domain of domains) {
+  for(const domain of [ ...flagged, ...stopped ]) {
 
-    const providers = getProvidersForDomain(domain);
+    const signIns = getSignInsForStateKey(domain);
 
     // The domain's entry says whether its page asked for a login or for something else a person has to give, read once for every service on the domain, a
-    // site's included, and the record of an automatic login attempt on the domain whether that attempt stopped short of a login, read once for every provider
-    // on the domain.
-    const ask = getDomainAuthState(domain)?.ask;
+    // site's included, and the record of an automatic login attempt on the domain whether that attempt stopped short of a login, read once for every sign-in
+    // record on the domain. A domain with no entry is walked for its stop alone.
+    const entry = getDomainAuthState(domain);
+    const ask = entry?.ask;
     const asked = (ask === undefined) ? {} : { ask };
     const end = getLoginAttemptEnd(domain);
-    const stop = ((end !== null) && (end !== "unfinished")) ? end : undefined;
+    const stop = isLoginAttemptStop(end) ? end : undefined;
 
-    // A domain no provider owns is a site's, which the alert names only while a channel could tune a source there, so a site whose channels are gone, edited off
-    // the domain or on a service the user turned off leaves the alert. The channel listing is read only when such a domain needs login, and then once.
-    if(providers.length === 0) {
+    // A domain no sign-in record holds is a site's, which the alert names only while it needs login and a channel could tune a source there, so a site whose
+    // channels are gone, edited off the domain or on a service the user turned off leaves the alert. The channel listing is read only when such a domain needs
+    // login, and then once.
+    if(signIns.length === 0) {
 
-      listed ??= readListedDomains();
+      if(entry === null) {
+
+        continue;
+      }
+
+      listed ??= readListedDomainChannels();
 
       if(listed.has(domain)) {
 
@@ -242,17 +255,25 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
       continue;
     }
 
-    for(const provider of providers) {
+    for(const signIn of signIns) {
 
-      if(isServiceTagEnabled(provider.slug)) {
+      // A stop shows only while the service's automatic login is on, so turning the setting off takes the words about its last attempt off the line, and takes
+      // a row the stop alone holds off the alert.
+      const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(signIn.id)) ? { stop } : null;
 
-        // A stop shows only while the service's automatic login is on, so turning the setting off takes the words about its last attempt off the line.
-        const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(provider.signIn.id)) ? { stop } : {};
+      if(!isServiceTagEnabled(signIn.id) || ((entry === null) && (shownStop === null))) {
 
-        // The entry takes the service's own domain from the lookup rather than the login domain this loop walks, which can differ from it, so the alert draws
-        // the icon the Services link draws for the service.
-        entries.push({ ...serviceOf(provider.slug), ...asked, ...shownStop, tag: provider.slug });
+        continue;
       }
+
+      // A flag with no ask and no stop shown carries the too-slow mark while the service's automatic login is on and has met a login page too slow to load on
+      // enough tries in a row. A domain with no entry is walked for its stop alone, so a dismissal takes the too-slow row with its flag.
+      const tooSlow = ((ask === undefined) && (shownStop === null) && isAutomaticLoginEnabled(signIn.id) &&
+        isAutomaticLoginTooSlow(signIn)) ? { tooSlow: true } as const : null;
+
+      // The entry takes the service's own domain and icon from the lookup by its tag, the record's id, rather than the login domain this loop walks, which can
+      // differ from it, so the alert draws the icon the Services link draws for the service, a row's the one its site row declares.
+      entries.push({ ...serviceOf(signIn.id), ...asked, ...shownStop, ...tooSlow, tag: signIn.id });
     }
   }
 
@@ -260,9 +281,9 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 }
 
 /**
- * Renders a service's Log in and Dismiss buttons. A provider's carry its service tag, whose page the server chooses for the login and whose domain the dismissal
- * clears; a site's Log in opens the site's home page through the source login action, as a login panel's row for a site's source does, and its Dismiss
- * carries the site's domain.
+ * Renders a service's buttons: a Log in, and a Dismiss unless the entry carries a stop, which a dismissal never lifts. A sign-in record's carry its service tag,
+ * whose page the server chooses for the login and whose state key the dismissal clears; a site's Log in opens the site's home page through the source login
+ * action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain.
  * @param options - The buttons' options.
  * @param options.closesDropdown - Whether the Log in closes the dropdown it sits in, as the badge menu's does, so the login box it opens is not left beneath an
  *   open menu. Dismiss never closes it, so the menu stays open for the next service.
@@ -274,10 +295,15 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
   const login = serializeAttrs({ "class": "btn btn-primary btn-sm", "data-click-action": ("tag" in entry) ? ACTIONS.startServiceLogin : ACTIONS.startSourceLogin,
     "data-click-close-dropdown": closesDropdown, ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
     type: "button" });
-  const dismiss = serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
-    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" });
 
-  return "<span class=\"login-alert-actions\"><button" + login + ">Log in</button><button" + dismiss + ">Dismiss</button></span>";
+  // A dismissal never lifts a stop, which only a confirmed login check does, so a row showing a stopped automatic login offers Log in alone. The row reads
+  // the stop its entry carries, which collectLoginAlerts sets only while the service's automatic login is on, so a stopped record with the setting off keeps
+  // its Dismiss.
+  const offersDismiss = !("tag" in entry) || (entry.stop === undefined);
+  const dismiss = offersDismiss ? "<button" + serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
+    ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }) + ">Dismiss</button>" : "";
+
+  return "<span class=\"login-alert-actions\"><button" + login + ">Log in</button>" + dismiss + "</span>";
 }
 
 /**
@@ -299,21 +325,22 @@ function renderServiceRow({ closesDropdown, entry, words }: { closesDropdown: bo
 
 /**
  * Renders the words an Overview line says for a service whose automatic login could not finish: the service needs you to log in, PrismCast couldn't finish
- * logging in to it automatically, and the stop's reason. They open with the same space and span as a login's, and name the service again inside the sentence,
- * escaped here, since the span that names it ahead of the words escapes only its own copy.
+ * logging in to it automatically, and the reason, a stop's or the too-slow one. They open with the same space and span as a login's, and name the service again
+ * inside the sentence, escaped here, since the span that names it ahead of the words escapes only its own copy.
  * @param name - The service's name.
- * @param stop - Why the automatic login stopped.
+ * @param reason - Why the automatic login could not finish: a stop's reason, or TOO_SLOW_REASON.
  * @returns The line's words.
  */
-function stopLineWords(name: string, stop: LoginAttemptStop): string {
+function stopLineWords(name: string, reason: string): string {
 
-  return " <span class=\"login-alert-words\">needs you to log in. PrismCast couldn't finish logging in to " + escapeHtml(name) + " automatically. " + STOP_REASONS[stop] +
+  return " <span class=\"login-alert-words\">needs you to log in. PrismCast couldn't finish logging in to " + escapeHtml(name) + " automatically. " + reason +
     "</span>";
 }
 
 /**
- * Reads the words an Overview line says after a service's name: the unfinished login's for an entry with an ask, the stop's for an entry with a stop, and a
- * login's otherwise. Only a provider's row can carry a stop, because automatic login runs for a provider's service alone.
+ * Reads the words an Overview line says after a service's name: the unfinished login's for an entry with an ask, the stop's for an entry with a stop, the
+ * too-slow line's for an entry with the too-slow mark, and a login's otherwise. Only a sign-in record's row can carry a stop or the mark, because automatic
+ * login runs for a sign-in record's service alone.
  * @param entry - The service.
  * @returns The line's words.
  */
@@ -324,9 +351,17 @@ function lineWordsOf(entry: LoginAlertEntry): string {
     return ASK_LINE_WORDS;
   }
 
-  const stop = ("tag" in entry) ? entry.stop : undefined;
+  if(!("tag" in entry)) {
 
-  return (stop === undefined) ? LINE_WORDS : stopLineWords(entry.name, stop);
+    return LINE_WORDS;
+  }
+
+  if(entry.stop !== undefined) {
+
+    return stopLineWords(entry.name, STOP_REASONS[entry.stop]);
+  }
+
+  return (entry.tooSlow === true) ? stopLineWords(entry.name, TOO_SLOW_REASON) : LINE_WORDS;
 }
 
 /**
@@ -345,7 +380,8 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   const badge = String(count) + ((count === 1) ? " service needs login" : " services need login");
 
   // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it, and a
-  // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped says why.
+  // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped or met a login page too slow to
+  // load says why.
   const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, words: lineWordsOf(entry) })).join("");
   const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, words: "" })).join("");
 
@@ -396,7 +432,7 @@ function askOfService(service: string): ServiceAsk | undefined {
 
 /**
  * Renders a login check's pop-up for where the check stands, naming the service as the login alert names it.
- * @param check - The check's service, a provider's slug, and its state.
+ * @param check - The check's service, the id of its sign-in record, and its state.
  * @param serviceOf - The lookup that names the service; defaults to one read of the service list, and a caller rendering several checks hands each the same
  *   read.
  * @returns The view, its state beside the text and kind that state shows.
@@ -419,7 +455,7 @@ export function renderLoginCheck({ service, state }: LoginCheck, serviceOf: (tag
 
     case "loggedOut": {
 
-      // The check's own answer carries no ask, so the pop-up reads it from the entry of the service's provider's domain, as the alert's line does.
+      // The check's own answer carries no ask, so the pop-up reads it from the entry under the service's sign-in record's state key, as the alert's line does.
       if(askOfService(service) !== undefined) {
 
         return { message: name + " still needs you to finish logging in. " + ASK_SENTENCE, service, state, type: "warning" };
@@ -445,7 +481,7 @@ export function renderLoginCheck({ service, state }: LoginCheck, serviceOf: (tag
  * check's view and emits it on the status stream. The composition root sets this as the precache scheduler's login check observer, which hears each check as it
  * starts and as it answers, so these reports are the whole of what the list is kept from, and collectLoginChecks answers it at every connect, with none once a
  * graceful shutdown begins. Unlike the alert's refresh, every report is emitted, since each is news to the page: a check that starts, or a check's result.
- * @param check - The check's service, a provider's slug, and its state.
+ * @param check - The check's service, the id of its sign-in record, and its state.
  */
 export function reportLoginCheck(check: LoginCheck): void {
 

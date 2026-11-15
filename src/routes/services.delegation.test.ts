@@ -11,7 +11,8 @@
  * A second run asserts that the assertions above actually tell delegation from non-delegation apart: the same route wired to a non-delegating guide-page session - one
  * that returns the walk's channels without the real helper's page lifecycle - produces none of the mute/goto/poll/close effects, so the page-lifecycle assertions above
  * genuinely detect delegation rather than passing vacuously. recordDiscoveryOutcome is left real: for the driven provider its non-empty result takes the
- * validator-rejected branch, which writes no auth state and persists nothing, so it records nothing to disk while its own coverage is exercised.
+ * validator-rejected branch, whose read of a stub page carrying no evidence writes no auth state and which persists nothing, so it records nothing to disk
+ * while its own coverage is exercised.
  *
  * A third run asserts the refresh path through the same injection point with a controllable guide-page session that reads into a draft of a real provider cache
  * through the shared draft walk: a refresh is answered from the replacement walk it registers, and so is every request on the walk it aborted, whether that
@@ -30,15 +31,16 @@
  *
  * A fifth run drives the wait for another page of the service through the same sequencing deps. A row holds a real page of its service open through the shared
  * page helper, or stands in the held state and the notice itself where it needs an order no real page gives, and the wait's bound runs on a virtual clock: a
- * request waits for the page to close and then walks, or joins a background read that starts meanwhile; a wait that runs out fails as busy, and one that runs
- * out as the page closes walks instead; an abort sends a waiting request to the refresh's discovery; a join never spends the wait, whether it comes before the
- * first wait or between two; and a shutdown during the wait fails the read with nothing walked.
+ * request waits for the page to close and then walks, or joins a background read that starts meanwhile; a wait that runs out fails as busy, beside a page
+ * declaring an automatic login's hold as beside one declaring none, and one that runs out as the page closes walks instead; an abort sends a waiting request
+ * to the refresh's discovery; a join never spends the wait, whether it comes before the first wait or between two; and a shutdown during the wait fails the
+ * read with nothing walked.
  */
+import type { BackgroundPageNoticeOptions, GuideRead, PrecachingDeps } from "../browser/precaching.ts";
 import type { Browser, Page } from "puppeteer-core";
-import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
-import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
-  withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
-import type { GuideRead, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
+import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, SignIn } from "../types/index.ts";
+import { DiscoveryWalkStoppedError, awaitBackgroundPageNotice, heldPageWaitMs, isBackgroundPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
+  withBackgroundPage, withProviderGuidePage } from "../browser/precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -48,6 +50,7 @@ import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ProviderChannelCache } from "../browser/tuning/cache.ts";
 import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
+import type { SignInPageView } from "../browser/signInState.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
@@ -55,15 +58,20 @@ import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { makeSignIn } from "../providers/index.helpers.ts";
+import { readSignInPage } from "../browser/signInState.ts";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { walkIntoDraft } from "../browser/tuning/shared.ts";
 
 // The slug the injected getProviderBySlug resolves to the stub provider. getCachedChannels returns null so the route skips its warm-cache short-circuit and reaches
-// the discovery path, and validatePrecache returns false so the real recordDiscoveryOutcome takes its validator-rejected branch, which writes no auth state, rather
-// than writing health state to disk. The double-cast documents that the route and helper touch only this subset of the provider surface.
+// the discovery path, and validatePrecache returns false so the real recordDiscoveryOutcome takes its validator-rejected branch, whose read of the stub page
+// decides nothing and writes no auth state, rather than writing health state to disk. The double-cast documents that the route and helper touch only this subset
+// of the provider surface.
 const DRIVEN_SLUG = "stub-delegation";
 const STUB_GUIDE_URL = "https://www.stub-delegation.test/guide";
+
+// What the stub page's sign-in read answers: a view at the stub guide's address, loaded and carrying no evidence, which a walk its validator rejects reads.
+const STUB_VIEW: SignInPageView = { controls: [], host: "www.stub-delegation.test", loaded: true, marked: false, markedOut: false, path: "/guide" };
 
 // The channels the stub discoverChannels returns, deliberately out of name order so the route's own sort (by name) is observable in the response body.
 const UNSORTED_CHANNELS = [ { channelSelector: "Bravo", name: "Bravo" }, { channelSelector: "AMC", name: "AMC" } ] as unknown as DiscoveredChannel[];
@@ -87,8 +95,8 @@ const gotoUrls: string[] = [];
 const overlayHandlingCalls: StartOverlayHandlingOptions[] = [];
 const pageEvents: string[] = [];
 
-// The lineup port the real discovery-outcome recorder would write through. The driven provider's validator rejects every walk, so no write is expected; capturing
-// the port keeps any write in memory rather than in the data directory.
+// The lineup port the real discovery-outcome recorder would write through. The driven provider's validator rejects every walk, which persists nothing, so no
+// write is expected; capturing the port keeps any write in memory rather than in the data directory.
 const persistedLineups: { channels: PersistedLineupChannel[]; slug: string }[] = [];
 
 // The re-attempts the route's own failed walks armed, each with its slug and cause, recorded by the injected arm below in place of the precache module's real one.
@@ -132,14 +140,15 @@ function sequencedUrl(slug: string, query = ""): string {
 
 /* Builds a stub Page satisfying the surface the guarded guide-page session touches. The mute injection, the navigation and the close push to pageEvents so the
  * delegation test can assert their order, and goto also records its target URL; the remaining members, the shared load's listener registrations among them, are
- * inert answers the session's reads need and record nothing. The double-cast documents that the session touches this subset, not the full Page shape.
+ * inert answers the session's reads need and record nothing, the sign-in page function answered with the stub view. The double-cast documents that the
+ * session touches this subset, not the full Page shape.
  */
 function makeStubPage(): Page {
 
   return {
 
     close: async (): Promise<void> => { pageEvents.push("close"); },
-    evaluate: async (): Promise<unknown> => false,
+    evaluate: async (fn: unknown): Promise<unknown> => ((fn === readSignInPage) ? STUB_VIEW : false),
     evaluateOnNewDocument: async (): Promise<void> => { pageEvents.push("mute"); },
     goto: async (url: string): Promise<void> => {
 
@@ -167,13 +176,15 @@ const stubPrecachingDeps: PrecachingDeps = {
   clock: systemClock,
   createDiscoveryPage: async (browser: Browser): Promise<Page> => browser.newPage(),
   emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  getAllStreams: (): [] => [],
   getCaptureImpairment: (): null => null,
   getCurrentBrowser: async (): Promise<Browser> => stubBrowser,
   getPersistedLineup: (): null => null,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
   getProviderForSignIn: (id: string): ProviderModule | undefined => ((id === stubProvider.signIn.id) ? stubProvider : undefined),
   getProviderSlugs: (): string[] => [DRIVEN_SLUG],
-  getProvidersForDomain: (): ProviderModule[] => [],
+  getSignIn: (id: string): SignIn | undefined => ((id === stubProvider.signIn.id) ? stubProvider.signIn : undefined),
+  getSignInsForStateKey: (stateKey: string): SignIn[] => ((stateKey === stubProvider.signIn.stateKey) ? [stubProvider.signIn] : []),
   getStreamCount: (): number => 0,
   isBrowserConnected: (): boolean => true,
   isGracefulShutdown: (): boolean => false,
@@ -182,6 +193,7 @@ const stubPrecachingDeps: PrecachingDeps = {
 
     persistedLineups.push({ channels, slug });
   },
+  readListedDomainChannels: (): ReadonlyMap<string, null> => new Map(),
   registerManagedPage: (): void => { /* Stub pages need no bookkeeping. */ },
   startOverlayHandling: async (_page: Page, _profile: unknown, options: StartOverlayHandlingOptions): Promise<void> => {
 
@@ -199,9 +211,9 @@ const stubPrecachingDeps: PrecachingDeps = {
 const delegatingDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
-  awaitProviderPageNotice,
+  awaitBackgroundPageNotice,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
-  isProviderPageHeld,
+  isBackgroundPageHeld,
   joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
   providerNeedsLogin: (): boolean => false,
@@ -216,9 +228,9 @@ const delegatingDeps: ServiceDiscoveryDeps = {
 const bareDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
-  awaitProviderPageNotice,
+  awaitBackgroundPageNotice,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
-  isProviderPageHeld,
+  isBackgroundPageHeld,
   joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
   providerNeedsLogin: (): boolean => false,
@@ -271,7 +283,7 @@ interface SequencedService {
   lookup: (index: number) => PromiseWithResolvers<void>;
 
   // The wait on this service's notice a row stands in, in place of the real one, or null to wait on the real notice.
-  noticeOverride: Nullable<(options: ProviderPageNoticeOptions) => Promise<boolean>>;
+  noticeOverride: Nullable<(options: BackgroundPageNoticeOptions) => Promise<boolean>>;
 
   // Whether the service reads as needing a login, which the injected login flag answers for its provider. A row that flags its service sets it.
   flagged: boolean;
@@ -412,16 +424,16 @@ const sequencedPrecachingDeps: PrecachingDeps = { ...stubPrecachingDeps, clock: 
 const sequencedDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
-  awaitProviderPageNotice: async (slug: string, options: ProviderPageNoticeOptions): Promise<boolean> => {
+  awaitBackgroundPageNotice: async (slug: string, options: BackgroundPageNoticeOptions): Promise<boolean> => {
 
     const service = sequencedServices.get(slug);
 
     service?.waits.push(options.timeoutMs);
 
-    return service?.noticeOverride ? service.noticeOverride(options) : awaitProviderPageNotice(slug, options);
+    return service?.noticeOverride ? service.noticeOverride(options) : awaitBackgroundPageNotice(slug, options);
   },
   getProviderBySlug: (slug: string): ProviderModule | undefined => sequencedServices.get(slug)?.looked(),
-  isProviderPageHeld: (slug: string): boolean => sequencedServices.get(slug)?.heldOverride?.() ?? isProviderPageHeld(slug),
+  isBackgroundPageHeld: (slug: string): boolean => sequencedServices.get(slug)?.heldOverride?.() ?? isBackgroundPageHeld(slug),
   joinBackgroundRead: (slug: string): Nullable<Promise<GuideRead>> => backgroundReads.get(slug) ?? joinBackgroundRead(slug),
   precachingDeps: sequencedPrecachingDeps,
   providerNeedsLogin: (provider: ProviderModule): boolean => sequencedServices.get(provider.slug)?.flagged ?? false,
@@ -489,11 +501,13 @@ function standInBackgroundRead(slug: string): PromiseWithResolvers<GuideRead> {
 
 /**
  * Holds a page of a sequenced service open through the shared page helper, on the stub browser, until the row releases it, as a session renewal's page would
- * be. Its close is logged in the service's event log, so a row reads a walk that started after it.
+ * be, or as an automatic login's attempt would be when the row names the hold the page declares. Its close is logged in the service's event log, so a row
+ * reads a walk that started after it.
  * @param service - The service whose page to hold.
+ * @param holdMs - The hold the page declares, or undefined for a page declaring none, as a session renewal's declares none.
  * @returns The release, and the session's settlement.
  */
-function holdServicePage(service: SequencedService): { release: () => void; session: Promise<void> } {
+function holdServicePage(service: SequencedService, holdMs?: number): { release: () => void; session: Promise<void> } {
 
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const held = Promise.withResolvers<void>();
@@ -503,8 +517,8 @@ function holdServicePage(service: SequencedService): { release: () => void; sess
     evaluateOnNewDocument: async (): Promise<void> => { /* The mute override is not under test here. */ },
     isClosed: (): boolean => false
   } as unknown as Page;
-  const session = withProviderPage({ provider: service.provider, url: service.provider.guideUrl, waitUntil: null, work: async (): Promise<void> => held.promise },
-    { ...sequencedPrecachingDeps, createDiscoveryPage: async (): Promise<Page> => page });
+  const session = withBackgroundPage({ holdMs, holder: service.provider.signIn.id, url: service.provider.guideUrl, waitUntil: null,
+    work: async (): Promise<void> => held.promise }, { ...sequencedPrecachingDeps, createDiscoveryPage: async (): Promise<Page> => page });
 
   return { release: (): void => held.resolve(), session };
 }
@@ -1044,7 +1058,8 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     const holding = holdServicePage(service);
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
-    // The read the scheduler runs: the service's guide walked through the real precacheService, whose validator rejects it so its outcome writes nothing.
+    // The read the scheduler runs: the service's guide walked through the real precacheService, whose validator rejects it on a page that decides nothing, so
+    // its outcome writes nothing.
     const readerStub = { discoverChannels: async (): Promise<GuideLineup> => ({ channels: await gate.promise, complete: true }), guideUrl: service.provider.guideUrl,
       handlesOwnNavigation: true, label: slug, slug, strategy: {}, validatePrecache: (): boolean => false };
     const reader = { ...readerStub, signIn: makeSignIn(readerStub) } as unknown as ProviderModule;
@@ -1124,6 +1139,39 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
       holding.release();
       await holding.session;
     }
+  });
+
+  test("a refresh beside an automatic login's page fails as busy at the bound, the hold that page declares lengthening no channel browser wait", async () => {
+
+    // The automatic login's cap, which its attempt's page declares as its hold, mirroring the module-private ATTEMPT_CAP_MS in automaticLogin.ts.
+    const ATTEMPT_CAP_MS = 180000;
+
+    const slug = "stub-held-attempt";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service, ATTEMPT_CAP_MS);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    assert.deepEqual(service.waits, [heldPageWaitMs()], "the wait took the bound, whatever hold the page declared");
+
+    sequencedClock.advance(heldPageWaitMs());
+    await settle(SETTLE_TURNS);
+
+    // The page closes only once the bound has run out, so a wait that read the declared hold would walk at the close rather than fail.
+    holding.release();
+    await holding.session;
+
+    const res = await response;
+    const body = await res.json() as { error: string };
+
+    assert.equal(res.status, 500, "the wait ran out at the bound with the attempt's page still open, a failed read");
+    assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for " + String(heldPageWaitMs() / 1000) + " seconds.",
+      "naming the bound");
+    assert.equal(service.started(), 0, "with no page opened");
   });
 
   test("a wait a notice ends while the service is still held waits again only for what the deadline leaves", async () => {

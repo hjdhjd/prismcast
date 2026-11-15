@@ -101,18 +101,22 @@ describe("makeFakePage", () => {
 
     fake.setUrl("https://moved.test/");
     fake.setClosed(true);
+    fake.setBrowserConnected(false);
 
     assert.equal(fake.page.url(), "https://moved.test/", "setUrl takes effect");
     assert.equal(fake.page.isClosed(), true, "setClosed takes effect");
+    assert.equal(fake.page.browser().connected, false, "setBrowserConnected takes effect");
   });
 
   test("defaults frames and browser pages to empty", async () => {
 
-    // Boundary: the defaults must be safe for code that counts pages before and after a navigation, which is the shape recovery code uses.
+    // Boundary: the defaults must be safe for code that counts pages before and after a navigation, which is the shape recovery code uses, and for code that
+    // ends its work once a page's browser reads gone.
     const fake = makeFakePage();
 
     assert.deepEqual(fake.page.frames(), [], "no frames by default");
     assert.deepEqual(await fake.page.browser().pages(), [], "no pages by default");
+    assert.equal(fake.page.browser().connected, true, "the browser reads connected by default");
   });
 
   test("holds $eval, reload, and waitForFunction open the same way", async () => {
@@ -461,18 +465,20 @@ describe("registeredScript", () => {
 
 describe("makePageRequest", () => {
 
-  test("reports the frame, the navigation flag and the URL it was built with, and defaults each to a request no frame started", () => {
+  test("reports the frame, the navigation flag, the resource type and the URL it was built with, and defaults each to a request no frame started", () => {
 
     // The frame is reported by identity, because the code under test tells a main-frame navigation apart by comparing it against the page's main frame.
     const fake = makeFakePage();
-    const navigation = makePageRequest({ frame: fake.page.mainFrame(), navigation: true, url: "https://main.test/guide" });
+    const navigation = makePageRequest({ frame: fake.page.mainFrame(), navigation: true, resourceType: "document", url: "https://main.test/guide" });
     const plain = makePageRequest();
 
     assert.equal(navigation.frame(), fake.page.mainFrame(), "the frame it was built with, by identity");
     assert.equal(navigation.isNavigationRequest(), true, "a navigation when built as one");
+    assert.equal(navigation.resourceType(), "document", "the resource type it was built with");
     assert.equal(navigation.url(), "https://main.test/guide", "and its URL verbatim");
     assert.equal(plain.frame(), null, "a request built with no frame reports none");
     assert.equal(plain.isNavigationRequest(), false, "and is no navigation");
+    assert.equal(plain.resourceType(), "other", "the resource type Puppeteer reports for a request it cannot place");
     assert.equal(plain.url(), "https://page.helpers.test/request", "with the placeholder URL");
   });
 });

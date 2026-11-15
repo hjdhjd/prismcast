@@ -8,9 +8,9 @@ import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearDomainAuthRequirement } from "../config/health.ts";
-import { getDomainConfig } from "../config/profiles.ts";
 import { getSignIn } from "../providers/index.ts";
 import { readTextField } from "../utils/index.ts";
+import { resolveLoginPage } from "../config/profiles.ts";
 
 /* These routes manage the login workflow for TV provider authentication. Many streaming channels require users to authenticate with their TV provider (cable,
  * satellite, or streaming service) before content can be accessed.
@@ -22,8 +22,8 @@ import { readTextField } from "../utils/index.ts";
  * 4. User completes TV provider authentication.
  * 5. User clicks "Done" in the web UI (POST /auth/done) or closes the browser tab.
  * 6. The browser tab is closed and the window settles where the visibility policy puts it: minimized.
- * 7. PrismCast checks the login with a fresh read of the guide of the service the login was started for, or of every provider on its page's domain for a login
- *    started by channel or by URL.
+ * 7. PrismCast checks the login of the service the login was started for, or of every sign-in record on its page's domain for a login started by channel or by
+ *    URL: a provider's with a fresh read of its guide, and a sign-in row's, whose service has no guide, with a fresh read of its page.
  *
  * During login mode, new stream requests are blocked to prevent interference.
  *
@@ -61,7 +61,8 @@ interface LoginRequest {
 
 /**
  * Resolves the page a login started for a service opens: the start page of the sign-in record whose id is the tag, else the home page of the domain the service
- * list gives the tag. The route's login page override step applies after this, so a record whose start page carries an override opens that override instead.
+ * list gives the tag. The route opens the page resolveLoginPage answers for it, the one login page override, so a page whose domain carries an override opens
+ * that override instead.
  * @param tag - The service tag (e.g., "fios", "disneyplus").
  * @returns The page to open, or null when no sign-in record has the tag as its id and the service list gives the tag no domain.
  */
@@ -156,15 +157,9 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
-    // Check if the domain has a login URL override. Some sites (e.g., Fox.com) show different authentication options on their homepage vs their player page.
-    const domainConfig = getDomainConfig(url);
-
-    if(domainConfig?.loginUrl) {
-
-      url = domainConfig.loginUrl;
-    }
-
-    const result = await startLoginMode(url, service);
+    // The login opens the page the one login page override answers, which an automatic login's attempt reads as well. Some sites (e.g., Fox.com) show
+    // different authentication options on their homepage vs their player page.
+    const result = await startLoginMode(resolveLoginPage(url), service);
 
     if(result.success) {
 

@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * hls.sourceKey.test.ts: Tests that a tune carries the source validateChannel chose. initializeStream takes the sources validation read, setup is handed the first
- * one's key, the stream records its attempt on that source, and both halves of the success mark read the source validation chose before setup starts: the auth domain
- * the mark is filed under and the provider whose validateTune decides whether the tune proves a login. A write while the tune runs therefore moves neither, which is
- * what a pretune attempt after a delay and a save during a slow setup both depend on.
+ * one's key, the stream records its attempt on that source, and every input of the success mark reads the source validation chose before setup starts: the auth
+ * domain the mark is filed under, whether the source is on a channel website, and the provider whose validateTune decides whether the tune proves a login. A write
+ * while the tune runs therefore moves none of them, which is what a pretune attempt after a delay and a save during a slow setup both depend on. A play on a
+ * channel website records its played result and proves no login, so its domain takes no entry, while a subscription service's play still verifies its domain.
  *
  * The rows drive the real registration, segmenter attachment and success mark through initializeStream, with its collaborators substituted at their
  * InitializeStreamDeps port, so no Chrome is involved. The substituted setup records what it was handed, answers with a real capture session over a stream double,
@@ -11,12 +12,13 @@
  */
 import type { StreamSetupOptions, StreamSetupResult } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { flushHealthStateNow, getDomainAuthState, getHealthSnapshot, loadHealthState } from "../config/health.ts";
+import { flushHealthStateNow, getDomainAuthState, getHealthSnapshot, loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { getAuthDomainForChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { initializeStream, validateChannel } from "./hls.ts";
 import { initializeUserChannels, mutateChannels, promoteSource } from "../config/userChannels.ts";
 import { makeAfterSetupDeps, makePlayedSetupResult } from "../testing.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { HealthEvent } from "../config/health.ts";
 import type { InitializeStreamDeps } from "./hls.ts";
 import type { SourceAttempt } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -140,7 +142,7 @@ describe("initializeStream - a tune's marks name the source validation chose", (
       unwind();
     }
 
-    for(const key of [ "abc", "amcthrillers", "play-source-key" ]) {
+    for(const key of [ "abc", "amcthrillers", "cnbc", "cnn", "espn", "play-source-key" ]) {
 
       deleteChannelStreamId(key);
     }
@@ -341,6 +343,103 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     await mutateProfiles((data) => { Reflect.deleteProperty(data.domains, "mapped.example.test"); });
 
     assert.equal(getDomainAuthState("sling.com"), null, "the tune on the tuned source's provider proved no login");
+  });
+
+  test("a domain mapping written during setup leaves the play on the channel website the attempt read, which writes no domain entry", async () => {
+
+    // The profile names no service until the row's write maps it to one with no provider, so a read at the play would find the mapped service, which is no
+    // channel website, and would verify the untagged site the attempt started on.
+    await seedSource("abc", "abc-mine", "https://www.case-network.test/live", "fullscreenApi");
+
+    await tune("abc", { duringSetup: async () => { await mapProfile("fullscreenApi"); } });
+    await mutateProfiles((data) => { Reflect.deleteProperty(data.domains, "mapped.example.test"); });
+
+    const played = getHealthSnapshot().sources["abc-mine"];
+
+    assert.equal(played?.outcome, "played", "the tune itself played");
+    assert.equal(played.domain, "case-network.test", "under the domain it tuned");
+    assert.equal(getDomainAuthState("case-network.test"), null, "which takes no entry, as the attempt's start read the site as a channel website");
+  });
+
+  /**
+   * Tunes a channel and answers the success events the health store emitted meanwhile, each read as the source it names and the domain it verified.
+   * @param channelName - The channel to tune.
+   * @returns The source the tune reached, and each success event's source and domain.
+   */
+  async function tuneForSuccesses(channelName: string): Promise<{ events: Pick<HealthEvent, "domain" | "source">[]; sourceKey: string }> {
+
+    const events: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      events.push(event);
+    });
+
+    try {
+
+      const sourceKey = await tune(channelName);
+
+      return { events: events.filter(({ status }) => status === "success").map(({ domain, source }) => ({ domain, source })), sourceKey };
+    } finally {
+
+      unsubscribe();
+    }
+  }
+
+  test("a play on an untagged channel website records its played result and no domain entry, its one event naming the source with no domain", async () => {
+
+    setChannelSources({ cnn: { first: ["cnn"] } });
+
+    const { events, sourceKey } = await tuneForSuccesses("cnn");
+
+    assert.equal(sourceKey, "cnn", "precondition: the tune reaches CNN's own site");
+    assert.deepEqual(events, [{ domain: "", source: "cnn" }], "one success event, naming the source and no domain");
+    assert.equal(getDomainAuthState("cnn.com"), null, "the site's domain takes no entry");
+    assert.equal(getHealthSnapshot().sources["cnn"]?.outcome, "played", "while the source records its play");
+  });
+
+  test("a play on USA Network's row, a channel website carrying a service tag, records its played result and no domain entry", async () => {
+
+    setChannelSources({ cnbc: { first: ["cnbc-usa"] } });
+
+    const { events, sourceKey } = await tuneForSuccesses("cnbc");
+
+    assert.equal(sourceKey, "cnbc-usa", "precondition: the tune reaches the USA Network source");
+    assert.deepEqual(events, [{ domain: "", source: "cnbc-usa" }], "one success event, naming the source and no domain");
+    assert.equal(getDomainAuthState("usanetwork.com"), null, "the site's domain takes no entry");
+    assert.equal(getHealthSnapshot().sources["cnbc-usa"]?.outcome, "played", "while the source records its play");
+  });
+
+  test("a play on a custom source on bare sling.com records its played result and writes nothing on Sling's state key", async () => {
+
+    await seedSource("abc", "abc-mine", "https://sling.com/live");
+
+    const { events, sourceKey } = await tuneForSuccesses("abc");
+
+    assert.equal(sourceKey, "abc-mine", "precondition: the tune reaches the custom source");
+    assert.deepEqual(events, [{ domain: "", source: "abc-mine" }], "one success event, naming the source and no domain");
+    assert.equal(getDomainAuthState("sling.com"), null, "Sling's state key takes no entry");
+
+    const played = getHealthSnapshot().sources["abc-mine"];
+
+    assert.equal(played?.outcome, "played", "while the source records its play");
+    assert.equal(played.domain, "sling.com", "under the domain it tuned");
+  });
+
+  test("a play on Disney+'s row and a play on a provider's source each still verify their domain", async () => {
+
+    setChannelSources({ abc: { first: ["abc-hulu"] }, espn: { first: ["espn-disneyplus"] } });
+
+    const disney = await tuneForSuccesses("espn");
+
+    assert.equal(disney.sourceKey, "espn-disneyplus", "precondition: the tune reaches the Disney+ source");
+    assert.deepEqual(disney.events, [{ domain: "disneyplus.com", source: "espn-disneyplus" }], "its success event verifies its domain");
+    assert.equal(getDomainAuthState("disneyplus.com")?.status, "verified", "Disney+'s domain is signed in");
+
+    const hulu = await tuneForSuccesses("abc");
+
+    assert.equal(hulu.sourceKey, "abc-hulu", "precondition: the tune reaches the Hulu source");
+    assert.deepEqual(hulu.events, [{ domain: "hulu.com", source: "abc-hulu" }], "its success event verifies its domain");
+    assert.equal(getDomainAuthState("hulu.com")?.status, "verified", "Hulu's domain is signed in");
   });
 
   test("an ad-hoc stream carries no source, reads no domain and marks nothing", async () => {

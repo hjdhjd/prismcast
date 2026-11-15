@@ -1322,6 +1322,17 @@ describe("channels.ts: the browse view's login card", () => {
     assert.ok(!(ctx.document.getElementById("browse-content")?.innerHTML ?? "").includes("No channels found."), "and the empty-list text is not shown");
   });
 
+  test("a channel list carrying the login header renders the list and no login card", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    // A service whose guide lists channels while signed out answers the channels it read beside the login header.
+    await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "FREE1", name: "Free One" }], { "X-PrismCast-Login": "needed" });
+
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"FREE1\"]"), "the channel list renders the channels the read answered");
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-empty-title"), null, "and no login card shows beside it");
+  });
+
   test("Check again reads the guide again with refresh=true and renders what that read answers", async () => {
 
     await using ctx = await setupChannelsRuntime();

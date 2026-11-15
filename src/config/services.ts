@@ -125,6 +125,18 @@ export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): st
 }
 
 /**
+ * Reports whether a source is on a channel website, a site with no login or a TV Everywhere sign-in rather than a subscription service: one its service tag reads
+ * as Channel Website, having no service of its own, or one on a builtin site row that declares channelWebsite, a network's own site that carries a service tag. A
+ * channel website plays previews to a viewer who is not signed in, so a play on one proves no login.
+ * @param channel - The source's profile and URL.
+ * @returns True when the source is on a channel website.
+ */
+export function isChannelWebsite(channel: Pick<Channel, "profile" | "url">): boolean {
+
+  return (resolveServiceTag(channel) === "direct") || (readBuiltinDomainField(channel.url, "channelWebsite") === true);
+}
+
+/**
  * Reports whether two bindings tune through one service, each read as resolveServiceTag reads it, so a profile mapped to its own service tells apart two URLs that
  * share a domain.
  * @param a - One binding's profile and URL.
@@ -590,11 +602,11 @@ function isUserOverride(key: string, channels: ChannelMap): boolean {
 }
 
 /**
- * Reads the tag the service list ranks an entry under. A catalog channel's own website on a domain with no tag or one that carries channelWebsite is Channel Website,
+ * Reads the tag the service list ranks an entry under. A catalog channel's own website that isChannelWebsite reads as a channel website is Channel Website,
  * because it has no login or a TV Everywhere sign-in. A subscription service's site ranks as that service, and an entry on any other domain ranks by its own tag.
  * @param key - The entry's key.
  * @param channel - The entry's profile and URL.
- * @param tag - The entry's service tag.
+ * @param tag - The entry's service tag, the one resolveServiceTag reads for the channel.
  * @returns The tag the list ranks it under.
  */
 function listTagOf(key: string, channel: Pick<Channel, "profile" | "url">, tag: string): string {
@@ -602,7 +614,7 @@ function listTagOf(key: string, channel: Pick<Channel, "profile" | "url">, tag: 
   const baseKey = stripPredefinedSuffix(key);
   const onOwnDomain = hasSiteEntry(baseKey) && (extractDomain(channel.url) === extractDomain(PREDEFINED_CHANNELS[baseKey]?.url ?? ""));
 
-  return (onOwnDomain && (readBuiltinDomainField(channel.url, "channelWebsite") === true)) ? "direct" : tag;
+  return (onOwnDomain && isChannelWebsite(channel)) ? "direct" : tag;
 }
 
 /**

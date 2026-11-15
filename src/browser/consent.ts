@@ -2,7 +2,7 @@
  *
  * consent.ts: Automatic consent-overlay and interstitial handling for externally navigated pages in PrismCast.
  */
-import { LOG, evaluateWithAbort, pollUntil } from "../utils/index.ts";
+import { LOG, evaluateWithAbort, isPageGone, pollUntil } from "../utils/index.ts";
 import { clickSelectorByCoordinate, clickSelectorSynthetic } from "./pointerClick.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -33,7 +33,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * raced against, because answering the screen can mean loading the requested page back and waiting again, which a poll running beside its consumer cannot do.
  * The pass reports what it chose through this module's auto-dismiss logging convention. A provider's terms prompt over its sign-in is answered outside it
  * too, by an automatic login's page walk in automaticLogin.ts, because the agreement belongs to that service's automatic login and its setting, and every click
- * the walk makes first reads that setting and whether a person's login is on screen.
+ * the walk makes first reads that setting and whether a person's login is on screen. The poll on that walk's page is handed the same reads as its mayClick
+ * gate, read before each click, so the poll clicks nothing once the attempt would give way.
  *
  * Which of the permitted actions a given poll may take, and how long it may run, is not a call-site decision: it is declared by an OverlayPhase and read from the
  * PHASE_POLICY table below. The video wait is the only phase that composes with an embed-gate accept - accepting a gate is a page-mutating, reload-triggering action
@@ -241,6 +242,11 @@ interface OverlayHandlingBaseOptions {
   // deterministic without real timers.
   readonly clock?: Clock;
 
+  // Whether the poll may click, read before each click a tick makes: every vendor's reject, the embed gate's accept and the per-site dismiss. A false
+  // answer clicks nothing and leaves each overlay for a later tick, the dismiss still armed. An automatic login's page hands its give-way here, so no tick
+  // clicks once the attempt would give way. Absent, the poll clicks whenever its phase allows.
+  readonly mayClick?: () => boolean;
+
   // Aborts the poll early. The caller signals this once its phase settles so the poll stops interacting with a page that is already done.
   readonly signal?: AbortSignal;
 }
@@ -277,13 +283,16 @@ interface OverlayPollState {
 }
 
 /**
- * Options for runOverlayTick(): the tick's clock, the phase's policy, the mutable per-poll state, and the caller's abort signal.
+ * Options for runOverlayTick(): the tick's clock, the caller's click gate, the phase's policy, the mutable per-poll state, and the caller's abort signal.
  */
 interface OverlayTickOptions {
 
   // The clock the tick's settle sleeps and its page calls' bounds run on - the same clock as the poll's cadence, so one virtual timeline drives a tick's click
   // physics, its reads and the poll around it.
   readonly clock: Clock;
+
+  // The caller's click gate, read before each click the tick makes. See OverlayHandlingBaseOptions.
+  readonly mayClick: () => boolean;
 
   // The acting phase's policy - which actions this tick may take.
   readonly policy: PhasePolicy;
@@ -373,8 +382,10 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
  * global. It is the one in-page check of a shown marker: consentOverlayPresent reads the CMP registry's banner markers through it, and blockedPage.ts's
  * declared-marker read, which the blocked-page classifier, the guide read's login watch and a failed tune's playback-wall read share, reads a provider's
- * declared markers through it. blockedPage.ts's collectSignInContainers writes the same test out for an input, since a page function imports nothing, and a row in
- * blockedPage.test.ts holds their texts equal. Exported for that module and so unit tests can run it against a synthetic DOM.
+ * declared markers through it. blockedPage.ts's collectSignInContainers writes the same test out for an input, signInState.ts's readSignInPage for a control
+ * and a declared signed-out marker, and automaticLogin.ts's readLoginPage for a popup's close, a sign-in choice, a submit read from a control with the button
+ * role and a human check's frame, since a page function imports nothing, and a row in blockedPage.test.ts holds their texts equal. Exported for that module
+ * and so unit tests can run it against a synthetic DOM.
  * @param selectors - The CSS selectors whose matches to check.
  * @returns True when an element matching any of the selectors is shown.
  */
@@ -550,24 +561,25 @@ export async function consentOverlayPresent(page: Page, clock: Clock): Promise<b
  * Runs a single overlay-handling poll tick, taking exactly the actions the acting phase's policy permits: reject any known CMP cookie banner, accept an embedded-
  * player consent gate (terminal, videoWait only), then dismiss a per-site modal. Ordering matters - the embed gate often only becomes interactable after the cookie
  * banner above it is dismissed, so the CMP reject runs first each tick. The signal is checked between action groups so an in-flight tick cannot keep acting after the
- * caller has handed the page to the next phase.
+ * caller has handed the page to the next phase, and the caller's click gate is read before each click, so a click it refuses is never made and its overlay
+ * waits, still armed, for a later tick.
  * @param page - The Puppeteer page.
  * @param profile - The resolved site profile (supplies the optional per-site dismissSelector).
- * @param options - The acting phase's policy, the abort signal, and the mutable per-poll state. See OverlayTickOptions.
+ * @param options - The acting phase's policy, the click gate, the abort signal, and the mutable per-poll state. See OverlayTickOptions.
  * @returns The tick outcome - "gate" when an embed gate was accepted, "stop" when the poll should end, otherwise "continue".
  */
 async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options: OverlayTickOptions): Promise<OverlayTickResult> {
 
-  const { clock, policy, signal, state } = options;
+  const { clock, mayClick, policy, signal, state } = options;
 
   try {
 
-    // Reject any known cookie-consent banner, when the phase permits it. Each vendor is acted on at most once.
+    // Reject any known cookie-consent banner, when the phase permits it and the caller's gate allows a click. Each vendor is acted on at most once.
     if(policy.cmpReject) {
 
       for(const vendor of CMP_REGISTRY) {
 
-        if(state.handledVendors.has(vendor.vendor)) {
+        if(state.handledVendors.has(vendor.vendor) || !mayClick()) {
 
           continue;
         }
@@ -590,9 +602,10 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
       return "stop";
     }
 
-    // Accept an embedded-player consent gate, when the phase permits it. This is terminal: the player iframe is only created after consent, so the caller must reload
-    // to resolve the video. Only the video wait reaches here - every other phase's policy forbids the accept, so the acting gate probe never runs for them.
-    if(policy.embedGate) {
+    // Accept an embedded-player consent gate, when the phase permits it and the caller's gate allows a click. This is terminal: the player iframe is only created
+    // after consent, so the caller must reload to resolve the video. Only the video wait reaches here - every other phase's policy forbids the accept, so the
+    // acting gate probe never runs for them.
+    if(policy.embedGate && mayClick()) {
 
       const gate = await locateEmbedGate(page, { act: true, clock });
 
@@ -611,8 +624,9 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
     }
 
     // Dismiss the profile's per-site intermittent modal, if configured, armed, and permitted, using a synthetic click. A malformed selector disables just this
-    // action for the rest of the poll (and warns once per selector per process); an absent element keeps the action armed for a later tick.
-    if(policy.dismissSelector && profile.dismissSelector && (state.dismissSelector === "armed")) {
+    // action for the rest of the poll (and warns once per selector per process); an absent element, or a click the caller's gate refuses, keeps the action armed
+    // for a later tick.
+    if(policy.dismissSelector && profile.dismissSelector && (state.dismissSelector === "armed") && mayClick()) {
 
       const result = await clickSelectorSynthetic(page, profile.dismissSelector, { clock });
 
@@ -653,7 +667,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
 
     // Tick-error taxonomy: a closed page or a disconnected browser is terminal, so the poll stops. Any other rejection - most commonly a destroyed execution context
     // from an in-walk navigation, which is transient - lets the poll survive and try again on the next tick.
-    return (page.isClosed() || !page.browser().connected) ? "stop" : "continue";
+    return isPageGone(page) ? "stop" : "continue";
   }
 }
 
@@ -668,11 +682,11 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
  * stops, because the gate's acceptance only takes effect on a fresh load - the caller abandons the in-flight wait and reloads.
  * @param page - The Puppeteer page.
  * @param profile - The resolved site profile.
- * @param options - The phase, an optional clock and abort signal, and (videoWait only) the embed-gate callback. See StartOverlayHandlingOptions.
+ * @param options - The phase, an optional clock, click gate and abort signal, and (videoWait only) the embed-gate callback. See StartOverlayHandlingOptions.
  */
 export async function startOverlayHandling(page: Page, profile: ResolvedSiteProfile, options: StartOverlayHandlingOptions): Promise<void> {
 
-  const { clock = systemClock, phase, signal } = options;
+  const { clock = systemClock, mayClick = (): boolean => true, phase, signal } = options;
 
   // Capture the gate callback once, while the union is narrowed: only the videoWait arm carries it. Every other phase forbids the accept, so the tick never returns
   // "gate" for them and this stays undefined.
@@ -686,7 +700,7 @@ export async function startOverlayHandling(page: Page, profile: ResolvedSiteProf
    * and a "stop" tick ends the poll; an aborted outcome needs no branch of its own, because the caller has already stopped caring about the answer.
    */
   const outcome = await pollUntil({ cadenceMs: OVERLAY_POLL_INTERVAL, ceilingMs: resolveWindow(policy.window, profile), clock,
-    read: (): Promise<OverlayTickResult> => runOverlayTick(page, profile, { clock, policy, signal, state }), signal,
+    read: (): Promise<OverlayTickResult> => runOverlayTick(page, profile, { clock, mayClick, policy, signal, state }), signal,
     until: (result: OverlayTickResult): boolean => result !== "continue" });
 
   if((outcome.status === "satisfied") && (outcome.value === "gate")) {

@@ -257,47 +257,44 @@ export function getProviderSlugs(): string[] {
 }
 
 /**
- * Reports whether PrismCast counts a provider as in use, and is the one statement of that rule. With a service list set, a provider is in use when the list
- * admits its slug. With none - nothing picked in Service Setup or on the Channels tab - a provider is in use when its sign-in record's state key has a recorded
- * login state: a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that it needs login. A provider
- * whose state key has no recorded state is left out, so an install with no list reads only the services it has evidence of. A list naming no provider's tag
- * admits none, because every service it picks lacks a guide.
- * @param provider - The provider to test.
- * @returns True when the provider is in use.
+ * Reports whether PrismCast counts a sign-in record's service as in use, and is the one statement of that rule. With a service list set, a list admits the
+ * records whose ids it names. With none - nothing picked in Service Setup or on the Channels tab - a record is in use when its state key has a recorded login
+ * state: a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that it needs login. A record whose
+ * state key has no recorded state is left out, so an install with no list reads only the services it has evidence of.
+ * @param signIn - The sign-in record to test.
+ * @returns True when the record's service is in use.
  */
-export function isProviderInUse(provider: ProviderModule): boolean {
+export function isSignInInUse(signIn: SignIn): boolean {
 
   if(getServiceOrder().length > 0) {
 
-    return isServiceTagEnabled(provider.slug);
+    return isServiceTagEnabled(signIn.id);
   }
 
-  return getDomainAuthState(provider.signIn.stateKey) !== null;
+  return getDomainAuthState(signIn.stateKey) !== null;
 }
 
 /**
- * The reads the rule of a stream on a provider makes, of the stream registry's entries and of the provider registry's domain match.
+ * The read the rule of a stream on a registrable domain makes, of the stream registry's entries.
  */
-interface ProviderStreamReads {
+interface DomainStreamReads {
 
   readonly getAllStreams: () => readonly StreamRegistryEntry[];
-  readonly getProvidersForDomain: typeof getProvidersForDomain;
 }
 
 /**
- * Reports whether a stream holds a page on a provider's site, the page it plays or one still tuning, and is the one statement of that rule. The match is the
- * provider registry's domain match over each page the stream holds, as the registry's page reader names them, so a pending stream counts before its page exists
- * and an attempt a failover or a head start is tuning on the provider counts beside the page the stream plays elsewhere. The caller hands in its injected reads,
- * so a gate built on the rule is read over the doubles its own dependencies carry.
- * @param slug - The provider's slug.
- * @param reads - The caller's reads of the stream registry and of the provider registry's domain match.
- * @returns True when a stream holds a page on the provider's site.
+ * Reports whether a stream holds a page on a registrable domain, the page it plays or one still tuning, and is the one statement of that rule. The match is
+ * each page the stream holds, as the registry's page reader names them, whose registrable domain is the one asked about, so a pending stream counts before its
+ * page exists and an attempt a failover or a head start is tuning on the domain counts beside the page the stream plays elsewhere. A sign-in record's gate
+ * asks about the record's state key, and a page reading about the domain it is filed under. The caller hands in its injected read, so a gate built on the
+ * rule is read over the doubles its own dependencies carry.
+ * @param domain - The registrable domain, as extractDomain() reads it.
+ * @param reads - The caller's read of the stream registry.
+ * @returns True when a stream holds a page on the domain.
  */
-export function isProviderStreaming(slug: string, reads: ProviderStreamReads): boolean {
+export function isDomainStreaming(domain: string, reads: DomainStreamReads): boolean {
 
-  const onProvider = (url: string): boolean => reads.getProvidersForDomain(extractDomain(url)).some((candidate) => candidate.slug === slug);
-
-  return reads.getAllStreams().some((entry) => listStreamPages(entry).some(({ url }) => onProvider(url)));
+  return reads.getAllStreams().some((entry) => listStreamPages(entry).some(({ url }) => extractDomain(url) === domain));
 }
 
 /**

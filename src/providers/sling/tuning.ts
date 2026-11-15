@@ -1343,8 +1343,9 @@ export const slingProvider: ProviderModule = {
   strategyName: "slingGrid",
 
   // Sling returns a guide lineup even without authentication - Freestream channels (tier: "free") are always visible. A non-empty result alone does not prove
-  // the user has a paid subscription. We require at least one paid-tier channel in the results to confirm authenticated access. The same free guide is why
-  // Sling declares no login marker: its logged-out guide is that free guide, which this validator judges, with no login page to recognize.
+  // the user has a paid subscription. We require at least one paid-tier channel in the results to confirm authenticated access. The same free guide is a
+  // logged-out guide with no login page to recognize, so a walk this validator rejects is answered by its page instead, by the signed-out marker the record
+  // declares and the account controls a signed-in page shows.
   validatePrecache: (channels): boolean => channels.some((ch) => (ch.tier === "paid")),
 
   // A successful tune on a free-tier Freestream channel does not prove the user has a paid subscription. Only paid-tier channels vouch for provider auth.

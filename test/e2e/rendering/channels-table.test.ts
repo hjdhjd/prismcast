@@ -753,6 +753,21 @@ describe("the login panel a row opens", () => {
     }
   });
 
+  test("a row of the sign-in rows table logs in through its service, as a provider does", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // Disney+ is a sign-in row with no tuning module, so its source's button names the service, whose start page the server chooses, and no URL.
+    const disneyPlus = panelRows(generateLoginPanel("espn")).find(({ attrs }) => attrs.includes("data-service=\"disneyplus\""));
+
+    assert.ok(disneyPlus, "the ESPN panel holds its Disney+ source's row");
+    assert.match(disneyPlus.attrs, new RegExp("data-click-action=\"" + ACTIONS.startServiceLogin + "\""), "the row logs in through its service");
+    assert.doesNotMatch(disneyPlus.attrs, /data-url=/, "and names no URL of its own");
+    assert.match(disneyPlus.attrs, /aria-label="Log in to Disney\+"/);
+  });
+
   test("a URL with no service behind it reads as tracked by nothing, and the original it sits beside reads its own state", async () => {
 
     await using ctx = await createIntegrationContext();

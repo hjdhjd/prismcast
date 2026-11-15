@@ -13,6 +13,10 @@ export const xfinitySignIn: SignIn = {
   // The sign-in at login.xfinity.com asks for the user ID on a page of its own, which Chrome does not fill, so PrismCast asks Chrome for the saved login there;
   // Chrome fills the password page that follows.
   route: "askChrome",
+
+  // The page's own DRM session call, whose answer in the login tab showed Xfinity had accepted the browser as a device, measured on 2026-11-14.
+  settled: { host: "xtvapi.cloudtv.comcast.net", path: "/partner/drm/create-session/" },
+
   startPage: "https://www.xfinity.com/stream/listings",
   stateKey: "xfinity.com",
 

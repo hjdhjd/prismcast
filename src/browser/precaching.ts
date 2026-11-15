@@ -3,30 +3,37 @@
  * precaching.ts: Service channel lineup precaching for PrismCast.
  */
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
-import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, ResolvedSiteProfile, SignIn,
+  SignInReading } from "../types/index.ts";
 import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal,
   withEvaluateBound } from "../utils/index.ts";
+import type { SignInMarkers, SignInWatchAnswer } from "./signInState.ts";
 import { classifyBlockedPage, landedPageOf, watchForLoginPage } from "./blockedPage.ts";
-import { clearDomainAuthRequirement, clearLoginAttempt, getDomainAuthState } from "../config/health.ts";
+import { clearDomainAuthRequirement, clearLoginAttempt, getDomainAuthState, getDomainsNeedingLogin } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
+import { declaredMarkers, readSignInOnce, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
+import { getAllStreams, getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
-import { getProviderBySlug, getProviderForSignIn, getProviderSlugs, getProvidersForDomain, getStrategyPreparer, isProviderInUse,
+import { getProfilePicker, getSiteAskPages, isChannelWebsite } from "../config/services.ts";
+import { getProviderBySlug, getProviderForSignIn, getProviderSlugs, getStrategyPreparer, isDomainStreaming, isSignInInUse,
   providerNeedsLogin } from "./channelSelection.ts";
-import { getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
+import { getSignIn, getSignInsForStateKey } from "../providers/index.ts";
+import { isLoginModeActive, isLoginOnScreen } from "./login.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { DISCOVERY_WALK_TIMEOUT } from "./tuning/shared.ts";
 import type { DocumentReadiness } from "./navigation.ts";
+import type { DomainAuthEntry } from "../config/health.ts";
 import type { EndedLoginSession } from "./login.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ServiceOrderChange } from "../config/services.ts";
 import { getProfileForUrl } from "../config/profiles.ts";
-import { isLoginModeActive } from "./login.ts";
+import { isDeepStrictEqual } from "node:util";
 import { isPageWaitError } from "./pageWait.ts";
-import { recordSignInVerdict } from "./signInState.ts";
+import { readListedDomainChannels } from "../config/userChannels.ts";
 import { startOverlayHandling } from "./consent.ts";
 
 /* Precaching reads the channel guides of the services in use ahead of any tune, so that even the first tune benefits from cached lineup data. Each service is
@@ -41,33 +48,52 @@ import { startOverlayHandling } from "./consent.ts";
  * periodic tick, or an impairment cleared in place runs it then. A background pass yields to a requested read waiting at its next turn and resumes once the
  * requested reads are done, and a service unpicked before its turn leaves the queue unread.
  *
- * The check after a login window closes goes through the same queue. The end of a login session requests a check of the service the session was opened for,
- * or of every provider whose sign-in record's state key is its page's domain when it named none, whatever that domain's login state, through
- * requestLoginCheck. A check goes ahead of the services picked and waiting, waits for another page of its service to close rather than standing aside for it,
- * and tells the login check observer when it starts and then its verdict - confirmed, still logged out, or unconfirmed - which the recorder that decides the
- * outcome of its read gives. A check stays queued until its walk starts or it answers, and one that meets no browser or an impaired one answers unconfirmed at
- * once. Only a service's newest check answers: once a newer check of the service is requested, an older one answers nothing more, its re-attempt included, and
- * arms no re-attempt. Every record the scheduler keeps for a service is keyed by the id of the service's sign-in record, so a pick, a check, a re-attempt and a
- * page of one sign-in meet under one key.
+ * The check of a provider's login after a login window closes goes through the same queue. The end of a login session requests a check of the service the
+ * session was opened for, or of every sign-in record whose state key is its page's domain when it named none, whatever that domain's login state, through
+ * requestLoginCheck, and queues each record a provider's module names. A check goes ahead of the services picked and waiting, waits for another page of its
+ * service to close rather than standing aside for it, and tells the login check observer when it starts and then its verdict - confirmed, still logged out, or
+ * unconfirmed - which the recorder that decides the outcome of its read gives. A check stays queued until its walk starts or it answers, and one that meets no
+ * browser or an impaired one answers unconfirmed at once. Only a service's newest check answers: once a newer check of the service is requested, an older one
+ * answers nothing more, its re-attempt included, and arms no re-attempt. Every record the scheduler keeps for a service is keyed by the id of the service's
+ * sign-in record, so a pick, a check, a re-attempt and a page of one sign-in meet under one key.
  *
- * An automatic login's submit requests its check through requestAutomaticLoginCheck, on the same queue and the same terms. That check is of the automatic kind:
- * it tells the automatic login check observer rather than the login check observer and logs lines of its own, so the page that shows a person's checks hears
- * nothing of it. A person's check of the service that still owes them an answer, unanswered or still owed its re-attempt's, takes the request as a check of the
- * person's kind instead, so the person hears Checking, its verdict and its re-attempt's as they would for their own login alone.
+ * A login no guide answers for queues no check, and its end still starts the run of the picks the session held. The end reads the login's own page instead,
+ * once and beside any read holding the guard. A sign-in row's login, of a record no provider's module names, is read whatever its state key's login state, on
+ * the page of the first channel listed on that key and held under the record's id, so an automatic login of the record and the reading see each other's page.
+ * It tells the check's observer Checking and its verdict as a guide read's check does and answers through the same newest-check rule, a reading that finds the
+ * service logged in or logged out records that verdict whatever the entry reads as it lands, as a guide read's check records its walk, and one that cannot tell
+ * clears the flag for a person's check while the entry stands as the check found it. It arms no re-attempt. Its reads look for the record's declared markers, signed in
+ * and signed out, and a reading that ends unconfirmed on the listed channel's loaded page with no marker and no sign-in control warns that the service may have changed
+ * them. A site no record holds is read only while its domain needs login, held under the domain and telling no observer: a reading that finds the site logged in marks
+ * the domain verified, one that cannot tell clears the flag as a dismissal would, and one that finds it logged out leaves the flag standing, each only on the flag it
+ * found standing. Only a record's or a domain's newest reading answers.
+ *
+ * Each launch reads once more the page of every sign-in row flagged as needing login, through the startup pass the ready observer arms with
+ * armFlaggedRowReading, so a flag that stood across a restart or a relaunch is read again with nothing typed and the automatic login its mark arms can run.
+ * The pass fires a settle delay after the launch, reads each flagged row in use in turn on its listed channel's page, held under the record's id beside any read
+ * holding the guard, stands aside for another page of the record or a reading of its state key in progress, and records what it reads through the sign-in
+ * state writer alone, in lines of its own: it tells no observer, lifts no attempt record and clears no flag a reading cannot decide. A launch ends the pass
+ * the launch before it left running, its reading in flight with it, and so does the shutdown's stop, so each launch reads a flagged row once, in its own pass.
+ *
+ * An automatic login's submit requests its check through requestAutomaticLoginCheck, on the same queue and the same terms, or as a row's reading of its page
+ * for a record no provider's module names. That check is of the automatic kind: it tells the automatic login check observer rather than the login check
+ * observer and logs lines of its own, so the page that shows a person's checks hears nothing of it. A person's check of the service that still owes them an
+ * answer, unanswered or still owed its re-attempt's, takes the request as a check of the person's kind instead, so the person hears Checking, its verdict and
+ * its re-attempt's as they would for their own login alone.
  *
  * A channel browser request that would walk a service's guide - a refresh, or a read with nothing cached - answers the scheduler's read of that service already
  * in progress, through joinBackgroundRead, rather than walking the guide a second time beside it, and meets that read's channels and its verdict: the read's own
  * settlement, which precacheService awaits on every path. While another page of the service is open or opening the request waits for that page to close through
- * awaitProviderPageNotice, bounded by heldPageWaitMs, so the channel browser never opens a second page of a service.
+ * awaitBackgroundPageNotice, bounded by heldPageWaitMs, so the channel browser never opens a second page of a service.
  *
- * A pass reads the providers isProviderInUse admits, in the provider registry's order, read when the pass fires and again at each service's turn. Every browser
- * launch requests a pass over all of them, because the launched browser starts with every provider cache empty, and restarts a periodic tick that requests the
- * same pass again for as long as the process runs, so a long-running browser's lineups follow its providers' changes. A pass that finds the browser busy waits,
- * re-checking it at an interval, and a stream that registers while a pass walks stops the walk in flight and hands every service the pass had not finished to a
- * pass that waits for quiet. A walk never empties a cache before it reads: each provider's discovery reads its guide on every call and replaces the lineup it
- * holds only when that read succeeds, so a walk that fails or finds nothing leaves the held lineup serving tunes. Precaching never launches the browser: a pass
- * that finds no browser running stops, and the next launch requests its own, and a requested read is queued only while a browser is connected. Each service has
- * its own try/catch - one failure does not stop the rest.
+ * A pass reads the providers whose sign-in records isSignInInUse admits, in the provider registry's order, read when the pass fires and again at each service's
+ * turn. Every browser launch requests a pass over all of them, because the launched browser starts with every provider cache empty, and restarts a periodic
+ * tick that requests the same pass again for as long as the process runs, so a long-running browser's lineups follow its providers' changes. A pass that finds
+ * the browser busy waits, re-checking it at an interval, and a stream that registers while a pass walks stops the walk in flight and hands every service the
+ * pass had not finished to a pass that waits for quiet. A walk never empties a cache before it reads: each provider's discovery reads its guide on every call
+ * and replaces the lineup it holds only when that read succeeds, so a walk that fails or finds nothing leaves the held lineup serving tunes. Precaching never
+ * launches the browser: a pass that finds no browser running stops, and the next launch requests its own, and a requested read is queued only while a browser
+ * is connected. Each service has its own try/catch - one failure does not stop the rest.
  *
  * A read that fails or falls short of the whole lineup on any path - a cycle's, a requested read's, or an on-demand discovery's - earns the service one deferred
  * re-attempt, and so does a login check that could not confirm its login; a later confirmed read of the service, by any path, cancels it. A confirmed read is one
@@ -77,15 +103,16 @@ import { startOverlayHandling } from "./consent.ts";
  *
  * This module also owns the discovery-outcome policy (recordDiscoveryOutcome): the single source of truth for how a completed discovery walk translates into domain
  * auth state and a persisted channel lineup, shared by the precache cycle here and the /services/:slug/channels endpoint. The routes layer records no discovery
- * outcome itself - the endpoint hands its walk to the recorder, which hands its verdict to the sign-in state writer and calls the lineup store. The page session
- * itself is owned by withProviderPage: the one guarded-page primitive every background page of a provider is opened through, which also records the providers it
- * holds pages for. The guide walks of the precache cycle and of that endpoint run on it through withProviderGuidePage, the one place the incomplete-walk retry
- * policy lives, so no provider carries a retry of its own.
+ * outcome itself - the endpoint hands its walk to the recorder, which hands its verdict to the sign-in state writer and calls the lineup store. A walk whose
+ * channels its provider's validator rejects proves no paid access, so the recorder answers its login by one read of its page's sign-in evidence. The page session
+ * itself is owned by withBackgroundPage: the one guarded-page primitive every background page of a provider or of a site is opened through, which also records
+ * the holders it holds pages for, a sign-in record by its id and a site no record holds by its domain. The guide walks of the precache cycle and of that
+ * endpoint run on it through withProviderGuidePage, the one place the incomplete-walk retry policy lives, so no provider carries a retry of its own.
  *
- * Every timer and deadline this module arms - the settle delay before a cycle, the busy re-check, the periodic tick, the deferred re-attempt, a login check's
- * wait for its provider's other page, and each walk's ceiling - runs on the clock its dependencies carry, and so does every timer a walk's login watch, a
- * page's classification and the discovery-phase overlay poll arm, so one injected clock drives the whole schedule. The module's stopwatches, which time each
- * read and each cycle for their log lines, read that clock beside the timers.
+ * Every timer and deadline this module arms - the settle delay before a cycle, the busy re-check, the periodic tick, the startup pass's settle delay, the deferred
+ * re-attempt, a login check's wait for another page of its service, and each walk's ceiling - runs on the clock its dependencies carry, and so does every timer a walk's
+ * login watch, a page's classification, the discovery-phase overlay poll, and a page reading's load and watch arm, so one injected clock drives the whole schedule. The
+ * module's stopwatches, which time each read and each cycle for their log lines, read that clock beside the timers.
  */
 
 // The settle delay in milliseconds before a requested cycle walks its first guide. It gives a browser that just launched time to settle, and every request that
@@ -104,11 +131,12 @@ const PRECACHE_INTERVAL = 21600000;
  * launch, the first tunes, the DVR's own channel scan - which is the likeliest reason a provider's lazy content never appeared inside its walk. Every read that
  * fails or falls short of the whole lineup, on any path, earns exactly one such pass, and a confirmed read of the service before it fires cancels it: short again
  * or failed again on a quiet system, the service has a standing problem another walk will not solve, so a failed re-attempt arms nothing rather than waking the
- * browser for it indefinitely. A read that fell short on a service it left flagged as needing login earns no pass either, because that is the login wall, which no
- * walk gets past until the user logs in. A service a pass stood aside from - a login session on screen, or another page of its site open - is the separate case: its
- * read never ran, so the pass re-arms itself for it rather than spending its one attempt on a window the user is working in. A login check's service a pass leaves
- * unread because no browser is running is kept as well, with no timer rather than re-armed, since the cycle the next launch requests reads only the services in use:
- * the next full request, a launch's or a periodic tick's, arms it, so a browser that stays gone wakes nothing every few minutes.
+ * browser for it indefinitely. A read that fell short on a service it left flagged as needing login earns no pass either, because another walk would meet the same lapsed
+ * login: the login wall, for a walk that found no channels, which no walk gets past until the user logs in, or a page showing the service signed out, for a walk whose
+ * channels its validator rejects. A service a pass stood aside from - a login session on screen, or another page of its site open - is the separate case: its read never
+ * ran, so the pass re-arms itself for it rather than spending its one attempt on a window the user is working in. A login check's service a pass leaves unread because no
+ * browser is running is kept as well, with no timer rather than re-armed, since the cycle the next launch requests reads only the services in use: the next full request,
+ * a launch's or a periodic tick's, arms it, so a browser that stays gone wakes nothing every few minutes.
  */
 const PRECACHE_RETRY_DELAY = 300000;
 
@@ -226,21 +254,22 @@ let walkController: Nullable<AbortController> = null;
 let backgroundRead: Nullable<{ readonly id: string; readonly promise: Promise<GuideRead> }> = null;
 
 /* The order each read's outcome took, from one counter: a failure takes the next order when it arms the deferred re-attempt, a request or a login check takes
- * the next one when it is queued, and a confirmed read takes the next one when the recorder accepts it. A re-attempt compares a service's failure order with the
- * order of the service's last confirmed read, so a failure a later read settled is skipped and one still owed is read, and a requested run compares a pick's or
- * a check's order the same way, whichever path - a cycle, a re-attempt, a requested read, a login check or an on-demand discovery - made each read.
+ * the next one when it is queued, a sign-in row's check when it is requested, and a confirmed read takes the next one when the recorder accepts it. A
+ * re-attempt compares a service's failure order with the order of the service's last confirmed read, so a failure a later read settled is skipped and one still
+ * owed is read, and a requested run compares a pick's or a check's order the same way, whichever path - a cycle, a re-attempt, a requested read, a login check
+ * or an on-demand discovery - made each read.
  */
 let readOrder = 0;
 
 // The order of each provider's last confirmed read, by its sign-in record's id, which only the recorder writes. A provider with none is absent.
 const lastSuccessOrder = new Map<string, number>();
 
-/* Each provider's newest login check request, by its sign-in record's id: its order, which is that check's identity, its kind, and whether it has answered.
- * queueLoginChecks writes it beside the queued check it gives the same order, answerLoginCheck marks it answered, and stopPrecaching clears it. A check answers
- * only while its identity is the one held here, so once a newer check of a service is requested an older one answers nothing more, its first answer and its
- * re-attempt's alike. The record outlives the queued entry, which leaves the queue as its walk starts, and the re-attempt's entry, so each answer is read
- * against it as the answer would go out rather than any queue or slot write keeping it in step. Orders only grow, so every check whose identity differs from
- * the one held here is older than it.
+/* Each sign-in record's newest login check request, by its id: its order, which is that check's identity, its kind, and whether it has answered.
+ * queueLoginChecks writes it beside the queued check of a provider it gives the same order, checkRowLogin writes it as a sign-in row's check is requested,
+ * answerLoginCheck marks it answered, and stopPrecaching clears it. A check answers only while its identity is the one held here, so once a newer check of a
+ * service is requested an older one answers nothing more, its first answer and its re-attempt's alike. The record outlives the queued entry, which leaves the
+ * queue as its walk starts, and the re-attempt's entry, so each answer is read against it as the answer would go out rather than any queue or slot write keeping
+ * it in step. Orders only grow, so every check whose identity differs from the one held here is older than it.
  *
  * The kind says which observer hears the check: a person's check, which the end of a login session asks for, tells the login check observer, and an automatic
  * check, which an automatic login's submit asks for, tells the automatic login check observer. The answered mark stays set once any answer has gone out, so an
@@ -248,11 +277,27 @@ const lastSuccessOrder = new Map<string, number>();
  */
 const newestChecks = new Map<string, { readonly answered: boolean; readonly automatic: boolean; readonly order: number }>();
 
+/* The page readings in progress, each held as the controller that ends the reading: a sign-in row's check or the startup pass's reading of a flagged row under
+ * its record's state key, and a site's check under the domain of the site whose login window closed, which no record holds as its state key, so the kinds never
+ * share a key. A check under a key aborts the reading standing here and takes its place, so only a key's newest reading answers, while the startup pass stands
+ * aside for a reading in progress and takes a key only when it is free. A startup pass reading holds a controller of its own here, apart from its pass's, so a
+ * check ends that one reading while the pass goes on. A reading drops its controller at its own end while that controller is still its key's, a startup pass
+ * reading drops it as well the moment its pass ends, and stopPrecaching aborts and drops every one. The readings live in memory alone, so a restart drops a
+ * reading in progress and leaves the flag it would have read standing.
+ */
+const siteReadings = new Map<string, AbortController>();
+
+/* The controller of the startup pass in progress, or null while no pass runs. A launch's arm and stopPrecaching end it, which ends the pass's reading in flight
+ * and stops its loop at its next turn, and clear it. The pass clears it at its end while it is still the one standing, so a pass a later launch started keeps
+ * its own.
+ */
+let flaggedRowPass: Nullable<AbortController> = null;
+
 /* The scheduler's pending work, one value with a slot for each kind: the cycle armed and not yet fired, with the scope it will walk; the periodic tick that
- * requests the next full pass; and the deferred re-attempt, with the services it still owes a read and the order each one's failure took, and its timer, or
- * none while it holds the login checks' entries a pass that met no browser kept for the next full request. The slots are independent because each can be
- * pending beside the others - a cycle waiting out a busy browser beside a re-attempt on its own delay, and the tick beside them - and updateSchedule, the one
- * writer, ties every timer to the state that holds it.
+ * requests the next full pass; the startup pass that reads each flagged sign-in row's page once a launch settles; and the deferred re-attempt, with the services it still
+ * owes a read and the order each one's failure took, and its timer, or none while it holds the login checks' entries a pass that met no browser kept for the next full
+ * request. The slots are independent because each can be pending beside the others - a cycle waiting out a busy browser beside a re-attempt on its own delay, and the
+ * tick beside them - and updateSchedule, the one writer, ties every timer to the state that holds it.
  *
  * How each lifecycle event moves the slots:
  *
@@ -270,9 +315,11 @@ const newestChecks = new Map<string, { readonly answered: boolean; readonly auto
  *   holds the guard and no login session is on screen, outside a shutdown. The run holds the guard and walks the queue whatever is streaming, every check ahead of
  *   the picks. It ends with the rest queued when it finds a login session, ends with the picks queued and every check answered unconfirmed when it finds no browser
  *   or an impaired one, and clears the queue at a shutdown. A pick it fails, or one whose site has another page open, arms the re-attempt slot as a cycle's does; a
- *   check whose site has another page open waits for that page to close, bounded by heldPageWaitMs, and a check that cannot confirm its login arms the re-attempt
- *   marked with the check's identity, unless a newer check of its service has been requested. Its release hands requestedScope on and never runs the queue, so a run
- *   that cannot walk ends rather than starting itself again.
+ *   check whose site has another page open waits for that page to close, bounded by heldPageWaitMs from its first held finding or heldPageWaitMs past the end a
+ *   page of its own record declared, whichever is later, so it waits through its record's automatic login while a channel browser read beside that login can
+ *   fail busy. The run reorders nothing around a waiting check, so every check and pick queued behind it waits with it, for up to the attempt's cap plus
+ *   heldPageWaitMs. A check that cannot confirm its login arms the re-attempt marked with the check's identity, unless a newer check of its service has been
+ *   requested. Its release hands requestedScope on and never runs the queue, so a run that cannot walk ends rather than starting itself again.
  * - A background read's release - a cycle's or a re-attempt's - runs a queue that holds a service, outside a shutdown and with no login session on screen,
  *   ahead of its hand-off, and requestedScope waits for the run's release. A cycle or a re-attempt with a requested read waiting yields at its
  *   next turn after the login stand-aside, pausing as a stream pauses it, so the queue runs at its release; during a login session its turns stand aside for the
@@ -292,9 +339,9 @@ const newestChecks = new Map<string, { readonly answered: boolean; readonly auto
  *   arms it on a fresh delay when a pass that met no browser kept it with none, and the pass reads the service whether or not it is in use and answers the check
  *   with what it finds. Once a newer check of the service is requested, the entry counts as a plain one and its pass answers nothing.
  * - A shutdown runs stopPrecaching, which stops a walk in flight, clears every slot through updateSchedule, disposing their timers, drops requestedScope, the
- *   requested reads and the record of each service's newest check, and frees the guard without honoring it. Every request and arm returns during a shutdown, so
- *   nothing arms a slot again, and a pass whose walk the stop ended ends there without a line. A release in the window between the shutdown's start and its stop
- *   runs no requested read.
+ *   requested reads and the record of each service's newest check, ends every site reading and the startup pass in progress, and frees the guard without
+ *   honoring it. Every request and arm returns during a shutdown, so nothing arms a slot again, and a pass whose walk the stop ended ends there without a line.
+ *   A release in the window between the shutdown's start and its stop runs no requested read.
  * - A browser disconnect changes no slot. A cycle that fires without a browser stops at its entry check, and one whose browser goes during its loop breaks at the
  *   next service's check, the services it had not reached waiting for the next launch. A re-attempt that fires without a browser, or whose browser goes during
  *   its loop, stops and re-arms nothing: the services in use it had not read wait for that same launch's cycle, and the login checks' entries among them, whose
@@ -305,11 +352,17 @@ const newestChecks = new Map<string, { readonly answered: boolean; readonly auto
  *   requested reads wait in their queue. The end of a login session queues its login check ahead of every pick and starts the run, which reads the check first
  *   and then the picks the session held. A read holding the guard as the login ends goes first: the check is read in that read's run when it is a requested
  *   run, and in the run its release starts otherwise.
+ * - A launch's ready observer arms the startup pass through armFlaggedRowReading after the launch's request, a settle delay out on the same clock, so its fire
+ *   follows the cycle's and the supervisor's publication of the browser. The arm ends the pass the launch before it left running, its reading in flight with
+ *   it, and writes the slot, disposing a timer an earlier launch armed, so one pass fires and reads each row once; the fire clears the slot and reads each
+ *   flagged sign-in row's page in turn, outside any stream context, beside the cycle's walk and taking no part in the guard. A launch during a shutdown arms
+ *   nothing, and a shutdown clears the slot and ends the pass in progress.
  * - A process restart discards module state, the requested reads among it, and the next launch requests every service and arms the tick again.
  */
 interface PrecacheSchedule {
 
   readonly cycle: Nullable<{ readonly scope: PrecacheScope; readonly timer: Disposable }>;
+  readonly flaggedRows: Nullable<{ readonly timer: Disposable }>;
   readonly periodic: Nullable<{ readonly timer: Disposable }>;
   readonly retry: Nullable<{ readonly owed: ReadonlyMap<string, OwedRead>; readonly timer: Nullable<Disposable> }>;
 }
@@ -329,7 +382,7 @@ interface OwedRead {
 }
 
 // The scheduler's pending work. updateSchedule is its only writer.
-let schedule: PrecacheSchedule = { cycle: null, periodic: null, retry: null };
+let schedule: PrecacheSchedule = { cycle: null, flaggedRows: null, periodic: null, retry: null };
 
 /* The services the re-attempt pass in progress has yet to finish, from the one its turn is on, each with what it owes, or null while no pass runs. A pass takes
  * its record out of the slot at its fire, so this is where an entry it holds stands until that service's turn ends, and an automatic login check's request
@@ -352,7 +405,8 @@ function updateSchedule(change: Partial<PrecacheSchedule>): void {
 
   // The timers a schedule value holds, one per slot and none for an empty slot or a re-attempt held with no timer, so the current value's timers are compared
   // against the next value's by identity.
-  const timersOf = (value: PrecacheSchedule): Nullable<Disposable | undefined>[] => [ value.cycle?.timer, value.periodic?.timer, value.retry?.timer ];
+  const timersOf = (value: PrecacheSchedule): Nullable<Disposable | undefined>[] => [ value.cycle?.timer, value.flaggedRows?.timer, value.periodic?.timer,
+    value.retry?.timer ];
   const kept = new Set(timersOf(next));
 
   for(const timer of timersOf(schedule)) {
@@ -409,8 +463,10 @@ function releasePrecacheGuard(deps: PrecachingDeps, holder: GuardHolder = "backg
 /* PrecachingDeps is the browser + provider-registry surface the precache cycle composes on: the shared-browser accessors, the browser-connected check that keeps
  * the scheduler from ever launching a browser, the busy gates - the stream registry's count, its registration subscription that stops a walk in flight, and
  * the capture impairment - the discovery-page creator and the page bookkeeping around it, the shutdown gate, the window-visibility sync, the provider lookups by
- * slug and by sign-in record id and the registry's slugs in order, the discovery-phase overlay-poll launcher, and the durable-lineup read and write the
- * discovery-outcome policy performs.
+ * slug and by sign-in record id and the registry's slugs in order, the sign-in record lookups by id and by state key a login's end resolves its records through,
+ * the discovery-phase overlay-poll launcher, the durable-lineup read and write the discovery-outcome policy performs, and what a page reading of a login reads
+ * before it opens a page: the stream registry's entries, for a stream holding a page on the domain, and the listed domains with the channel each one's page is
+ * read as.
  * It is injected as a default parameter threaded through the module's functions so a test can substitute stubs at the same PrecachingDeps boundary - no loader
  * mock - while production uses the real defaultPrecachingDeps built from the functions this module already imports. startOverlayHandling belongs here for the same
  * reason the browser accessors do: run for real it drives a poll against the page, so a test injects a recording stub to observe the discovery poll's phase and
@@ -426,18 +482,21 @@ export interface PrecachingDeps {
 
   readonly createDiscoveryPage: typeof createDiscoveryPage;
   readonly emulateLayoutSurface: typeof emulateLayoutSurface;
+  readonly getAllStreams: typeof getAllStreams;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
   readonly getCurrentBrowser: typeof getCurrentBrowser;
   readonly getPersistedLineup: typeof getPersistedLineup;
   readonly getProviderBySlug: typeof getProviderBySlug;
   readonly getProviderForSignIn: typeof getProviderForSignIn;
   readonly getProviderSlugs: typeof getProviderSlugs;
-  readonly getProvidersForDomain: typeof getProvidersForDomain;
+  readonly getSignIn: typeof getSignIn;
+  readonly getSignInsForStateKey: typeof getSignInsForStateKey;
   readonly getStreamCount: typeof getStreamCount;
   readonly isBrowserConnected: typeof isBrowserConnected;
   readonly isGracefulShutdown: typeof isGracefulShutdown;
   readonly onStreamRegistered: typeof onStreamRegistered;
   readonly persistProviderLineup: typeof persistProviderLineup;
+  readonly readListedDomainChannels: typeof readListedDomainChannels;
   readonly registerManagedPage: typeof registerManagedPage;
   readonly startOverlayHandling: typeof startOverlayHandling;
   readonly syncWindowVisibility: typeof syncWindowVisibility;
@@ -449,18 +508,21 @@ export const defaultPrecachingDeps: PrecachingDeps = {
   clock: systemClock,
   createDiscoveryPage,
   emulateLayoutSurface,
+  getAllStreams,
   getCaptureImpairment,
   getCurrentBrowser,
   getPersistedLineup,
   getProviderBySlug,
   getProviderForSignIn,
   getProviderSlugs,
-  getProvidersForDomain,
+  getSignIn,
+  getSignInsForStateKey,
   getStreamCount,
   isBrowserConnected,
   isGracefulShutdown,
   onStreamRegistered,
   persistProviderLineup,
+  readListedDomainChannels,
   registerManagedPage,
   startOverlayHandling,
   syncWindowVisibility,
@@ -596,9 +658,10 @@ export function startPrecaching(deps: PrecachingDeps = defaultPrecachingDeps): v
 
 /**
  * Stops the precache scheduler: stops a walk in flight through its controller, which closes the walk's page, cancels every scheduled precache - the pending
- * cycle, the periodic tick and the deferred re-attempt alike - drops the waiting scope, the requested reads and the record of each service's newest login check,
- * and clears the in-progress guard. Called during graceful shutdown, so nothing scheduled can fire after the browser has been closed and no walk drives a page
- * teardown is closing. Safe to call when nothing is pending.
+ * cycle, the periodic tick, the startup pass and the deferred re-attempt alike - drops the waiting scope, the requested reads and the record of each service's newest
+ * login check, aborts and drops every site reading, whose page the abort closes and which then answers nothing, ends the startup pass in progress, whose loop
+ * stops at its next turn, and clears the in-progress guard. Called during graceful shutdown, so nothing scheduled can fire after the browser has been closed and no
+ * walk or reading drives a page teardown is closing. Safe to call when nothing is pending.
  *
  * The slots are cleared through updateSchedule, which disposes their timers. The guard is cleared directly rather than through releasePrecacheGuard, and the
  * waiting scope and the queue with it: a shutdown must not hand on a pending request or run a requested read, which is exactly what releasing through the
@@ -609,7 +672,16 @@ export function stopPrecaching(): void {
   walkController?.abort();
   walkController = null;
 
-  updateSchedule({ cycle: null, periodic: null, retry: null });
+  for(const controller of siteReadings.values()) {
+
+    controller.abort();
+  }
+
+  siteReadings.clear();
+  flaggedRowPass?.abort();
+  flaggedRowPass = null;
+
+  updateSchedule({ cycle: null, flaggedRows: null, periodic: null, retry: null });
 
   requestedScope = null;
   requestedReads.clear();
@@ -750,7 +822,7 @@ export function applyServiceOrderPicks(change: ServiceOrderChange, deps: Precach
 }
 
 /**
- * A login check as the login check observer hears of it: the provider whose login is checked, by its sign-in record's id, and where the check stands - started,
+ * A login check as the login check observer hears of it: the service whose login is checked, by its sign-in record's id, and where the check stands - started,
  * or its verdict.
  */
 export interface LoginCheck {
@@ -769,10 +841,11 @@ let loginCheckObserver: Nullable<(check: LoginCheck) => void> = null;
 /**
  * Registers the observer told of each person's login check, which is every check but one of the automatic kind, whose states setAutomaticLoginCheckObserver's
  * observer hears instead: checking, once, when the check starts, and then the check's verdict, or the verdict alone for a check answered before it started, confirmed
- * by a read made since its request, or unconfirmed because its request or its turn found no browser or an impaired one. A check that could not confirm its login is
- * answered once more, later, by its re-attempt's verdict alone. Only a service's newest check answers: once a newer check of the service is requested, the observer
- * hears nothing more of an older one, neither its verdict nor its re-attempt's, and the newer check's own reports follow any Checking the older one left. The
- * contract is fire-and-forget: a synchronous throw is contained here, so it cannot end a run of the requested reads or a re-attempt's pass.
+ * by a read made since its request, or unconfirmed because its request or its turn found it could not read, no browser or an impaired one among the reasons. A
+ * provider's check that could not confirm its login is answered once more, later, by its re-attempt's verdict alone, and a sign-in row's check earns no
+ * re-attempt. Only a service's newest check answers: once a newer check of the service is requested, the observer hears nothing more of an older one, neither
+ * its verdict nor its re-attempt's, and the newer check's own reports follow any Checking the older one left. The contract is fire-and-forget: a synchronous
+ * throw is contained here, so it cannot end a run of the requested reads, a re-attempt's pass or a row's reading.
  * @param observer - Function to call with the check's service and state.
  */
 export function setLoginCheckObserver(observer: (check: LoginCheck) => void): void {
@@ -786,9 +859,9 @@ let automaticLoginCheckObserver: Nullable<(check: LoginCheck) => void> = null;
 
 /**
  * Registers the observer told of each automatic login check, the check an automatic login's submit requests, on the terms the login check observer is told of a
- * person's: checking, once, when the check starts, and then its verdict, with its re-attempt's verdict alone later when it could not confirm the login. A check of
- * the automatic kind is told here alone, so the page that shows a person's checks hears nothing of a check no person asked for. The contract is
- * fire-and-forget, as the login check observer's is.
+ * person's: checking, once, when the check starts, and then its verdict, with its re-attempt's verdict alone later when a provider's check could not confirm the
+ * login. A check of the automatic kind is told here alone, so the page that shows a person's checks hears nothing of a check no person asked for. The contract
+ * is fire-and-forget, as the login check observer's is.
  * @param observer - Function to call with the check's service and state.
  */
 export function setAutomaticLoginCheckObserver(observer: (check: LoginCheck) => void): void {
@@ -797,15 +870,15 @@ export function setAutomaticLoginCheckObserver(observer: (check: LoginCheck) => 
 }
 
 /**
- * Tells the observer of a provider's newest check where that check stands: the automatic login check observer for a check of the automatic kind, and the login
- * check observer for a person's. Every state told is the newest check's, because a check starts only from the queue, whose entry shares the newest check's order,
- * and answers only while it is its service's newest. A throw from the observer is contained with one warning that names it.
- * @param provider - The provider whose login is checked.
+ * Tells the observer of a sign-in record's newest check where that check stands: the automatic login check observer for a check of the automatic kind, and the
+ * login check observer for a person's. Every state told is the newest check's, because a provider's check starts only from the queue, whose entry shares the
+ * newest check's order, a row's check tells Checking in the turn it takes its order, and each answers only while it is its service's newest. A throw from the
+ * observer is contained with one warning that names it.
+ * @param signIn - The sign-in record whose login is checked.
  * @param state - Checking, or the check's verdict.
  */
-function tellLoginCheck(provider: ProviderModule, state: LoginCheck["state"]): void {
+function tellLoginCheck({ id }: SignIn, state: LoginCheck["state"]): void {
 
-  const { id } = provider.signIn;
   const automatic = newestChecks.get(id)?.automatic === true;
   const observer = automatic ? automaticLoginCheckObserver : loginCheckObserver;
 
@@ -818,25 +891,68 @@ function tellLoginCheck(provider: ProviderModule, state: LoginCheck["state"]): v
   }
 }
 
+// What answered a login check: a provider's guide, which its guide read walks, or a page's sign-in evidence, a sign-in row's page a page reading reads or the
+// page of a guide walk whose channels its provider's validator rejects.
+type LoginCheckReader = "guide" | "page";
+
+// The words a person's logged-out line ends on, whatever the check read, and the guide read's warnings of a service it finds needing login end on too, its every
+// %s the service's name.
+const LOG_IN_REMEDY = " Log in to %s from the alert at the top of PrismCast's web page, or from any %s channel's login icon in the channel table.";
+
+/* The answer lines that name what a check read, by its reader: an automatic check's confirmed line, a person's confirmed line and a person's logged-out line
+ * for a flag carrying no ask, each a format whose every %s is the service's name. The other lines name no reader: an ask's, which the guide read's words state
+ * because no page a check reads, a row's or a rejected guide's, sits on a site declaring an ask page, an unconfirmed answer's and an automatic check's lines for
+ * any verdict but a confirmed one.
+ */
+const CHECK_LINES: Readonly<Record<LoginCheckReader, { readonly automaticConfirmed: string; readonly confirmed: string; readonly loggedOut: string }>> = {
+
+  guide: {
+
+    automaticConfirmed: "PrismCast logged in to %s automatically: its guide read found its channels.",
+    confirmed: "%s is logged in: its guide read after the login window closed found its channels.",
+    loggedOut: "%s still needs you to log in: its guide read after the login window closed reached its login page." + LOG_IN_REMEDY
+  },
+  page: {
+
+    automaticConfirmed: "PrismCast logged in to %s automatically: its page showed it signed in.",
+    confirmed: "%s is logged in: its page, read after the login window closed, showed it signed in.",
+    loggedOut: "%s still needs you to log in: its page, read after the login window closed, showed it signed out." + LOG_IN_REMEDY
+  }
+};
+
 /**
- * Answers a provider's login check with its verdict: logs the result and tells the observer, when the check is its service's newest. Only the newest check
- * answers, so once a newer check of the service is requested an older one answers nothing more, its first answer and its re-attempt's alike, and its withheld
- * answer is logged at debug. Each answer is read against the newest check's record as it would go out, so a request landing while the older check waits or walks
- * silences it whichever path answers. A check's first answer and its re-attempt's each come through here, and only the first answer's call site arms the
- * re-attempt marked with the check's identity, for a login it could not confirm and only when the answer went out, so a login that stays unconfirmed earns one
- * more read and no loop, and a superseded check earns none. A login the check found logged out earns no re-attempt, because no walk gets past the login wall
- * until the user logs in. A confirmed answer is the one proof a login worked, whichever login it follows, so it lifts the record of an automatic login attempt
- * under the state key of the provider's sign-in record, and a withheld answer lifts nothing. An answer that goes out marks the check answered. A check of the
- * automatic kind logs lines of its own, since no person closed a login window for it: an info line when it confirms the login, and a debug line naming any
- * other verdict.
- * @param provider - The provider whose login was checked.
+ * What answered a guide read's login check, whose lines its answer goes out in: the guide, or its page for a walk with channels that answers logged out,
+ * since recordDiscoveryOutcome answers such a walk logged out by its page's sign-in evidence alone, its login wall answering a walk that found none.
+ * @param read - The read's channels and the verdict the recorder gave them.
+ * @returns The reader whose lines the answer takes.
+ */
+function readerOf({ channels, verdict }: Pick<GuideRead, "channels" | "verdict">): LoginCheckReader {
+
+  return ((verdict === "loggedOut") && (channels.length > 0)) ? "page" : "guide";
+}
+
+/**
+ * Answers a sign-in record's login check with its verdict: logs the result, in the lines of what the check read, and tells the observer, when the check is its
+ * service's newest. Only the newest check answers, so once a newer check of the service is requested an older one answers nothing more, its first answer and its
+ * re-attempt's alike, and its withheld answer is logged at debug. Each answer is read against the newest check's record as it would go out, so a request landing
+ * while the older check waits or walks silences it whichever path answers. A provider's check's first answer and its re-attempt's each come through here, and
+ * only the first answer's call site arms the re-attempt marked with the check's identity, for a login it could not confirm and only when the answer went out, so
+ * a login that stays unconfirmed earns one more read and no loop, and a superseded check earns none. A login the check found logged out earns no re-attempt,
+ * because another walk would meet the same lapsed login until the user logs in, at the login wall or on a page showing the service signed out, and a sign-in
+ * row's check, whose one answer comes through here as well, earns none at all. A confirmed answer is the one proof a login worked, whichever login it follows
+ * and whatever it read, so it lifts the record of an automatic login attempt under the record's state key, and a withheld answer lifts nothing. An answer that
+ * goes out marks the check answered. A check of the automatic kind logs lines of its own, since no person closed a login window for it: an info line when it
+ * confirms the login, and a debug line naming any other verdict.
+ * @param signIn - The sign-in record whose login was checked.
  * @param check - The identity of the check answered, its request's order.
  * @param verdict - The check's verdict.
+ * @param reader - What the check read: the provider's guide, or a page, a sign-in row's or a rejected guide walk's.
  * @returns True when the check was its service's newest and the answer went out.
  */
-function answerLoginCheck(provider: ProviderModule, check: number, verdict: LoginVerdict): boolean {
+function answerLoginCheck(signIn: SignIn, check: number, verdict: LoginVerdict, reader: LoginCheckReader): boolean {
 
-  const { id, name, stateKey } = provider.signIn;
+  const { id, name, stateKey } = signIn;
+  const lines = CHECK_LINES[reader];
   const newest = newestChecks.get(id);
 
   if(newest?.order !== check) {
@@ -857,12 +973,12 @@ function answerLoginCheck(provider: ProviderModule, check: number, verdict: Logi
 
       if(newest.automatic) {
 
-        LOG.info("PrismCast logged in to %s automatically: its guide read found its channels.", name);
+        LOG.info(lines.automaticConfirmed, name);
 
         break;
       }
 
-      LOG.info("%s is logged in: its guide read after the login window closed found its channels.", name);
+      LOG.info(lines.confirmed, name);
 
       break;
     }
@@ -887,8 +1003,7 @@ function answerLoginCheck(provider: ProviderModule, check: number, verdict: Logi
         break;
       }
 
-      LOG.info("%s still needs you to log in: its guide read after the login window closed reached its login page. Log in to %s from the alert at the top of " +
-        "PrismCast's web page, or from any %s channel's login icon in the channel table.", name, name, name);
+      LOG.info(lines.loggedOut, name, name, name);
 
       break;
     }
@@ -913,7 +1028,7 @@ function answerLoginCheck(provider: ProviderModule, check: number, verdict: Logi
     }
   }
 
-  tellLoginCheck(provider, verdict);
+  tellLoginCheck(signIn, verdict);
 
   return true;
 }
@@ -947,7 +1062,7 @@ function answerQueuedChecksUnconfirmed(deps: PrecachingDeps): void {
 
     const provider = deps.getProviderForSignIn(id);
 
-    if(provider && answerLoginCheck(provider, queued.order, "unconfirmed")) {
+    if(provider && answerLoginCheck(provider.signIn, queued.order, "unconfirmed", "guide")) {
 
       armDeferredRetry(provider, "check", deps, queued.order);
     }
@@ -955,16 +1070,18 @@ function answerQueuedChecksUnconfirmed(deps: PrecachingDeps): void {
 }
 
 /**
- * Requests the check of the login a login session just ended on: a fresh read of the guide of the service the session was opened for, or of every provider whose
- * sign-in record's state key is the domain of the session's page when the session named none or named a record no provider names, whatever that domain's login
- * state. A login by service opens its session under the id of the sign-in record its tag names, so the session's service resolves to its provider through that
- * id. The login-end observer, which app.ts composes, calls it. Each provider is queued through queueLoginChecks as a person's check at the next order, which the
- * run takes ahead of every pick, a provider already queued keeping its place and, for a person's check, its announcement; that order is the check's identity
- * and is recorded as the provider's newest check, so every earlier check of the provider answers nothing more. Then the run starts when it can, which also runs
- * the picks the login session held. A browser that is gone or impaired answers every queued check unconfirmed at once instead. A session whose page no
- * provider owns, a site's login, queues no check and clears its page's domain's needs-login flag instead, because no guide read can confirm a site's login and
- * the site's next tune confirms it or flags it again. Returns at once during a graceful shutdown. Apart from that answer, it tells the login check observer
- * nothing itself: the run tells it as each check starts and as it answers.
+ * Requests the check of the login a login session just ended on, of each sign-in record the session resolves to: the record whose id is the session's service,
+ * or every record whose state key is the domain of the session's page when the session named none or named an id no record holds, whatever that key's login
+ * state. A login by service opens its session under the id of the sign-in record its tag names, so the session's service resolves to its record through that
+ * id. The login-end observer, which app.ts composes, calls it. A record a provider's module names is checked by a fresh read of the provider's guide: it is
+ * queued through queueLoginChecks as a person's check at the next order, which the run takes ahead of every pick, a provider already queued keeping its place
+ * and, for a person's check, its announcement; that order is the check's identity and is recorded as the record's newest check, so every earlier check of the
+ * record answers nothing more. A record no module names, a sign-in row's, has no guide to read, so a person's reading of its page through checkRowLogin checks
+ * it instead, on the same newest-check rule. Then the run starts when it can, which also runs the picks the login session held, and a browser that is gone or
+ * impaired answers every queued check unconfirmed at once instead. A session whose domain no record holds, a site's login, queues no check and reads the site's
+ * own page through checkSiteLogin instead, and its request still starts the run of the picks the session held. Returns at once during a graceful shutdown.
+ * Apart from the answers given in this turn and a row's Checking, it tells the login check observer nothing itself: the run tells it as each queued check
+ * starts and as it answers, and a row's reading as it answers.
  * @param session - The ended session: the id of the sign-in record it was opened for, or null, and its URL.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
@@ -975,28 +1092,651 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
     return;
   }
 
-  const named = (service === null) ? undefined : deps.getProviderForSignIn(service);
+  const named = (service === null) ? undefined : deps.getSignIn(service);
   const domain = extractDomain(url);
-  const providers = named ? [named] : deps.getProvidersForDomain(domain);
+  const signIns = named ? [named] : deps.getSignInsForStateKey(domain);
 
-  if(providers.length === 0) {
+  if(signIns.length === 0) {
 
-    clearDomainAuthRequirement(domain);
+    checkSiteLogin(domain, deps);
+  }
+
+  const providers: ProviderModule[] = [];
+
+  for(const signIn of signIns) {
+
+    const provider = deps.getProviderForSignIn(signIn.id);
+
+    if(provider) {
+
+      providers.push(provider);
+
+      continue;
+    }
+
+    checkRowLogin({ automatic: false, signIn }, deps);
   }
 
   queueLoginChecks({ automatic: false, providers }, deps);
 }
 
 /**
- * Requests the check of a login an automatic login just submitted: a fresh read of the provider's guide, queued as requestLoginCheck queues a named provider, so
- * the run takes it ahead of every pick and its order becomes the provider's newest check. The check is of the automatic kind, which tells the automatic login
- * check observer and logs lines of its own, unless the provider's newest check is a person's that still owes them an answer: one not yet answered, or one whose
- * deferred re-attempt is still owed. Then the request takes the person's kind, so the person hears Checking, its verdict and its re-attempt's as for their own
- * login. Returns at once during a graceful shutdown, and a browser that is gone or impaired answers the check unconfirmed at once instead.
- * @param provider - The provider an automatic login just submitted on.
+ * What a site's login check holds from its request to its answer.
+ */
+interface SiteLoginCheck {
+
+  // The controller that ends the check's reading, the one siteReadings holds under the domain while the check is the domain's newest.
+  readonly controller: AbortController;
+
+  // The injected dependencies the check runs on.
+  readonly deps: PrecachingDeps;
+
+  // The domain of the site whose login window closed, which keys its needs-login flag.
+  readonly domain: string;
+
+  // The domain's needs-login entry as the request found it, the one entry the check answers on.
+  readonly stood: DomainAuthEntry;
+}
+
+/**
+ * Reads whether a page reading of a login cannot open its page: a login is on screen, a stream holds a page on the domain the reading is filed under, or no
+ * browser is connected or the connected one is impaired. A login on screen is a start made after the one that ended, whose tab strip a reading's tab would
+ * appear in, a stream's page would contend with the reading's for the session, and the page helper's acquisition would launch a browser that is gone or hold
+ * off an impaired one's repair. A reading reads these in the turn it opens its page, so no await lies between them and the acquisition.
+ * @param domain - The domain the reading is filed under: a sign-in row's state key, or a site's domain.
+ * @param deps - The injected dependencies.
+ * @returns True when the reading cannot open its page.
+ */
+function pageReadingBlocked(domain: string, deps: PrecachingDeps): boolean {
+
+  return isLoginOnScreen() || isDomainStreaming(domain, deps) || browserCannotRead(deps);
+}
+
+/**
+ * Checks the login of a site no sign-in record holds after its login window closed, by reading the site's own page, while the site's domain needs login. The
+ * check takes the domain's needs-login entry as the one it answers on and aborts any older reading of the domain, so only the newest reading answers. Then, in
+ * the request's own turn, it answers that it cannot tell, with no page opened, when pageReadingBlocked reads the domain blocked or no channel lists a source on
+ * the domain under a tag the running list enables. Otherwise it reads the listed channel's page through readSitePage, held under the domain, and answers what
+ * the reading found through answerSiteLoginCheck, telling no login check observer.
+ *
+ * The check takes no part in the requested reads' guard: it answers one person's act, and a background page of its kind already runs beside a walk, as a session
+ * renewal's does. Its gates are read once, at the request, so a stream that starts on the domain during the reading leaves it running, as a renewal reads its
+ * own gates once at its fire, and a login session started meanwhile leaves it running as it leaves a walk. A sign-in row's check is this check keyed on the
+ * record, through checkRowLogin.
+ * @param domain - The domain of the site whose login window closed.
+ * @param deps - The injected dependencies.
+ */
+function checkSiteLogin(domain: string, deps: PrecachingDeps): void {
+
+  const stood = getDomainAuthState(domain);
+
+  if(stood?.status !== "needsLogin") {
+
+    return;
+  }
+
+  siteReadings.get(domain)?.abort();
+
+  const check: SiteLoginCheck = { controller: new AbortController(), deps, domain, stood };
+
+  siteReadings.set(domain, check.controller);
+
+  const channel = deps.readListedDomainChannels().get(domain) ?? null;
+
+  if((channel === null) || pageReadingBlocked(domain, deps)) {
+
+    answerSiteLoginCheck(check, { verdict: "unconfirmed" });
+
+    return;
+  }
+
+  void readSitePage({ channel, deps, domain, holder: domain, markers: { signedIn: [], signedOut: [] }, signal: check.controller.signal }).then(({ reading }) => {
+
+    answerSiteLoginCheck(check, reading);
+  });
+}
+
+/**
+ * Options for readSitePage().
+ */
+interface ReadSitePageOptions {
+
+  // The listed channel whose page the reading loads, which says whether the site is a channel website.
+  readonly channel: ResolvedChannel;
+
+  // The injected dependencies the reading runs on.
+  readonly deps: PrecachingDeps;
+
+  // The registrable domain the reading is filed under, a sign-in row's state key or a site's domain, the domain a landing under the site's declared route
+  // picker has to be on to read as signed in.
+  readonly domain: string;
+
+  // What the reading's page is held under: a sign-in row's record id, or a site's domain.
+  readonly holder: string;
+
+  // The markers the reading looks for: a sign-in row's record's declared ones, and none for a site no record holds.
+  readonly markers: SignInMarkers;
+
+  // Ends the reading, which closes its page and answers a null reading.
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Reads the page of a login's listed channel for its login check and answers what the reading found, the one page reading a site's check and a sign-in row's
+ * check share. The page is opened with no overlay poll, since the reading only reads it, and its load is sent and not awaited: the watch's wait runs from the
+ * load's start and its reads follow the page as it draws, so a page whose load runs long is still read within the watch's span, and a load that fails, stalled
+ * or cut short by the page's close, has its rejection caught here. The watch reads the page by the site's declared ask pages and profile picker, each read from
+ * the config layer by the channel's address, by whether the listed channel is a channel website, and by the declared markers it is handed. A session that
+ * throws before its work has read the page, its browser acquisition or its page's opening among them, answers that it cannot tell, with no view read. A throw
+ * from the session's cleanup after the work has answered leaves what the work read, so a reading that finds the site logged out stands whatever the cleanup
+ * does. Never rejects.
+ * @param options - The channel, the domain, the holder, the markers, the signal and the dependencies. See ReadSitePageOptions.
+ * @returns The watch's answer: its reading, null when the signal ended the watch before it answered, and the view of its final read, null when that read
+ *   failed or none was taken.
+ */
+async function readSitePage({ channel, deps, domain, holder, markers, signal }: ReadSitePageOptions): Promise<SignInWatchAnswer> {
+
+  const { url } = channel;
+
+  // What the watch answered, set as the work answers and left undefined when the session throws before then.
+  let answer: SignInWatchAnswer | undefined;
+
+  try {
+
+    await withBackgroundPage({ holder, signal, url, waitUntil: null, work: async ({ page }): Promise<void> => {
+
+      void loadDocument(page, url, { clock: deps.clock, readiness: "domcontentloaded" }).catch(() => { /* The watch reads the page however its load ends. */ });
+
+      answer = await watchSignInPage(page, { askPages: getSiteAskPages(url), channelWebsite: isChannelWebsite(channel), clock: deps.clock, domain, markers,
+        picker: getProfilePicker(url)?.picker, signal });
+    } }, deps);
+  } catch {
+
+    // The session's throw is answered below by whether the work had read the page before it.
+  }
+
+  return answer ?? { last: null, reading: { verdict: "unconfirmed" } };
+}
+
+/**
+ * Answers a site's login check with what its reading found. Every answer first drops the check's controller while it is still its domain's, and answers nothing
+ * when it is not, a newer reading or the shutdown's stop having ended it, when the reading was ended before it answered, or once a graceful shutdown has begun.
+ * Then it writes only while the domain's needs-login entry still stands as the check found it, so a flag raised again or dismissed during the reading takes no
+ * write. A confirmed reading marks the domain verified through the sign-in state writer. A reading that cannot tell clears the flag: the person's close acts as a
+ * dismissal acts, and no verdict is written, so the next page of the site that shows its wall raises the flag again. A logged-out reading writes nothing, so the
+ * flag stands. A sign-in row's check answers through answerRowLoginCheck instead, which records a logged-out reading and answers the login check observer.
+ * @param check - The site's login check.
+ * @param reading - What the reading found, or null when the reading was ended before it answered.
+ */
+function answerSiteLoginCheck({ controller, deps, domain, stood }: SiteLoginCheck, reading: Nullable<SignInReading>): void {
+
+  const newest = siteReadings.get(domain) === controller;
+
+  if(newest) {
+
+    siteReadings.delete(domain);
+  }
+
+  if(!newest || (reading === null) || deps.isGracefulShutdown() || !isDeepStrictEqual(getDomainAuthState(domain), stood)) {
+
+    return;
+  }
+
+  switch(reading.verdict) {
+
+    case "confirmed": {
+
+      recordSignInVerdict(domain, reading);
+
+      break;
+    }
+
+    case "loggedOut": {
+
+      break;
+    }
+
+    case "unconfirmed": {
+
+      clearDomainAuthRequirement(domain);
+
+      break;
+    }
+
+    default: {
+
+      assertNever(reading);
+    }
+  }
+}
+
+/**
+ * What a sign-in row's login check holds from its request to its answer.
+ */
+interface RowLoginCheck {
+
+  // The controller that ends the check's wait and its reading, the one siteReadings holds under the record's state key while the check is the record's newest.
+  readonly controller: AbortController;
+
+  // The injected dependencies the check runs on.
+  readonly deps: PrecachingDeps;
+
+  // The check's identity, its request's order, which newestChecks holds as the record's newest check until a newer check of the record is requested.
+  readonly order: number;
+
+  // The sign-in row's record whose login the check reads.
+  readonly signIn: SignIn;
+
+  // The entry under the record's state key as the request found it, the one entry a reading that cannot tell clears.
+  readonly stood: Nullable<DomainAuthEntry>;
+}
+
+/**
+ * Checks the login of a sign-in row, a record no provider's module names, by reading the page of the first channel listed on its state key: the site's check
+ * keyed on the record, run whatever the record's entry reads. The request takes the next order as the record's newest check, as queueLoginChecks does for a
+ * provider, so every earlier check of the record answers nothing more, and aborts any older reading under the state key, taking its place in siteReadings.
+ * Then, in the request's own turn, it answers unconfirmed, telling no Checking and opening no page, when pageReadingBlocked reads the state key blocked or no
+ * channel lists a source on the state key under a tag the running list enables. Otherwise it tells the check's observer Checking and reads the page through
+ * readRowPage.
+ *
+ * The check takes no part in the requested reads' guard, as a site's check takes none, and arms no re-attempt, since no read of a guide answers a row.
+ * @param options - The check's kind and record.
+ * @param options.automatic - Whether the check is of the automatic kind, which an automatic login's submit requests.
+ * @param options.signIn - The sign-in row's record.
+ * @param deps - The injected dependencies.
+ */
+function checkRowLogin({ automatic, signIn }: { automatic: boolean; signIn: SignIn }, deps: PrecachingDeps): void {
+
+  const { id, stateKey } = signIn;
+  const order = ++readOrder;
+
+  newestChecks.set(id, { answered: false, automatic, order });
+  siteReadings.get(stateKey)?.abort();
+
+  const check: RowLoginCheck = { controller: new AbortController(), deps, order, signIn, stood: getDomainAuthState(stateKey) };
+
+  siteReadings.set(stateKey, check.controller);
+
+  const channel = deps.readListedDomainChannels().get(stateKey) ?? null;
+
+  if((channel === null) || pageReadingBlocked(stateKey, deps)) {
+
+    answerRowLoginCheck(check, { verdict: "unconfirmed" });
+
+    return;
+  }
+
+  tellLoginCheck(signIn, "checking");
+  void readRowPage(check, channel);
+}
+
+/**
+ * Reads a sign-in row's page for its login check once no other page of the record is open, and answers what the reading found. While a page is held under the
+ * record's id, an automatic login's attempt or an older reading among them, the check waits for the record's notice under its own controller, so a newer check
+ * or the shutdown's stop ends the wait and the check answers nothing. Its deadline is the later of heldPageWaitMs from its first held finding and
+ * heldPageWaitMs past the end a page of the record declared, read at each turn, so it waits through the record's automatic login, which declares its cap,
+ * where a channel browser read beside that login can fail busy, and a lapse answers unconfirmed. After each notice it reads its gates again in the turn it
+ * would open its page - the shutdown, the browser, a login on screen, a stream on the state key and the held state - answering unconfirmed when one fails and
+ * waiting again on a page held anew, so no await lies between its last read of the browser and the page helper's acquisition, and a check never launches a
+ * browser. The page is held under the record's id, so an automatic login of the record and the reading see each other's page. The reading looks for the
+ * record's declared markers, signed in and signed out, and once the check has answered, warnOfUnreadMarkers reads what the reading's last view carried. Never rejects.
+ * @param check - The row's login check.
+ * @param channel - The first channel listed on the record's state key, whose page the reading loads.
+ */
+async function readRowPage(check: RowLoginCheck, channel: ResolvedChannel): Promise<void> {
+
+  const { controller: { signal }, deps, signIn } = check;
+  const { id, stateKey } = signIn;
+
+  // The check's own bound, heldPageWaitMs from its first held finding, so the turns each notice runs again spend one bound. Each turn waits to the later of it
+  // and heldPageWaitMs past the end the record's open pages declared, read afresh, since that end leaves with the last of those pages.
+  let bound: Nullable<number> = null;
+
+  while(isBackgroundPageHeld(id)) {
+
+    bound ??= deps.clock.now() + heldPageWaitMs();
+
+    const deadline = checkWaitDeadline(id, bound);
+
+    // A wait that rejects other than by the check's own abort says nothing of the record's page, so it reads as a lapse.
+    // eslint-disable-next-line no-await-in-loop
+    const noticed = await awaitBackgroundPageNotice(id, { clock: deps.clock, signal, timeoutMs: Math.max(0, deadline - deps.clock.now()) }).catch((): boolean => false);
+
+    // A lapse and an abort can land together, so the check's own signal decides first: a newer check of the record or the shutdown's stop ended the wait.
+    if(signal.aborted) {
+
+      answerRowLoginCheck(check, null);
+
+      return;
+    }
+
+    if(!noticed || deps.isGracefulShutdown() || pageReadingBlocked(stateKey, deps)) {
+
+      answerRowLoginCheck(check, { verdict: "unconfirmed" });
+
+      return;
+    }
+  }
+
+  const answer = await readSitePage({ channel, deps, domain: stateKey, holder: id, markers: declaredMarkers(signIn), signal });
+
+  answerRowLoginCheck(check, answer.reading);
+  warnOfUnreadMarkers(signIn, channel.url, answer);
+}
+
+/**
+ * Answers a sign-in row's login check with what its reading found. Every answer first drops the check's controller while it is still the state key's, and
+ * answers nothing when it is not, a newer check of the record or the shutdown's stop having ended it, when the reading was ended before it answered, or once a
+ * graceful shutdown has begun. Then the reading goes to the sign-in state writer whatever the entry reads as it lands, as a guide read's check records its walk,
+ * so a confirmed reading marks the state key verified and a logged-out one marks it needing login. A reading that cannot tell writes no verdict and clears the
+ * flag for a person's check alone, the person's close acting as a dismissal acts, and only while the entry stands as the check found it, so a flag raised again
+ * during the reading stands. The answer goes out through answerLoginCheck in the page's lines, the one path a provider's check answers through, which lifts the
+ * record of an automatic login attempt for a confirmed answer and tells the check's observer, and arms no re-attempt.
+ * @param check - The row's login check.
+ * @param reading - What the reading found, or null when the reading was ended before it answered.
+ */
+function answerRowLoginCheck({ controller, deps, order, signIn, stood }: RowLoginCheck, reading: Nullable<SignInReading>): void {
+
+  const { id, stateKey } = signIn;
+  const newest = siteReadings.get(stateKey) === controller;
+
+  if(newest) {
+
+    siteReadings.delete(stateKey);
+  }
+
+  if(!newest || (reading === null) || deps.isGracefulShutdown()) {
+
+    return;
+  }
+
+  recordSignInVerdict(stateKey, reading);
+
+  if((reading.verdict === "unconfirmed") && (newestChecks.get(id)?.automatic === false) && isDeepStrictEqual(getDomainAuthState(stateKey), stood)) {
+
+    clearDomainAuthRequirement(stateKey);
+  }
+
+  answerLoginCheck(signIn, order, reading.verdict, "page");
+}
+
+/**
+ * Warns, once a reading of a record's page has answered, a sign-in row's check or the page of a guide walk whose channels its provider's validator rejects,
+ * when the reading says the record's declared markers may have changed: the reading could not confirm the login, its final read answered and sat at the
+ * address the reading loaded, its own host and path, with its document finished loading, the record declares markers of any kind, signed in or signed out,
+ * and that read found none of them and no sign-in control of any kind. A service whose page marks its state differently reads that way, so the warning
+ * names it the first time, while a page still loading, a final read that failed, reads that all failed among them, a page that moved off the address the
+ * reading loaded and a record declaring no markers each stay silent, since none says anything of the markers.
+ * @param signIn - The record whose page was read.
+ * @param url - The address the reading loaded: a sign-in row's listed channel, or a provider's guide.
+ * @param answer - What the reading answered: its reading and the view of its final read, null when that read failed.
+ */
+function warnOfUnreadMarkers(signIn: SignIn, url: string, { last, reading }: SignInWatchAnswer): void {
+
+  const { signedIn, signedOut } = declaredMarkers(signIn);
+
+  if((reading?.verdict !== "unconfirmed") || ((signedIn.length + signedOut.length) === 0) || (last === null) || !last.loaded || last.marked || last.markedOut ||
+    (last.controls.length > 0)) {
+
+    return;
+  }
+
+  const loaded = URL.parse(url);
+
+  if((last.host !== loaded?.host) || (last.path !== loaded.pathname)) {
+
+    return;
+  }
+
+  const { name } = signIn;
+
+  LOG.warn("PrismCast found none of %s's sign-in markers and no sign-in control on %s, so %s may have changed the markers that show whether it is signed in.",
+    name, last.host + last.path, name);
+}
+
+/**
+ * Reports whether a sign-in record is a sign-in row, a record no provider's module names, which has no guide to read and whose login a reading of its page
+ * alone tells.
+ * @param signIn - The sign-in record.
+ * @param deps - The injected dependencies, whose lookup of a module by a record's id decides.
+ * @returns True when no provider's module names the record.
+ */
+function isSignInRow(signIn: SignIn, deps: PrecachingDeps): boolean {
+
+  return deps.getProviderForSignIn(signIn.id) === undefined;
+}
+
+/**
+ * Arms the startup pass, which reads once the page of every sign-in row flagged as needing login, so a flag that stood across a restart or a relaunch is read
+ * again with nothing typed and the automatic login its mark arms can run. The ready observer calls it at each launch, after the launch's request, and it returns
+ * at once during a graceful shutdown, arming nothing. Otherwise it first ends the pass the launch before it left running, whose reading in flight reads a page
+ * that died with the browser before this one and whose loop would go on to its later rows beside this launch's pass. The end frees that reading's key at once,
+ * so the ended reading answers nothing, and stops the loop at its next turn, so every row is this launch's to read, once. It then arms the startup pass's slot a
+ * settle delay out on the dependencies' clock, which the cycle the launch requested shares, so the pass fires after that cycle's and after the supervisor
+ * publishes the browser.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
-export function requestAutomaticLoginCheck(provider: ProviderModule, deps: PrecachingDeps = defaultPrecachingDeps): void {
+export function armFlaggedRowReading(deps: PrecachingDeps = defaultPrecachingDeps): void {
+
+  if(deps.isGracefulShutdown()) {
+
+    return;
+  }
+
+  flaggedRowPass?.abort();
+  flaggedRowPass = null;
+
+  /* The pass is the process's work rather than any stream's: a launch is usually requested by a stream's tune, so this timer is often armed inside that tune's
+   * stream context, and its callback runs outside it, as the cycle's does. Writing the slot disposes the pass an earlier launch armed, so one pass fires, and the
+   * fire clears its own slot before it reads.
+   */
+  const timer = deps.clock.schedule(() => runOutsideStreamContext(() => {
+
+    updateSchedule({ flaggedRows: null });
+    void readFlaggedRows(deps);
+  }), PRECACHE_DELAY);
+
+  updateSchedule({ flaggedRows: { timer } });
+}
+
+/**
+ * The startup pass: reads in turn the page of each sign-in row whose state key getDomainsNeedingLogin answers, the records getSignInsForStateKey names under it
+ * that isSignInRow holds. The pass stands its controller in flaggedRowPass from its start and clears it at its end while it is still the one standing. Each turn
+ * stops the pass once a shutdown has begun or its pass has been ended, and passes silently a record its turn finds unflagged or flagged with an ask, since a
+ * reading of its page answers no ask, or one not in use. It passes with a debug line a record the turn finds it cannot read, by flaggedRowChannel, and
+ * otherwise takes the record's entry as it stands, holds a fresh controller of the reading's own in siteReadings under the state key, reads the listed
+ * channel's page through readSitePage on that controller's signal joined with the pass's, held under the record's id with its declared markers, and answers
+ * through answerFlaggedRowReading. So a check ends the one reading and the pass goes on, while the pass's end ends the reading and the loop together and drops
+ * the reading's key at once while it is still the reading's, so the ended reading answers nothing, whatever it read. A turn reads its gates and calls
+ * readSitePage with nothing awaited between them, so the pass never launches a browser. The pass takes no part in the guard and reads beside any walk and
+ * beside streams on other domains, as a row's check does: its one stream gate is pageReadingBlocked's, on the row's own state key.
+ * @param deps - The injected dependencies.
+ */
+async function readFlaggedRows(deps: PrecachingDeps): Promise<void> {
+
+  const pass = new AbortController();
+
+  flaggedRowPass = pass;
+
+  try {
+
+    const rows = getDomainsNeedingLogin().flatMap((key) => deps.getSignInsForStateKey(key)).filter((signIn) => isSignInRow(signIn, deps));
+
+    for(const signIn of rows) {
+
+      if(deps.isGracefulShutdown() || pass.signal.aborted) {
+
+        return;
+      }
+
+      const { id, name, stateKey } = signIn;
+      const stood = getDomainAuthState(stateKey);
+
+      if((stood?.status !== "needsLogin") || (stood.ask !== undefined) || !isSignInInUse(signIn)) {
+
+        continue;
+      }
+
+      const turn = flaggedRowChannel(signIn, deps);
+
+      if("skip" in turn) {
+
+        LOG.debug("precache", "The page of %s is left unread as the browser started, since %s.", name, turn.skip);
+
+        continue;
+      }
+
+      const controller = new AbortController();
+
+      // The pass's end drops the reading's key at once, while the key is still the reading's, so the ended reading's answer finds it gone and answers nothing,
+      // whether the end reached the reading while its page opened or after its watch answered.
+      const dropKey = (): void => {
+
+        if(siteReadings.get(stateKey) === controller) {
+
+          siteReadings.delete(stateKey);
+        }
+      };
+
+      siteReadings.set(stateKey, controller);
+      pass.signal.addEventListener("abort", dropKey, { once: true });
+
+      // eslint-disable-next-line no-await-in-loop -- The pass reads its rows one page at a time, so a launch opens no burst of tabs beside its tune.
+      const answer = await readSitePage({ channel: turn.channel, deps, domain: stateKey, holder: id, markers: declaredMarkers(signIn),
+        signal: AbortSignal.any([ controller.signal, pass.signal ]) });
+
+      pass.signal.removeEventListener("abort", dropKey);
+      answerFlaggedRowReading({ controller, deps, signIn, stood }, turn.channel, answer);
+    }
+  } finally {
+
+    // A launch's arm and stopPrecaching clear flaggedRowPass as they end the pass, and a pass a later launch started is never this one's to clear.
+    if(flaggedRowPass === pass) {
+
+      flaggedRowPass = null;
+    }
+  }
+}
+
+/**
+ * Reads, in the startup pass's turn, whether it can open a flagged row's page, and the listed channel whose page it reads when it can. The pass stands aside
+ * for another page of the record held under its id, such as its automatic login's attempt or a check's reading, and for a reading of its state key in
+ * progress, where a check replaces such a reading; and it leaves the page unread when pageReadingBlocked blocks it or no channel lists a source on the state
+ * key under a tag the running list enables.
+ * @param signIn - The flagged row's record.
+ * @param deps - The injected dependencies.
+ * @returns The listed channel whose page the pass reads, or why it leaves the page unread, in the words of its skip line.
+ */
+function flaggedRowChannel({ id, stateKey }: SignIn, deps: PrecachingDeps): { readonly channel: ResolvedChannel } | { readonly skip: string } {
+
+  if(isBackgroundPageHeld(id) || siteReadings.has(stateKey)) {
+
+    return { skip: "another page of it is open" };
+  }
+
+  if(pageReadingBlocked(stateKey, deps)) {
+
+    return { skip: "a login, a stream on it or the browser holds its page back" };
+  }
+
+  const channel = deps.readListedDomainChannels().get(stateKey) ?? null;
+
+  return (channel === null) ? { skip: "no listed channel has a source on it" } : { channel };
+}
+
+/**
+ * What a reading of the startup pass holds from its turn to its answer.
+ */
+interface FlaggedRowReading {
+
+  // The controller that ends the reading, the one siteReadings holds under the record's state key while the reading is the key's newest.
+  readonly controller: AbortController;
+
+  // The injected dependencies the reading runs on.
+  readonly deps: PrecachingDeps;
+
+  // The sign-in row's record whose page the reading reads.
+  readonly signIn: SignIn;
+
+  // The record's needs-login entry as the turn found it, the one entry the answer writes on.
+  readonly stood: DomainAuthEntry;
+}
+
+/**
+ * Answers a reading of the startup pass with what it found. Every answer first drops the reading's controller from siteReadings while it is still the state
+ * key's, and answers nothing when it is not, a check of the record having taken the key or the end of its pass, at a later launch's arm or the shutdown's stop,
+ * having dropped it, when the reading was ended before it answered, once a graceful shutdown has begun, or when the entry stands otherwise than the turn found
+ * it, so a flag a person dismissed during the reading takes no write. Otherwise it records the reading through the sign-in state writer alone, so a confirmed
+ * reading marks the state key verified and a logged-out one marks it needing login again, whose mark arms the automatic login the trigger arms on a needs-login
+ * mark, and a reading that cannot tell writes nothing and leaves the flag standing. It logs the answer's line and then lets warnOfUnreadMarkers read what the
+ * reading's last view carried, so the warning follows every answer that reached its line. It tells no login check observer, reads no record of an automatic
+ * login attempt, clears no flag and takes no part in the guard.
+ * @param reading - The startup pass's reading.
+ * @param channel - The listed channel whose page the reading loaded.
+ * @param answer - What the reading answered: its reading, null when it was ended first, and the view of its final read.
+ */
+function answerFlaggedRowReading({ controller, deps, signIn, stood }: FlaggedRowReading, channel: ResolvedChannel, answer: SignInWatchAnswer): void {
+
+  const { name, stateKey } = signIn;
+  const newest = siteReadings.get(stateKey) === controller;
+
+  if(newest) {
+
+    siteReadings.delete(stateKey);
+  }
+
+  const { reading } = answer;
+
+  if(!newest || (reading === null) || deps.isGracefulShutdown() || !isDeepStrictEqual(getDomainAuthState(stateKey), stood)) {
+
+    return;
+  }
+
+  recordSignInVerdict(stateKey, reading);
+
+  switch(reading.verdict) {
+
+    case "confirmed": {
+
+      LOG.info("%s is logged in: its page, read as the browser started, showed it signed in.", name);
+
+      break;
+    }
+
+    case "loggedOut": {
+
+      LOG.info("%s still needs you to log in: its page, read as the browser started, showed it signed out." + LOG_IN_REMEDY, name, name, name);
+
+      break;
+    }
+
+    case "unconfirmed": {
+
+      LOG.debug("precache", "The page of %s, read as the browser started, could not tell whether it is logged in, so it stays marked as needing login.", name);
+
+      break;
+    }
+
+    default: {
+
+      assertNever(reading);
+    }
+  }
+
+  warnOfUnreadMarkers(signIn, channel.url, answer);
+}
+
+/**
+ * Requests the check of a login an automatic login just submitted on a sign-in record: a fresh read of the guide of the provider whose module names the record,
+ * queued as requestLoginCheck queues a named provider, so the run takes it ahead of every pick and its order becomes the record's newest check, or for a
+ * record no module names, a sign-in row's, a reading of its page through checkRowLogin. The check is of the automatic kind, which tells the automatic login
+ * check observer and logs lines of its own, unless the record's newest check is a person's that still owes them an answer: one not yet answered, or one whose
+ * deferred re-attempt is still owed. Then the request takes the person's kind, so the person hears Checking, its verdict and its re-attempt's as for their own
+ * login. Returns at once during a graceful shutdown, and a browser that is gone or impaired answers the check unconfirmed at once instead.
+ * @param signIn - The sign-in record an automatic login just submitted on.
+ * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
+ */
+export function requestAutomaticLoginCheck(signIn: SignIn, deps: PrecachingDeps = defaultPrecachingDeps): void {
 
   if(deps.isGracefulShutdown()) {
 
@@ -1006,9 +1746,19 @@ export function requestAutomaticLoginCheck(provider: ProviderModule, deps: Preca
   /* A person's check still owes them its re-attempt's answer while that re-attempt's entry is owed, which is read rather than a mark set on the last answer,
    * because every answer, the re-attempt's own unconfirmed one included, goes out through answerLoginCheck, which cannot tell which answer is the last.
    */
-  const { id } = provider.signIn;
+  const { id } = signIn;
   const newest = newestChecks.get(id);
   const owesPerson = (newest?.automatic === false) && (!newest.answered || owesReattemptAnswer(id));
+
+  // The check reads the guide of the module naming the record, and a record no module names has no guide, so its page is read.
+  const provider = deps.getProviderForSignIn(id);
+
+  if(!provider) {
+
+    checkRowLogin({ automatic: !owesPerson, signIn }, deps);
+
+    return;
+  }
 
   queueLoginChecks({ automatic: !owesPerson, providers: [provider] }, deps);
 }
@@ -1058,8 +1808,9 @@ function queueLoginChecks({ automatic, providers }: { automatic: boolean; provid
  * classification change no state (an unexplained empty walk is not evidence of anything). A non-empty result that the provider's validatePrecache accepts (or that
  * needs no validation) marks the domain verified and persists the lineup, unless it is short of the whole lineup by its own mark or holds too small a fraction of
  * the lineup already on file to be a complete read of the guide, in which case the mark still lands and the saved lineup stands; a non-empty result the validator
- * rejects came back without proof of paid access, so it leaves the domain's login state as it stands and persists nothing - a flag clears only on a confirmed login
- * or the user's dismissal, and a rejected walk is not a lineup the store can safely replace a slice with.
+ * rejects came back without proof of paid access, so it persists nothing and takes no read order, a rejected walk being no lineup the store can safely replace a
+ * slice with, and answerByGuidePage answers its login by one read of its page's sign-in evidence: confirmed by a page showing it signed in, and logged out by
+ * one showing it signed out where PrismCast holds login state for the domain, a flag otherwise standing until a confirmed login or the user's dismissal.
  *
  * An accepted walk of the whole lineup is the one confirmed read: beside the domain's mark it takes the next read order, which is what settles a re-attempt or a
  * request the service is owed, and it takes it whether or not the walk is large enough to keep. An accepted walk short of the whole lineup answers confirmed,
@@ -1069,11 +1820,11 @@ function queueLoginChecks({ automatic, providers }: { automatic: boolean; provid
  * @param provider - The provider whose discovery completed.
  * @param walk - The walk's channels (possibly empty), whether they are the whole lineup, and any classification the caller already performed against the page state
  *   it wants recorded. When it carries none, the still-open page is classified here, which is what every caller that has not already looked does.
- * @param page - The still-open discovery page, inspected only when the result is empty. A first read that stands after its second walk lapsed hands the page that lapse
- *   closed, which a read with channels never inspects.
+ * @param page - The still-open discovery page, classified when the result is empty and read for its sign-in evidence when the validator rejects the result. A
+ *   first read that stands after its second walk lapsed hands the page that lapse closed, whose read fails and answers unconfirmed.
  * @param deps - The injected dependencies; the saved-lineup read and the lineup write both run through this port, and the page's classification on its clock.
  * @returns The walk's login verdict once any classification and state recording completes: confirmed for an accepted walk, whole or short, logged out for the login
- *   wall, and unconfirmed for a consent overlay, a page that explains nothing, or a walk the validator rejects.
+ *   wall, unconfirmed for a consent overlay or a page that explains nothing, and for a walk the validator rejects what answerByGuidePage reads of its page.
  */
 export async function recordDiscoveryOutcome(provider: ProviderModule, walk: GuideWalk, page: Page, deps: PrecachingDeps): Promise<LoginVerdict> {
 
@@ -1100,8 +1851,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
             outcome.evidence);
         } else {
 
-          LOG.warn("%s returned no channels because it needs you to log in (%s). Log in to %s from the alert at the top of PrismCast's web page, or from any %s " +
-            "channel's login icon in the channel table.", name, outcome.evidence, name, name);
+          LOG.warn("%s returned no channels because it needs you to log in (%s)." + LOG_IN_REMEDY, name, outcome.evidence, name, name);
         }
 
         return "loggedOut";
@@ -1134,8 +1884,8 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
    * waiting for the first manual tune. When a provider module defines validatePrecache, defer to it - some services (e.g., Sling) return guide data even without
    * authentication, so a non-empty result alone does not prove paid access.
    *
-   * A walk the validator rejects skips this block: its channels came back without proof of paid access, so the domain's login state stands as it is, a flag
-   * clearing only on a confirmed login or the user's dismissal, and the walk persists nothing.
+   * A walk the validator rejects skips this block: its channels came back without proof of paid access, so the walk persists nothing and takes no read order,
+   * and its page's sign-in evidence answers its login below.
    */
   if(!provider.validatePrecache || provider.validatePrecache(walk.channels)) {
 
@@ -1196,7 +1946,79 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
     return "confirmed";
   }
 
-  return "unconfirmed";
+  return answerByGuidePage(provider, page, deps);
+}
+
+/**
+ * Answers the login of a guide walk whose channels its provider's validator rejects, by one read of the walk's page through readSignInOnce: the page has
+ * settled by the time its walk ends, and a watch would hold the closed page of a stopped walk to its ceiling. The read takes the guide's declared ask pages and
+ * profile picker, reads the guide as the account's own page and never a channel website's, and looks for the record's declared markers. A confirmed reading
+ * marks the state key verified and answers confirmed. A logged-out reading flags the state key only where PrismCast holds login state for it, an entry
+ * standing verified or needing login, since a service never seen signed in may be watched signed out on purpose, as a free-only Sling TV viewer's is: the
+ * flag is read before the mark, so the first flag warns and a standing one logs at debug, as the login wall's does, and the answer is logged out. With no
+ * entry standing it writes nothing, logs at debug and answers unconfirmed, and so does a reading that decides neither or a read that failed. Whatever it
+ * answers, warnOfUnreadMarkers then reads what the read saw at the guide's address.
+ * @param provider - The provider whose walk the validator rejected.
+ * @param page - The walk's page.
+ * @param deps - The injected dependencies, whose clock bounds the read.
+ * @returns The walk's login verdict.
+ */
+async function answerByGuidePage(provider: ProviderModule, page: Page, deps: PrecachingDeps): Promise<LoginVerdict> {
+
+  const { guideUrl, signIn } = provider;
+  const { name, stateKey } = signIn;
+  const answer = await readSignInOnce(page, { askPages: getSiteAskPages(guideUrl), channelWebsite: false, clock: deps.clock, domain: stateKey,
+    markers: declaredMarkers(signIn), picker: getProfilePicker(guideUrl)?.picker });
+  const { reading } = answer;
+
+  let verdict: LoginVerdict = "unconfirmed";
+
+  switch(reading?.verdict) {
+
+    case "confirmed": {
+
+      recordSignInVerdict(stateKey, reading);
+      verdict = "confirmed";
+
+      break;
+    }
+
+    case "loggedOut": {
+
+      if(getDomainAuthState(stateKey) === null) {
+
+        LOG.debug("precache", "%s's guide read found it signed out, which marks nothing while PrismCast holds no login state for it.", name);
+
+        break;
+      }
+
+      const flagged = providerNeedsLogin(provider);
+
+      recordSignInVerdict(stateKey, reading);
+
+      if(flagged) {
+
+        LOG.debug("precache", "%s's guide read found it signed out, and it is already marked as needing login.", name);
+      } else {
+
+        LOG.warn("%s's guide read found it signed out, so it needs you to log in again." + LOG_IN_REMEDY, name, name, name);
+      }
+
+      verdict = "loggedOut";
+
+      break;
+    }
+
+    default: {
+
+      // A reading that decides neither writes nothing. The single read never answers without a reading, which the answer's type allows for the watch alone.
+      break;
+    }
+  }
+
+  warnOfUnreadMarkers(signIn, guideUrl, answer);
+
+  return verdict;
 }
 
 /**
@@ -1279,7 +2101,8 @@ interface WithProviderGuidePageOptions {
 
   /* Runs after the discovery walk completes, with the still-open (and now poll-quiet) page and the walk that stands. Used to record the discovery outcome while
    * the page still holds its evidence. A walk the login watch stopped hands its page as that page closes, with the watch's classification, so nothing reads it.
-   * A first read that stands after its second walk lapsed hands the page that lapse closed, and the recorder reads no page for a read with channels.
+   * A first read that stands after its second walk lapsed hands the page that lapse closed, so a recorder that reads it, for a walk whose channels the
+   * provider's validator rejects, reads nothing there and answers unconfirmed.
    *
    * The walk carries a classification the session already performed and whose page state is the one worth recording. That happens on these paths: a
    * walk the login watch stopped on the provider's login page, the retry's included; an incomplete walk whose page classified as blocked, where no reload is
@@ -1399,14 +2222,14 @@ async function retryIncompleteWalk(options: RetryIncompleteWalkOptions): Promise
  * declaration, the discovery-phase overlay poll, the window sync, and the clock that poll runs on. A caller outside this module hands the helper its own
  * dependency set carrying these members, so the helper's boundary is the one PrecachingDeps already draws rather than a second shape of it.
  */
-export type ProviderPageDeps = Pick<PrecachingDeps, "clock" | "createDiscoveryPage" | "emulateLayoutSurface" | "getCurrentBrowser" | "registerManagedPage" |
+export type BackgroundPageDeps = Pick<PrecachingDeps, "clock" | "createDiscoveryPage" | "emulateLayoutSurface" | "getCurrentBrowser" | "registerManagedPage" |
   "startOverlayHandling" | "syncWindowVisibility" | "unregisterManagedPage">;
 
 /**
- * What the work a provider page is opened for is handed: the page, prepared and loaded, the site profile its URL resolves to, and the stop for the discovery
+ * What the work a background page is opened for is handed: the page, prepared and loaded, the site profile its URL resolves to, and the stop for the discovery
  * overlay poll.
  */
-export interface ProviderPageSession {
+export interface BackgroundPageSession {
 
   // The prepared background page, loaded at the session's URL unless the work navigates it for itself.
   readonly page: Page;
@@ -1420,17 +2243,29 @@ export interface ProviderPageSession {
 }
 
 /**
- * Options for withProviderPage().
+ * Options for withBackgroundPage().
  */
-export interface ProviderPageOptions<T> {
+export interface BackgroundPageOptions<T> {
 
   // Runs the discovery-phase overlay poll from before the page's first load until the work stops it or the session ends. A guide walk runs it, because a cookie
   // banner or a per-site modal over a guide hides the lineup the walk reads; a page whose work reads nothing the page shows leaves it off.
   readonly discoveryOverlay?: boolean;
 
-  // The provider whose page the session opens, recorded under its sign-in record's id as holding a page from the helper's first statement until that page has
-  // closed, its opening included.
-  readonly provider: ProviderModule;
+  // How long the page may hold its holder, in milliseconds from the helper's first statement, declared by work that can outlast heldPageWaitMs. A login check
+  // waiting on a page of its own record waits heldPageWaitMs past the latest end its holder's open pages declared, so it waits through an automatic login's
+  // attempt, which declares its cap here, while a channel browser read keeps its own bound and can fail busy beside it. Absent, the page declares no end and a
+  // check waiting on it keeps its own bound.
+  readonly holdMs?: number;
+
+  // What the session's page is held under, from the helper's first statement until that page has closed, its opening included: the id of a sign-in record for
+  // a page of its service, a provider's guide walk or a sign-in row's reading among them, or the domain of a site no record holds for a page of the site, which no
+  // record's id equals since an id carries no dot.
+  readonly holder: string;
+
+  // Whether the discovery overlay poll may click, handed to the poll, which reads it before each click and clicks nothing on a false answer. An
+  // automatic login hands its give-way here, so the poll on its page clicks nothing once the attempt would give way. Absent, the poll clicks whenever its phase
+  // allows.
+  readonly mayClick?: () => boolean;
 
   // Aborts the session. An abort that lands before the page exists, during the browser's acquisition, ends the session with no page to close; one after it closes
   // the page, which throws any in-progress Puppeteer operation through the work.
@@ -1444,55 +2279,97 @@ export interface ProviderPageOptions<T> {
   readonly waitUntil: Nullable<DocumentReadiness>;
 
   // The work the page is opened for, run once the page is prepared and loaded. Its answer is the session's answer, and its rejection the session's rejection.
-  readonly work: (session: ProviderPageSession) => Promise<T>;
+  readonly work: (session: BackgroundPageSession) => Promise<T>;
 }
 
-/* The providers the shared page helper holds pages for, each under its sign-in record's id with how many of its pages are open, because a page of one provider
- * can be opening while another of its pages is open. A page counts from the helper's first statement until it has closed, its browser acquisition and its
- * opening included, so a reader that checks this and opens its own page in the same turn is never beside a page another reader began opening, and a provider
- * with no page open is absent. Work that must not open a page of a provider beside one already open reads this through isProviderPageHeld.
+/* The holders the shared page helper holds pages for, a sign-in record under its id, a provider's or a row's, and a site no record holds under its domain, each
+ * with how many of its pages are open, because a page of one holder can be opening while another of its pages is open, and the latest end any of those pages
+ * declared, an instant on the helper's clock, or null when none declared one. A page counts from the helper's first statement until it has closed, its browser
+ * acquisition and its opening included, so a reader that checks this and opens its own page in the same turn is never beside a page another reader began
+ * opening, and a holder with no page open is absent, so a declared end leaves with the holder's last release and a page opened after it carries its own or none.
+ * Work that must not open a page of a service beside one already open reads this through isBackgroundPageHeld, and a login check waiting on a page of its own
+ * record reads the end through checkWaitDeadline. holdBackgroundPage and releaseBackgroundPage are its only writers.
  */
-const heldProviderPages = new Map<string, number>();
+const heldBackgroundPages = new Map<string, { readonly count: number; readonly end: Nullable<number> }>();
 
 /**
- * Reports whether the shared page helper holds a page of a provider open or opening: a precache walk, a login check's among them, an on-demand discovery, or any
- * other session opened through withProviderPage, from the helper's first statement until its page has closed.
- * @param id - The id of the provider's sign-in record.
- * @returns True while at least one of the provider's pages is open or opening.
+ * Reports whether the shared page helper holds a page under a holder open or opening: for a sign-in record, a precache walk, a login check's among them, an
+ * on-demand discovery, a sign-in row's page reading, or any other session opened through withBackgroundPage under the record's id, from the helper's first
+ * statement until its page has closed.
+ * @param id - The holder: the id of a sign-in record, or a site's domain.
+ * @returns True while at least one of the holder's pages is open or opening.
  */
-export function isProviderPageHeld(id: string): boolean {
+export function isBackgroundPageHeld(id: string): boolean {
 
-  return heldProviderPages.has(id);
+  return heldBackgroundPages.has(id);
 }
 
-/* The waiters for each provider's next notice, under its sign-in record's id, the key deleted when its last waiter leaves. A notice is a release that leaves none
- * of the provider's pages open, or a background read of the provider recording itself: the moments a channel browser request waiting for another page of the
- * service to close reads the service again, to open its own page or to join that read. A waiter is told rather than polling the held state, so it wakes as the
- * page closes.
+/* The waiters for each sign-in record's next notice, under its id, the key deleted when its last waiter leaves. A notice is a release that leaves none of the
+ * record's pages open, or a background read of a provider recording itself: the moments a channel browser request or a login check waiting for another page of
+ * the service to close reads the service again, to open its own page or to join that read. A waiter is told rather than polling the held state, so it wakes as
+ * the page closes.
  */
-const providerPageWaiters = new Map<string, Set<() => void>>();
+const backgroundPageWaiters = new Map<string, Set<() => void>>();
 
 /**
- * Gives a provider's notice: tells every waiter of the provider, each of which leaves the provider's set as its wait settles.
- * @param id - The id of the provider's sign-in record.
+ * Gives a holder's notice: tells every waiter of the holder, each of which leaves the holder's set as its wait settles. Only a sign-in record is waited on, a
+ * provider's or a row's, so a site's notice finds no waiter.
+ * @param id - The holder: the id of a sign-in record, or a site's domain.
  */
-function noticeProviderPage(id: string): void {
+function noticeBackgroundPage(id: string): void {
 
-  for(const wake of Array.from(providerPageWaiters.get(id) ?? [])) {
+  for(const wake of Array.from(backgroundPageWaiters.get(id) ?? [])) {
 
     wake();
   }
 }
 
-/* What the wait for another page of a provider to close allows beyond the document load's ceiling. The longest page a channel browser read waits on is a session
- * renewal's, whose load holds while the page makes progress up to that ceiling and whose hold, last read, sign-in check and close fit inside this allowance with
- * a margin, so a read beside such a page waits out the page rather than failing on one whose load ran long.
+/**
+ * Counts a page of a holder as open from the shared page helper's first statement: the holder's count one higher, and its end the later of the end its open
+ * pages declared and the one this page declares, so a page declaring none leaves the end as it stands.
+ * @param holder - The holder: the id of a sign-in record, or a site's domain.
+ * @param end - The end the page declares, an instant on the helper's clock, or null when it declares none.
+ */
+function holdBackgroundPage(holder: string, end: Nullable<number>): void {
+
+  const held = heldBackgroundPages.get(holder);
+  const kept = held?.end ?? null;
+
+  heldBackgroundPages.set(holder, { count: (held?.count ?? 0) + 1, end: ((kept === null) || ((end !== null) && (end > kept))) ? end : kept });
+}
+
+/**
+ * Gives a holder's page back once it has closed. The release that leaves none of the holder's pages open drops the holder's record, its declared end with it,
+ * and gives the holder's notice, so whoever waits to open a page of their own is told.
+ * @param holder - The holder: the id of a sign-in record, or a site's domain.
+ */
+function releaseBackgroundPage(holder: string): void {
+
+  const held = heldBackgroundPages.get(holder);
+
+  if(held && (held.count > 1)) {
+
+    heldBackgroundPages.set(holder, { ...held, count: held.count - 1 });
+
+    return;
+  }
+
+  heldBackgroundPages.delete(holder);
+  noticeBackgroundPage(holder);
+}
+
+/* What the wait for another page of a sign-in record's service to close allows beyond the document load's ceiling. The longest page a channel browser read
+ * waits on is a session renewal's, whose load holds while the page makes progress up to that ceiling and whose hold, last read, sign-in check and close fit
+ * inside this allowance with a margin, so a read beside such a page waits out the page rather than failing on one whose load ran long.
  */
 const HELD_PAGE_ALLOWANCE_MS = 50000;
 
 /**
- * The bound on a wait for another page of a provider to close: the document load's default ceiling, which a session renewal's load runs under, plus the
- * held-page allowance. This is the one home of that bound, read when a wait starts.
+ * The bound on a wait for another page of a sign-in record's service to close: the document load's default ceiling, which a session renewal's load runs
+ * under, plus the held-page allowance. This is the one home of that bound, read when a wait starts. A channel browser read waits this bound alone, so beside
+ * an automatic login's attempt, which can run past it, the read can fail busy. A login check waits through its own record's attempt instead: its wait runs to
+ * this bound past the end the attempt's page declared, when that is later, through checkWaitDeadline, and the requested reads queued behind a provider's check
+ * wait with it, for up to the attempt's cap plus this bound.
  * @returns The bound, in milliseconds.
  */
 export function heldPageWaitMs(): number {
@@ -1501,9 +2378,25 @@ export function heldPageWaitMs(): number {
 }
 
 /**
- * Options for awaitProviderPageNotice().
+ * When a login check's wait for another page of its own record runs out: the later of the check's own bound and heldPageWaitMs past the latest end the
+ * record's open pages declared, read at each turn of the wait. A page that declares no end, a session renewal's or a guide walk's among them, leaves the check
+ * its own bound, so only a page declaring a longer hold, as an automatic login's attempt declares its cap, holds the check longer. A channel browser read never
+ * reads this, and waits its own bound.
+ * @param id - The id of the check's sign-in record.
+ * @param bound - The check's own bound, heldPageWaitMs from its first held finding, an instant on the dependencies' clock.
+ * @returns The instant the check's wait runs out.
  */
-export interface ProviderPageNoticeOptions {
+function checkWaitDeadline(id: string, bound: number): number {
+
+  const end = heldBackgroundPages.get(id)?.end ?? null;
+
+  return (end === null) ? bound : Math.max(bound, end + heldPageWaitMs());
+}
+
+/**
+ * Options for awaitBackgroundPageNotice().
+ */
+export interface BackgroundPageNoticeOptions {
 
   // The clock the wait's bound runs on.
   readonly clock: Clock;
@@ -1516,26 +2409,26 @@ export interface ProviderPageNoticeOptions {
 }
 
 /**
- * Waits for a provider's next notice: the release that leaves none of its pages open, or a background read of it recording itself. The waiter joins the
- * provider's set in the synchronous part of this call, so a caller that reads the held state and calls this in the same turn misses no notice between the two.
- * Resolves true at the notice and false when the bound lapses first, and rejects with the signal's reason when the signal aborts or had already aborted. A
- * lapse and an abort can land together and resolve false, so a caller reads its own signal after a false answer. On every exit the waiter leaves the set, the
- * provider's key going with the last waiter, and the notice is settled, so no wait leaves a listener on the caller's signal, however long that signal lives.
- * @param id - The id of the provider's sign-in record.
- * @param options - The clock, the abort signal and the bound. See ProviderPageNoticeOptions.
- * @returns True at the provider's next notice, false when the bound lapsed first.
+ * Waits for a sign-in record's next notice: the release that leaves none of its pages open, or a background read of its provider recording itself. The waiter
+ * joins the record's set in the synchronous part of this call, so a caller that reads the held state and calls this in the same turn misses no notice between
+ * the two. Resolves true at the notice and false when the bound lapses first, and rejects with the signal's reason when the signal aborts or had already aborted.
+ * A lapse and an abort can land together and resolve false, so a caller reads its own signal after a false answer. On every exit the waiter leaves the set, the
+ * record's key going with the last waiter, and the notice is settled, so no wait leaves a listener on the caller's signal, however long that signal lives.
+ * @param id - The id of the sign-in record.
+ * @param options - The clock, the abort signal and the bound. See BackgroundPageNoticeOptions.
+ * @returns True at the record's next notice, false when the bound lapsed first.
  */
-export async function awaitProviderPageNotice(id: string, { clock, signal, timeoutMs }: ProviderPageNoticeOptions): Promise<boolean> {
+export async function awaitBackgroundPageNotice(id: string, { clock, signal, timeoutMs }: BackgroundPageNoticeOptions): Promise<boolean> {
 
   const notice = Promise.withResolvers<boolean>();
   const wake = (): void => {
 
     notice.resolve(true);
   };
-  const waiters = providerPageWaiters.get(id) ?? new Set<() => void>();
+  const waiters = backgroundPageWaiters.get(id) ?? new Set<() => void>();
 
   waiters.add(wake);
-  providerPageWaiters.set(id, waiters);
+  backgroundPageWaiters.set(id, waiters);
 
   try {
 
@@ -1548,36 +2441,36 @@ export async function awaitProviderPageNotice(id: string, { clock, signal, timeo
 
     if(waiters.size === 0) {
 
-      providerPageWaiters.delete(id);
+      backgroundPageWaiters.delete(id);
     }
   }
 }
 
 /**
- * Opens a prepared background page of a provider at a URL, runs the work it was opened for, and cleans the page up. This is the single owner of a provider's
- * background page session, shared by the guide walks and by any other background work on a provider's site: it asks the browser layer's creator for the page and
- * holds everything that happens to it afterwards - the abort mechanics (close-on-abort plus the pre-navigation early-abort), the audio-mute override,
+ * Opens a prepared background page at a URL, runs the work it was opened for, and cleans the page up. This is the single owner of a background page session,
+ * shared by the guide walks and by any other background work on a provider's site or on a site no provider owns: it asks the browser layer's creator for the page
+ * and holds everything that happens to it afterwards - the abort mechanics (close-on-abort plus the pre-navigation early-abort), the audio-mute override,
  * managed-page registration, the layout surface, the optional discovery-phase overlay poll that dismisses cookie banners and per-site modals, the strategy's
- * preparation, the load, the record of the provider holding a page, and the close.
+ * preparation, the load, the record of the holder holding a page with the end the page declares, and the close.
  *
- * The provider's hold is the first statement and the browser acquisition the first await, so the hold and the acquisition each run in the caller's turn, with
- * nothing awaited before the acquisition. A reader that checks isProviderPageHeld and calls this in the same turn never opens a page beside another reader's,
+ * The holder's hold is the first statement and the browser acquisition the first await, so the hold and the acquisition each run in the caller's turn, with
+ * nothing awaited before the acquisition. A reader that checks isBackgroundPageHeld and calls this in the same turn never opens a page beside another reader's,
  * an opening one included, and a caller that checks for a connected browser immediately before the call never has the helper acquire a browser that check found
  * gone. That is how a scheduler that must never launch Chrome opens its pages through the same acquisition the on-demand discovery uses to launch one. One
  * finally gives the hold back on every exit - a failed acquisition, page creation or window sync among them - once the page, when one was created, has closed,
- * and a release that leaves none of the provider's pages open gives the provider's notice.
- * @param options - The provider, the URL, the load's wait, the optional overlay poll and abort signal, and the work. See ProviderPageOptions.
+ * and a release that leaves none of the holder's pages open drops the end its pages declared and gives the holder's notice.
+ * @param options - The holder, the hold it declares, the URL, the load's wait, the optional overlay poll with its click gate and abort signal, and the work. See
+ *   BackgroundPageOptions.
  * @param deps - The injected browser and overlay-poll dependencies; defaults to defaultPrecachingDeps.
  * @returns The work's answer.
  */
-export async function withProviderPage<T>({ discoveryOverlay = false, provider, signal, url, waitUntil, work }: ProviderPageOptions<T>,
-  deps: ProviderPageDeps = defaultPrecachingDeps): Promise<T> {
+export async function withBackgroundPage<T>({ discoveryOverlay = false, holdMs, holder, mayClick, signal, url, waitUntil, work }: BackgroundPageOptions<T>,
+  deps: BackgroundPageDeps = defaultPrecachingDeps): Promise<T> {
 
-  const { id } = provider.signIn;
-
-  // The page is the provider's from here until it has closed, its acquisition and opening included, and the finally gives the record back on every path out,
-  // so a provider's count never outlives its pages.
-  heldProviderPages.set(id, (heldProviderPages.get(id) ?? 0) + 1);
+  // The page is the holder's from here until it has closed, its acquisition and opening included, and the finally gives the record back on every path out,
+  // so a holder's count never outlives its pages. A declared hold counts from here on the clock every check's wait reads, so the end it sets comes before the
+  // end of the work it covers by however long the page took to prepare, which the heldPageWaitMs a check waits past that end covers.
+  holdBackgroundPage(holder, (holdMs === undefined) ? null : (deps.clock.now() + holdMs));
 
   // The page from its creation on, which the finally closes. An exit before the creation has no page to close.
   let page: Nullable<Page> = null;
@@ -1664,10 +2557,10 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
 
     // Launch the discovery-phase overlay poll before navigation: a provider that navigates inside its own walk does so after this, and the tick-error taxonomy lets
     // the poll survive that navigation. The phase's window is the backstop; the work's stop is the terminator. The page is not a tune, so the phase forbids the
-    // embed-gate accept - only cookie rejection and per-site modal dismissal run here.
+    // embed-gate accept - only cookie rejection and per-site modal dismissal run here, each click first reading the session's click gate when it has one.
     if(discoveryOverlay) {
 
-      void deps.startOverlayHandling(page, profile, { clock: deps.clock, phase: "discovery", signal: overlayController.signal });
+      void deps.startOverlayHandling(page, profile, { clock: deps.clock, mayClick, phase: "discovery", signal: overlayController.signal });
     }
 
     // Prepare the page for its strategy before anything loads a document on it, the provider's own navigation included, so the page meets the same installs a
@@ -1701,18 +2594,9 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
       }
     }
 
-    // The release comes after the close, so a provider's count covers its page until the page is gone, and the release that leaves none of its pages open tells
+    // The release comes after the close, so a holder's count covers its page until the page is gone, and the release that leaves none of its pages open tells
     // whoever waits to open one of their own.
-    const held = (heldProviderPages.get(id) ?? 1) - 1;
-
-    if(held > 0) {
-
-      heldProviderPages.set(id, held);
-    } else {
-
-      heldProviderPages.delete(id);
-      noticeProviderPage(id);
-    }
+    releaseBackgroundPage(holder);
 
     // Settle the shared browser window against the policy now that the work is done. The acquisition may have relaunched Chrome, which leaves that window as the
     // launch left it, and a walk runs long enough to span a login session's start or end; the pass is unconditional because the policy already accounts for a
@@ -1722,7 +2606,7 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
 }
 
 /**
- * Walks a provider's guide on a page from withProviderPage, under the discovery-phase overlay poll, and records nothing itself, its place in the read order
+ * Walks a provider's guide on a page from withBackgroundPage, under the discovery-phase overlay poll, and records nothing itself, its place in the read order
  * included: the afterWalk hook is where each caller records the outcome, through the recorder, which orders the read it accepts. This is the one discovery walk
  * the precache cycle and the /services/:slug/channels endpoint share. The overlay poll is stopped the instant the walk completes, so the page is quiet by
  * construction before the afterWalk hook inspects it - a poll still clicking could dismiss the very overlay a classification is about to report. The login
@@ -1742,10 +2626,10 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
 
   const { afterWalk, signal } = options;
 
-  return withProviderPage({
+  return withBackgroundPage({
 
     discoveryOverlay: true,
-    provider,
+    holder: provider.signIn.id,
     signal,
     url: provider.guideUrl,
 
@@ -1838,7 +2722,7 @@ export async function precacheService(provider: ProviderModule, options: Precach
   const read = { id: provider.signIn.id, promise: readServiceGuide(provider, options, deps) };
 
   backgroundRead = read;
-  noticeProviderPage(read.id);
+  noticeBackgroundPage(read.id);
 
   try {
 
@@ -2038,9 +2922,9 @@ function holdCheckRetries(unread: readonly (readonly [ string, OwedRead ])[]): v
  * The check's cause takes that identity, and the overloads hold it to that cause alone: a check's cause cannot be passed without it, and every other cause keeps
  * the plain form a caller outside this module, which never arms a check's re-attempt, passes and its stand-ins take.
  *
- * It arms nothing during a shutdown, and nothing for a read that fell short on a service whose recorded outcome left it flagged as needing login: that is the
- * login wall, which another walk cannot get past until the user logs in, and that login's own check reads the service then. A failed re-attempt never calls it,
- * so a standing problem gets its one more pass and no loop.
+ * It arms nothing during a shutdown, and nothing for a read that fell short on a service whose recorded outcome left it flagged as needing login: another walk
+ * would meet the same lapsed login until the user logs in, at the login wall or on a page showing the service signed out, and that login's own check reads
+ * the service then. A failed re-attempt never calls it, so a standing problem gets its one more pass and no loop.
  * @param provider - The provider owed a read.
  * @param cause - Why the provider is owed a read: a login check that could not confirm its login, deferred, a read short of the whole lineup, or a read that rejected.
  * @param deps - The injected dependencies, handed to the pass this arms; defaults to defaultPrecachingDeps.
@@ -2165,7 +3049,7 @@ async function walkService(provider: ProviderModule, deps: PrecachingDeps): Prom
  */
 function deferForHeldPage(provider: ProviderModule, deps: PrecachingDeps): boolean {
 
-  if(!isProviderPageHeld(provider.signIn.id)) {
+  if(!isBackgroundPageHeld(provider.signIn.id)) {
 
     return false;
   }
@@ -2253,7 +3137,7 @@ async function awaitHeldPageUnderController(provider: ProviderModule, deadline: 
 
   try {
 
-    if(await awaitProviderPageNotice(provider.signIn.id, { clock: deps.clock, signal: controller.signal, timeoutMs: Math.max(0, deadline - deps.clock.now()) })) {
+    if(await awaitBackgroundPageNotice(provider.signIn.id, { clock: deps.clock, signal: controller.signal, timeoutMs: Math.max(0, deadline - deps.clock.now()) })) {
 
       return "notice";
     }
@@ -2295,10 +3179,14 @@ async function awaitHeldPageUnderController(provider: ProviderModule, deadline: 
  * deferred re-attempt, and one that falls short of the whole lineup or rejects arms the re-attempt by its cause, as a cycle's does. A login check stays on the queue
  * until its walk starts or it answers, so a gate that ends the run leaves it queued for the next: one a confirmed read answered since its request answers confirmed
  * without a walk; one past that has started, so the run tells the observer it is checking, once, the first time it gets that far; one whose service has another page
- * open waits for that page to close, its deadline fixed at heldPageWaitMs from its first held finding in the run, and runs the turn again from its first gate at each
- * notice, a lapse answering unconfirmed; and its walk answers the recorder's verdict, a failed walk unconfirmed, and a walk short of the whole lineup arms the
- * re-attempt whatever verdict it answers. A stopped walk or wait answers nothing, and so does a walk a newer request for its service overtook, which arms no re-attempt,
- * because only a service's newest check answers.
+ * open waits for that page to close, to the later of its own bound, fixed at heldPageWaitMs from its first held finding in the run, and heldPageWaitMs past the end
+ * a page of its record declared, read at each turn, and runs the turn again from its first gate at each notice, a lapse answering unconfirmed; and its walk answers
+ * the recorder's verdict, a failed walk unconfirmed, and a walk short of the whole lineup arms the re-attempt whatever verdict it answers. A stopped walk or wait
+ * answers nothing, and so does a walk a newer request for its service overtook, which arms no re-attempt, because only a service's newest check answers.
+ *
+ * So a check waits through its own record's automatic login, whose page declares the attempt's cap, while a channel browser read beside that login can fail
+ * busy. The run takes one turn at a time and reorders nothing around a waiting check, so every check and pick queued behind it waits with it, for up to the
+ * attempt's cap plus heldPageWaitMs where a page declaring no end holds it for heldPageWaitMs.
  *
  * The run reads the queue live, so a read requested while it runs is read in the same run, a check ahead of the picks, and a pick withdrawn before its turn is
  * not. Its release hands on any scope that waited and never runs the queue.
@@ -2309,13 +3197,14 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
   precacheInProgress = true;
 
-  /* When each check's wait for another page of its service to close runs out, by the id of the service's sign-in record: the instant on the clock fixed at the
-   * check's first held finding in this run, so the turns a notice runs again spend one bound. A check that leaves the queue through the run takes its deadline
-   * with it, and a check's announcement drops whatever deadline its id holds, so a check of the service answered outside the run, by a request that found no
-   * browser or an impaired one, never hands what is left of its bound to a check queued after it. A run that ends leaves them all, so the next run starts each
-   * bound again at its first held finding.
+  /* Each check's own bound on its wait for another page of its service to close, by the id of the service's sign-in record: the instant on the clock fixed at
+   * the check's first held finding in this run, so the turns a notice runs again spend one bound. Each turn waits to the later of it and heldPageWaitMs past the
+   * end the record's open pages declared, read afresh, so the bound stands for a page that declares none while a check waits through an automatic login's
+   * declared hold. A check that leaves the queue through the run takes its bound with it, and a check's announcement drops whatever bound its id holds, so a
+   * check of the service answered outside the run, by a request that found no browser or an impaired one, never hands what is left of its bound to a check
+   * queued after it. A run that ends leaves them all, so the next run starts each bound again at its first held finding.
    */
-  const heldDeadlines = new Map<string, number>();
+  const heldBounds = new Map<string, number>();
 
   try {
 
@@ -2408,35 +3297,36 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
       if((lastSuccessOrder.get(id) ?? 0) > queued.order) {
 
         requestedReads.delete(id);
-        heldDeadlines.delete(id);
+        heldBounds.delete(id);
 
         LOG.debug("precache", "The %s login check was answered by a guide read made after the login window closed.", provider.signIn.name);
-        answerLoginCheck(provider, queued.order, "confirmed");
+        answerLoginCheck(provider.signIn, queued.order, "confirmed", "guide");
 
         continue;
       }
 
-      // The check has started, so the observer hears of it here, once, and the mark stays on the entry for every later turn that gate sends it back to. Its bound
-      // starts at its own first held finding, never at the one an earlier check of the service left.
+      // The check has started, so the observer hears of it here, once, and the mark stays on the entry for every later turn that gate sends it back to. Its own
+      // bound starts at its own first held finding, never at the one an earlier check of the service left, and its wait runs past that bound only while a page of
+      // its record declares a later end, as its record's automatic login does.
       if(!queued.announced) {
 
         requestedReads.set(id, { ...queued, announced: true });
-        heldDeadlines.delete(id);
-        tellLoginCheck(provider, "checking");
+        heldBounds.delete(id);
+        tellLoginCheck(provider.signIn, "checking");
       }
 
       // Another page of the service open or opening holds the check until that page closes, so its walk never contends with that page for the session. The
       // held state and the wait are read in the same turn, and every notice runs the turn again from its first gate.
-      if(isProviderPageHeld(id)) {
+      if(isBackgroundPageHeld(id)) {
 
-        const deadline = heldDeadlines.get(id) ?? (deps.clock.now() + heldPageWaitMs());
+        const bound = heldBounds.get(id) ?? (deps.clock.now() + heldPageWaitMs());
 
-        heldDeadlines.set(id, deadline);
+        heldBounds.set(id, bound);
 
         LOG.debug("precache", "The %s login check is waiting for another page of its site to close.", provider.signIn.name);
 
         // eslint-disable-next-line no-await-in-loop
-        const waited = await awaitHeldPageUnderController(provider, deadline, deps);
+        const waited = await awaitHeldPageUnderController(provider, checkWaitDeadline(id, bound), deps);
 
         /* A lapse spends the check's bound and answers it unconfirmed while its entry is still marked announced, as the waited check's is, a later login end for
          * the service merged into it included. The answer is the live entry's, since a login end merged into the waited check gave it a newer identity than the
@@ -2445,7 +3335,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
          */
         if(waited === "lapse") {
 
-          heldDeadlines.delete(id);
+          heldBounds.delete(id);
 
           const current = requestedReads.get(id);
 
@@ -2453,7 +3343,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
             requestedReads.delete(id);
 
-            if(answerLoginCheck(provider, current.order, "unconfirmed")) {
+            if(answerLoginCheck(provider.signIn, current.order, "unconfirmed", "guide")) {
 
               armDeferredRetry(provider, "check", deps, current.order);
             }
@@ -2464,7 +3354,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
       }
 
       requestedReads.delete(id);
-      heldDeadlines.delete(id);
+      heldBounds.delete(id);
 
       // eslint-disable-next-line no-await-in-loop
       const outcome = await readUnderController(provider, deps);
@@ -2475,7 +3365,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
         case "read": {
 
-          const answered = answerLoginCheck(provider, queued.order, outcome.verdict);
+          const answered = answerLoginCheck(provider.signIn, queued.order, outcome.verdict, readerOf(outcome));
 
           // A check its read could not confirm keeps its own re-attempt, which answers it again. One it answered on a read short of the whole lineup has its answer,
           // and its service is owed the lineup the read did not deliver.
@@ -2494,7 +3384,7 @@ async function runRequestedReads(deps: PrecachingDeps): Promise<void> {
 
           logFailedRead(provider, outcome.error, "requested");
 
-          if(answerLoginCheck(provider, queued.order, "unconfirmed")) {
+          if(answerLoginCheck(provider.signIn, queued.order, "unconfirmed", "guide")) {
 
             armDeferredRetry(provider, "check", deps, queued.order);
           }
@@ -2640,7 +3530,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
       // A service PrismCast does not count as in use is owed nothing, so the pass reads that at each service's turn, as the cycle does. An entry still owing its
       // login check an answer is the exception: the service is the one the user just logged in to, in use or not.
-      if(!owesCheckAnswer(id, owedRead) && !isProviderInUse(provider)) {
+      if(!owesCheckAnswer(id, owedRead) && !isSignInInUse(provider.signIn)) {
 
         LOG.debug("precache", "Skipping the deferred re-attempt for %s: PrismCast no longer counts it as in use.", provider.label);
 
@@ -2654,7 +3544,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
         // A login check's pass that a confirmed read settled answers the check with that read, as a requested run answers a check a read made since its request.
         if(owedRead.check !== null) {
 
-          answerLoginCheck(provider, owedRead.check, "confirmed");
+          answerLoginCheck(provider.signIn, owedRead.check, "confirmed", "guide");
         }
 
         continue;
@@ -2683,7 +3573,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
       // A page of the service's site already open - an on-demand discovery, or a session renewal - defers the service alone, keeping its failure order and its
       // mark, and the pass goes on to the services behind it.
-      if(isProviderPageHeld(id)) {
+      if(isBackgroundPageHeld(id)) {
 
         LOG.debug("precache", "Deferring the precache for %s: another page of its site is open.", provider.label);
         armRetrySlot(new Map([[ id, owedRead ]]), deps);
@@ -2726,10 +3616,11 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
             succeeded++;
           }
 
-          // A login check's pass answers the check with the recorder's verdict, which is what tells a walk the validator rejects apart from a confirmed login.
+          // A login check's pass answers the check with the recorder's verdict, in the lines of what answered it, since a walk the validator rejects is answered by
+          // its page.
           if(owedRead.check !== null) {
 
-            answerLoginCheck(provider, owedRead.check, outcome.verdict);
+            answerLoginCheck(provider.signIn, owedRead.check, outcome.verdict, readerOf(outcome));
           }
 
           break;
@@ -2756,7 +3647,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
           if(owedRead.check !== null) {
 
-            answerLoginCheck(provider, owedRead.check, "unconfirmed");
+            answerLoginCheck(provider.signIn, owedRead.check, "unconfirmed", "guide");
           }
 
           break;
@@ -2859,13 +3750,13 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
     return;
   }
 
-  // The services the cycle walks: the provider registry's, in its order, that the scope admits and isProviderInUse counts as in use when the cycle fires. A
+  // The services the cycle walks: the provider registry's, in its order, that the scope admits and isSignInInUse counts as in use when the cycle fires. A
   // scope that admits none walks nothing and announces nothing.
   const slugs = deps.getProviderSlugs().filter((slug) => {
 
     const provider = deps.getProviderBySlug(slug);
 
-    return ((scope.kind === "all") || scope.slugs.has(slug)) && (provider !== undefined) && isProviderInUse(provider);
+    return ((scope.kind === "all") || scope.slugs.has(slug)) && (provider !== undefined) && isSignInInUse(provider.signIn);
   });
 
   if(slugs.length === 0) {
@@ -2920,7 +3811,7 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
 
       // Skip a service PrismCast does not count as in use. That is read at each turn rather than once when the cycle fired, because a list save, a login or
       // an expiry can change it while a cycle walks.
-      if(!isProviderInUse(provider)) {
+      if(!isSignInInUse(provider.signIn)) {
 
         LOG.debug("precache", "Skipping precache for %s: PrismCast no longer counts it as in use.", provider.label);
 
@@ -3050,11 +3941,12 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
   }
 }
 
-/* Test-only export barrel. The waiters for a provider's notice are module state no production reader needs, and no public surface shows whether a waiter left
- * its set, since a waiter left behind changes no answer. The suite reads that through this named export. Production code must not import from this barrel; its
- * shape is not stable and its presence in the module carries no API guarantee.
+/* Test-only export barrel. The waiters for a provider's notice and the controllers of the site readings are module state no production reader needs, and no
+ * public surface shows whether a waiter left its set or a reading dropped its controller, since one left behind changes no answer. The suite reads each through
+ * this named export. Production code must not import from this barrel; its shape is not stable and its presence in the module carries no API guarantee.
  */
 export const __internalForTests = {
 
-  hasProviderPageWaiters: (id: string): boolean => providerPageWaiters.has(id)
+  hasBackgroundPageWaiters: (id: string): boolean => backgroundPageWaiters.has(id),
+  hasSiteReading: (domain: string): boolean => siteReadings.has(domain)
 };

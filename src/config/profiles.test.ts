@@ -1,18 +1,24 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * profiles.test.ts: Unit tests for the profile resolution module. The module resolves a URL to its domain configuration by the full-hostname-before-concise-domain
- * precedence, composes inheritance chains, resolves URL- and channel-level overrides, and gates the validation of inheritance cycles and missing references at
- * startup. We exercise every resolution path and every error-collection branch of validateProfiles. The user-profile/domain registry is left at its default
- * (empty) state so resolution exercises only the static builtin tables. categorizeProfiles, the grouping of the UI listing by declared category, is exercised
- * as a pure function over literal ProfileInfo entries: one bucket per PROFILE_CATEGORIES entry, each profile in exactly one bucket in input order, and fresh
- * arrays that leave the input untouched.
+ * precedence and a login's page through the one login page override, composes inheritance chains, resolves URL- and channel-level overrides, and gates the
+ * validation of inheritance cycles and missing references at startup. We exercise every resolution path and every error-collection branch of validateProfiles.
+ * The user-profile/domain registry is left at its default (empty) state, so resolution exercises only the static builtin tables, save in the login page rows
+ * that land a user mapping through its store on a data directory of their own and remove it with the row. categorizeProfiles, the grouping of the UI listing
+ * by declared category, is exercised as a pure function over literal ProfileInfo entries: one bucket per PROFILE_CATEGORIES entry, each profile in exactly one
+ * bucket in input order, and fresh arrays that leave the input untouched.
  */
-import { categorizeProfiles, getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveProfile, validateProfiles } from "./profiles.ts";
+import { categorizeProfiles, getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveLoginPage, resolveProfile,
+  validateProfiles } from "./profiles.ts";
 import { describe, test } from "node:test";
 import { DEFAULT_SITE_PROFILE } from "./sites.ts";
 import { PROFILE_CATEGORIES } from "../types/index.ts";
 import type { ProfileInfo } from "./profiles.ts";
 import assert from "node:assert/strict";
+import { initializeDataDir } from "./paths.ts";
+import { mutateProfiles } from "./userProfiles.ts";
+import os from "node:os";
+import { withTempDir } from "../testing.helpers.ts";
 
 /* makeProfileInfo builds a minimal ProfileInfo literal. Tests pass overrides for the fields they care about. The category default is "special" so plain
  * makeProfileInfo() calls produce something that lands in a single visible bucket without polluting the others.
@@ -149,6 +155,74 @@ describe("getDomainConfig", () => {
   test("returns undefined for an empty string", () => {
 
     assert.equal(getDomainConfig(""), undefined);
+  });
+});
+
+describe("resolveLoginPage", () => {
+
+  test("answers the login page a builtin row declares for the URL's domain", () => {
+
+    // Fox One's row declares its home page as its login page, so a login started on its player page opens the home page.
+    assert.equal(resolveLoginPage("https://www.fox.com/live/channels"), "https://www.fox.com");
+  });
+
+  test("answers the URL itself when its domain's row declares no login page, and when no row matches", () => {
+
+    assert.equal(resolveLoginPage("https://www.nbc.com/live"), "https://www.nbc.com/live", "a row with no login page leaves the URL");
+    assert.equal(resolveLoginPage("https://example.example/live"), "https://example.example/live", "and so does a URL no row matches");
+  });
+
+  test("answers a user mapping's own login page ahead of the builtin row's", async () => {
+
+    // The mapping lands through the user profile store on a data directory of its own, as a user's saved mapping would, and leaves with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.hulu.com"] = { loginUrl: "https://www.hulu.com/welcome", profile: "huluLive" };
+        });
+
+        assert.equal(resolveLoginPage("https://www.hulu.com/live"), "https://www.hulu.com/welcome", "the mapping's own login page opens");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.hulu.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+
+  test("answers the builtin row's login page under a user full-hostname mapping that declares none, while getDomainConfig answers the mapping", async () => {
+
+    // The mapping lands through the user profile store on a data directory of its own, as a user's saved mapping would, and leaves with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.hulu.com"] = { profile: "fullscreenApi", service: "Mapped Hulu" };
+        });
+
+        assert.equal(getDomainConfig("https://www.hulu.com/live")?.service, "Mapped Hulu", "the domain lookup answers the user mapping");
+        assert.equal(resolveLoginPage("https://www.hulu.com/live"), "https://www.hulu.com/hub/home", "while the login opens the builtin row's login page");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.hulu.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
   });
 });
 

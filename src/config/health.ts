@@ -41,15 +41,19 @@ import { tuningOf } from "./channelIdentity.ts";
  *    per-source results, so the tunes after an upgrade record them again.
  *
  * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
- *    on any channel from a domain, a validated channel discovery for the domain's service, or a session renewal that finds the login live turns the entire domain
- *    green. Needs-sign-in is proven by inspection: a tune that fails, a discovery that returns zero channels, and a session renewal that finds no session each read
- *    the page they landed on while it is still open, and only a confirmed reading of the provider's login page, or of the provider's own site holding no session,
- *    sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. A
- *    needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on the user's dismissal of the service's login alert,
- *    which removes it back to unknown, and on nothing else: a non-empty discovery that cannot prove paid access leaves it standing, because channels coming back
- *    without that proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for something besides a login
- *    carries that ask, and one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of the flag reads an entry
- *    as a login whatever it carries, and the login alert's words read the ask.
+ *    on any channel from a domain other than a channel website, which plays previews to a viewer who is not signed in, a validated channel discovery for the
+ *    domain's service, a session renewal that finds the login live, or a reading of a site's own page, or of the page of a discovery whose channels the
+ *    provider's validator rejects, that finds it signed in turns the entire domain green. Needs-sign-in is proven by inspection: a tune that fails, a discovery
+ *    that returns zero channels, a discovery whose channels the validator rejects, a session renewal that finds no session and an automatic login that stops on
+ *    a page asking a person for something besides a login each read the page they landed on while it is still open, and only a confirmed reading of the
+ *    provider's login page, of the provider's own site holding no session, or of a rejected discovery's page showing it signed out where an entry already
+ *    stands, sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would
+ *    need. A needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on a person's own act, the user's dismissal
+ *    of the service's login alert or the close of a site's login window when the reading of the site's page cannot tell, which removes it back to unknown, and on
+ *    nothing else: a non-empty discovery that cannot prove paid access clears it only when its page reads signed in, because channels coming back without that
+ *    proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for something besides a login carries that ask, and
+ *    one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of the flag reads an entry as a login whatever it carries,
+ *    and the login alert's words read the ask.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
@@ -76,10 +80,16 @@ import { tuningOf } from "./channelIdentity.ts";
  *    their own, which none of those touch. The map is keyed by the auth domain of the account the password goes to, the key the domain entries use, carries no
  *    timestamp, and emits no health event. A record is written at once on the store's queue rather than at the debounce, so a crash cannot outrun it. Its end
  *    says how the attempt ended: unfinished as the record is written, or the stop that took its place when the attempt could not finish the login, which reaches
- *    health.json with the debounce, since the record it ends is already there.
+ *    health.json with the debounce, since the record it ends is already there. Every stop waits for a confirmed login check as unfinished does.
+ *
+ *    A too-slow end, written in unfinished's place when the attempt's login page was too slow to load before any password went in, is the one end that leaves
+ *    the way open: the next attempt records a plain unfinished record over it, and it carries the slow tries in a row, which no other end holds, so any other
+ *    end resets the count. A verified mark lifts a too-slow record with its count, and only a too-slow one, inside the flush and the event the mark already
+ *    makes, while a confirmed login check stays the one remover of a record that blocks the next attempt.
  *
  *    Downgrade note: an older binary writing a v6 health file emits only the maps it knows, so its next write drops the map and lifts every record. One that
- *    knows the map but not a stop loads a stopped record as unfinished, so the record still stands.
+ *    knows the map but not a stop loads a stopped record as unfinished, so the record still stands, and one that knows the map but not a too-slow end loads such
+ *    a record as unfinished, so it stands until a confirmed login check.
  *
  * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired and malformed
  * results and domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the
@@ -222,13 +232,21 @@ interface DeliveredSizeEntry {
 }
 
 /**
- * Every way an automatic login attempt is recorded as ending, the one definition the LoginAttemptEnd type and the load's test of a persisted record derive from.
- * Unfinished is the end recordLoginAttempt writes, and the record keeps it, through a crash or a restart, until clearLoginAttempt lifts it. Every other end is a
- * stop, which the automatic login writes through endLoginAttempt in unfinished's place when it could not finish the login: needsPerson when the login page asked
- * for something only a person can give, and unrecognized when the page showed something the automatic login does not recognize. A stopped record stands as an
- * unfinished one does, until a confirmed login check lifts it, so a stop never opens the way to another attempt.
+ * Every stop an automatic login attempt can be recorded as ending in, the one definition the LoginAttemptStop type and isLoginAttemptStop derive from: needsPerson
+ * when the login page asked for something only a person can give, stayedSlow when a slow series reached the automatic login's ceiling of slow tries in a row,
+ * and unrecognized when the page showed something the automatic login does not recognize. A stopped record stands as an unfinished one does, until a confirmed
+ * login check lifts it, so a stop never opens the way to another attempt.
  */
-export const LOGIN_ATTEMPT_ENDS = [ "unfinished", "needsPerson", "unrecognized" ] as const;
+export const LOGIN_ATTEMPT_STOPS = [ "needsPerson", "stayedSlow", "unrecognized" ] as const;
+
+/**
+ * Every way an automatic login attempt is recorded as ending, the one definition the LoginAttemptEnd type and the load's test of a persisted record derive from.
+ * Unfinished is the end recordLoginAttempt writes, and the record keeps it, through a crash or a restart, until clearLoginAttempt lifts it. A stop, one of
+ * LOGIN_ATTEMPT_STOPS, is written through endLoginAttempt in unfinished's place when the attempt could not finish the login, and waits for a confirmed login
+ * check as unfinished does. TooSlow is written through endLoginAttemptTooSlow when the attempt's login page was too slow to load: it carries the slow tries in a
+ * row and leaves the way open, so the next attempt records over it.
+ */
+export const LOGIN_ATTEMPT_ENDS = [ "unfinished", ...LOGIN_ATTEMPT_STOPS, "tooSlow" ] as const;
 
 /**
  * How an automatic login attempt is recorded as ending, one of LOGIN_ATTEMPT_ENDS.
@@ -236,14 +254,17 @@ export const LOGIN_ATTEMPT_ENDS = [ "unfinished", "needsPerson", "unrecognized" 
 export type LoginAttemptEnd = typeof LOGIN_ATTEMPT_ENDS[number];
 
 /**
- * Why an automatic login attempt stopped short of a submitted login: every end LOGIN_ATTEMPT_ENDS holds but unfinished.
+ * Why an automatic login attempt stopped short of a submitted login, one of LOGIN_ATTEMPT_STOPS.
  */
-export type LoginAttemptStop = Exclude<LoginAttemptEnd, "unfinished">;
+export type LoginAttemptStop = typeof LOGIN_ATTEMPT_STOPS[number];
 
 interface LoginAttemptEntry {
 
   // How the attempt is recorded as ending. The record reads no time, so it carries no timestamp.
   end: LoginAttemptEnd;
+
+  // The slow tries in a row a too-slow end carries, a positive whole number, written with that end alone.
+  slowTries?: number;
 }
 
 interface HealthState {
@@ -443,14 +464,22 @@ const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> =
 // Returns true when a value is an end LOGIN_ATTEMPT_ENDS holds.
 const isLoginAttemptEnd = (value: unknown): value is LoginAttemptEnd => (LOGIN_ATTEMPT_ENDS as readonly unknown[]).includes(value);
 
-/* Adopts a persisted login attempt record at the load boundary. A record's presence is what stops another attempt on its domain, so the load keeps every key: a
- * record whose end LOGIN_ATTEMPT_ENDS does not hold, or a value that is no record at all, adopts as unfinished rather than being dropped.
+/* Adopts a persisted login attempt record at the load boundary. A standing record's presence is what stops another attempt on its domain, so the load keeps
+ * every key: a record whose end LOGIN_ATTEMPT_ENDS does not hold, or a value that is no record at all, adopts as unfinished rather than being dropped. A too-slow
+ * record keeps its slow tries when they are a positive whole number and otherwise adopts the least a too-slow end carries, a single slow try, since it ended
+ * slow at least once, and every other end adopts with no count.
  */
 const adoptLoginAttemptEntry = (value: unknown): LoginAttemptEntry => {
 
-  const end = isPlainObject(value) ? value["end"] : undefined;
+  const record: Record<string, unknown> = isPlainObject(value) ? value : {};
+  const { end, slowTries } = record;
 
-  return { end: isLoginAttemptEnd(end) ? end : "unfinished" };
+  if(end !== "tooSlow") {
+
+    return { end: isLoginAttemptEnd(end) ? end : "unfinished" };
+  }
+
+  return { end, slowTries: (Number.isInteger(slowTries) && ((slowTries as number) >= 1)) ? (slowTries as number) : 1 };
 };
 
 // Returns true when a value is a result the store keeps: an instant and one of the outcomes.
@@ -923,7 +952,7 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     }
   }
 
-  // Every record is kept, whatever it holds, because its presence is what stops another attempt on its domain.
+  // Every record is kept, whatever it holds, because a standing record's presence is what stops another attempt on its domain, and a too-slow one carries its count.
   for(const [ key, value ] of Object.entries(result.data.loginAttempts)) {
 
     loginAttempts.set(key, adoptLoginAttemptEntry(value));
@@ -1196,11 +1225,18 @@ function appendSourceResult({ channel, domain, source }: MarkedTune, outcome: So
 
 /* Sets a domain's auth entry to verified, schedules a flush, and emits the change event. The single write chokepoint for the verified transition - both
  * markSourcePlayed's markAuth path (an event naming the source and its channel) and markDomainAuth (a domain-scoped event with an empty channelKey) flow through here,
- * so each caller produces exactly one event and the entry it describes is constructed in exactly one place.
+ * so each caller produces exactly one event and the entry it describes is constructed in exactly one place. A verified reading proves the service's login works
+ * whatever slowed its login page, so it also lifts a too-slow record on the domain with its count, inside the same flush and event, and only a too-slow one: a
+ * record that blocks the next attempt waits for a confirmed login check, which alone proves the login that attempt went for.
  */
 function setDomainVerified(event: Omit<HealthEvent, "status">): void {
 
   domainAuth.set(event.domain, { status: "verified", timestamp: event.timestamp });
+
+  if(loginAttempts.get(event.domain)?.end === "tooSlow") {
+
+    loginAttempts.delete(event.domain);
+  }
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { ...event, status: "success" } satisfies HealthEvent);
@@ -1631,7 +1667,8 @@ export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandR
  * it in health.json. The answer is true only once a landed write copied the maps at or after the record's change while the record this call set still stands,
  * and false when a record already stands, when the latest load could not read health.json, when the write did not land, or when a lift, a load or a record set
  * in its place took the record before the answer. A record whose write failed stays in memory, so this process makes no further attempt on the domain, and a
- * later write carries it. Emits no health event.
+ * later write carries it. A too-slow record leaves the way open, so the record this call writes replaces it whole, plain and unfinished, and its count goes with
+ * it. Emits no health event.
  * @param domain - The auth domain of the account the password goes to, the state key of its sign-in record.
  * @returns True once health.json holds the record, and false otherwise.
  */
@@ -1640,7 +1677,7 @@ export async function recordLoginAttempt(domain: string): Promise<boolean> {
   /* After a load that could not read health.json the write chokepoint is shut, so the write below could not land and the answer would be false all the same. The
    * test answers here, sparing the record and the write.
    */
-  if(!healthStateLoaded || loginAttempts.has(domain)) {
+  if(!healthStateLoaded || isLoginAttemptStanding(domain)) {
 
     return false;
   }
@@ -1664,8 +1701,9 @@ export async function recordLoginAttempt(domain: string): Promise<boolean> {
 }
 
 /**
- * Lifts the record of an automatic login attempt on an auth domain. A confirmed login check is the one proof a login worked, whichever login it follows, so it is
- * the one remover. The removal reaches health.json with the debounced write, armed only when a record stood, so a call with none is a no-op. Emits no health event.
+ * Lifts the record of an automatic login attempt on an auth domain, a too-slow record's count with it. A confirmed login check is the one proof a login worked,
+ * whichever login it follows, so it is the one remover of a record that blocks the next attempt, while a verified mark lifts a too-slow record alone. The removal
+ * reaches health.json with the debounced write, armed only when a record stood, so a call with none is a no-op. Emits no health event.
  * @param domain - The auth domain whose record to lift.
  */
 export function clearLoginAttempt(domain: string): void {
@@ -1680,24 +1718,44 @@ export function clearLoginAttempt(domain: string): void {
 
 /**
  * Ends the record of an automatic login attempt on an auth domain with the stop that ended the attempt, in the place of the end the record held, and answers
- * whether the end changed. Only a standing record takes an end, so a call with no record writes nothing, and a call naming the end the record already holds
- * changes nothing. The record stands whatever its end, so the next attempt still waits for a confirmed login check to lift it. The end replaces the record whole,
- * as every map's verbs replace an entry, so a recordLoginAttempt still awaiting its write reads it as a record set in its place and answers false. The end
- * reaches health.json with the debounced write, armed only when the end changed. Emits no health event.
+ * whether the end changed. Only a standing record takes an end, so a call with no record writes nothing, a too-slow record reading as none, and a call naming
+ * the end the record already holds changes nothing. The record stands whatever its stop, so the next attempt still waits for a confirmed login check to lift
+ * it. The end replaces the record whole, as every map's verbs replace an entry, so a recordLoginAttempt still awaiting its write reads it as a record set in
+ * its place and answers false. The end reaches health.json with the debounced write, armed only when the end changed. Emits no health event.
  * @param domain - The auth domain whose record to end.
  * @param stop - Why the attempt stopped.
  * @returns True when the record's end changed.
  */
 export function endLoginAttempt(domain: string, stop: LoginAttemptStop): boolean {
 
-  const record = loginAttempts.get(domain);
-
-  if((record === undefined) || (record.end === stop)) {
+  if(!isLoginAttemptStanding(domain) || (loginAttempts.get(domain)?.end === stop)) {
 
     return false;
   }
 
   loginAttempts.set(domain, { end: stop });
+
+  flushHealthState();
+
+  return true;
+}
+
+/**
+ * Ends the standing unfinished record of an automatic login attempt on an auth domain as too slow, carrying the slow tries in a row it ends with, so the next
+ * attempt may record over it and read the count. The end replaces the record whole, as endLoginAttempt's does, and reaches health.json with the debounced
+ * write. A call with no record, or on a record that already ended in a stop or too slow, writes nothing. Emits no health event.
+ * @param domain - The auth domain whose record to end.
+ * @param slowTries - The slow tries in a row this end makes, a positive whole number.
+ * @returns True when the record took the end.
+ */
+export function endLoginAttemptTooSlow(domain: string, slowTries: number): boolean {
+
+  if(loginAttempts.get(domain)?.end !== "unfinished") {
+
+    return false;
+  }
+
+  loginAttempts.set(domain, { end: "tooSlow", slowTries });
 
   flushHealthState();
 
@@ -1712,6 +1770,51 @@ export function endLoginAttempt(domain: string, stop: LoginAttemptStop): boolean
 export function getLoginAttemptEnd(domain: string): Nullable<LoginAttemptEnd> {
 
   return loginAttempts.get(domain)?.end ?? null;
+}
+
+/**
+ * Answers whether an end an automatic login attempt record holds is a stop, one of LOGIN_ATTEMPT_STOPS, so a reader of the end takes a stop through one test.
+ * @param end - The record's end, or null for no record.
+ * @returns True when the end is a stop.
+ */
+export function isLoginAttemptStop(end: Nullable<LoginAttemptEnd>): end is LoginAttemptStop {
+
+  return (LOGIN_ATTEMPT_STOPS as readonly Nullable<LoginAttemptEnd>[]).includes(end);
+}
+
+/**
+ * Answers whether the record of an automatic login attempt on an auth domain stands, so it blocks the next attempt until a confirmed login check lifts it: a
+ * record stands unless it ended too slow, and no record stands where none was written. Emits no health event.
+ * @param domain - The auth domain whose record to read.
+ * @returns True when a record stands on the domain.
+ */
+export function isLoginAttemptStanding(domain: string): boolean {
+
+  const end = getLoginAttemptEnd(domain);
+
+  return (end !== null) && (end !== "tooSlow");
+}
+
+/**
+ * Returns the slow tries in a row the record of an automatic login attempt on an auth domain holds: the count a too-slow record carries, and 0 for any other
+ * record and for none, since every other end resets the count. Emits no health event.
+ * @param domain - The auth domain whose record to read.
+ * @returns The slow tries in a row.
+ */
+export function getLoginAttemptSlowTries(domain: string): number {
+
+  return loginAttempts.get(domain)?.slowTries ?? 0;
+}
+
+/**
+ * Returns every auth domain whose automatic login attempt record ends in a stop: the domains whose last attempt could not finish its login and whose record
+ * still blocks the next one. A record stands whatever the domain's entry holds, through a dismissal and a mark alike, until a confirmed login check lifts it.
+ * A too-slow record is no stop, so its domain is never among them. Emits no health event.
+ * @returns The domains whose record ends in a stop, empty when none does.
+ */
+export function getDomainsWithStoppedLoginAttempts(): string[] {
+
+  return Array.from(loginAttempts.entries()).filter(([ , { end } ]) => isLoginAttemptStop(end)).map(([domain]) => domain);
 }
 
 /**

@@ -346,8 +346,11 @@ export interface DomainConfig {
   // Sources cell, and the browse modal. Use for services whose favicon or touch icon is missing, low quality, or doesn't represent the brand well.
   iconUrl?: string;
 
-  // URL to navigate to for authentication. Some sites show different login options on their homepage vs their player page. When set, the auth route navigates to
-  // this URL instead of the channel's streaming URL. Omit for sites where the streaming URL is also the correct login page.
+  // URL to navigate to for authentication. Some sites show different login options on their homepage vs their player page. When set, every login on the domain
+  // opens this URL in place of the page it was started on: a person's login by channel in place of the channel's streaming URL, by service in place of its
+  // sign-in record's start page and by URL in place of the posted URL, and an automatic login's attempt in place of its record's start page. A user mapping
+  // that omits it leaves the builtin row's login page for its domain in place, and one that sets it opens its own. Omit for sites where each of those pages
+  // is also the correct login page.
   loginUrl?: string;
 
   // Maximum continuous playback duration in hours before the site enforces a stream cutoff. When set, the playback monitor proactively reloads the page before this

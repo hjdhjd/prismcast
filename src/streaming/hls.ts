@@ -29,7 +29,8 @@ import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLo
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getAuthDomainForChannel, getResolvedChannel, isChannelAvailableByService, readTuneWalk, resolveServiceTag, sourceNeedsLogin } from "../config/services.ts";
+import { getAuthDomainForChannel, getResolvedChannel, isChannelAvailableByService, isChannelWebsite, readTuneWalk, resolveServiceTag,
+  sourceNeedsLogin } from "../config/services.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getProviderBySlug, getProvidersForDomain } from "../browser/channelSelection.ts";
 import { markSourceFailed, markSourcePlayed, raiseDeliveredSize, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
@@ -2402,8 +2403,9 @@ interface TuneAttempt {
   // The factory the attempt's setup builds its tab replacement handler with.
   readonly tabReplacementFactory: TabReplacementHandlerFactory;
 
-  // The auth domain, service tag and source the attempt's marks and delivered sizes are filed under, or null for an ad-hoc stream.
-  readonly tuned: Nullable<{ readonly authDomain: string; readonly serviceTag: string; readonly sourceKey: string }>;
+  // The auth domain, service tag and source the attempt's marks and delivered sizes are filed under, and whether the source is on a channel website, whose play
+  // verifies no domain, or null for an ad-hoc stream.
+  readonly tuned: Nullable<{ readonly authDomain: string; readonly channelWebsite: boolean; readonly serviceTag: string; readonly sourceKey: string }>;
 
   // The URL the attempt tunes.
   readonly url: string;
@@ -2479,14 +2481,16 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
   // The attempt's monitor hands a limit screen its page navigation meets to the owner, which reads it over the service of the URL the navigation tunes.
   const onStreamLimit = (): boolean => answerNavigationLimit({ domain: extractDomain(url), streamId: entry.id });
 
-  /* A channel stream's auth domain, service tag and source, read together here off the source the attempt tries, for the stream's whole life should the attempt
-   * play. The success mark is filed under the domain, every delivered size the stream's monitor records is filed under the source and its domain, and the mark's
-   * tune check asks the tag's provider, so nothing written during setup moves them. The recorder asks for the source's fitted variants under the running
-   * configuration, the settings the next stream tuning it will register with, and reads the frame rate off the capture session the stream's entry holds when its
-   * first minute closes, the session of the attempt whose page the entry holds, since the monitor reports only then. An ad-hoc stream has no channel identity to
-   * file anything under, so it reads none and its monitor is given no recorder.
+  /* A channel stream's auth domain, service tag and source, and whether isChannelWebsite reads the source as a channel website, read together here off the source
+   * the attempt tries, for the stream's whole life should the attempt play. The success mark is filed under the domain, every delivered size the stream's monitor
+   * records is filed under the source and its domain, the mark verifies no domain for a source on a channel website, and its tune check asks the tag's provider,
+   * so nothing written during setup moves them. The recorder asks for the source's fitted variants under the running configuration, the settings the next stream
+   * tuning it will register with, and reads the frame rate off the capture session the stream's entry holds when its first minute closes, the session of the
+   * attempt whose page the entry holds, since the monitor reports only then. An ad-hoc stream has no channel identity to file anything under, so it reads none and
+   * its monitor is given no recorder.
    */
-  const tuned = source ? { authDomain: extractDomain(source.channel.url), serviceTag: resolveServiceTag(source.channel), sourceKey: source.key } : null;
+  const tuned = source ? { authDomain: extractDomain(source.channel.url), channelWebsite: isChannelWebsite(source.channel), serviceTag: resolveServiceTag(source.channel),
+    sourceKey: source.key } : null;
   const onDeliveredSize = (source && tuned) ? createDeliveredSizeRecorder({
 
     ask: async (key) => ensureLearnedPrerollVariants({ sourceKeys: [key] }),
@@ -2885,8 +2889,10 @@ function readEndingFailure(phrase: string): TuneFailureReading {
  * Records a play against the source an attempt tuned, the one writer of a source's play, the attempt that played a tune's walk and the candidate a stream switches
  * to alike: a played result under the auth domain read for the attempt and the binding it played on, the request's profile override in place, so a play under an
  * override stands for the override alone, and the source's recent failure cleared under the same binding, because the play just proved that binding can play
- * and a failure stands only for the binding it failed on. The domain's sign-in is verified unless the provider module of the service read for the attempt
- * defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream). An ad-hoc stream's attempt tunes no source and records nothing.
+ * and a failure stands only for the binding it failed on. The domain's sign-in is verified unless the attempt found its source on a channel website, or the
+ * provider module of the service read for the attempt defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream). A play
+ * that verifies nothing still files its played result under the domain, writes no domain entry, and emits its event with no domain. An ad-hoc stream's attempt
+ * tunes no source and records nothing.
  * @param options - The play's options.
  * @param options.attempt - The attempt that played.
  * @param options.options - The stream's setup options, whose channel key and profile override the play is recorded under.
@@ -2901,7 +2907,9 @@ function recordSourcePlay({ attempt: { channel, tuned }, options: { channelName,
 
   const binding = tunedBinding(channel, profileOverride);
   const provider = getProviderBySlug(tuned.serviceTag);
-  const markAuth = !provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName);
+
+  // A channel website plays previews to a viewer who is not signed in, so its play proves no login and marks no domain.
+  const markAuth = !tuned.channelWebsite && (!provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName));
 
   markSourcePlayed(channelName, { channel: binding, domain: tuned.authDomain, source: tuned.sourceKey }, markAuth);
   clearSourceFailure({ channel: binding, sourceKey: tuned.sourceKey });

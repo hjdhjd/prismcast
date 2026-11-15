@@ -282,6 +282,28 @@ describe("the in-page reads", () => {
       assert.equal(readProfilePickerTile("#hidden"), null, "a zero-sized tile reads as nothing to press");
     });
   });
+
+  test("a tile read of a list item's button answers the first list item's button, past a heading and a button outside the list", () => {
+
+    // The screen as Disney+ lays it out: a control outside the profiles comes first in the document, then the heading, then the profiles as list items, each
+    // holding one button.
+    const html = "<button id=\"outside\">Edit Profiles</button><h1>Who's watching?</h1><div><div role=\"listitem\"><button id=\"first\" aria-label=\"" +
+      PROFILE_NAME + "\"></button></div><div role=\"listitem\"><button id=\"second\"></button></div></div>";
+
+    withDocument(html, () => {
+
+      for(const id of [ "outside", "first", "second" ]) {
+
+        const el = document.getElementById(id);
+
+        assert.ok(el, "the fixture holds " + id);
+        layOut(el);
+      }
+
+      assert.equal(readProfilePickerTile("button"), "Edit Profiles", "precondition: the document's first button sits outside every list item");
+      assert.equal(readProfilePickerTile("[role=\"listitem\"] button"), PROFILE_NAME, "the first list item's button names the tile");
+    });
+  });
 });
 
 describe("passProfilePicker", () => {

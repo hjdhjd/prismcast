@@ -3,7 +3,7 @@
  * services.ts: Service channel discovery route for PrismCast.
  */
 import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
-import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead,
+import { DiscoveryWalkStoppedError, armDeferredRetry, awaitBackgroundPageNotice, defaultPrecachingDeps, heldPageWaitMs, isBackgroundPageHeld, joinBackgroundRead,
   recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import type { Express, Request, Response } from "express";
 import type { GuideRead, PrecachingDeps } from "../browser/precaching.ts";
@@ -29,7 +29,8 @@ import { waitWithSignal } from "homebridge-plugin-utils";
  * lineup or fails answers the held lineup, marked as incomplete.
  *
  * The login header marks every answer for a service that needs a login. A request without refresh=true for a service marked as needing a login, with no
- * lineup cached and no read of it running, is answered an empty list at once and walks nothing, because the walk would only find the login page again. And
+ * lineup cached and no read of it running, is answered an empty list at once and walks nothing, because its walk would meet only the login again, unless its
+ * provider declares a lineup validator: such a guide lists channels while signed out, so that service is walked and answers the channels its read found. And
  * every read whose recorder verdict is logged out - the route's own walk, a joined background read, or a request coalesced onto one of them - carries the
  * header beside the answer it gives. The flag never pre-empts a read already running: a request arriving while a refresh or a login check reads the service
  * coalesces onto that read or joins it, and that read's verdict decides the header, so a login completed moments ago is answered by the read that confirms it.
@@ -89,9 +90,10 @@ const inflight = new Map<string, InflightEntry>();
 const REFRESH_STATUS_HEADER = "X-PrismCast-Refresh";
 const REFRESH_INCOMPLETE = "incomplete";
 
-// The response header that marks an answer for a service that needs a login, and the value it carries: the empty list a request without refresh=true is answered
-// at once while the service is marked as needing a login with nothing cached and no read of it running, and every answer whose read the recorder judged logged
-// out. The API reference documents the header and its value, and the channel browser's page script reads them to offer the login.
+// The response header that marks an answer for a service that needs a login, and the value it carries: the empty list a request without refresh=true is answered at once
+// while the service is marked as needing a login with nothing cached and no read of it running, its provider declaring no lineup validator, and every answer whose read
+// the recorder judged logged out, a channel list among them for a walk whose channels the validator rejects. The API reference documents the header and its value, and
+// the channel browser's page script reads them to offer the login.
 export const LOGIN_STATUS_HEADER = "X-PrismCast-Login";
 export const LOGIN_NEEDED = "needed";
 
@@ -134,21 +136,21 @@ function sendDiscoveryError(res: Response, label: string, error: unknown): void 
 /* ServiceDiscoveryDeps is the cross-module collaborator set the discovery route composes on: the provider-registry lookup that resolves a slug to its module, the
  * precaching primitives the discovery walk delegates to - the guarded guide-page session, the discovery-outcome policy and the deferred re-attempt a failed read
  * earns - the background read of a service a refresh or a read with nothing cached joins, whether a background pass, a requested read or a login check is
- * running it, the held-page check (isProviderPageHeld) that reports another page of the service open or opening and the notice (awaitProviderPageNotice) a
- * request waiting for that page to close wakes on, the login flag (providerNeedsLogin) that answers a service needing a login with no read of it running, and
- * the collaborators those primitives compose on, whose shutdown flag and clock the wait reads too. It is injected as a default parameter threaded from
- * setupServicesEndpoint through the route handler into joinOrRunDiscovery and runDiscovery, so a test can substitute stubs at the same injection point - no
- * loader mock - while production uses the real defaultServiceDiscoveryDeps built from the functions this module already imports. getProviderBySlug earns its
- * place here because the provider registry is module-private with no registration hook, so injecting the lookup is the only way a test drives the route with a
+ * running it, the held-page check (isBackgroundPageHeld) that reports another page of the service open or opening and the notice (awaitBackgroundPageNotice) a
+ * request waiting for that page to close wakes on, the login flag (providerNeedsLogin) that answers a service needing a login with no read of it running, save
+ * one whose provider declares a lineup validator, and the collaborators those primitives compose on, whose shutdown flag and clock the wait reads too. It is injected as
+ * a default parameter threaded from setupServicesEndpoint through the route handler into joinOrRunDiscovery and runDiscovery, so a test can substitute stubs at the same
+ * injection point - no loader mock - while production uses the real defaultServiceDiscoveryDeps built from the functions this module already imports. getProviderBySlug
+ * earns its place here because the provider registry is module-private with no registration hook, so injecting the lookup is the only way a test drives the route with a
  * stub provider. This is the collaborator-injection form of the library's Clock port, matching VideoTuneDeps in browser/video.ts and PrecachingDeps in
  * browser/precaching.ts.
  */
 export interface ServiceDiscoveryDeps {
 
   readonly armDeferredRetry: typeof armDeferredRetry;
-  readonly awaitProviderPageNotice: typeof awaitProviderPageNotice;
+  readonly awaitBackgroundPageNotice: typeof awaitBackgroundPageNotice;
   readonly getProviderBySlug: typeof getProviderBySlug;
-  readonly isProviderPageHeld: typeof isProviderPageHeld;
+  readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly joinBackgroundRead: typeof joinBackgroundRead;
 
   // The precaching collaborators the discovery-outcome recorder and the deferred re-attempt compose on. The recorder takes them as a required parameter rather
@@ -161,7 +163,7 @@ export interface ServiceDiscoveryDeps {
   readonly withProviderGuidePage: typeof withProviderGuidePage;
 }
 
-const defaultServiceDiscoveryDeps: ServiceDiscoveryDeps = { armDeferredRetry, awaitProviderPageNotice, getProviderBySlug, isProviderPageHeld, joinBackgroundRead,
+const defaultServiceDiscoveryDeps: ServiceDiscoveryDeps = { armDeferredRetry, awaitBackgroundPageNotice, getProviderBySlug, isBackgroundPageHeld, joinBackgroundRead,
   precachingDeps: defaultPrecachingDeps, providerNeedsLogin, recordDiscoveryOutcome, withProviderGuidePage };
 
 /**
@@ -274,7 +276,7 @@ function throwIfDiscoveryAborted(signal: AbortSignal): void {
  * @param provider - The provider module to discover channels for.
  * @param signal - Abort signal for cancellation by refresh requests.
  * @param deps - The injected discovery collaborators; the background read comes from deps.joinBackgroundRead, the held state and the notice from
- *   deps.isProviderPageHeld and deps.awaitProviderPageNotice, and the shutdown flag and the wait's clock from deps.precachingDeps.
+ *   deps.isBackgroundPageHeld and deps.awaitBackgroundPageNotice, and the shutdown flag and the wait's clock from deps.precachingDeps.
  * @returns The discovered channels sorted by name, whether they are the whole lineup, and the verdict the recorder gave the read that found them.
  * @throws DiscoveryAbortError when the entry's signal aborted, DiscoveryShutdownError during a graceful shutdown, ProviderPageBusyError when another page of the
  *   service stayed open past the wait's bound, and a joined read's or a walk's own rejection otherwise.
@@ -326,7 +328,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
       throw new DiscoveryShutdownError(provider.label);
     }
 
-    if(!deps.isProviderPageHeld(provider.signIn.id)) {
+    if(!deps.isBackgroundPageHeld(provider.signIn.id)) {
 
       return runDiscovery(provider, signal, deps);
     }
@@ -344,7 +346,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     try {
 
       // eslint-disable-next-line no-await-in-loop -- Each pass waits on what the service holds at that pass.
-      noticed = await deps.awaitProviderPageNotice(provider.signIn.id, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.now(), 0) });
+      noticed = await deps.awaitBackgroundPageNotice(provider.signIn.id, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.now(), 0) });
     } catch(error) {
 
       throwIfDiscoveryAborted(signal);
@@ -360,7 +362,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     // A lapse can land with an abort, which is an abort, and the page can close as the bound runs out, which sends the request round again.
     throwIfDiscoveryAborted(signal);
 
-    if(deps.isProviderPageHeld(provider.signIn.id)) {
+    if(deps.isBackgroundPageHeld(provider.signIn.id)) {
 
       throw new ProviderPageBusyError(provider.label, wait.waitMs);
     }
@@ -608,12 +610,14 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
         return;
       }
 
-      /* A service marked as needing a login, with nothing cached, is answered at once rather than walked, because the walk would only find the login page
-       * again, and the login header tells the caller why the list is empty. The flag answers only while no read of the service runs: a request arriving while a
-       * refresh or a login check reads it coalesces or joins below, and that read's verdict decides the header, since that read may be the one that finds the
-       * login completed. joinBackgroundRead hands back the read's own promise, so asking it here creates nothing.
+      /* A service marked as needing a login, with nothing cached, is answered at once rather than walked, because its walk would meet only the login again, and
+       * the login header tells the caller why the list is empty. A service whose provider declares a lineup validator is walked instead, since its guide lists
+       * channels while signed out, as Sling TV's free lineup is, and its walk answers those channels, with the header when it reads the service signed out. The
+       * flag answers only while no read of the service runs: a request arriving while a refresh or a login check reads it coalesces or joins below, and that
+       * read's verdict decides the header, since that read may be the one that finds the login completed. joinBackgroundRead hands back the read's own promise,
+       * so asking it here creates nothing.
        */
-      if(!entry && !deps.joinBackgroundRead(provider.signIn.id) && deps.providerNeedsLogin(provider)) {
+      if(!entry && !provider.validatePrecache && !deps.joinBackgroundRead(provider.signIn.id) && deps.providerNeedsLogin(provider)) {
 
         LOG.debug("precache", "%s needs a login and holds no channel lineup, so the request is answered without reading its guide.", provider.label);
 
@@ -673,7 +677,8 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
         // eslint-disable-next-line no-await-in-loop -- Intentional: each iteration awaits a different promise (the replacement after an abort).
         const { channels, complete, verdict } = await entry.promise;
 
-        // A read the recorder judged logged out found the login page, so its answer carries the login header, whichever rule below gives that answer.
+        // A read the recorder judged logged out, at the login wall or on a rejected walk's page showing the service signed out, carries the login header beside
+        // its answer, whichever rule below gives that answer.
         if(verdict === "loggedOut") {
 
           res.setHeader(LOGIN_STATUS_HEADER, LOGIN_NEEDED);

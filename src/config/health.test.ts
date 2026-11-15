@@ -8,8 +8,9 @@
  * (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
-import { LOGIN_ATTEMPT_ENDS, clearDomainAuthRequirement, clearLoginAttempt, endLoginAttempt, flushHealthStateNow, getDomainAuthState, getDomainsNeedingLogin,
-  getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, isHealthStateLoaded, listDeliveredSizeSources, loadHealthState, markDomainAuth, markDomainAuthRequired,
+import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, clearDomainAuthRequirement, clearLoginAttempt, endLoginAttempt, endLoginAttemptTooSlow, flushHealthStateNow,
+  getDomainAuthState, getDomainsNeedingLogin, getDomainsWithStoppedLoginAttempts, getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, getLoginAttemptSlowTries,
+  isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, listDeliveredSizeSources, loadHealthState, markDomainAuth, markDomainAuthRequired,
   markSourceFailed, markSourcePlayed, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize,
   recordLoginAttempt, recordSourceDelivery, subscribeToHealth } from "./health.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -1570,10 +1571,10 @@ describe("the automatic login attempt record", () => {
     assert.deepEqual(await writtenAttempts(), {}, "and the file no longer holds the record");
   });
 
-  test("each end LOGIN_ATTEMPT_ENDS holds loads as itself, and an end it does not hold or a value that is no record loads as unfinished and stands",
+  test("each end LOGIN_ATTEMPT_ENDS holds but too slow loads as itself, and an end it does not hold or a value that is no record loads as unfinished and stands",
     async () => {
 
-      const members = Object.fromEntries(LOGIN_ATTEMPT_ENDS.map((end) => [ "member-" + end + ".test", { end } ]));
+      const members = Object.fromEntries(LOGIN_ATTEMPT_ENDS.filter((end) => end !== "tooSlow").map((end) => [ "member-" + end + ".test", { end } ]));
 
       await writeFile(getHealthFilePath(), JSON.stringify({
 
@@ -1593,9 +1594,190 @@ describe("the automatic login attempt record", () => {
         "each member loads as itself, and the rest as unfinished");
     });
 
-  test("the ends hold unfinished and each stop, in that order", () => {
+  test("a too-slow record loads with its whole count or a count of 1, stands for nothing, and an unfinished record carrying a count loads with none", async () => {
 
-    assert.deepEqual(LOGIN_ATTEMPT_ENDS, [ "unfinished", "needsPerson", "unrecognized" ]);
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      domains: {},
+      loginAttempts: {
+
+        "counted.test": { end: "tooSlow", slowTries: 4 },
+        "fractional-count.test": { end: "tooSlow", slowTries: 2.5 },
+        "no-count.test": { end: "tooSlow" },
+        "text-count.test": { end: "tooSlow", slowTries: "3" },
+        "unfinished-with-count.test": { end: "unfinished", slowTries: 2 },
+        "zero-count.test": { end: "tooSlow", slowTries: 0 }
+      },
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      sources: {}
+    }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual([ "counted.test", "fractional-count.test", "no-count.test", "text-count.test", "zero-count.test" ].map(getLoginAttemptSlowTries), [ 4, 1, 1, 1, 1 ],
+      "a positive whole count is kept, and any other gives way to the least a too-slow end carries");
+    assert.equal(isLoginAttemptStanding("counted.test"), false, "a too-slow record stands for nothing");
+    assert.equal(getLoginAttemptSlowTries("unfinished-with-count.test"), 0, "an unfinished record carries no count");
+    assert.equal(isLoginAttemptStanding("unfinished-with-count.test"), true, "and stands");
+    assert.deepEqual((await attemptsAfterWrite())?.["unfinished-with-count.test"], { end: "unfinished" }, "and is written back with none");
+    assert.deepEqual((await attemptsAfterWrite())?.["no-count.test"], { end: "tooSlow", slowTries: 1 }, "while a too-slow record is written back with its count");
+  });
+
+  test("the stops hold each stop, and the ends hold unfinished, each stop and too slow, in that order", () => {
+
+    assert.deepEqual(LOGIN_ATTEMPT_STOPS, [ "needsPerson", "stayedSlow", "unrecognized" ]);
+    assert.deepEqual(LOGIN_ATTEMPT_ENDS, [ "unfinished", "needsPerson", "stayedSlow", "unrecognized", "tooSlow" ]);
+  });
+
+  test("the stop test answers true for each stop alone, and false for unfinished, too slow and no record", () => {
+
+    assert.deepEqual(LOGIN_ATTEMPT_ENDS.map(isLoginAttemptStop), [ false, true, true, true, false ], "each stop and no other end");
+    assert.equal(isLoginAttemptStop(null), false, "and no record");
+  });
+
+  test("a record stands while it is unfinished or ends in a stop, and neither a too-slow record nor no record stands", async () => {
+
+    assert.equal(isLoginAttemptStanding(DOMAIN), false, "no record stands");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(isLoginAttemptStanding(DOMAIN), true, "an unfinished record stands");
+
+    for(const stop of LOGIN_ATTEMPT_STOPS) {
+
+      assert.equal(endLoginAttempt(DOMAIN, stop), true, "precondition: the " + stop + " stop ended the record");
+      assert.equal(isLoginAttemptStanding(DOMAIN), true, "a record ending in " + stop + " stands");
+    }
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the next record landed");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), true, "precondition: the record ended too slow");
+    assert.equal(isLoginAttemptStanding(DOMAIN), false, "a too-slow record stands for nothing");
+  });
+
+  test("a too-slow end on a standing unfinished record carries its count, arms the debounce, emits no health event and answers true", async () => {
+
+    const events: unknown[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      events.push(event);
+    });
+
+    try {
+
+      assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+      assert.equal(clock.pending, 0, "precondition: nothing is armed");
+      assert.equal(getLoginAttemptSlowTries(DOMAIN), 0, "an unfinished record carries no count");
+      assert.equal(endLoginAttemptTooSlow(DOMAIN, 2), true, "the too-slow end took the record");
+      assert.equal(getLoginAttemptEnd(DOMAIN), "tooSlow", "which ends too slow");
+      assert.equal(getLoginAttemptSlowTries(DOMAIN), 2, "carrying the count");
+      assert.equal(clock.pending, 1, "the end armed the debounce");
+      assert.equal(await flushHealthStateNow(), true, "the flush wrote the end");
+      assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "tooSlow", slowTries: 2 } }, "and health.json holds the record with its count");
+      assert.deepEqual(events, [], "and the end emitted no health event");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("a too-slow end writes nothing and answers false with no record, on a stopped record and on a too-slow one", async () => {
+
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), false, "no record took the end");
+    assert.equal(getLoginAttemptEnd(DOMAIN), null, "and none was written");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), true, "precondition: the record ended too slow");
+    assert.equal(await flushHealthStateNow(), true, "precondition: the flush wrote the end");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 2), false, "a too-slow record takes no other too-slow end");
+    assert.equal(getLoginAttemptSlowTries(DOMAIN), 1, "and keeps its count");
+    assert.equal(clock.pending, 0, "and nothing was armed");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the next record landed");
+    assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), true, "precondition: the stop ended the record");
+    assert.equal(await flushHealthStateNow(), true, "precondition: the flush wrote the stop");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), false, "a stopped record takes no too-slow end");
+    assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "and keeps its stop");
+    assert.equal(clock.pending, 0, "and nothing was armed");
+  });
+
+  test("a stop writes nothing on a too-slow record, which reads as none", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), true, "precondition: the record ended too slow");
+    assert.equal(await flushHealthStateNow(), true, "precondition: the flush wrote the end");
+    assert.equal(endLoginAttempt(DOMAIN, "unrecognized"), false, "a too-slow record takes no stop");
+    assert.equal(getLoginAttemptEnd(DOMAIN), "tooSlow", "and keeps its end");
+    assert.equal(getLoginAttemptSlowTries(DOMAIN), 1, "and its count");
+    assert.equal(clock.pending, 0, "and nothing was armed");
+  });
+
+  test("a new record refuses each standing record and replaces a too-slow one whole, plain and unfinished, its count gone", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "an unfinished record refuses another");
+
+    for(const stop of LOGIN_ATTEMPT_STOPS) {
+
+      assert.equal(endLoginAttempt(DOMAIN, stop), true, "precondition: the " + stop + " stop ended the record");
+      // eslint-disable-next-line no-await-in-loop -- Each stop is read in turn.
+      assert.equal(await recordLoginAttempt(DOMAIN), false, "a record ending in " + stop + " refuses another");
+    }
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the next record landed");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 2), true, "precondition: the record ended too slow");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "a too-slow record leaves the way open");
+    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the new record is unfinished");
+    assert.equal(getLoginAttemptSlowTries(DOMAIN), 0, "and carries no count");
+    assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "unfinished" } }, "and health.json holds it plain, with nothing flushed after the answer");
+  });
+
+  test("a source play and a verified mark each lift a too-slow record with its count, in the one event each already makes", async () => {
+
+    const events: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      events.push(event);
+    });
+
+    try {
+
+      for(const verify of [ (): void => { markSourcePlayed("attempt-source", tuneOn(DOMAIN, "attempt-source")); }, (): void => { markDomainAuth(DOMAIN); } ]) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each verified reading starts from a too-slow record of its own.
+        assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+        assert.equal(endLoginAttemptTooSlow(DOMAIN, 2), true, "precondition: the record ended too slow");
+
+        events.length = 0;
+        verify();
+
+        assert.equal(getLoginAttemptEnd(DOMAIN), null, "the verified reading lifted the too-slow record");
+        assert.equal(getLoginAttemptSlowTries(DOMAIN), 0, "and its count");
+        assert.equal(events.length, 1, "in the one event the reading makes");
+        // eslint-disable-next-line no-await-in-loop -- The write is read before the next reading starts.
+        assert.deepEqual(await attemptsAfterWrite(), {}, "and health.json holds no record of it");
+      }
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("a source play that marks no auth and a needs-sign-in mark each leave a too-slow record and its count", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(DOMAIN, 2), true, "precondition: the record ended too slow");
+
+    markSourcePlayed("attempt-source", tuneOn(DOMAIN, "attempt-source"), false);
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "tooSlow", slowTries: 2 } }, "a play that marks no auth leaves it");
+
+    markDomainAuthRequired(DOMAIN);
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "tooSlow", slowTries: 2 } }, "a needs-sign-in mark leaves it");
   });
 
   test("an end on a standing record takes the stop in place of unfinished, arms the debounce, emits no health event and answers whether the end changed",
@@ -1655,6 +1837,65 @@ describe("the automatic login attempt record", () => {
     clearLoginAttempt(DOMAIN);
 
     assert.equal(getLoginAttemptEnd(DOMAIN), null, "and a lifted one answers null");
+  });
+
+  test("the stopped-record reader answers each domain whose record ends in a stop, and no unfinished record or domain with none", async () => {
+
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts(), [], "no record stands");
+
+    for(const domain of [ "unfinished.test", "needs-person.test", "unrecognized.test" ]) {
+
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await recordLoginAttempt(domain), true, "precondition: the record on " + domain + " landed");
+    }
+
+    assert.equal(endLoginAttempt("needs-person.test", "needsPerson"), true, "precondition: the needs-person stop ended its record");
+    assert.equal(endLoginAttempt("unrecognized.test", "unrecognized"), true, "precondition: the unrecognized stop ended its record");
+
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts().toSorted(), [ "needs-person.test", "unrecognized.test" ], "each stopped record, and no unfinished one");
+  });
+
+  test("the stopped-record reader leaves out a too-slow record, which is no stop", async () => {
+
+    assert.equal(await recordLoginAttempt("too-slow.test"), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow("too-slow.test", 3), true, "precondition: the record ended too slow");
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts(), [], "a too-slow record is no stopped one");
+  });
+
+  test("a stopped record stays in the reader through a dismissal and a mark, leaves it with the lift, and the read emits no health event", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), true, "precondition: the stop ended the record");
+
+    markDomainAuthRequired(DOMAIN, "oneTimeCode");
+    clearDomainAuthRequirement(DOMAIN);
+
+    assert.equal(getDomainAuthState(DOMAIN), null, "precondition: the dismissal cleared the flag");
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts(), [DOMAIN], "the dismissal leaves the stopped record");
+
+    markDomainAuth(DOMAIN);
+
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts(), [DOMAIN], "a verified mark leaves it too");
+
+    const events: unknown[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      events.push(event);
+    });
+
+    try {
+
+      getDomainsWithStoppedLoginAttempts();
+    } finally {
+
+      unsubscribe();
+    }
+
+    assert.deepEqual(events, [], "the read emitted no health event");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.deepEqual(getDomainsWithStoppedLoginAttempts(), [], "the lift takes the domain off the reader");
   });
 });
 

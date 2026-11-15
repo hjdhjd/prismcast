@@ -4,8 +4,8 @@
  */
 import type { Nullable, SignIn } from "../../types/index.ts";
 
-// The site's home page, which the session renewal opens: it is on the origin whose local storage holds the session, and its load runs the site's bootup, the step
-// that renews a token inside the renewal window.
+// The site's home page, which every login of the service opens, and the session renewal as well. The renewal opens it because it is on the origin whose local
+// storage holds the session, and its load runs the site's bootup, the step that renews a token inside the renewal window.
 const FIOS_HOME_URL = "https://tv.verizon.com/watch/home/";
 
 /* The session renewal's timings. The lead places the renewal page's open inside the site's six-minute renewal window, where a load renews at once, with room
@@ -75,7 +75,9 @@ export const fiosSignIn: SignIn = {
   // The site renews its short-lived sign-in token only from an open page of its own, so the scheduler opens the home page shortly before the stored expiry and
   // holds it until the expiry moves forward.
   renewal: { holdMs: FIOS_RENEWAL_HOLD_MS, leadMs: FIOS_RENEWAL_LEAD_MS, readExpiry: readFiosSessionExpiry, url: FIOS_HOME_URL },
-  startPage: "https://tv.verizon.com/watch/guide/",
+
+  // The page every login of the service opens, a person's and an automatic login's attempt alike, the one the site row names as its login page.
+  startPage: FIOS_HOME_URL,
   stateKey: "verizon.com",
 
   // The selector marks the signed-out site's header Sign In button, which a signed-in page does not carry.

@@ -4,14 +4,14 @@
  */
 import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
-import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, ResolvedChannel, ResolvedChannelMap,
-  SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
+import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, ChannelSourceChoice, CustomizableField, Nullable, ResolvedChannel,
+  ResolvedChannelMap, SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel, hasPredefinedSuffix,
-  isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, pruneChoice, rankListedSources, setChannelSources,
-  shortestFirst, wouldBeCustomSource } from "./services.ts";
+import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getAuthDomainForChannel, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel,
+  hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, pruneChoice, rankListedSources,
+  setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -2197,6 +2197,33 @@ export function isDefinedSource(sourceKey: string): boolean {
   const key = getCanonicalKey(sourceKey);
 
   return (isPredefinedChannel(key) || isUserChannel(key)) && listChannelSources(key).some((source) => source.key === sourceKey);
+}
+
+/**
+ * Reads the domains a channel lists a source on under a tag the running list enables, Channel Website's always among them, each read as the health store keys a
+ * needs-login flag by, with the channel a page of that domain is read as: the resolved channel of the first source on the domain, in the listing's order and
+ * each channel's own source order, that resolves to one, or null when none of them does. The read walks every channel's sources, so a caller makes it once for
+ * all the domains it asks about.
+ * @returns Each listed domain with its channel, or null.
+ */
+export function readListedDomainChannels(): ReadonlyMap<string, Nullable<ResolvedChannel>> {
+
+  const domains = new Map<string, Nullable<ResolvedChannel>>();
+
+  for(const { key } of getChannelListing()) {
+
+    for(const source of listChannelSources(key)) {
+
+      if(isServiceTagEnabled(source.listTag)) {
+
+        const domain = getAuthDomainForChannel(source.key);
+
+        domains.set(domain, domains.get(domain) ?? getResolvedChannel(source.key) ?? null);
+      }
+    }
+  }
+
+  return domains;
 }
 
 /**

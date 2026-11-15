@@ -4,9 +4,10 @@
  * poll (startOverlayHandling), and the detect-and-guide probe (consentOverlayPresent). The in-page functions themselves (the embed-gate scanner's selector/keyword
  * matching and the shown-marker check, each run inside page.evaluate) are asserted against a synthetic happy-dom document in the co-located consent.heuristics.test.ts,
  * and the coordinate resolution the poll's clicks take in pointerClick.test.ts; here a page stub returns scripted page.evaluate results so the poll's decision flow -
- * phase masking, reject-then-accept ordering, the embed-gate signal, the probe/act split, malformed-selector fault isolation, the tick-error taxonomy, and abort
- * handling - is locked without spinning up Chrome. Time is driven by an injected TestClock, so a multi-tick row parks on the poll's cadence until it advances and its
- * tick count is exact rather than merely eventual; the rows whose poll ends inside its first tick supply no clock at all and run on the system clock. Every page call
+ * phase masking, reject-then-accept ordering, the embed-gate signal, the probe/act split, the caller's click gate, malformed-selector fault isolation, the
+ * tick-error taxonomy, and abort handling - is locked without spinning up Chrome. Time is driven by an injected TestClock, so a multi-tick row parks on the poll's
+ * cadence until it advances and its tick count is exact rather than merely eventual; the rows whose poll ends inside its first tick supply no clock at all and
+ * run on the system clock. Every page call
  * a tick makes waits under the evaluate bound, which arms its default timeout on the poll's clock, so a ledger carries that timeout once per page call, in call order,
  * beside the settles and the cadences. The detect-and-guide probe takes the clock its reads' bounds arm on, so each of its rows hands it a TestClock, and the
  * rows that drive a read past its bound advance that clock. LOG is spied via the test-context mock so the logging contract is asserted directly on the production
@@ -411,6 +412,94 @@ describe("startOverlayHandling", () => {
 
     assert.ok(modalProbes.length >= 2, "an absent modal leaves the action armed, so it is re-probed on a subsequent tick");
     assert.equal(stub.clicks.length, 0, "an absent modal never dispatches a click");
+  });
+
+  test("a click gate answering false clicks no reject and no dismiss, and the dismiss stays armed for the tick the gate allows", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Silenced. */ });
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    const controller = new AbortController();
+
+    // The CMP banner and the per-site modal show on every tick, in the discovery phase an automatic login's page polls in. Aborting the instant the modal is
+    // dismissed ends the poll on the tick the gate allows.
+    const { page, stub } = makePageStub((arg) => {
+
+      if(arg === DIDOMI_REJECT) {
+
+        return { x: 5, y: 6 };
+      }
+
+      if(arg === DISMISS_SELECTOR) {
+
+        controller.abort();
+
+        return "clicked";
+      }
+
+      return null;
+    });
+
+    const clock = new TestClock();
+
+    let allowed = false;
+
+    const running = startOverlayHandling(page, makeProfile({ dismissSelector: DISMISS_SELECTOR }),
+      { clock, mayClick: () => allowed, phase: "discovery", signal: controller.signal });
+
+    // The ticks before the gate allows a click, each parking its cadence on the clock.
+    await settle();
+    clock.advance(500);
+    await settle();
+
+    assert.equal(clock.pending, 1, "the refused ticks left only their cadence on the clock");
+    assert.deepEqual(stub.clicks, [], "a refused tick clicks no reject");
+    assert.deepEqual(stub.evaluateArgs, [], "a refused tick probes neither the reject nor the modal");
+
+    allowed = true;
+
+    await drainClock(clock);
+    await running;
+
+    assert.deepEqual(stub.clicks, [{ x: 5, y: 6 }], "the reject is clicked on the tick the gate allows");
+    assert.equal(stub.evaluateArgs.filter((arg) => arg === DISMISS_SELECTOR).length, 1, "the dismiss, still armed, runs on the tick the gate allows");
+  });
+
+  test("a click gate answering false leaves an embed gate unprobed and unaccepted until the tick the gate allows", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Silenced. */ });
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    const { page, stub } = makePageStub((arg) => {
+
+      if(isGateProbe(arg)) {
+
+        return { label: "Accept" };
+      }
+
+      return (arg === EMBED_GATE_TARGET) ? { x: 10, y: 20 } : null;
+    });
+
+    const clock = new TestClock();
+
+    let allowed = false;
+    let gateSignals = 0;
+
+    const running = startOverlayHandling(page, makeProfile(), { clock, mayClick: () => allowed, onEmbedGateAccepted: () => { gateSignals++; }, phase: "videoWait" });
+
+    await settle();
+
+    assert.equal(clock.pending, 1, "the refused tick left only its cadence on the clock");
+    assert.deepEqual(stub.evaluateArgs, [], "the refused tick issued no probe, the acting gate probe among them");
+    assert.equal(gateSignals, 0, "no gate was signaled");
+
+    allowed = true;
+
+    await drainClock(clock);
+    await running;
+
+    assert.deepEqual(stub.clicks, [{ x: 10, y: 20 }], "the accept is clicked on the tick the gate allows");
+    assert.equal(gateSignals, 1, "the gate is signaled once");
   });
 
   test("rejects a cookie banner once and does not re-probe that vendor on later ticks", async (t) => {

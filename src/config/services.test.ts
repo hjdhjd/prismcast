@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
- * getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain,
- * resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and
- * getServiceTagForChannel, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators
- * (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the persisting mutator
- * mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in
- * channelSort.test.ts.
+ * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel,
+ * resolveChannelAuthDomain, resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive
+ * copy, and getServiceTagForChannel, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
+ * mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the
+ * persisting mutator mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation
+ * lives in channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } from "../types/index.ts";
@@ -14,7 +14,7 @@ import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrder
   getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
   getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder,
   getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
-  isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
+  isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
   mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder,
   setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
@@ -161,6 +161,62 @@ describe("getSiteAskPages", () => {
         await mutateProfiles((data) => {
 
           Reflect.deleteProperty(data.domains, "www.fox.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+});
+
+describe("isChannelWebsite", () => {
+
+  test("reads a catalog channel's untagged site, and a tagged builtin row that declares channelWebsite, as a channel website", () => {
+
+    const cnn = { url: "https://www.cnn.com/videos/cnn" };
+    const usa = { url: "https://www.usanetwork.com/live" };
+
+    assert.equal(getDomainConfig(cnn.url)?.serviceTag, undefined, "precondition: CNN's site row carries no service tag");
+    assert.equal(isChannelWebsite(cnn), true, "so CNN's site is a channel website");
+    assert.equal(getDomainConfig(usa.url)?.serviceTag, "usa", "precondition: USA Network's row carries a service tag of its own");
+    assert.equal(isChannelWebsite(usa), true, "and USA Network's row declares channelWebsite beside it");
+  });
+
+  test("reads a subscription service's site as no channel website", () => {
+
+    assert.equal(isChannelWebsite({ url: "https://www.disneyplus.com/browse/live" }), false, "Disney+'s row carries a tag and no channelWebsite");
+    assert.equal(isChannelWebsite({ url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" }), false, "and so does Sling's player host");
+  });
+
+  test("reads a source on bare sling.com or youtube.com as a channel website, since neither row carries a tag", () => {
+
+    assert.equal(isChannelWebsite({ url: "https://sling.com/" }), true, "bare sling.com carries no tag");
+    assert.equal(isChannelWebsite({ url: "https://www.youtube.com/live" }), true, "nor does youtube.com");
+    assert.equal(isChannelWebsite({ url: "https://tv.youtube.com/live" }), false, "while YouTube TV's own host carries its tag");
+  });
+
+  test("reads a user mapping's tag as a service of its own, and a user mapping with no tag as a channel website", async () => {
+
+    // The mappings land through the user profile store on a data directory of their own, as a user's saved mappings would, and leave with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.mapped-network.test"] = { profile: "fullscreenApi", service: "Mapped Network", serviceTag: "mappednetwork" };
+          data.domains["www.unmapped-network.test"] = { profile: "fullscreenApi", service: "Unmapped Network" };
+        });
+
+        assert.equal(isChannelWebsite({ url: "https://www.mapped-network.test/live" }), false, "a mapping's tag is a service of its own");
+        assert.equal(isChannelWebsite({ url: "https://www.unmapped-network.test/live" }), true, "and a mapping with no tag reads as Channel Website");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.mapped-network.test");
+          Reflect.deleteProperty(data.domains, "www.unmapped-network.test");
         });
         initializeDataDir(os.tmpdir());
       }

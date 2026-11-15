@@ -18,7 +18,7 @@ import { getSiteAskPages } from "../config/services.ts";
  * consentOverlayPresent and the shared shown-marker check isAnySelectorRendered, each from consent.ts, the check answering whether a provider's declared wall marker
  * is shown, with this module's own in-page collector, collectSignInContainers, which reports candidate sign-in containers. A page function imports nothing, so the
  * collector writes the check's shown test out as its own shown closure, and the row "writes out the same shown test the shown-marker check makes" in
- * blockedPage.test.ts holds the two equal.
+ * blockedPage.test.ts holds its text equal to the check's.
  *
  * Decision order: (a) declared indicators - the pages that ask a person for something besides a login first, the sign-in wall's and the requested site's own,
  * read from the landed URL alone, then the login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown.

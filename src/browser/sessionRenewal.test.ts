@@ -17,14 +17,14 @@
 import type { Browser, Page } from "puppeteer-core";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
-import type { Nullable, ProviderModule } from "../types/index.ts";
+import type { Nullable, SignIn } from "../types/index.ts";
 import { TestClock, advanceThroughSchedule, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { armSessionRenewal, defaultSessionRenewalDeps, resumeSessionRenewal, stopSessionRenewal } from "./sessionRenewal.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getDomainAuthState, getDomainsNeedingLogin, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
-import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isSignInInUse } from "./channelSelection.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
@@ -36,8 +36,8 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
 import { getAllStreams } from "../streaming/registry.ts";
+import { isBackgroundPageHeld } from "./precaching.ts";
 import { isLoginModeActive } from "./login.ts";
-import { isProviderPageHeld } from "./precaching.ts";
 import { makeSignIn } from "../providers/index.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
@@ -204,11 +204,11 @@ function makeDeps(rowClock: TestClock): SessionRenewalDeps {
     },
     getProvidersForDomain: (domain: string): SessionRenewalProvider[] => ((domain === DOMAIN) ? [PROVIDER] : []),
     getSessionRenewalProviders: (): SessionRenewalProvider[] => [PROVIDER],
+    isBackgroundPageHeld: (slug: string): boolean => heldSlugs.has(slug),
     isBrowserConnected: (): boolean => browserConnected,
     isGracefulShutdown: (): boolean => shuttingDown,
     isLoginModeActive: (): boolean => loginActive,
-    isProviderInUse: (provider: ProviderModule): boolean => !notInUse.has(provider.slug),
-    isProviderPageHeld: (slug: string): boolean => heldSlugs.has(slug),
+    isSignInInUse: (signIn: SignIn): boolean => !notInUse.has(signIn.id),
     registerManagedPage: (_page: Page, options?: { inFlight?: boolean }): void => {
 
       registrations.push(options ?? {});
@@ -482,7 +482,7 @@ describe("session renewal - the lifecycle table", () => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
-    notInUse.add(PROVIDER.slug);
+    notInUse.add(PROVIDER.signIn.id);
 
     await launchAndFire([]);
 
@@ -501,7 +501,7 @@ describe("session renewal - the lifecycle table", () => {
 
   test("a launch and a login end each arm a provider not in use, and its fire opens no page and leaves one timer standing", async () => {
 
-    notInUse.add(PROVIDER.slug);
+    notInUse.add(PROVIDER.signIn.id);
     armSessionRenewal(deps);
 
     assert.equal(clock.pending, 1, "the launch armed a provider not in use");
@@ -1056,7 +1056,7 @@ describe("session renewal - the hold", () => {
 
     await launchAndFire([stored]);
 
-    notInUse.add(PROVIDER.slug);
+    notInUse.add(PROVIDER.signIn.id);
 
     await fireArmed();
 
@@ -1074,7 +1074,7 @@ describe("session renewal - the hold", () => {
 
     assert.ok(await failCycles(MAX_TRANSIENT_REARMS), "a run of failures up to the bound re-arms");
 
-    notInUse.add(PROVIDER.slug);
+    notInUse.add(PROVIDER.signIn.id);
 
     await fireArmed();
 
@@ -1365,7 +1365,7 @@ describe("session renewal - the confirmed login", () => {
 
     // The real in-use rule, so the gate reads the health store's marks and their age. The store keeps its own clock, so the row moves it across the days while the
     // scheduler's fires step on theirs.
-    deps = { ...deps, isProviderInUse };
+    deps = { ...deps, isSignInInUse };
 
     // The older mark, a tune or a guide read on the provider's domain, ages to a day short of its expiry before the renewal finds the login live.
     markDomainAuth(DOMAIN);
@@ -1378,7 +1378,7 @@ describe("session renewal - the confirmed login", () => {
     // A day past the older mark's expiry, where that mark on its own would leave the provider out of use.
     healthClock.advance(2 * DAY_MS);
 
-    assert.equal(isProviderInUse(PROVIDER), true, "the renewal's own mark keeps the provider in use");
+    assert.equal(isSignInInUse(PROVIDER.signIn), true, "the renewal's own mark keeps the provider in use");
 
     expiryAnswers = [nextFire() + LEAD_MS + 600000];
 
@@ -1402,11 +1402,11 @@ describe("defaultSessionRenewalDeps", () => {
       getCurrentBrowser,
       getProvidersForDomain,
       getSessionRenewalProviders,
+      isBackgroundPageHeld,
       isBrowserConnected,
       isGracefulShutdown,
       isLoginModeActive,
-      isProviderInUse,
-      isProviderPageHeld,
+      isSignInInUse,
       registerManagedPage,
       requestCookieCarry,
       startOverlayHandling,

@@ -13,12 +13,13 @@
  * Strategy execute paths that drive Chrome (every provider's tune flow, category resolution against page DOM) are outside the unit-test scope and listed in the
  * deferred-coverage block at the bottom of this file.
  */
-import type { ChannelSelectionConfig, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { ChannelSelectionConfig, ChannelStrategyEntry, ResolvedSiteProfile, SignIn } from "../types/index.ts";
 import { EvaluateAbortError, LOG, extractDomain, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { SIGN_INS, getSignIn } from "../providers/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
-  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isProviderInUse, isProviderStreaming,
+  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isDomainStreaming, isSignInInUse,
   needsSavedLoginApproval, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
@@ -35,7 +36,6 @@ import { initializeDataDir } from "../config/paths.ts";
 import { installChannelNameNormalizer } from "./tuning/shared.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
-import { makeSignIn } from "../providers/index.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 import { tileClickStrategy } from "./tuning/tileClick.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -146,10 +146,11 @@ describe("getProviderSlugs", () => {
   });
 });
 
-/* The one statement of a provider in use, read against the real service list and the real health store, which each row establishes on a clock of its own so
- * a verified mark can be aged past its expiry. Each row's stand-in provider sits on a guide domain of its own, so no mark from one row colors another.
+/* The one statement of a sign-in record's service in use, read against the real service list and the real health store, which each row establishes on a clock of
+ * its own so a verified mark can be aged past its expiry. Each row's stand-in record has a state key of its own, so no mark from one row colors another, and a
+ * name apart from its id, so a rule reading the name in the id's place admits none of them.
  */
-describe("isProviderInUse", () => {
+describe("isSignInInUse", () => {
 
   // The age at which a verified mark stops counting, mirroring HEALTH_TTL in health.ts, which keeps the constant to itself.
   const HEALTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -159,15 +160,13 @@ describe("isProviderInUse", () => {
   let originalEnabled: string[];
 
   /**
-   * Builds a stand-in provider carrying the fields the rule reads.
-   * @param slug - The provider's slug, which is also its guide domain's first label.
-   * @returns The provider.
+   * Builds a stand-in sign-in record, a bare record with no module naming it.
+   * @param id - The record's id, which is also its state key's first label.
+   * @returns The record.
    */
-  function inUseProvider(slug: string): ProviderModule {
+  function inUseRecord(id: string): SignIn {
 
-    const stub = { guideUrl: "https://www." + slug + ".test/guide", slug };
-
-    return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
+    return { id, name: "Stand-In Service", startPage: "https://www." + id + ".test/login", stateKey: id + ".test" };
   }
 
   beforeEach(async () => {
@@ -184,95 +183,91 @@ describe("isProviderInUse", () => {
     await disposeHealthStore();
   });
 
-  test("with a service list set, admits the providers the list names and leaves out every other, whatever its login state", () => {
+  test("with a service list set, admits the records whose ids the list names and leaves out every other, whatever its login state", () => {
 
     markDomainAuth("use-filtered-out.test");
     setServiceOrder([ "use-admitted", "disneyplus" ]);
 
-    assert.equal(isProviderInUse(inUseProvider("use-admitted")), true, "a provider the list names is in use with no login state at all");
-    assert.equal(isProviderInUse(inUseProvider("use-filtered-out")), false, "a verified provider the list leaves out is not");
+    assert.equal(isSignInInUse(inUseRecord("use-admitted")), true, "a record the list names is in use with no login state at all");
+    assert.equal(isSignInInUse(inUseRecord("use-filtered-out")), false, "a verified record the list leaves out is not");
 
     setServiceOrder(["disneyplus"]);
 
-    assert.equal(isProviderInUse(inUseProvider("use-admitted")), false, "and a list naming no provider's tag admits none");
+    assert.equal(isSignInInUse(inUseRecord("use-admitted")), false, "and a list that leaves a record's id out leaves the record out");
+    assert.equal(isSignInInUse(getSignIn("disneyplus") ?? inUseRecord("no-row")), true, "while a row the list names is in use as any record is");
   });
 
-  test("with no list set, admits a provider whose domain is verified or flagged as needing login, and leaves out an unknown one", () => {
+  test("with no list set, admits a record whose state key is verified or flagged as needing login, and leaves out an unknown one", () => {
 
     markDomainAuth("use-verified.test");
     markDomainAuthRequired("use-flagged.test");
 
-    assert.equal(isProviderInUse(inUseProvider("use-verified")), true, "a verified provider is in use");
-    assert.equal(isProviderInUse(inUseProvider("use-flagged")), true, "a provider flagged as needing login is in use");
-    assert.equal(isProviderInUse(inUseProvider("use-unknown")), false, "a provider with no recorded state is not");
+    assert.equal(isSignInInUse(inUseRecord("use-verified")), true, "a verified record is in use");
+    assert.equal(isSignInInUse(inUseRecord("use-flagged")), true, "a record flagged as needing login is in use");
+    assert.equal(isSignInInUse(inUseRecord("use-unknown")), false, "a record with no recorded state is not");
   });
 
-  test("with no list set, leaves out a provider whose verified mark has expired, and keeps a flagged one past the same age", () => {
+  test("with no list set, leaves out a record whose verified mark has expired, and keeps a flagged one past the same age", () => {
 
     markDomainAuth("use-expired.test");
     markDomainAuthRequired("use-flag-aged.test");
 
     clock.advance(HEALTH_TTL_MS - 1);
 
-    assert.equal(isProviderInUse(inUseProvider("use-expired")), true, "a verified mark counts until its expiry");
+    assert.equal(isSignInInUse(inUseRecord("use-expired")), true, "a verified mark counts until its expiry");
 
     clock.advance(1);
 
-    assert.equal(isProviderInUse(inUseProvider("use-expired")), false, "and not from its expiry on");
-    assert.equal(isProviderInUse(inUseProvider("use-flag-aged")), true, "while a flag never ages out");
+    assert.equal(isSignInInUse(inUseRecord("use-expired")), false, "and not from its expiry on");
+    assert.equal(isSignInInUse(inUseRecord("use-flag-aged")), true, "while a flag never ages out");
   });
 });
 
-/* The one statement of a stream on a provider, read over the reads its caller hands in: a stand-in lookup, so the rule is seen to read the lookup it is handed
- * rather than the registry, and the provider registry's own, so a stream on a registered provider's site counts for that provider alone. Each stream is a
- * registry entry, so the rule reads its pages as the registry's page reader names them.
+/* The one statement of a stream on a registrable domain, read over the stream registry read its caller hands in: a page counts when its registrable domain
+ * is the one asked about, so a page on a host under the domain counts and a page whose host alone would be read does not. Each stream is a registry entry, so
+ * the rule reads its pages as the registry's page reader names them.
  */
-describe("isProviderStreaming", () => {
+describe("isDomainStreaming", () => {
 
-  test("over a handed lookup, counts a stream whose URL the lookup matches to the provider, and no other provider", () => {
+  test("counts a stream whose page is on a host under the domain, and no other domain", () => {
 
-    const stub = { slug: "stream-stand-in" };
-    const standIn = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
-    const reads = {
+    const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: "https://watch.stream-stand-in.test/live/1" })] };
 
-      getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: "https://watch.stream-stand-in.test/live/1" })],
-      getProvidersForDomain: (domain: string): ProviderModule[] => ((domain === "stream-stand-in.test") ? [standIn] : [])
-    };
-
-    assert.equal(isProviderStreaming("stream-stand-in", reads), true, "the stream the lookup matches counts for its provider");
-    assert.equal(isProviderStreaming("stream-other", reads), false, "and for no other provider");
-    assert.equal(isProviderStreaming("stream-stand-in", { ...reads, getAllStreams: (): StreamRegistryEntry[] => [] }), false, "and no stream counts for none");
+    assert.equal(isDomainStreaming("stream-stand-in.test", reads), true, "the stream on a host under the domain counts for it");
+    assert.equal(isDomainStreaming("stream-other.test", reads), false, "and for no other domain");
+    assert.equal(isDomainStreaming("stream-stand-in.test", { getAllStreams: (): StreamRegistryEntry[] => [] }), false, "and no stream counts for none");
   });
 
-  test("over the registry's own lookup, counts a stream on a registered provider's site for that provider alone", () => {
+  test("counts a stream on a registered provider's site for that provider's state key alone", () => {
+
+    const sling = getProviderBySlug("sling");
+    const hulu = getProviderBySlug("hulu");
+
+    assert.ok(sling && hulu, "the sling and hulu providers are registered");
+
+    const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: sling.guideUrl })] };
+
+    assert.equal(isDomainStreaming(sling.signIn.stateKey, reads), true, "a stream on the provider's guide counts for its state key");
+    assert.equal(isDomainStreaming(hulu.signIn.stateKey, reads), false, "and not for a state key on another site");
+  });
+
+  test("counts an attempt tuning the service beside an established stream on another site, and not once the attempt settles", () => {
 
     const provider = getProviderBySlug("sling");
 
     assert.ok(provider, "the sling provider is registered");
 
-    const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: provider.guideUrl })], getProvidersForDomain };
-
-    assert.equal(isProviderStreaming("sling", reads), true, "a stream on the provider's guide counts for it");
-    assert.equal(isProviderStreaming("hulu", reads), false, "and not for a provider on another site");
-  });
-
-  test("counts an attempt tuning the provider beside an established stream on another site, and not once the attempt settles", () => {
-
-    const provider = getProviderBySlug("sling");
-
-    assert.ok(provider, "the sling provider is registered");
-
-    // The stream plays on another site while its record holds an attempt tuning the provider, a page on the provider's site the page reader names.
+    // The stream plays on another site while its record holds an attempt tuning the service, a page on the service's site the page reader names.
     const tuning = makeSourceAttempt({ key: "sling-source", url: provider.guideUrl });
     const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [tuning],
-      url: "https://www.other-site.test/live" })], getProvidersForDomain };
+      url: "https://www.other-site.test/live" })] };
 
-    assert.equal(isProviderStreaming("sling", reads), true, "the attempt tuning the provider counts for it");
+    assert.equal(isDomainStreaming(provider.signIn.stateKey, reads), true, "the attempt tuning the service counts for its state key");
 
     tuning.outcome = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" };
     tuning.settledAt = 0;
 
-    assert.equal(isProviderStreaming("sling", reads), false, "and a settled attempt names no page, so the stream elsewhere does not count");
+    assert.equal(isDomainStreaming(provider.signIn.stateKey, reads), false, "and a settled attempt names no page, so the stream elsewhere does not count");
   });
 });
 
@@ -705,58 +700,67 @@ describe("sessionRenewal registration", () => {
 
 describe("automaticLogin registration", () => {
 
-  test("exactly the providers PrismCast can log in to automatically declare a route, each with the route its sign-in pages need", () => {
+  test("exactly the sign-in records PrismCast can log in to automatically declare a route, each with the route its sign-in pages need", () => {
 
-    /* The declaration is the offer: a provider declaring a route can have its automatic login turned on, and the route that asks Chrome makes Chrome's
-     * saved-login approval a need while it is on. A route on the wrong provider offers a login no run has proved, and a wrong value seeds the approval for a
-     * provider that never asks Chrome or withholds it from one that does.
+    /* The declaration is the offer: a record declaring a route can have its automatic login turned on, a provider's folder record or a row alike, and the route
+     * that asks Chrome makes Chrome's saved-login approval a need while it is on. A route on the wrong record offers a login no run has proved, and a wrong
+     * value seeds the approval for a service that never asks Chrome or withholds it from one that does.
      */
-    const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, route }) => (route === undefined) ? [] : [[ id, route ] as const]));
 
-      const route = getProviderBySlug(slug)?.signIn.route;
-
-      return (route === undefined) ? [] : [[ slug, route ] as const];
-    }));
-
-    assert.deepEqual(declared, { cox: "chromeFill", directv: "askChrome", hbomax: "chromeFill", hulu: "askChrome", xfinity: "askChrome" },
-      "the offered providers declare their routes and no other provider declares one");
+    assert.deepEqual(declared, { cox: "chromeFill", directv: "askChrome", disneyplus: "askChrome", hbomax: "chromeFill", hulu: "askChrome",
+      paramountplus: "chromeFill", sling: "chromeFill", xfinity: "askChrome" }, "the offered records declare their routes and no other record declares one");
   });
 
-  test("Hulu alone among the providers offering a route declares a page partway through its login that needs a person, its emailed-code page", () => {
+  test("Hulu alone among the sign-in records offering a route declares a page partway through its login that needs a person, its emailed-code page", () => {
 
-    const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, route, wall }) => ((route === undefined) || (wall?.askPages === undefined)) ? [] :
+      [[ id, wall.askPages ] as const]));
 
-      const provider = getProviderBySlug(slug);
-      const askPages = (provider?.signIn.route === undefined) ? undefined : provider.signIn.wall?.askPages;
-
-      return (askPages === undefined) ? [] : [[ slug, askPages ] as const];
-    }));
-
-    assert.deepEqual(declared, { hulu: [{ ask: "oneTimeCode", page: "auth.hulu.com/web/login/enter-passcode" }] }, "Hulu's code page, and no other offering provider's");
+    assert.deepEqual(declared, { hulu: [{ ask: "oneTimeCode", page: "auth.hulu.com/web/login/enter-passcode" }] }, "Hulu's code page, and no other offering record's");
   });
 
-  test("Xfinity alone declares a keep-signed-in box for its automatic login to tick", () => {
+  test("Xfinity alone among the sign-in records declares a keep-signed-in box for its automatic login to tick", () => {
 
-    const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, steps }) => (steps?.remember === undefined) ? [] : [[ id, steps.remember ] as const]));
 
-      const selector = getProviderBySlug(slug)?.signIn.steps?.remember;
-
-      return (selector === undefined) ? [] : [[ slug, selector ] as const];
-    }));
-
-    assert.deepEqual(declared, { xfinity: "input[name=\"rm\"]" }, "Xfinity's box named rm, and no other provider's");
+    assert.deepEqual(declared, { xfinity: "input[name=\"rm\"]" }, "Xfinity's box named rm, and no other record's");
   });
 
-  test("HBO Max alone declares the agree control of a terms prompt over its sign-in", () => {
+  test("Xfinity alone among the sign-in records declares the answer its automatic login waits for, its page's DRM session call", () => {
 
-    const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, settled }) => (settled === undefined) ? [] : [[ id, settled ] as const]));
 
-      const selector = getProviderBySlug(slug)?.signIn.steps?.agree;
+    assert.deepEqual(declared, { xfinity: { host: "xtvapi.cloudtv.comcast.net", path: "/partner/drm/create-session/" } },
+      "Xfinity's DRM session call at its host and path, and no other record's");
+  });
 
-      return (selector === undefined) ? [] : [[ slug, selector ] as const];
-    }));
+  test("HBO Max alone among the sign-in records declares the agree control of a terms prompt over its sign-in", () => {
 
-    assert.deepEqual(declared, { hbomax: "#modal-test-id-consent-modal button" }, "HBO Max's Agree button, and no other provider's");
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, steps }) => (steps?.agree === undefined) ? [] : [[ id, steps.agree ] as const]));
+
+    assert.deepEqual(declared, { hbomax: "#modal-test-id-consent-modal button" }, "HBO Max's Agree button, and no other record's");
+  });
+
+  test("Hulu alone among the sign-in records declares the close control of a popup over its sign-in", () => {
+
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, steps }) => (steps?.close === undefined) ? [] : [[ id, steps.close ] as const]));
+
+    assert.deepEqual(declared, { hulu: "#exit-intent-modal button.modal--close" }, "Hulu's bundle advertisement's close button, and no other record's");
+  });
+
+  test("Disney+ alone among the sign-in records declares a sign-in choice, its control choosing the password over an emailed link", () => {
+
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, steps }) => (steps?.choice === undefined) ? [] : [[ id, steps.choice ] as const]));
+
+    assert.deepEqual(declared, { disneyplus: "[data-testid=\"passwordless-login-with-pwd-btn\"]" }, "Disney+'s choice of the password, and no other record's");
+  });
+
+  test("Sling TV alone among the sign-in records declares signed-out markers", () => {
+
+    const declared = Object.fromEntries(SIGN_INS.flatMap(({ id, signedOutMarkers }) => (signedOutMarkers === undefined) ? [] : [[ id, signedOutMarkers ] as const]));
+
+    assert.deepEqual(declared, { sling: ["div.icon-style.profile"] }, "Sling TV's generic profile icon, and no other record's");
   });
 });
 
@@ -776,25 +780,25 @@ describe("needsSavedLoginApproval", () => {
     assert.equal(needsSavedLoginApproval(), false);
   });
 
-  test("is needed while any provider whose route asks Chrome has its automatic login on", () => {
+  test("is needed while any service whose route asks Chrome has its automatic login on, a row's as a provider's", () => {
 
-    for(const slug of [ "directv", "hulu", "xfinity" ]) {
+    for(const id of [ "directv", "disneyplus", "hulu", "xfinity" ]) {
 
-      CONFIG.channels.automaticLoginServices = [slug];
+      CONFIG.channels.automaticLoginServices = [id];
 
-      assert.equal(needsSavedLoginApproval(), true, slug + " asks Chrome, so its automatic login needs the approval");
+      assert.equal(needsSavedLoginApproval(), true, id + " asks Chrome, so its automatic login needs the approval");
     }
 
     CONFIG.channels.automaticLoginServices = [ "cox", "hulu" ];
 
-    assert.equal(needsSavedLoginApproval(), true, "one provider that asks Chrome among others is enough");
+    assert.equal(needsSavedLoginApproval(), true, "one service that asks Chrome among others is enough");
   });
 
-  test("is not needed for providers Chrome fills on its own or for a service that offers no automatic login", () => {
+  test("is not needed for services Chrome fills on its own or for a service that offers no automatic login", () => {
 
-    CONFIG.channels.automaticLoginServices = [ "cox", "hbomax" ];
+    CONFIG.channels.automaticLoginServices = [ "cox", "hbomax", "paramountplus" ];
 
-    assert.equal(needsSavedLoginApproval(), false, "Chrome fills these providers' pages without the approval");
+    assert.equal(needsSavedLoginApproval(), false, "Chrome fills these services' pages without the approval");
 
     CONFIG.channels.automaticLoginServices = [ "sling", "yttv" ];
 

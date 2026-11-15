@@ -9,7 +9,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceOrderPicks, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver,
+import { applyServiceOrderPicks, armFlaggedRowReading, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver,
   startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { cleanupIdleStreams, serviceStreamReader } from "./streaming/hls.ts";
@@ -794,12 +794,13 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   installLoginAlertBridge();
   setServiceOrderObserver((change): void => { refreshLoginAlert(); applyServiceOrderPicks(change); });
 
-  /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login with a fresh read of the guide of the service the session was
-   * opened for, or of every provider on the domain of its page when it named none, whatever that domain's login state, and the session renewal resumes for every
-   * provider on the domain, the one way a renewal a signed-out session stopped is armed again. The check goes on the requested-read queue ahead of the picks
-   * waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session held back. A cookie carry
-   * comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick. Composition-root wiring - login.ts stays free of
-   * discovery, renewal and carry knowledge.
+  /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login of the service the session was opened for, or of every sign-in
+   * record on the domain of its page when it named none, whatever that domain's login state - a provider's with a fresh read of its guide and a sign-in row's
+   * with a reading of its page - or with a reading of the site's own page for a site no record holds while its domain needs login, and the session renewal
+   * resumes for every provider on the domain, the one way a renewal a signed-out session stopped is armed again. A guide read's check goes on the requested-read
+   * queue ahead of the picks waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session
+   * held back. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick. Composition-root
+   * wiring - login.ts stays free of discovery, renewal and carry knowledge.
    */
   setLoginModeEndObserver(({ service, url }): void => {
 
@@ -828,11 +829,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, the ready observer, with which each launch that yields a
    * capture-ready browser forgets the stream limits the last browser learned, requests a precache cycle over every enabled service, since a new browser starts with
-   * every provider cache empty, asks for its startup pictures, and arms the session renewal of every provider whose short-lived sign-in needs one, and the
-   * capture-restored observer, with which an impairment cleared in place resumes the requested guide reads the impaired browser held, since no launch follows
-   * that clear. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The observers' bodies keep their
-   * no-argument signatures apart from the injected-dependencies parameters of startPrecaching, armSessionRenewal and resumeRequestedReads, and the install
-   * precedes the warm-up launch below, the first thing to reach the adapter.
+   * every provider cache empty, arms the startup pass that reads again the page of each sign-in row flagged as needing login, asks for its startup pictures,
+   * and arms the session renewal of every provider whose short-lived sign-in needs one, and the capture-restored observer, with which an impairment cleared in
+   * place resumes the requested guide reads the impaired browser held, since no launch follows that clear. Composition-root wiring - the browser module imports
+   * none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the injected-dependencies
+   * parameters of startPrecaching, armFlaggedRowReading, armSessionRenewal and resumeRequestedReads, and the install precedes the warm-up launch below, the
+   * first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -848,6 +850,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
       // A new browser holds no stream on any service, so each launch forgets the stream limits the last one learned and learns each again from its screen.
       clearStreamLimits();
       startPrecaching();
+
+      // A flag that stood across a restart or a relaunch is read again on its sign-in row's page once the launch settles, after the cycle the launch requested.
+      armFlaggedRowReading();
 
       // A launch whose capture codec differs from the last one's needs its startup pictures encoded in the new codec, so each launch asks the scheduler for the
       // preset's and the learned sizes' variants; the scheduler answers an ask for a variant that is already ready at once, so a relaunch onto the same codec

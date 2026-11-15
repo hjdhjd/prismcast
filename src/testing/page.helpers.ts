@@ -175,6 +175,10 @@ export interface FakePage {
   // Every waitForSelector call received, in issue order.
   readonly selectorWaits: PendingPageCall<unknown>[];
 
+  // Sets what browser().connected reports from here on, which reads true until a row sets it, so a row stands in for a browser gone while its page still reads
+  // open, as Puppeteer's page does once its connection drops.
+  readonly setBrowserConnected: (connected: boolean) => void;
+
   // Sets what isClosed() reports from here on.
   readonly setClosed: (closed: boolean) => void;
 
@@ -222,13 +226,17 @@ export interface PageRequestOptions {
   // Whether the request drives its frame's navigation. Defaults to false.
   readonly navigation?: boolean;
 
+  // The kind of resource the request fetches, as Puppeteer's resourceType() names it, such as document, script or stylesheet. Defaults to other, the kind
+  // Puppeteer reports for a request it cannot place.
+  readonly resourceType?: string;
+
   // The request's URL. Defaults to a placeholder test URL.
   readonly url?: string;
 }
 
 /**
  * Builds a request double for a row that emits a page's request events, for code under test that tells a navigation of the main frame apart from every other
- * request by the frame that started it and whether it navigates that frame.
+ * request by the frame that started it and whether it navigates that frame, and tells one kind of resource from another.
  * @param options - What the request reports. See PageRequestOptions.
  * @returns The request double.
  */
@@ -238,6 +246,7 @@ export function makePageRequest(options: PageRequestOptions = {}): HTTPRequest {
 
     frame: (): unknown => options.frame ?? null,
     isNavigationRequest: (): boolean => options.navigation ?? false,
+    resourceType: (): string => options.resourceType ?? "other",
     url: (): string => options.url ?? "https://page.helpers.test/request"
   } as unknown as HTTPRequest;
 }
@@ -283,6 +292,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   const reloads: PendingPageCall<Nullable<HTTPResponse>>[] = [];
   const selectorWaits: PendingPageCall<unknown>[] = [];
 
+  let browserConnected = true;
   let closed = false;
   let currentUrl = options.url ?? "https://page.helpers.test/";
 
@@ -326,7 +336,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
 
       return promise;
     },
-    browser: (): unknown => ({ pages: async (): Promise<readonly unknown[]> => options.pages ?? [] }),
+    browser: (): unknown => ({ connected: browserConnected, pages: async (): Promise<readonly unknown[]> => options.pages ?? [] }),
 
     // The session is answered after a microtask yield, as makeFakeCdpPage answers its own, so the boundary Puppeteer's wire roundtrip puts between the call and
     // its session is one the code under test crosses here too.
@@ -533,6 +543,10 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       }
     },
     selectorWaits,
+    setBrowserConnected: (value: boolean): void => {
+
+      browserConnected = value;
+    },
     setClosed: (value: boolean): void => {
 
       closed = value;

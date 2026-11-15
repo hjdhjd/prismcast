@@ -224,12 +224,13 @@ function pathOf(address: Nullable<string>): Nullable<string> {
 }
 
 /**
- * Reads whether a path sits under any of the prefixes given.
+ * Reads whether a path sits under any of the prefixes given. This is the one rule for a path under a routed screen's path or its lock paths, which the profile
+ * picker pass and the sign-in page reading in signInState.ts each read a page's path by.
  * @param path - The path, or null for a page whose path could not be read.
  * @param prefixes - The prefixes.
  * @returns True when the path starts with one of them.
  */
-function underAny(path: Nullable<string>, prefixes: readonly string[]): boolean {
+export function underAny(path: Nullable<string>, prefixes: readonly string[]): boolean {
 
   return (path !== null) && prefixes.some((prefix) => path.startsWith(prefix));
 }

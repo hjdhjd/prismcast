@@ -3,9 +3,9 @@
  * evaluate.test.ts: Unit tests for the Puppeteer evaluate wrapper in evaluate.ts and the bound it waits under. The wrapper takes a Page or Frame whose only
  * relevant API is .evaluate(); we stub that with a fake object so no real browser is needed, and the bound takes any call's start, which a row hands it directly.
  * AbortController registration, the stream signal read through the stream context, timeout fallback, and the stream-context abort path each get explicit
- * coverage.
+ * coverage, and isPageGone's reading of a gone page runs on a stub of its own.
  */
-import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, getStreamSignal, registerAbortController,
+import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, getStreamSignal, isPageGone, registerAbortController,
   unregisterAbortController, withDisposingBound, withEvaluateBound } from "./evaluate.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
@@ -583,5 +583,19 @@ describe("evaluateWithAbort outside any stream context", () => {
       () => evaluateWithAbort(page, () => "v", undefined, { timeoutMs: 5 }),
       EvaluateTimeoutError
     );
+  });
+});
+
+describe("isPageGone", () => {
+
+  test("reads a closed page and a page whose browser reads disconnected as gone, and an open page on a connected browser as not", () => {
+
+    // A stub of the reads isPageGone takes, since this suite's own page stub answers evaluate alone.
+    const pageOf = (closed: boolean, connected: boolean): Page => ({ browser: (): { connected: boolean } => ({ connected }),
+      isClosed: (): boolean => closed }) as unknown as Page;
+
+    assert.equal(isPageGone(pageOf(true, true)), true, "a closed page is gone");
+    assert.equal(isPageGone(pageOf(false, false)), true, "a page whose browser reads disconnected is gone, though it reads open");
+    assert.equal(isPageGone(pageOf(false, true)), false, "an open page on a connected browser is not gone");
   });
 });

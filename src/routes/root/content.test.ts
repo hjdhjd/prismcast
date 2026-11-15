@@ -125,23 +125,46 @@ describe("generateOverviewContent", () => {
     const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
     const first = html.indexOf("Click its Log in button to open that service in PrismCast's Chrome window.</p>");
     const next = html.indexOf("<p>", first);
-    const paragraph = html.slice(next, html.indexOf("</p>", next));
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const paragraph = html.slice(next, html.indexOf("</p>", next)).replace(/\s+/g, " ");
 
     assert.ok(first > 0, "the section's first paragraph stands");
     assert.ok(paragraph.startsWith("<p>PrismCast can also log a service back in on its own"), "the paragraph after it is the automatic login's");
 
     for(const words of [ "Chrome's basic protection", "a backup or copy of that folder, a Docker volume", "off for every service",
-      "HBO Max, Cox, DirecTV, Hulu and Xfinity", "makes no other until a login is confirmed",
-      "automatic login ticks that box the way you do when you sign in", "leaves every other box on the form alone",
+      "HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity", "tries again later when the service's login page was too slow to load",
+      "makes no other until a login is confirmed", "automatic login ticks that box the way you do when you sign in", "leaves every other box on the form alone",
       "When HBO Max asks you to agree to its terms before you sign in", "automatic login agrees the way you do",
-      "On Xfinity, automatic login also ticks Keep me signed in",
+      "On Xfinity, automatic login also ticks Keep me signed in", "While automatic login is on for Disney+, Hulu, DirecTV or Xfinity",
       "third-party scripts included, can ask Chrome for that login without a prompt", "once nothing has streamed for five minutes",
-      "Chrome does not fill their login pages on its own", "at once when the running Chrome started with any of them on", "stops its attempts at once" ]) {
+      "Chrome does not fill their login pages on its own", "at once when the running Chrome started with any of them on", "stops its attempts at once",
+      "until the quiet restart after it is off for all of them" ]) {
 
       assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
     }
 
     assert.ok(!paragraph.includes("depends on PrismCast asking Chrome"), "the paragraph says what the prompt-free answers mean for the reader");
+  });
+
+  test("follows the Channel Login section's Dismiss sentence with the one on the row of a service automatic login stopped trying", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
+
+    assert.ok(html.includes("If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops for a service " +
+      "at a step it cannot complete, the alert says why, and the service's row offers <strong>Log in</strong> alone until a login is confirmed.</p>"),
+    "the paragraph says a stopped row offers Log in alone");
+  });
+
+  test("says that after Done the service's login is checked with a fresh read of its guide or its page", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
+
+    assert.ok(html.includes("After you click Done, PrismCast checks the service's login with a fresh read of its guide or its page and shows the result."),
+      "the sentence after Done names the read of the guide and of the page");
+    assert.ok(!html.includes("with a fresh guide read"), "and names no guide read alone");
   });
 
   test("interpolates the baseUrl into the playlist URL exactly once for the copy-target span", () => {
@@ -345,6 +368,17 @@ describe("generateApiReferenceContent", () => {
       "the Login section documents the dismissal");
   });
 
+  test("documents the check after POST /auth/done as a fresh read of the service's guide or its page", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+
+    assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/done</code></td> <td>End login mode and close the login browser tab. PrismCast then " +
+      "checks the service's login with a fresh read of its guide or its page and shows the result on the page.</td>"),
+    "the row names the read of the guide and of the page");
+    assert.ok(!html.includes("with a fresh guide read"), "and names no guide read alone");
+  });
+
   test("documents every case in which a lineup refresh answers the cached lineup marked incomplete", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
@@ -363,7 +397,8 @@ describe("generateApiReferenceContent", () => {
     assert.ok(html.includes("While a service is marked as needing a login, nothing is cached and no read of it is running, a read without " +
       "<code>refresh=true</code> answers an empty list at once without walking the guide, and a read that reaches the service's login page answers the same " +
       "way; each carries the response header <code>X-PrismCast-Login: needed</code>, which a refresh that answers the cached lineup carries beside " +
-      "<code>X-PrismCast-Refresh: incomplete</code>.</td>"),
+      "<code>X-PrismCast-Refresh: incomplete</code>. A service whose guide lists channels while signed out, " +
+      "as Sling TV's does, is walked instead and answers the channels it read, with that header when the read finds it signed out.</td>"),
     "the channels row names each answer, the header that marks it, and the refresh that carries it beside the refresh header");
   });
 

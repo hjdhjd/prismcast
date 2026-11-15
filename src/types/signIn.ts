@@ -5,10 +5,11 @@
 import type { Nullable } from "./shared.ts";
 
 /**
- * The thing a person signs into once, whose state PrismCast reads, keeps and restores. Its id names the folder that declares it, its entry in the automatic login
- * setting and the slots its automatic login and its session renewal hold, and its state key is the key the health store files its sign-in state under. The rest
- * says how the sign-in is reached and kept: the page an automatic login starts on, the wall a logged-out page shows, how Chrome supplies the saved login, the
- * controls a login page offers beyond its form, and the renewal a short-lived session needs.
+ * The thing a person signs into once, whose state PrismCast reads, keeps and restores. Its id names the provider folder or the sign-in row that declares it, its
+ * entry in the automatic login setting and the slots its automatic login and its session renewal hold, and its state key is the key the health store files its
+ * sign-in state under. The rest says how the sign-in is reached and kept: the page an automatic login starts on, the wall a logged-out page shows, the markers
+ * a signed-in page carries and those a signed-out page shows, how Chrome supplies the saved login, the answer an automatic login waits for before it closes
+ * its page, the controls a login page offers beyond its form, and the renewal a short-lived session needs.
  */
 export interface SignIn {
 
@@ -26,7 +27,24 @@ export interface SignIn {
   // one that omits it is never signed in automatically.
   readonly route?: AutomaticLoginRoute;
 
-  // The page an automatic login loads first, and the page a login by service opens before the site row's login page override applies.
+  // The answer that shows the signed-in page has set itself up, which an automatic login waits for after a submitted login before it closes its page: a 2xx
+  // response, once the password has been submitted, to a request whose method is not OPTIONS, as a CORS preflight's is, at an address whose host and path are
+  // exactly these, whatever its query. An automatic login on a sign-in declaring none closes its page at once.
+  readonly settled?: { readonly host: string; readonly path: string };
+
+  // The selectors of elements the service's pages carry only while it is signed in. A reading of the sign-in's own page counts one present as signed in, shown
+  // or not, once the page's address has decided nothing, and a reading of its listed channel that finishes loading with none of them and no sign-in control
+  // logs a warning, so a changed marker is seen the first time. Omitted for a sign-in whose pages show their state in their controls alone.
+  readonly signedInMarkers?: readonly string[];
+
+  // The selectors of elements the service's pages show only while it is signed out. A reading of the sign-in's own page counts one only when it is shown, once
+  // the page's address and its profile picker have decided nothing: alone it reads signed out, beside signed-in evidence it decides nothing, and on a channel
+  // website it counts for nothing. The record's wall is no such marker: the guide read's login watch and the walk's entry marker read it. Omitted for a
+  // sign-in whose signed-out pages show their state in their controls alone.
+  readonly signedOutMarkers?: readonly string[];
+
+  // The page a person's login by service and an automatic login's attempt each open, through the one login page override, resolveLoginPage in
+  // config/profiles.ts, so a domain configuration declaring a loginUrl for this page, a user mapping's among them, opens that page in its place.
   readonly startPage: string;
 
   // The key the health store files the sign-in's state under: the needs-login and verified entries a guide read, a renewal and an automatic login write for it, the
@@ -49,6 +67,14 @@ export interface SignInSteps {
 
   // The selector of the control a terms prompt over the logged-out page offers for agreeing, which an automatic login clicks before its entry marker.
   readonly agree?: string;
+
+  // The selector of the control a sign-in page offers for signing in with the password, beside other ways in such as an emailed link, which takes the page on
+  // to the password field. An automatic login clicks it once in an attempt, once no popup and no terms prompt shows, before an entry marker or a login form.
+  readonly choice?: string;
+
+  // The selector of the control that closes a popup a login page can raise over its sign-in, such as an advertisement. An automatic login clicks it before
+  // anything else on the page, once at each address, and leaves it alone after the password submit, whose login check decides.
+  readonly close?: string;
 
   // The selector of the login form's keep-signed-in box, which an automatic login ticks before the submit when the read finds it unticked.
   readonly remember?: string;
@@ -79,13 +105,17 @@ export interface AskPage {
 }
 
 /**
- * What a reading of a sign-in's state says of its login: confirmed when the login reads live, logged out when the page reads as the login page or as a page asking
- * a person for something besides a login, and unconfirmed when what was read says neither, which leaves the state as it stands. Each source of sign-in state gives
- * one, at the moment it reads its page: the guide read, confirmed for a walk with channels its provider's validator, when it has one, accepts, logged out at the
- * login wall, and unconfirmed for a consent overlay, a page that explains nothing or a walk the validator rejects; a tune's wall, logged out; and the session
- * renewal, confirmed for a renewal or a current session and logged out for a session its own site reads as signed out. The source gives the verdict, so a flag
- * that stands reads apart from one the reading marked again, and a login check answers unconfirmed as well for a walk that failed, its re-attempt's included, a
- * wait for another page of its service that ran out, or no browser to read with.
+ * What a reading of a sign-in's state says of its login: confirmed when the login reads live, logged out when the page reads as the login page, as a page asking
+ * a person for something besides a login or as signed out by the controls it shows, and unconfirmed when what was read says neither, which leaves the state as it
+ * stands. Each source of sign-in state gives one, at the moment it reads its page: the guide read, confirmed for a walk with channels its provider's validator,
+ * when it has one, accepts, logged out at the login wall, unconfirmed for a consent overlay or a page that explains nothing, and for a walk the validator
+ * rejects what one read of its page decides by a site's page reading's rule, save that a page showing it signed out answers unconfirmed on a state key holding
+ * no entry; a tune's wall, logged out; the session renewal, confirmed for a renewal or a current session and logged out for a session its own site reads as
+ * signed out; an automatic login, logged out where it stops on a page its sign-in record declares as asking a person for something besides a login; and a
+ * reading of a site's own page, logged out at a login or declared ask address or by its signed-out controls or its record's declared signed-out markers alone,
+ * confirmed by its signed-in controls or its record's declared signed-in markers alone, and unconfirmed otherwise. The source gives the verdict, so a flag that
+ * stands reads apart from one the reading marked again, and a login check answers unconfirmed as well for a walk that failed, its re-attempt's included, a wait
+ * for another page of its service that ran out, or no browser to read with.
  */
 export type LoginVerdict = "confirmed" | "loggedOut" | "unconfirmed";
 

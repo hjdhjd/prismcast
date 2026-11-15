@@ -15,7 +15,7 @@
 import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setServiceOrder } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
+import { armDeferredRetry, awaitBackgroundPageNotice, defaultPrecachingDeps, isBackgroundPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
   withProviderGuidePage } from "../browser/precaching.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -176,7 +176,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
    * @returns The response's status, its refresh header, and its parsed body.
    */
   async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>,
-    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "joinBackgroundRead" | "precachingDeps">> = {},
+    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitBackgroundPageNotice" | "isBackgroundPageHeld" | "joinBackgroundRead" | "precachingDeps">> = {},
     { complete = true, query = "?refresh=true" }: { complete?: boolean; query?: string } = {}): Promise<{ body: unknown; header: Nullable<string>; status: number }> {
 
     let checks = 0;
@@ -192,9 +192,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
         return true;
       },
-      awaitProviderPageNotice,
+      awaitBackgroundPageNotice,
       getProviderBySlug: (): ProviderModule => provider,
-      isProviderPageHeld,
+      isBackgroundPageHeld,
       joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
       providerNeedsLogin: (): boolean => false,
@@ -312,13 +312,13 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
       const answer = await refreshWith(async () => { throw new Error("The walk ran beside the open page."); }, held, {
 
-        awaitProviderPageNotice: async (_slug, { timeoutMs }): Promise<boolean> => {
+        awaitBackgroundPageNotice: async (_slug, { timeoutMs }): Promise<boolean> => {
 
           waits.push(timeoutMs);
 
           return false;
         },
-        isProviderPageHeld: (): boolean => true,
+        isBackgroundPageHeld: (): boolean => true,
 
         // A clock that stands still, so the bound the wait is handed reads exactly what the deadline leaves.
         precachingDeps: { ...defaultPrecachingDeps, clock: new TestClock() }
@@ -410,12 +410,14 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
   const FLAG_ANSWER_LINE = "%s needs a login and holds no channel lineup, so the request is answered without reading its guide.";
 
   /**
-   * What a row sets: whether the service is flagged, the lineup its cache holds, the walk's channels or the deferred it waits on, and the recorder's verdict.
+   * What a row sets: whether the service is flagged, the lineup its cache holds, the lineup validator its provider declares, none unless the row names one, the
+   * walk's channels or the deferred it waits on, and the recorder's verdict.
    */
   interface LoginRow {
 
     readonly flagged: boolean;
     readonly held: Nullable<DiscoveredChannel[]>;
+    readonly validatePrecache?: (channels: DiscoveredChannel[]) => boolean;
     readonly verdict: LoginVerdict;
     readonly walk: () => Promise<DiscoveredChannel[]>;
   }
@@ -458,7 +460,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
       }
 
       return row.held;
-    }, label: "Stub Login", slug: "stub-login", strategy: {} };
+    }, label: "Stub Login", slug: "stub-login", strategy: {}, validatePrecache: row.validatePrecache };
     const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     const created = await makeServer({
@@ -469,9 +471,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
 
         return true;
       },
-      awaitProviderPageNotice,
+      awaitBackgroundPageNotice,
       getProviderBySlug: (): ProviderModule => provider,
-      isProviderPageHeld: (): boolean => false,
+      isBackgroundPageHeld: (): boolean => false,
       joinBackgroundRead: (): Nullable<Promise<GuideRead>> => null,
       precachingDeps: defaultPrecachingDeps,
       providerNeedsLogin: (): boolean => row.flagged,
@@ -530,6 +532,28 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
         await server.close();
       }
     });
+
+  test("the same request for a flagged service whose provider declares a lineup validator walks once and answers the walk's channels, marked as needing a " +
+    "login when the walk answers logged out", async () => {
+
+    for(const [ verdict, login ] of [ [ "loggedOut", "needed" ], [ "unconfirmed", null ] ] as const) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each verdict's server answers its request and closes before the next verdict's starts.
+      const server = await loginServer({ flagged: true, held: null, validatePrecache: (): boolean => false, verdict, walk: async () => WALKED });
+
+      try {
+
+        // eslint-disable-next-line no-await-in-loop -- As above.
+        assert.deepEqual(await server.request(), { body: WALKED, login, refresh: null, status: 200 }, verdict + ": the walk's channels, its verdict deciding the header");
+        assert.equal(server.walks(), 1, verdict + ": after one walk");
+        assert.equal(server.recorded(), 1, verdict + ": whose verdict the recorder gave");
+      } finally {
+
+        // eslint-disable-next-line no-await-in-loop -- As above.
+        await server.close();
+      }
+    }
+  });
 
   test("a request for a flagged service with a lineup cached answers that lineup, unmarked", async () => {
 
@@ -674,9 +698,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
     const created = await makeServer({
 
       armDeferredRetry,
-      awaitProviderPageNotice,
+      awaitBackgroundPageNotice,
       getProviderBySlug: (slug: string): ProviderModule | undefined => ([ "hulu", "sling", "yttv" ].includes(slug) ? lineupProvider : undefined),
-      isProviderPageHeld,
+      isBackgroundPageHeld,
       joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
       providerNeedsLogin,

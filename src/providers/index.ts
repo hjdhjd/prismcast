@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * index.ts: The providers' registry, which lists each provider's sign-in record and composes the builtin site table from each provider's site rows and the rows
- * table.
+ * index.ts: The providers' registry, which lists every sign-in record, each provider folder's and each row's, and composes the builtin site table from each
+ * provider's site rows and the rows table.
  */
 import type { BuiltinDomainConfig, SignIn } from "../types/index.ts";
+import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";
 import { coxSignIn } from "./cox/signIn.ts";
 import { coxSites } from "./cox/sites.ts";
@@ -70,11 +71,14 @@ function composeSiteTable(sources: readonly Readonly<Record<string, BuiltinDomai
 export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = composeSiteTable([ SITE_ROWS, coxSites, directvSites, fiosSites, foxSites, hboSites, huluSites,
   slingSites, spectrumSites, xfinitySites, yttvSites ]);
 
-// Every sign-in record a provider's folder declares, in the order the channel selection coordinator lists the providers. The list is fixed at import, so a
-// record read from it holds for the life of the process.
+// Every sign-in record: each one a provider's folder declares, in the order the channel selection coordinator lists the providers, then each row of the
+// sign-in rows table, in its order. The list is fixed at import, so a record read from it holds for the life of the process.
 export const SIGN_INS: readonly SignIn[] = [
-  coxSignIn, directvSignIn, fiosSignIn, foxSignIn, hboSignIn, huluSignIn, slingSignIn, spectrumSignIn, xfinitySignIn, yttvSignIn
+  coxSignIn, directvSignIn, fiosSignIn, foxSignIn, hboSignIn, huluSignIn, slingSignIn, spectrumSignIn, xfinitySignIn, yttvSignIn, ...SIGN_IN_ROWS
 ];
+
+// The records by the state key each files its state under, derived once from the list, so a state key's read costs one lookup and answers in the list's order.
+const signInsByStateKey: ReadonlyMap<string, readonly SignIn[]> = Map.groupBy(SIGN_INS, (signIn) => signIn.stateKey);
 
 /**
  * Looks up a sign-in record by its id, for the paths that start from a service's id with no tuning module in hand.
@@ -84,4 +88,15 @@ export const SIGN_INS: readonly SignIn[] = [
 export function getSignIn(id: string): SignIn | undefined {
 
   return SIGN_INS.find((signIn) => signIn.id === id);
+}
+
+/**
+ * Answers every sign-in record whose state key is the one given, for the paths that start from a state key, such as a needs-login mark's domain, whether a
+ * provider's folder or a row declares each record.
+ * @param stateKey - The state key (e.g., "hulu.com", "disneyplus.com").
+ * @returns The records in the list's order, the index's own list and so read-only, empty when no record holds the key.
+ */
+export function getSignInsForStateKey(stateKey: string): readonly SignIn[] {
+
+  return signInsByStateKey.get(stateKey) ?? [];
 }

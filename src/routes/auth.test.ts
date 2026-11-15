@@ -5,9 +5,9 @@
  * not connected." We cover the paths that can be exercised as written in a unit test: the request validation (channel, service and url missing or not text), the
  * unknown-channel and unknown-service 404s, the channel taken ahead of a service posted beside it, the login-when-disconnected 409 by URL and by service, the noop
  * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's or a site's login alert against a health store on a test clock, and
- * the always-on getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain
- * its service list page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries into
- * its session through the login-end observer.
+ * the always-on getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every sign-in record's page against the
+ * domain its service list page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries
+ * into its session, and the page a site row's login page moves it to, through the login-end observer.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -19,15 +19,15 @@ import type { AddressInfo } from "node:net";
 import type { EndedLoginSession } from "../browser/login.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { Nullable } from "../types/index.ts";
+import { SIGN_INS } from "../providers/index.ts";
 import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { extractDomain } from "../utils/index.ts";
-import { getDomainConfig } from "../config/profiles.ts";
-import { getProviderSlugs } from "../browser/channelSelection.ts";
 import { installRequestPipeline } from "./requestPipeline.ts";
+import { resolveLoginPage } from "../config/profiles.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 interface AuthResponse {
@@ -118,7 +118,7 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
 
   test("returns 404 when a service tag resolves to no page", async () => {
 
-    // Negative test: a tag that no provider has as its slug and that the service list gives no domain short-circuits before any browser interaction, and the
+    // Negative test: a tag that no sign-in record has as its id and that the service list gives no domain short-circuits before any browser interaction, and the
     // 404 confirms the handler routed through the service branch rather than falling through to the URL validation.
     const res = await fetch(urlFor("/auth/login"), {
 
@@ -208,43 +208,48 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
 
 describe("resolveServiceLoginUrl", () => {
 
-  test("answers a provider's guide page for its slug, ahead of the domain the service list gives it", () => {
+  test("answers a provider's start page for its slug, ahead of the domain the service list gives it", () => {
 
-    // The service list gives fios the domain tv.verizon.com, so a resolution that read the list before the provider registry would answer that home page.
-    assert.equal(resolveServiceLoginUrl("fios"), "https://tv.verizon.com/watch/guide/");
+    // The service list gives fios the domain tv.verizon.com, so a resolution that read the list before the provider registry would answer that domain's root.
+    assert.equal(resolveServiceLoginUrl("fios"), "https://tv.verizon.com/watch/home/");
   });
 
-  test("answers the home page of the service list's domain for a service with no provider module", () => {
+  test("answers a row's start page for its id, ahead of the home page of the domain the service list gives it", () => {
 
-    assert.equal(resolveServiceLoginUrl("disneyplus"), "https://disneyplus.com/");
+    // The service list gives disneyplus the domain disneyplus.com, so a resolution that read the list before the sign-in records would answer its home page.
+    assert.equal(resolveServiceLoginUrl("disneyplus"), "https://www.disneyplus.com/identity/login");
+    assert.equal(resolveServiceLoginUrl("paramountplus"), "https://www.paramountplus.com/account/signin/");
   });
 
-  test("answers null for a tag that names no provider and that the service list gives no domain", () => {
+  test("answers the home page of the service list's domain for a service no sign-in record has as its id", () => {
+
+    assert.equal(resolveServiceLoginUrl("usa"), "https://usanetwork.com/");
+  });
+
+  test("answers null for a tag that names no sign-in record and that the service list gives no domain", () => {
 
     assert.equal(resolveServiceLoginUrl("totally-not-a-real-service-x9z2"), null);
   });
 
-  test("every provider's page, after the login page override, is on the registrable domain of the page its service list domain opens", () => {
+  test("every sign-in record's page, after the login page override, is on the registrable domain of the page its service list domain opens", () => {
 
     /* The login-end observer resumes session renewal by the registrable domain of the page a login opened, and checks the login by that domain when the login
-     * named no service, so a provider whose chosen page moved to another domain would resume the wrong one. The override mirrors the route's step: a domain's
-     * login page override replaces the page.
+     * named no service, so a record whose chosen page moved to another domain would resume the wrong one. Each page is read through the route's own step, the
+     * one login page override.
      */
-    const override = (url: string): string => getDomainConfig(url)?.loginUrl ?? url;
-    const slugs = getProviderSlugs();
     const tags = getAllServiceTags();
 
-    assert.ok(slugs.length > 0, "the provider registry should list providers");
+    assert.ok(SIGN_INS.length > 0, "the registry should list sign-in records");
 
-    for(const slug of slugs) {
+    for(const { id } of SIGN_INS) {
 
-      const chosen = resolveServiceLoginUrl(slug);
-      const domain = tags.find((entry) => (entry.tag === slug))?.domain;
+      const chosen = resolveServiceLoginUrl(id);
+      const domain = tags.find((entry) => (entry.tag === id))?.domain;
 
-      assert.ok(chosen, slug + " should resolve to a page");
-      assert.ok(domain, slug + " should carry a domain in the service list");
-      assert.equal(extractDomain(override(chosen)), extractDomain(override("https://" + domain + "/")),
-        slug + " should log in on the registrable domain of its service list page");
+      assert.ok(chosen, id + " should resolve to a page");
+      assert.ok(domain, id + " should carry a domain in the service list");
+      assert.equal(extractDomain(resolveLoginPage(chosen)), extractDomain(resolveLoginPage("https://" + domain + "/")),
+        id + " should log in on the registrable domain of its service list page");
     }
   });
 });
@@ -340,15 +345,39 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
     assert.equal(body.error, "A service or a domain must be provided.");
   });
 
-  test("returns 404 for a service tag no provider module has as its slug", async () => {
+  test("returns 404 for a service tag no sign-in record has as its id", async () => {
 
-    // Disney+ is a service the service list knows, but no provider module carries it, so its tag names no guide page whose domain a dismissal by service could
-    // clear; a flag on Disney+'s own domain is dismissed by that domain.
-    const { body, status } = await postDismiss({ service: "disneyplus" });
+    // USA Network is a service the service list knows, but no sign-in record has its tag as its id, so the tag names no state key a dismissal by service could
+    // clear; a flag on USA Network's own domain is dismissed by that domain.
+    const { body, status } = await postDismiss({ service: "usa" });
 
     assert.equal(status, 404);
     assert.equal(body.success, false);
     assert.equal(body.error, "Service not found.");
+  });
+
+  test("clears a flagged row's state key, given its service, back to unknown with one health event", async () => {
+
+    // Disney+ is a row of the sign-in rows table, so a dismissal by its service clears the flag on the state key its row declares.
+    const captured: HealthEvent[] = [];
+
+    markDomainAuthRequired("disneyplus.com");
+
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      const { body, status } = await postDismiss({ service: "disneyplus" });
+
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      assert.equal(getDomainAuthState("disneyplus.com"), null, "the needs-login flag is cleared");
+      assert.equal(captured.length, 1, "exactly one health event");
+      assert.equal(captured[0]?.domain, "disneyplus.com", "the event names the row's state key");
+    } finally {
+
+      unsubscribe();
+    }
   });
 
   test("clears a flagged provider's domain back to unknown with one health event", async () => {
@@ -556,6 +585,14 @@ describe("setupAuthEndpoint - POST /auth/login (the service the session carries)
     assert.deepEqual(sessions.map(({ service }) => service), ["fios"], "the session named the service the login was started for");
   });
 
+  test("a login by service on a row, as Service Setup's login step asks for, opens the row's start page and carries its tag", async () => {
+
+    await loginThenDone({ service: "disneyplus" });
+
+    assert.deepEqual(sessions, [{ service: "disneyplus", url: "https://www.disneyplus.com/identity/login" }],
+      "the session opened the row's start page and named its service");
+  });
+
   test("a login by channel and a login by URL carry no tag", async () => {
 
     await loginThenDone({ channel: CHANNEL_KEY });
@@ -563,5 +600,13 @@ describe("setupAuthEndpoint - POST /auth/login (the service the session carries)
 
     assert.deepEqual(sessions, [ { service: null, url: "https://www.session-channel.test/watch" }, { service: null, url: "https://www.session-url.test/login" } ],
       "each session named no service, and the check falls back to its page's domain");
+  });
+
+  test("a login on a page whose site row declares a login page opens that page, through the one login page override", async () => {
+
+    // Fox One's site row declares its home page as its login page, so a login posted on its player page opens the home page in its place.
+    await loginThenDone({ url: "https://www.fox.com/live/channels" });
+
+    assert.deepEqual(sessions, [{ service: null, url: "https://www.fox.com" }], "the session opened the site row's login page");
   });
 });

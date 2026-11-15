@@ -16,13 +16,14 @@
  * getUserChannelsFilePath - is contract-tested directly here: their shape (boolean, string-or-undefined, and throw-or-resolve) holds regardless of bring-up state,
  * so we assert the contract without standing up the bootstrap. getDefinedChannelKeys and getDefinedSourceKeys are tested directly on their predefined half,
  * which getChannelListing() enumerates from the catalog without bring-up; the source set's user-channel half reaches the integration tier through the harness
- * boot that hands it to the health load. The remaining tier-2 accessors are documented at each function's describe block as a deliberate transitive-coverage decision.
+ * boot that hands it to the health load. readListedDomainChannels is tested the same way, over the service groups each of its rows builds. The remaining tier-2
+ * accessors are documented at each function's describe block as a deliberate transitive-coverage decision.
  */
 import type { ChannelListingEntry, ResolvedChannel } from "../types/index.ts";
-import { buildServiceGroups, listChannelSources } from "./services.ts";
+import { buildServiceGroups, getAuthDomainForChannel, getResolvedChannel, getServiceOrder, listChannelSources, setServiceOrder } from "./services.ts";
 import { describe, test } from "node:test";
 import { getChannelListing, getChannelsParseErrorMessage, getDefinedChannelKeys, getDefinedSourceKeys, getEastCanonicalKey, getEffectiveHdhrEnabled,
-  getUserChannelsFilePath, hasChannelsParseError, isDefinedSource, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
+  getUserChannelsFilePath, hasChannelsParseError, isDefinedSource, isPredefinedChannel, isVisibleChannel, readListedDomainChannels, tagsMatch } from "./userChannels.ts";
 import { CONFIG } from "./index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
@@ -316,6 +317,72 @@ describe("getDefinedSourceKeys", () => {
       assert.equal(isDefinedSource("unlisted-channel-hulu"), false, "nor a variant-shaped key of no channel");
     } finally {
 
+      buildServiceGroups({});
+    }
+  });
+});
+
+describe("readListedDomainChannels", () => {
+
+  /* The listing a site's login check and the login alert read: each domain a channel lists a source on under an enabled tag, with the channel a page of that
+   * domain is read as. Each row builds the service groups over a catalog it states, as getDefinedSourceKeys's rows do, and gives the empty build and the
+   * running service list back when it ends.
+   */
+
+  test("maps a domain to its first source that resolves to a channel, passing over a source the resolved channels lack", () => {
+
+    // The catalog less abc's own entry: the walk still lists abc on its domain, through the catalog's fallback, ahead of the channels on that domain that follow it.
+    const resolved: Record<string, ResolvedChannel> = { ...PREDEFINED_CHANNELS };
+
+    Reflect.deleteProperty(resolved, "abc");
+    buildServiceGroups(resolved);
+
+    try {
+
+      const domain = getAuthDomainForChannel("abc");
+
+      assert.equal(getResolvedChannel("abc"), undefined, "precondition: abc lists a source the resolved channels lack");
+      assert.equal(getAuthDomainForChannel("fx"), domain, "precondition: fx lists a source on the same domain, after abc in the listing");
+      assert.equal(readListedDomainChannels().get(domain), resolved["fx"], "the domain reads as the first of its sources that resolves");
+    } finally {
+
+      buildServiceGroups({});
+    }
+  });
+
+  test("keeps a listed domain whose sources resolve to no channel, with null", () => {
+
+    // With no resolved channels at all, every source the listing walks resolves to none, while its domain is still read through the catalog.
+    buildServiceGroups({});
+
+    const listing = readListedDomainChannels();
+    const domain = getAuthDomainForChannel("abc");
+
+    assert.ok(listing.has(domain), "the domain stays listed");
+    assert.equal(listing.get(domain), null, "with no channel to read it as");
+    assert.deepEqual(Array.from(listing.values()).filter((channel) => channel !== null), [], "and so does every other domain");
+  });
+
+  test("leaves out a domain whose sources are listed only under a tag the running list turns off", () => {
+
+    const savedOrder = getServiceOrder();
+
+    buildServiceGroups(PREDEFINED_CHANNELS);
+
+    try {
+
+      assert.ok(readListedDomainChannels().has("directv.com"), "precondition: with no list, every listed domain reads");
+
+      setServiceOrder(["cox"]);
+
+      const listing = readListedDomainChannels();
+
+      assert.equal(listing.has("directv.com"), false, "a domain listed only under a turned-off tag is left out");
+      assert.ok(listing.get("cox.com"), "while a domain under an enabled tag reads with its channel");
+      assert.ok(listing.get(getAuthDomainForChannel("abc")), "and so does a channel's own site, listed under Channel Website");
+    } finally {
+
+      setServiceOrder(savedOrder);
       buildServiceGroups({});
     }
   });

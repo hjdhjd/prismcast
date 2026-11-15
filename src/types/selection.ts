@@ -294,9 +294,10 @@ export interface ProviderModule {
   streamLimit?: StreamLimit;
 
   // Optional validator called after a successful precache to determine whether the results prove the provider is authenticated. When defined, precaching calls
-  // this with the discovered channels and only marks the provider as authenticated if it returns true. When omitted, any non-empty precache result proves auth.
-  // Used by providers like Sling that return a guide lineup even without authentication - free-tier channels appear regardless of login state, so a non-empty
-  // result alone does not prove the user has a paid subscription.
+  // this with the discovered channels, and a result it accepts proves auth, while one it rejects is answered by one read of the walk's page, which marks the
+  // provider authenticated only when the page shows it signed in. When omitted, any non-empty precache result proves auth. Used by providers like Sling whose
+  // guide lists channels while signed out - free-tier channels appear regardless of login state, so a non-empty result alone does not prove the user has a
+  // paid subscription.
   validatePrecache?: (channels: DiscoveredChannel[]) => boolean;
 
   // Optional validator called after a successful tune to determine whether the channel proves the provider is authenticated. When defined, the tune success

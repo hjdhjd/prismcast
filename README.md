@@ -36,7 +36,9 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.
 - **Channel health indicators** - Green/red status dots and login badges show at-a-glance which channels are working and which services are logged in.
-- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with Log in and Dismiss buttons, and once you finish logging in it checks the login with a fresh guide read and shows the result.
+- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with a Log in button, and a Dismiss button unless automatic login stopped at a step it could not complete and the alert says why, and once you finish logging in it checks the login with a fresh read of its guide or its page and shows the result.
+- **Automatic login** - When a service's login lapses, PrismCast can log it back in on its own with the password Chrome saved for it. It is off for every
+  service, and it stops and asks you to log in at any step only a person can complete.
 - **Channel management** - Add, edit, and delete custom channels directly in the browser. No config files to edit.
 - **Live log viewer** - Stream server logs in real-time with level filtering, perfect for troubleshooting.
 - **Configuration UI** - Adjust all settings through an intuitive web interface with instant validation.
@@ -202,18 +204,29 @@ The logins Chrome saves for your TV providers live in PrismCast's Chrome profile
 Chrome's basic protection. A backup or copy of that folder, a Docker volume included, carries them.
 
 PrismCast can log a service back in on its own, with the password Chrome saved for it. Automatic login is off for every service, and it is offered for HBO Max,
-Cox, DirecTV, Hulu and Xfinity. To turn it on for a service, list the service's tag (`hbomax`, `cox`, `directv`, `hulu` or `xfinity`) in
-`channels.automaticLoginServices` in `config.json` while PrismCast is stopped, or import a settings file carrying it from the Configuration tab's Backup page.
-When the login of a service whose automatic login is on lapses, PrismCast makes one attempt in the background and makes no other until a login is confirmed. An
-attempt it cannot finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks
-that box the way you do when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in,
-automatic login agrees the way you do. On Xfinity, automatic login also ticks Keep me signed in.
+Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. To turn it on for a service, list the service's tag (`hbomax`, `cox`, `directv`, `disneyplus`, `hulu`,
+`paramountplus`, `sling` or `xfinity`) in `channels.automaticLoginServices` in `config.json` while PrismCast is stopped, or download your settings from the
+Configuration tab's Backup page, add the list to that file, and import it there. When the login of a service whose automatic login is on lapses, PrismCast makes one
+attempt in the background, tries again later when the service's login page was too slow to load, and otherwise makes no other until a login is confirmed. An attempt it
+cannot finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks that box the way you
+do when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in, automatic login agrees the way you
+do. On Xfinity, automatic login also ticks Keep me signed in.
 
-While automatic login is on for Hulu, DirecTV or Xfinity, any script on a page of a site whose login Chrome saved, third-party scripts included, can ask Chrome
-for that login without a prompt. That exposure comes with their automatic login, because Chrome does not fill their login pages on its own. Turning automatic
-login on for one of them takes effect at once when the running Chrome started with any of them on, and otherwise at Chrome's next quiet restart, which
-PrismCast runs once nothing has streamed for five minutes. Turning it off stops its attempts at once, while scripts keep their prompt-free answers until the
-quiet restart after it is off for all three. A change made in `config.json` while PrismCast is stopped takes effect when it starts.
+While automatic login is on for Disney+, Hulu, DirecTV or Xfinity, any script on a page of a site whose login Chrome saved, third-party scripts included, can
+ask Chrome for that login without a prompt. That exposure comes with their automatic login, because Chrome does not fill their login pages on its own. Turning
+automatic login on for one of them takes effect at once when the running Chrome started with any of them on, and otherwise at Chrome's next quiet restart,
+which PrismCast runs once nothing has streamed for five minutes. Turning it off stops its attempts at once, while scripts keep their prompt-free answers until
+the quiet restart after it is off for all of them. A change made in `config.json` while PrismCast is stopped takes effect when it starts.
+
+Automatic login needs Google Chrome 126 or later. It uses a login Chrome saved in PrismCast's own window, so log in there once and accept Chrome's offer to
+save the password. An attempt starts after PrismCast finds a service logged out, so the tune on that service that found it logged out still fails, and
+turning automatic login on for a service the login alert already names takes effect the next time PrismCast finds that service logged out.
+
+Automatic login never answers a step only a person can: it stops, and the login alert asks you to log in, when the login page asks for an emailed code,
+shows a human check or asks for anything else a saved login cannot fill, or when Chrome has no saved login to fill its login fields or the page still asks
+for the password after the saved one goes in. Sling TV's login page may show a human check, which stops automatic login. To clear a stop, click the login
+alert's Log in button, finish logging in, accepting Chrome's offer to save or update the password, and click Done. Once PrismCast's check confirms the
+login, automatic login runs again the next time the login lapses.
 
 ## Platform Support
 

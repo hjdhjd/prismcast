@@ -23,6 +23,8 @@ import { foxProvider } from "../providers/foxone/tuning.ts";
 import { hboProvider } from "../providers/hbomax/tuning.ts";
 import { huluProvider } from "../providers/hulu/tuning.ts";
 import { isAnySelectorRendered } from "./consent.ts";
+import { readLoginPage } from "./automaticLogin.ts";
+import { readSignInPage } from "./signInState.ts";
 import { spectrumProvider } from "../providers/spectrum/tuning.ts";
 import { xfinityProvider } from "../providers/xfinity/tuning.ts";
 import { yttvProvider } from "../providers/yttv/tuning.ts";
@@ -264,6 +266,8 @@ describe("collectSignInContainers", () => {
 
     assert.ok(shownOf(isAnySelectorRendered), "the check writes the test out under its name");
     assert.equal(shownOf(collectSignInContainers), shownOf(isAnySelectorRendered));
+    assert.equal(shownOf(readSignInPage), shownOf(isAnySelectorRendered));
+    assert.equal(shownOf(readLoginPage), shownOf(isAnySelectorRendered));
   });
 
   test("a signed-in page's unseen inputs seed nothing, each way an input goes unseen", () => {
