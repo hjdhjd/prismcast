@@ -1,0 +1,15 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * sites.ts: Sling TV's builtin site rows.
+ */
+import type { BuiltinDomainConfig } from "../../types/index.ts";
+
+// The builtin site rows whose service is Sling TV, which the providers' registry composes into the builtin site table.
+export const slingSites: Readonly<Record<string, BuiltinDomainConfig>> = {
+
+  "sling.com": { profile: "embeddedVolumeLock", service: "Sling TV" },
+  "watch.sling.com": { profile: "slingLive",
+    profilePicker: { dontAsk: { confirm: "[data-testid=\"global-modal-content-group-button-0\"] button", control: "[data-testid=\"profile-preference-button\"]",
+      label: "Don't Ask Again" }, kind: "route", lock: ["/modal"], path: "/switch_user_profile", tile: "[data-testid=\"SwitchUserProfilesIcons-0-userIcon-icon\"]" },
+    service: "Sling TV", serviceTag: "sling" }
+};

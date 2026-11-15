@@ -1202,11 +1202,11 @@ function mergeConfigValues(target: UserConfig, source: UserConfig): void {
 
     refusePrototypeKey(path);
 
-    if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+    if(isPlainObject(value)) {
 
       (target as Record<string, unknown>)[path] ??= {};
 
-      for(const [ subPath, subValue ] of Object.entries(value as Record<string, unknown>)) {
+      for(const [ subPath, subValue ] of Object.entries(value)) {
 
         refusePrototypeKey(subPath);
 
@@ -1389,7 +1389,7 @@ export function setupSettingsRoutes(app: Express): void {
           continue;
         }
 
-        if((typeof categoryConfig !== "object") || (categoryConfig === null)) {
+        if(!isPlainObject(categoryConfig)) {
 
           validationErrors.push("The " + category + " settings must be an object.");
 

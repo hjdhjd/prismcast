@@ -3,7 +3,7 @@
  * channelSelection.ts: Channel selection coordinator for multi-channel streaming sites.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile,
-  SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
+  SessionRenewalConfig, SignIn, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
 import { getServiceOrder, isAutomaticLoginEnabled, isServiceTagEnabled } from "../config/services.ts";
@@ -12,54 +12,64 @@ import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
+import { SIGN_INS } from "../providers/index.ts";
 import { StreamLimitError } from "./streamLimit.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
-import { coxProvider } from "./tuning/cox.ts";
-import { directvProvider } from "./tuning/directv.ts";
-import { fiosProvider } from "./tuning/fios.ts";
-import { foxProvider } from "./tuning/fox.ts";
+import { coxProvider } from "../providers/cox/tuning.ts";
+import { directvProvider } from "../providers/directv/tuning.ts";
+import { fiosProvider } from "../providers/fios/tuning.ts";
+import { foxProvider } from "../providers/foxone/tuning.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
-import { hboProvider } from "./tuning/hbo.ts";
-import { huluProvider } from "./tuning/hulu.ts";
+import { hboProvider } from "../providers/hbomax/tuning.ts";
+import { huluProvider } from "../providers/hulu/tuning.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { isPageWaitError } from "./pageWait.ts";
 import { listStreamPages } from "../streaming/registry.ts";
 import { registerProviderModuleProfile } from "../config/sites.ts";
-import { slingProvider } from "./tuning/sling.ts";
-import { spectrumProvider } from "./tuning/spectrum.ts";
+import { slingProvider } from "../providers/sling/tuning.ts";
+import { spectrumProvider } from "../providers/spectrum/tuning.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { thumbnailRowStrategy } from "./tuning/thumbnailRow.ts";
 import { tileClickStrategy } from "./tuning/tileClick.ts";
-import { xfinityProvider } from "./tuning/xfinity.ts";
-import { yttvProvider } from "./tuning/youtubeTv.ts";
+import { xfinityProvider } from "../providers/xfinity/tuning.ts";
+import { yttvProvider } from "../providers/yttv/tuning.ts";
 
 /* Multi-channel streaming sites (like USA Network) present multiple channels on a single page, with a program guide for each channel. Users must select which
- * channel they want to watch by clicking on a show in the guide. This module coordinates the dispatch to per-provider strategy functions in the tuning/ directory.
+ * channel they want to watch by clicking on a show in the guide. This module coordinates the dispatch to per-provider strategy functions, each in the tuning.ts
+ * of its provider's folder under providers/.
  *
- * Each provider tuning file exports a single ProviderModule object that bundles identity metadata (slug, label, guideUrl), the tuning strategy, and a
- * discoverChannels implementation. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies
- * (thumbnailRow, tileClick) remain bare ChannelStrategyEntry objects - they are site-specific interaction patterns, not provider-level registrations.
+ * Each provider tuning file exports a single ProviderModule object that bundles identity metadata (slug, label, guideUrl), the tuning strategy, a
+ * discoverChannels implementation, and the sign-in record its folder's signIn.ts declares. The coordinator builds its strategy dispatch lookup from provider
+ * modules at evaluation time. Generic strategies (thumbnailRow, tileClick) remain bare ChannelStrategyEntry objects - they are site-specific interaction
+ * patterns, not provider-level registrations.
  *
  * Shared utilities (normalizeChannelName, resolveMatchSelector, logAvailableChannels) are exported by tuning/shared.ts so that tuning strategy files can
- * import them without creating a circular dependency with this coordinator. This module re-exports them for backward compatibility.
+ * import them without creating a circular dependency with this coordinator. This module re-exports them so a caller outside the tuning code reads them from
+ * the coordinator it imports for channel selection.
  */
 
 /* Adding a new channel selection provider:
  *
- * 1. Create a new file in tuning/ implementing the strategy function with the ChannelStrategyHandler signature.
- * 2. Export a single ProviderModule object from the file. Set the required fields:
+ * 1. Create the provider's folder under providers/, named by its sign-in record's id, which is also its slug, holding a tuning.ts that implements the strategy
+ *    function with the ChannelStrategyHandler signature.
+ * 2. Export a single ProviderModule object from tuning.ts. Set the required fields:
  *    - slug, label, guideUrl: Identity metadata for API endpoints and logging.
  *    - strategyName: The ChannelSelectionStrategy union value that site profiles reference.
  *    - profile, profileName: The SiteProfile definition and its name (e.g., "huluLive"). Registered automatically by the coordinator at import time.
  *    - strategy: A ChannelStrategyEntry with at minimum an execute hook. Also set clearCache, resolveDirectUrl, and invalidateDirectUrl as needed.
  *    - discoverChannels: Reads the provider's guide for all available channels, returning a GuideLineup: the channels it read and whether they are the whole lineup.
+ *    - signIn: The provider's sign-in record, imported from its folder's signIn.ts (step 6).
  * 3. Import the provider here and add it to the providerModules array.
  * 4. Add the strategy name to the ChannelSelectionStrategy union type in types/profiles.ts (re-exported via types/index.ts).
- * 5. Add a DOMAIN_CONFIG entry in config/sites.ts mapping the provider's domain to the profileName.
+ * 5. Declare the provider's site rows in a sites.ts in its folder, mapping each of its domains to the profileName, and add them to the site table's composition
+ *    in providers/index.ts.
+ * 6. Declare the provider's sign-in record in a signIn.ts in its folder: its id, its name, the state key the health store files its state under and the page an
+ *    automatic login starts on, with the wall, the route, the steps and the renewal its sign-in has. Add it to SIGN_INS in providers/index.ts, in the order of
+ *    the providerModules array.
  *
  * The coordinator handles all cross-cutting concerns (dispatch, cache clearing, direct URL resolution, matchSelector polling) through the ChannelStrategyEntry
- * interface. Strategy files may import normalizeChannelName(), resolveMatchSelector(), and logAvailableChannels() from this module for shared
+ * interface. Strategy files import normalizeChannelName(), resolveMatchSelector(), and logAvailableChannels() from browser/tuning/shared.ts for shared
  * utilities.
  */
 
@@ -76,9 +86,9 @@ const strategies: Record<string, ChannelStrategyEntry> = Object.fromEntries([
   [ "tileClick", tileClickStrategy ]
 ]) as Record<string, ChannelStrategyEntry>;
 
-// The provider modules by the auth domain each files its marks under, derived once from the registry as the strategy dispatch is. The registry is fixed at import
-// and no guide URL changes after it, so the index holds for the life of the process and a domain-level read costs one lookup.
-const providersByDomain: ReadonlyMap<string, readonly ProviderModule[]> = Map.groupBy(providerModules, (provider) => resolveProviderAuthDomain(provider));
+// The provider modules by the state key their sign-in record files its marks under, derived once from the registry as the strategy dispatch is. The registry and
+// each record are fixed at import, so the index holds for the life of the process and a domain-level read costs one lookup.
+const providersByDomain: ReadonlyMap<string, readonly ProviderModule[]> = Map.groupBy(providerModules, (provider) => provider.signIn.stateKey);
 
 // Register provider module profiles with the profile resolution system. This happens at module evaluation time so profiles are available before any startup
 // code runs. Providers that define a profile and profileName have their profile registered via the setter in sites.ts, avoiding circular dependencies.
@@ -248,9 +258,9 @@ export function getProviderSlugs(): string[] {
 
 /**
  * Reports whether PrismCast counts a provider as in use, and is the one statement of that rule. With a service list set, a provider is in use when the list
- * admits its slug. With none - nothing picked in Service Setup or on the Channels tab - a provider is in use when its guide domain has a recorded login state:
- * a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that the domain needs login. A provider whose
- * guide domain has no recorded state is left out, so an install with no list reads only the services it has evidence of. A list naming no provider's tag
+ * admits its slug. With none - nothing picked in Service Setup or on the Channels tab - a provider is in use when its sign-in record's state key has a recorded
+ * login state: a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that it needs login. A provider
+ * whose state key has no recorded state is left out, so an install with no list reads only the services it has evidence of. A list naming no provider's tag
  * admits none, because every service it picks lacks a guide.
  * @param provider - The provider to test.
  * @returns True when the provider is in use.
@@ -262,7 +272,7 @@ export function isProviderInUse(provider: ProviderModule): boolean {
     return isServiceTagEnabled(provider.slug);
   }
 
-  return getDomainAuthState(resolveProviderAuthDomain(provider)) !== null;
+  return getDomainAuthState(provider.signIn.stateKey) !== null;
 }
 
 /**
@@ -291,14 +301,14 @@ export function isProviderStreaming(slug: string, reads: ProviderStreamReads): b
 }
 
 /**
- * Reports whether Chrome's one-time approval of saved-login requests is needed, and is the one statement of that rule: it is needed while any provider whose
- * route asks Chrome for its saved login has its automatic login on. The rule reads the setting alone and never a provider's login state, so a health mark never
- * moves it. Each browser launch seeds the profile from it, and the restart tick compares it with what the running browser was launched with.
- * @returns True when a provider declaring the "askChrome" route has its automatic login on.
+ * Reports whether Chrome's one-time approval of saved-login requests is needed, and is the one statement of that rule: it is needed while any sign-in record
+ * whose route asks Chrome for its saved login has its automatic login on. The rule reads the setting alone and never a record's login state, so a health mark
+ * never moves it. Each browser launch seeds the profile from it, and the restart tick compares it with what the running browser was launched with.
+ * @returns True when a sign-in record declaring the "askChrome" route has its automatic login on.
  */
 export function needsSavedLoginApproval(): boolean {
 
-  return providerModules.some((provider) => (provider.automaticLogin === "askChrome") && isAutomaticLoginEnabled(provider.slug));
+  return SIGN_INS.some((signIn) => (signIn.route === "askChrome") && isAutomaticLoginEnabled(signIn.id));
 }
 
 /**
@@ -351,11 +361,13 @@ export function getProviderGuideUrls(): Record<string, string> {
 }
 
 /**
- * Returns every registered provider module whose guide URL lives on the given registrable domain. This is the single source of truth for matching a domain-level
- * observation (a sign-in wall sighting, the login check after a login window closes) to the providers it applies to. Guide URLs and login URLs on the same
- * service extract to the same registrable domain, so callers pass extractDomain() of whichever URL they hold, and each provider is matched by its own auth domain.
+ * Returns every registered provider module whose sign-in record's state key is the given registrable domain. This is the single source of truth for matching a
+ * domain-level observation (a sign-in wall sighting, the login check after a login window closes) to the providers it applies to. A guide URL and a login URL on
+ * the same service extract to the same registrable domain, which is the state key of the service's record, so callers pass extractDomain() of whichever URL they
+ * hold, and each provider is matched by its record's state key.
  * @param domain - The registrable domain to match (as produced by extractDomain(), e.g., "sling.com").
- * @returns The matching provider modules in registry order, the index's own list and so read-only, empty when no registered provider's guide lives on the domain.
+ * @returns The matching provider modules in registry order, the index's own list and so read-only, empty when no registered provider's record holds the domain as
+ *   its state key.
  */
 export function getProvidersForDomain(domain: string): readonly ProviderModule[] {
 
@@ -363,42 +375,41 @@ export function getProvidersForDomain(domain: string): readonly ProviderModule[]
 }
 
 /**
- * Returns the auth domain of a provider: the registrable domain of its guide URL. It is the provider's counterpart of resolveChannelAuthDomain (config/services.ts),
- * which derives a channel's, and a provider's auth domain is derived here and nowhere else, because the health store's marks for a provider are filed and read
- * under it, and a second derivation that drifted from this one would file a provider's marks under a domain its reads never ask for.
- * @param provider - The provider module.
- * @returns The registrable domain of the provider's guide URL.
+ * Looks up the provider module that names a sign-in record, for the paths that hold a record's id, the key every per-record slot is held under. Returns undefined
+ * when no module names the record.
+ * @param id - The sign-in record's id (e.g., "hulu", "foxone").
+ * @returns The provider module naming the record, or undefined.
  */
-export function resolveProviderAuthDomain(provider: ProviderModule): string {
+export function getProviderForSignIn(id: string): ProviderModule | undefined {
 
-  return extractDomain(provider.guideUrl);
+  return providerModules.find((provider) => provider.signIn.id === id);
 }
 
 /**
- * Reports whether a provider needs a login: the health store's state for its auth domain is the flag that the domain needs login. This is the one rule every
- * provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal - so each
- * reads the flag under the domain resolveProviderAuthDomain files it under.
+ * Reports whether a provider needs a login: the health store's state under its sign-in record's state key is the flag that it needs login. This is the one rule
+ * every provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal -
+ * so each reads the flag under the key the record files it under.
  * @param provider - The provider module.
- * @returns True when the provider's auth domain is flagged as needing login.
+ * @returns True when the provider's state key is flagged as needing login.
  */
 export function providerNeedsLogin(provider: ProviderModule): boolean {
 
-  return getDomainAuthState(resolveProviderAuthDomain(provider))?.status === "needsLogin";
+  return getDomainAuthState(provider.signIn.stateKey)?.status === "needsLogin";
 }
 
 /**
- * A registered provider module that declares session renewal, narrowed so its renewal configuration reads without a check at every use.
+ * A registered provider module whose sign-in record declares a session renewal, narrowed so its renewal configuration reads without a check at every use.
  */
-export type SessionRenewalProvider = ProviderModule & { readonly sessionRenewal: SessionRenewalConfig };
+export type SessionRenewalProvider = ProviderModule & { readonly signIn: SignIn & { readonly renewal: SessionRenewalConfig } };
 
 /**
- * Returns every registered provider module that declares session renewal, in registry order. The session renewal scheduler reads it at each launch and each
- * sign-in, so a provider that declares the capability is renewed without the scheduler knowing which provider it is.
+ * Returns every registered provider module whose sign-in record declares a session renewal, in registry order. The session renewal scheduler reads it at each
+ * launch and each sign-in, so a provider whose record declares the capability is renewed without the scheduler knowing which provider it is.
  * @returns The declaring provider modules, empty when none declares it.
  */
 export function getSessionRenewalProviders(): SessionRenewalProvider[] {
 
-  return providerModules.filter((p): p is SessionRenewalProvider => p.sessionRenewal !== undefined);
+  return providerModules.filter((p): p is SessionRenewalProvider => p.signIn.renewal !== undefined);
 }
 
 /**
@@ -444,8 +455,8 @@ export function getCachedProviderChannels(): { entries: { label: string; station
   return results;
 }
 
-// Re-export shared tuning utilities so external callers that import from channelSelection.ts continue to work. Tuning modules read them from tuning/shared.ts to
-// break the circular import between the coordinator (which imports tuning modules) and tuning modules (which need these utilities).
+// Re-export the shared tuning utilities so a caller outside the tuning code reads them from the coordinator it imports for channel selection. Tuning modules read
+// them from tuning/shared.ts to break the circular import between the coordinator (which imports tuning modules) and tuning modules (which need these utilities).
 export { logAvailableChannels, normalizeChannelName, resolveMatchSelector } from "./tuning/shared.ts";
 
 /**

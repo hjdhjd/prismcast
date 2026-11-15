@@ -19,15 +19,16 @@ import { StreamLimitError } from "./streamLimit.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
-import { coxProvider } from "./tuning/cox.ts";
+import { coxProvider } from "../providers/cox/tuning.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
-import { xfinityProvider } from "./tuning/xfinity.ts";
+import { xfinityProvider } from "../providers/xfinity/tuning.ts";
 
 // The teardown for the health store establishment each describe below holds, assigned by that describe's setup.
 let disposeHealthStore: () => Promise<void>;
@@ -179,8 +180,9 @@ function makeLimitPage(limitShown: boolean): { page: Page; reads: [ string, stri
  */
 function makeWallProvider(playbackWalls?: readonly PlaybackWall[]): ProviderModule {
 
-  return { authWallIndicators: { selectors: ["#stub-sign-in"] }, guideUrl: "https://www.stub-wall.test/guide", label: "Stub Provider",
-    ...(playbackWalls ? { playbackWalls } : {}) } as unknown as ProviderModule;
+  const stub = { guideUrl: "https://www.stub-wall.test/guide", label: "Stub Provider" };
+
+  return { ...stub, ...(playbackWalls ? { playbackWalls } : {}), signIn: makeSignIn(stub, { wall: { selectors: ["#stub-sign-in"] } }) } as unknown as ProviderModule;
 }
 
 describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
@@ -206,14 +208,15 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
   test("marks the domain, warns, and enriches the error when the wall sits on a registered provider's domain", async (t) => {
 
-    /* Traced path: the authWall provider arm in diagnoseBlockedTune - markDomainAuthRequired(domain), the WARN naming the provider label, the evidence, and the
-     * remedy, then the enriched throw - reached from the selection-failure site in initializePlayback. A mutation dropping the mark, the WARN, or any message
-     * component fails here.
+    /* Traced path: the authWall provider arm in diagnoseBlockedTune - a logged-out verdict for the domain through recordSignInVerdict, the WARN naming the
+     * provider label, the evidence, and the remedy, then the enriched throw - reached from the selection-failure site in initializePlayback. A mutation dropping
+     * the mark, the WARN, or any message component fails here.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const indicators = { hosts: ["auth.stub-a.test"] };
+    const stub = { guideUrl: "https://www.stub-a.test/guide", label: "Stub Provider" };
 
-    mockDomainProviders = [{ authWallIndicators: indicators, guideUrl: "https://www.stub-a.test/guide", label: "Stub Provider" } as unknown as ProviderModule];
+    mockDomainProviders = [{ ...stub, signIn: makeSignIn(stub, { wall: indicators }) } as unknown as ProviderModule];
     mockSelectResult = { reason: "Station code FBN not found.", success: false };
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-a.test/signin", kind: "authWall" });
 
@@ -250,8 +253,10 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     const evidence = "the landed URL matches a provider page that needs a person at www.stub-ask.test/onboarding/zipcode";
 
-    mockDomainProviders = [{ authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.stub-ask.test/onboarding/zipcode" }] },
-      guideUrl: "https://www.stub-ask.test/guide", label: "Stub Provider" } as unknown as ProviderModule];
+    const stub = { guideUrl: "https://www.stub-ask.test/guide", label: "Stub Provider" };
+    const signIn = makeSignIn(stub, { wall: { askPages: [{ ask: "zipCode", page: "www.stub-ask.test/onboarding/zipcode" }] } });
+
+    mockDomainProviders = [{ ...stub, signIn } as unknown as ProviderModule];
     classifyResult = async (): Promise<BlockedPageClassification> => ({ ask: "zipCode", evidence, kind: "authWall" });
 
     const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-ask.test/guide", deps);
@@ -267,7 +272,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
   test("reports a wall on an unregistered domain without marking and without the remedy sentence", async () => {
 
-    /* Traced path: the authWall arm for a domain that neither a provider nor a domain configuration carries, as a stub domain is - no markDomainAuthRequired,
+    /* Traced path: the authWall arm for a domain that neither a provider nor a domain configuration carries, as a stub domain is - no verdict recorded,
      * no remedy sentence, an enriched error naming the domain and the evidence only. An ad-hoc /play or custom-channel domain has no login alert row or login
      * icon to read a mark, and an unmarked entry would have no clearing path.
      */
@@ -681,7 +686,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.equal(answer, null, "the classification's unknown answer stands");
     assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
     assert.equal(classifyCalls.length, 1, "the classification ran once");
-    assert.equal(classifyCalls[0]?.indicators, coxProvider.authWallIndicators, "the provider's sign-in indicators reached the classification");
+    assert.equal(classifyCalls[0]?.indicators, coxProvider.signIn.wall, "the provider's sign-in indicators reached the classification");
     assert.equal(warn.mock.callCount(), 0, "a hidden wall reports nothing");
   });
 

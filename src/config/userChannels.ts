@@ -175,7 +175,7 @@ export function parseChannelSources(value: unknown): Record<string, ChannelSourc
 
   const parsed: Record<string, ChannelSourceChoice> = {};
 
-  if((typeof value !== "object") || (value === null) || Array.isArray(value)) {
+  if(!isPlainObject(value)) {
 
     return parsed;
   }
@@ -183,12 +183,12 @@ export function parseChannelSources(value: unknown): Record<string, ChannelSourc
   for(const [ key, raw ] of Object.entries(value)) {
 
     // A choice is stored under the channel key the file names, so an inherited name such as __proto__ never lands on the record.
-    if((key === "__proto__") || (typeof raw !== "object") || (raw === null) || Array.isArray(raw)) {
+    if((key === "__proto__") || !isPlainObject(raw)) {
 
       continue;
     }
 
-    const entry = raw as Record<string, unknown>;
+    const entry = raw;
     const choice: ChannelSourceChoice = {};
 
     if(typeof entry["automaticRanking"] === "boolean") {
@@ -386,7 +386,7 @@ function parseChannelsFile(raw: string): ChannelsFileData {
 
       // Copy service selections if it is an object. Accepts the legacy "providerSelections" key for structural compatibility - the v2 -> v3 schema migration
       // ensures the file is rewritten under the current key on next persist.
-      if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+      if(isPlainObject(value)) {
 
         for(const [ selKey, selValue ] of Object.entries(value)) {
 
@@ -402,9 +402,9 @@ function parseChannelsFile(raw: string): ChannelsFileData {
     } else if(key === "tagRegistry") {
 
       // Extract tag registry with defensive validation. String array fields (tags, deletedTags) drop non-string elements silently.
-      if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+      if(isPlainObject(value)) {
 
-        const rawRegistry = value as Record<string, unknown>;
+        const rawRegistry = value;
 
         if(Array.isArray(rawRegistry["tags"])) {
 
@@ -416,7 +416,7 @@ function parseChannelsFile(raw: string): ChannelsFileData {
           tagRegistry.deletedTags = rawRegistry["deletedTags"].filter((t): t is string => typeof t === "string").sort();
         }
       }
-    } else if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+    } else if(isPlainObject(value)) {
 
       // It is a channel definition or delta override. An entry named __proto__ is skipped with a warning, because assigning that name replaces the map's
       // prototype rather than adding a channel, so the map keeps Object.prototype and every other channel.
@@ -3301,13 +3301,13 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
   const errors: string[] = [];
 
   // Check that input is an object.
-  if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
+  if(!isPlainObject(data)) {
 
     return { channels: {}, errors: ["A channels file must be a JSON object."], valid: false };
   }
 
   const channels: ChannelMap = {};
-  const entries = Object.entries(data as Record<string, unknown>);
+  const entries = Object.entries(data);
 
   for(const [ key, value ] of entries) {
 
@@ -3323,14 +3323,14 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
     }
 
     // Check that value is an object.
-    if((typeof value !== "object") || (value === null) || Array.isArray(value)) {
+    if(!isPlainObject(value)) {
 
       errors.push("Channel '" + key + "': A channel must be a JSON object.");
 
       continue;
     }
 
-    const channelData = value as Record<string, unknown>;
+    const channelData = value;
 
     // A variant takes its identity from its canonical, so only a channel with no canonicalKey needs a name.
     const canonicalKey = (typeof channelData["canonicalKey"] === "string") ? sanitizeString(channelData["canonicalKey"]) : undefined;
@@ -3358,7 +3358,7 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
       }
     } else {
 
-      const refusal = describeVariantRefusal(key, canonicalKey, data as Record<string, unknown>);
+      const refusal = describeVariantRefusal(key, canonicalKey, data);
 
       if(refusal) {
 

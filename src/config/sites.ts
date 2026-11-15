@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sites.ts: Site profile definitions and domain-to-profile mappings for PrismCast.
+ * sites.ts: Site profile definitions for PrismCast.
  */
-import type { BuiltinDomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
+import type { ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
 import { ownEntry } from "../utils/index.ts";
 
 /* Streaming sites implement their video players in wildly different ways. Some use standard HTML5 video with keyboard shortcuts, others embed players in iframes,
@@ -18,9 +18,10 @@ import { ownEntry } from "../utils/index.ts";
  *    selectors tightly coupled to a streaming service's DOM structure. They are never shown in user-facing profile lists - users targeting these services should
  *    use the predefined channels directly. Provider profiles can extend general profiles (e.g., fullscreenApi) and profile resolution checks both tables.
  *
- * 3. DOMAIN_CONFIG: A mapping from domain patterns to site profiles and service display names. When streaming a URL, we check if it matches any known domain and
- *    use the corresponding profile. Service display names give friendly labels (e.g., "Hulu" instead of "hulu.com") for the UI source column and service
- *    dropdowns. This is the primary mechanism for automatically selecting the right behavior and generating friendly display names.
+ * 3. DOMAIN_CONFIG: A mapping from domain patterns to site profiles and service display names, composed in providers/index.ts from each provider's site rows
+ *    and the rows table beside them. When streaming a URL, we check if it matches any known domain and use the corresponding profile. Service display names give
+ *    friendly labels (e.g., "Hulu" instead of "hulu.com") for the UI source column and service dropdowns. This is the primary mechanism for automatically
+ *    selecting the right behavior and generating friendly display names.
  *
  * 4. Channel-level profile hints: Individual channel definitions can specify an explicit profile name, overriding URL-based detection. This is useful when a
  *    channel's URL doesn't match the expected domain pattern, or when the same domain serves multiple channel types that need different handling.
@@ -286,90 +287,6 @@ export const PROVIDER_PROFILES: Record<string, SiteProfile> = {
     selectReadyVideo: true,
     summary: "Disney+ (tile + play button, needs selector)"
   }
-};
-
-/* This mapping associates domain keys with site profiles, service display names, and service list tags. Most keys are concise second-level domains
- * (e.g., "nbc.com", "foodnetwork.com") matching the output of extractDomain(). Keys can also be full hostnames (e.g., "tv.youtube.com") for subdomain-specific
- * overrides - domain resolution in profiles.ts tries the full hostname first, then falls back to the concise domain, so "tv.youtube.com" takes precedence over
- * "youtube.com" when the URL matches.
- *
- * Domains without a profile entry will use DEFAULT_SITE_PROFILE, which works for most standard video players. Domains with no service field configured, or with
- * no entry in this map at all, will display the concise domain string (e.g., a hypothetical "example.com") in the UI. Entries with a serviceTag participate in
- * the service list system - channels whose canonical URL maps to a tagged domain are identified as belonging to that subscription service rather than being
- * tagged as "direct" (free network sites).
- *
- * An entry with a profilePicker declares the site's "who's watching" screen, which the profile picker pass in browser/profilePicker.ts answers. Only a builtin
- * entry carries one, because it names selectors on the site's own markup, which is why this table is typed as BuiltinDomainConfig rather than DomainConfig.
- */
-export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = {
-
-  "abc.com": { profile: "keyboardMultiVideo", service: "ABC.com" },
-  "aetv.com": { profile: "fullscreenApi", service: "A&E" },
-  "c-span.org": { dismissSelector: ".videoAdUiSkipButtonExperimentalText", profile: "brightcove", service: "C-SPAN.org" },
-  "cbs.com": { dismissSelector: "#mvpd__getstarted", profile: "keyboardIframe", service: "CBS.com" },
-  "cnbc.com": { profile: "fullscreenApi", service: "CNBC.com" },
-  // CNN.com renders a Piano subscription offer into a fixed bar at the bottom of the page that stacks above the fullscreened video, so hideSelector keeps it out
-  // of the capture. The bar's close control sits inside a cross-origin checkout iframe, which a synthetic dismissal click cannot reach.
-  "cnn.com": { hideSelector: "#piano-bottom-bar", profile: "fullscreenApi", service: "CNN.com" },
-  "disneynow.com": { profile: "disneyNow", service: "DisneyNOW" },
-  // Disney+'s profile selection screen lists its profiles as list items, each holding one button, and the first profile's list item comes first in the
-  // document (measured 2026-11-13), so the tile's first match is the first profile's button.
-  "disneyplus.com": { iconUrl: "https://static-assets.bamgrid.com/product/disneyplus/favicons/apple-touch-icon-aurora.d3af81fe0571b495a3c80ff8c3d0c8e7.png",
-    profile: "disneyPlus", profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/profiles/select", tile: "[role=\"listitem\"] button" },
-    service: "Disney+", serviceTag: "disneyplus" },
-  "espn.com": { profile: "keyboardMultiVideo", service: "ESPN.com" },
-  "foodnetwork.com": { profile: "fullscreenApi", service: "Food Network" },
-  "fox.com": { loginUrl: "https://www.fox.com", profile: "foxLive", service: "Fox One", serviceTag: "foxone" },
-  "foxbusiness.com": { profile: "embeddedDynamicMultiVideo", service: "Fox Business" },
-  "foxnews.com": { profile: "embeddedDynamicMultiVideo", service: "Fox News" },
-  "foxsports.com": { profile: "fullscreenApi", service: "Fox Sports" },
-  "france24.com": { profile: "embeddedVolumeLock", service: "France 24" },
-  "freeform.com": { profile: "fullscreenApi", service: "Freeform" },
-  "fyi.tv": { profile: "fullscreenApi", service: "FYI" },
-  "golfchannel.com": { profile: "fullscreenApi", service: "Golf Channel" },
-  "hbomax.com": { profile: "hboMax", profilePicker: { kind: "route", lock: [ "/confirm-pin", "/kids-proof-exit-intercept" ], path: "/profile-picker",
-    tile: "[data-test-default-profile]" }, service: "HBO Max", serviceTag: "hbomax" },
-  "history.com": { profile: "fullscreenApi", service: "History.com" },
-  "hulu.com": { iconUrl: "https://www.hulu.com/static/icons/apple-touch-icon.png", loginUrl: "https://www.hulu.com/hub/home", profile: "huluLive",
-    profilePicker: { kind: "overlay", selector: "[data-testid=\"ProfileSelectorModal\"]",
-      tile: "[data-testid=\"ProfileSelectorModal\"] a.ProfileList__profile-item--modal" }, service: "Hulu", serviceTag: "hulu" },
-  "lakeshorepbs.org": { profile: "embeddedPlayer", service: "Lakeshore PBS" },
-  "ms.now": { profile: "keyboardDynamic", service: "MS NOW" },
-  "mylifetime.com": { profile: "fullscreenApi", service: "Lifetime" },
-  "nationalgeographic.com": { profile: "keyboardDynamicMultiVideo", service: "Nat Geo" },
-  "nba.com": { profile: "fullscreenApi", service: "NBA.com" },
-  // NBC.com enforces a session limit that cuts the stream after roughly four continuous hours of playback, so maxContinuousPlayback (measured in hours) drives a
-  // proactive page reload just before that cap is reached.
-  "nbc.com": { maxContinuousPlayback: 4, profile: "keyboardDynamic", service: "NBC.com" },
-  "paramountplus.com": { dismissSelector: ".ppp-watch", iconUrl: "https://www.paramountplus.com/assets/images/pplus_App_Icon-Blue-144x144.png",
-    profile: "fullscreenApi", profilePicker: { kind: "route", lock: ["/user-profile/enter-pin"], path: "/user-profile/whos-watching",
-      tile: ".vds-interactive-avatar" }, service: "Paramount+", serviceTag: "paramountplus" },
-  "sling.com": { profile: "embeddedVolumeLock", service: "Sling TV" },
-  "starz.com": { profile: "fullscreenApi", service: "Starz" },
-  "stream.directv.com": { loginUrl: "https://stream.directv.com", profile: "directvStream", service: "DirecTV Stream", serviceTag: "directv" },
-  "tbs.com": { profile: "fullscreenApi", service: "TBS.com" },
-  "tntdrama.com": { profile: "fullscreenApi", service: "TNT" },
-  "trutv.com": { profile: "fullscreenApi", service: "truTV" },
-  "tv.verizon.com": { iconUrl: "https://tv.verizon.com/favicon.ico", loginUrl: "https://tv.verizon.com/watch/home/", profile: "fiosTV", service: "Fios TV",
-    serviceTag: "fios" },
-  "tv.youtube.com": { iconUrl: "https://www.youtube.com/yts/img/favicon_144-vfliLAfaB.png", profile: "youtubeTV", service: "YouTube TV", serviceTag: "yttv" },
-  "usanetwork.com": { channelWebsite: true, iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
-    profile: "keyboardDynamicMultiVideo", service: "USA Network", serviceTag: "usa" },
-  "vh1.com": { profile: "fullscreenApi", service: "VH1.com" },
-  "watch.sling.com": { profile: "slingLive",
-    profilePicker: { dontAsk: { confirm: "[data-testid=\"global-modal-content-group-button-0\"] button", control: "[data-testid=\"profile-preference-button\"]",
-      label: "Don't Ask Again" }, kind: "route", lock: ["/modal"], path: "/switch_user_profile", tile: "[data-testid=\"SwitchUserProfilesIcons-0-userIcon-icon\"]" },
-    service: "Sling TV", serviceTag: "sling" },
-  "watch.spectrum.net": { iconUrl: "https://watch.spectrum.net/assets/17.28.0/images/apple-touch-icon.png", profile: "spectrum", service: "Spectrum TV",
-    serviceTag: "spectrum" },
-  "watchhallmarktv.com": { profile: "fullscreenApi", service: "Hallmark" },
-  "watchtv.cox.com": { iconUrl: "https://watchtv.cox.com/partners/cox/images/favicon-128x128.png", profile: "coxStream", service: "Cox Contour TV",
-    serviceTag: "cox" },
-  "weatherscan.net": { profile: "staticPage", service: "Weatherscan" },
-  "windy.com": { profile: "staticPage", service: "Windy" },
-  "wttw.com": { profile: "fullscreenApi", service: "WTTW" },
-  "xfinity.com": { profile: "xfinityStream", service: "Xfinity Stream", serviceTag: "xfinity" },
-  "youtube.com": { profile: "keyboardDynamic", service: "YouTube" }
 };
 
 // Provider module profiles registered at import time via registerProviderModuleProfile(). Provider modules define their profiles alongside their tuning code and

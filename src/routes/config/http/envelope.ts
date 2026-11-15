@@ -17,7 +17,7 @@
  */
 import type { ChannelTableCounts, ChannelTablePatch } from "../channels/table.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOG, formatError } from "../../../utils/index.ts";
+import { LOG, formatError, isPlainObject } from "../../../utils/index.ts";
 import type { NextFunction, Request, Response } from "express";
 import { buildChannelTablePatch, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
 import { getActiveTagVocabulary, getTagRegistry } from "../../../config/userChannels.ts";
@@ -331,7 +331,7 @@ export function readRequestBody<T>(req: Request, res: Response): Nullable<T> {
     return null;
   }
 
-  if((typeof body !== "object") || Array.isArray(body)) {
+  if(!isPlainObject(body)) {
 
     sendValidationError(res, "The request body must be a JSON object.");
 

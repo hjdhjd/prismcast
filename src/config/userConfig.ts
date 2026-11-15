@@ -2381,9 +2381,9 @@ function removeEmptyObjects(obj: Record<string, unknown>): Record<string, unknow
     const value = obj[key];
 
     // Recursively clean nested objects.
-    if((value !== null) && (typeof value === "object") && !Array.isArray(value)) {
+    if(isPlainObject(value)) {
 
-      const cleaned = removeEmptyObjects(value as Record<string, unknown>);
+      const cleaned = removeEmptyObjects(value);
 
       // Only include if the cleaned object is not empty.
       if(Object.keys(cleaned).length > 0) {

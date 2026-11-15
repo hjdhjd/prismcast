@@ -7,6 +7,7 @@ import type { Frame, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "./shared.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
+import type { SignIn } from "./signIn.ts";
 
 /**
  * Narrowed profile type for strategy functions. When selectChannel() validates that channelSelector is non-null, it narrows the profile to this type so
@@ -173,51 +174,6 @@ export interface GuideLineup {
 }
 
 /**
- * What a provider's page can ask a person for besides a login, in its guide's or player's place or partway through its login, the one definition the ServiceAsk
- * type and the health store's load test derive from. A needs-sign-in mark carries the ask of the page that raised it, and a mark carrying none asks for a login.
- */
-export const SERVICE_ASKS = [ "oneTimeCode", "zipCode" ] as const;
-
-/**
- * What a provider's page asks a person for besides a login, one of SERVICE_ASKS.
- */
-export type ServiceAsk = typeof SERVICE_ASKS[number];
-
-/**
- * A provider page that asks a person for something besides a login, declared by its address because its markup is never read.
- */
-export interface AskPage {
-
-  // What the page asks for.
-  readonly ask: ServiceAsk;
-
-  // The page, written as its host and path with no scheme, such as "www.example.com/onboarding/zipcode". A landed URL matches it when its host and path are exactly
-  // these, whatever its query, with one trailing slash on the landed path ignored.
-  readonly page: string;
-}
-
-/**
- * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk answers short of the whole
- * lineup and when a tune fails, the selectors by the guide read's login watch while a walk runs, and the selectors and the ask pages by the automatic login.
- * Ask pages match the landed URL's host and path exactly; host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an
- * element the page renders. Any match classifies the page as an auth wall ahead of the generic sign-in shape probe, an ask page's carrying what the page asks for.
- */
-export interface AuthWallIndicators {
-
-  // Pages that ask a person for something besides a login in the guide's or the player's place, or partway through the login, read from the landed URL alone,
-  // ahead of the hosts and the selectors. A landed page among them classifies as the provider's wall carrying the page's ask, so the needs-sign-in mark it raises
-  // says what the page asked for, and an automatic login reaching one stops there as needing a person.
-  askPages?: readonly AskPage[];
-
-  // Hostname patterns that identify the provider's authentication wall (e.g., "auth.example.com", or "example.com" to match any of its subdomains).
-  hosts?: string[];
-
-  // CSS selectors that identify the provider's authentication wall DOM. A selector counts only when an element it matches is rendered, so a marker a page
-  // carries hidden, as a signed-in page may, never reads as a wall.
-  selectors?: string[];
-}
-
-/**
  * A provider's own refusal to play a channel for a signed-in viewer, shown in the player's place once the tune switches to the channel, such as an overlay saying the
  * channel plays only on the account's home network. A failed tune whose page shows the wall answers the wall's reason, because signing in again would not help.
  */
@@ -245,28 +201,11 @@ export interface StreamLimit {
 }
 
 /**
- * How Chrome supplies a provider's saved login to an automatic login. With "chromeFill", Chrome fills the provider's login page with the login it saved for
- * the site on its own. With "askChrome", PrismCast asks Chrome for the saved login through the page's credential request, which Chrome answers without a
- * prompt only once its one-time approval of saved-login requests is in the profile, so a provider declaring it needs that approval seeded.
- */
-export type AutomaticLoginRoute = "askChrome" | "chromeFill";
-
-/**
  * Unified provider contract that bundles identity metadata, tuning strategy, and channel discovery into a single registry entry. Each provider tuning file
  * exports one ProviderModule. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies (thumbnailRow,
  * tileClick) remain bare ChannelStrategyEntry objects - they are not providers.
  */
 export interface ProviderModule {
-
-  // Identifiers for this provider's authentication wall, checked by the blocked-page classifier ahead of its generic sign-in shape probe. A declared marker
-  // selector is what the classifier reads as the provider's login page, and the guide read's login watch reads the declared marker selectors too, stopping the
-  // walk once one stays rendered, so every provider whose logged-out page shows a login element declares one, whether or not the generic probe would also
-  // recognize that page; a provider whose logged-out page shows no login page declares none.
-  authWallIndicators?: AuthWallIndicators;
-
-  // How Chrome supplies this provider's saved login to an automatic login. Its presence is the offer: a provider that declares a route can have its automatic
-  // login turned on, and a provider that omits it is never logged in automatically. See AutomaticLoginRoute for what each route needs from Chrome.
-  automaticLogin?: AutomaticLoginRoute;
 
   // Category resolution configuration. Present when this provider exposes selector values that represent a category of channels needing per-user resolution to a
   // concrete identifier (e.g., Fox's "FOXD2C", which resolves to a per-market call sign like "WXXD"). Omitted for providers whose selectors are always concrete
@@ -311,17 +250,8 @@ export interface ProviderModule {
   // providers that need to set up response interception before navigation (e.g., Hulu, Sling).
   handlesOwnNavigation?: boolean;
 
-  // Human-readable display name (e.g., "YouTube TV", "Hulu").
+  // Human-readable display name (e.g., "YouTube TV", "Hulu"). It is the sign-in record's name, which the module reads from its record, so the name is stated once.
   label: string;
-
-  // The selector of the control a terms prompt on the provider's logged-out page offers for agreeing, for a prompt that can cover its sign-in. An automatic
-  // login clicks it before its entry marker. Omitted for every provider whose sign-in no such prompt covers.
-  loginAgreeSelector?: string;
-
-  // The selector of the box the provider's login form offers for staying signed in, one a person signing in may tick (e.g., Xfinity's). An automatic login
-  // ticks it before the submit when the read finds it unticked, and a box that does not take the tick leaves the submit to go on. Omitted for a provider whose
-  // login form offers no such box.
-  loginRememberSelector?: string;
 
   // When true, this provider does not benefit from cached direct-URL tuning optimization. Each tune requires a full page load of the provider's player SPA.
   // Used by the UI to exclude these providers from the "subsequent tunes skip guide navigation" description and to generate slow-initialization warnings.
@@ -343,13 +273,13 @@ export interface ProviderModule {
   // for this provider's domain. Required when profile is defined.
   profileName?: string;
 
-  // Session renewal configuration. Present when the provider's sign-in lives in a short-lived token its site renews only from an open page of its own, so an idle
-  // session lapses unless one of its pages is opened shortly before the stored expiry. Omitted for every provider whose session outlives an idle browser on its
-  // own. When present, the renewal page, the timings and the expiry reader travel together. See SessionRenewalConfig for the per-field semantics.
-  sessionRenewal?: SessionRenewalConfig;
+  // The sign-in record this provider's pages are signed in through, declared in the sign-in file of its folder. The provider's guide read proves the sign-in, and
+  // tuning reads the sign-in's state under the record's state key.
+  signIn: SignIn;
 
-  // Service identifier used for API endpoints and service list matching (e.g., "yttv", "hulu", "foxone"). Matches the serviceTag values in DOMAIN_CONFIG so that
-  // slug-based lookups and service list comparisons use the same identifier space.
+  // Service identifier used for API endpoints and service list matching (e.g., "yttv", "hulu", "foxone"). It is the sign-in record's id, which the module reads
+  // from its record, so the id is stated once. Matches the serviceTag values in DOMAIN_CONFIG so that slug-based lookups and service list comparisons use the
+  // same identifier space.
   slug: string;
 
   // The channel-selection strategy contract this provider implements; generic (non-provider) strategies register the same ChannelStrategyEntry shape directly.
@@ -442,31 +372,6 @@ export interface CategoryResolutionConfig {
   // it bypass the resolution layer entirely. Read by the resolution layer in selectChannel() to decide whether to invoke the resolver, and by provider
   // implementations as the single source of truth for which values are categories (so the verifier and other internal logic can consult the same list).
   selectors: readonly string[];
-}
-
-/**
- * Cohesive configuration for a provider whose site keeps its sign-in in a short-lived token and renews that token only while one of its own pages is open, inside
- * a window before the stored expiry. The session renewal scheduler opens the provider's renewal page shortly before that expiry, holds it until the stored expiry
- * moves forward, and closes it, so a session nobody is watching stays signed in. Grouping the fields into one sub-object makes the contract atomic: a renewal page
- * cannot be declared without the timings that place its open inside the site's window, or without the reader that tells a renewal from a lapse.
- */
-export interface SessionRenewalConfig {
-
-  // The longest the renewal page stays open after its load, in milliseconds. It covers the site's own renewal round trip after the page loads, and a page that
-  // has not renewed by then is closed.
-  readonly holdMs: number;
-
-  // How long before the stored expiry the renewal page opens, in milliseconds. It sits inside the window in which the site renews its token from an open page, so
-  // a page opened at that moment renews at once.
-  readonly leadMs: number;
-
-  // Reads the stored expiry off the renewal page, in epoch milliseconds: null when the page holds no session, which is the provider's own signed-out verdict, and a
-  // throw when a session is held but its expiry cannot be read, so a format the reader does not know never reads as signed out. It crosses the page.evaluate
-  // boundary by source serialization, so it is self-contained, referencing only the page's own globals.
-  readonly readExpiry: () => Nullable<number>;
-
-  // The page the renewal opens, on the origin that holds the session's storage.
-  readonly url: string;
 }
 
 /**

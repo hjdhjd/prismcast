@@ -41,9 +41,10 @@ import { StreamLimitError } from "./streamLimit.ts";
 import type { TestContext } from "node:test";
 import { TuneFailureError } from "./tuneFailure.ts";
 import assert from "node:assert/strict";
-import { huluProvider } from "./tuning/hulu.ts";
+import { huluProvider } from "../providers/hulu/tuning.ts";
 import { invalidateDirectUrl } from "./channelSelection.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The timeout every row's profile names, and the bound every first-tune option carries unless a row states its own.
@@ -74,10 +75,12 @@ function readinessLines(calls: readonly { readonly arguments: readonly unknown[]
 // The address every row's page sits on unless the row plays a profile selection screen.
 const STUB_URL = "https://www.stub-first-tune.test/watch";
 
-// The format string of the warning a tune off its player page writes, the failure it answers, and a provider that declares its player page.
+// The format string of the warning a tune off its player page writes, the failure it answers, the label every stand-in provider here carries and derives its
+// sign-in record from, and a provider that declares its player page.
 const PLAYER_LINE = "The tune failed because %s did not open its player page.";
 const PLAYER_FAILURE = "Tune failed: Stub TV did not open its player page.";
-const PATTERNED = { label: "Stub TV", playerPathPattern: /\/watch$/ } as ProviderModule;
+const STUB_TV = { label: "Stub TV" };
+const PATTERNED = { ...STUB_TV, playerPathPattern: /\/watch$/, signIn: makeSignIn(STUB_TV) } as ProviderModule;
 
 // A selector tune, which a provider's channel always is.
 const SELECTOR: Partial<ResolvedSiteProfile> = { channelSelection: { strategy: "spectrumGrid" }, channelSelector: "ESPN" };
@@ -1128,7 +1131,7 @@ describe("initializePlayback - a channel tune's player page", () => {
 
   test("leaves a selector tune alone when its provider declares no player page", async (t) => {
 
-    await assertTunePasses(t, "/dashboard/home", { label: "Stub TV" } as ProviderModule);
+    await assertTunePasses(t, "/dashboard/home", { ...STUB_TV, signIn: makeSignIn(STUB_TV) } as ProviderModule);
   });
 });
 
@@ -1136,7 +1139,7 @@ describe("initializePlayback - a stream limit screen during the video wait", () 
 
   // The sentence the row provider's limit screen renders, and a provider that declares it.
   const LIMIT_TEXT = "You can only stream video in one browser tab at a time";
-  const LIMITED = { label: "Stub TV", streamLimit: { known: 1, screenText: LIMIT_TEXT } } as ProviderModule;
+  const LIMITED = { ...STUB_TV, signIn: makeSignIn(STUB_TV), streamLimit: { known: 1, screenText: LIMIT_TEXT } } as ProviderModule;
 
   beforeEach(async () => {
 
@@ -1194,7 +1197,7 @@ describe("initializePlayback - a stream limit screen during the video wait", () 
 
     t.mock.method(LOG, "debug", () => undefined);
 
-    const { clock, failed, site } = tuneLimited({ label: "Stub TV" } as ProviderModule);
+    const { clock, failed, site } = tuneLimited({ ...STUB_TV, signIn: makeSignIn(STUB_TV) } as ProviderModule);
 
     clock.schedule(() => { site.limitShown = true; }, 1000);
     await finish(clock);

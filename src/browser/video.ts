@@ -26,7 +26,7 @@ import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
-import { markDomainAuthRequired } from "../config/health.ts";
+import { recordSignInVerdict } from "./signInState.ts";
 import { startOverlayHandling } from "./consent.ts";
 
 /* These functions manage the video element lifecycle for streaming capture. The key challenges we solve:
@@ -2454,7 +2454,7 @@ export async function ensurePlayback(
  * defaultVideoTuneDeps. The default is a shared module const, allocated once at load, because initializePlayback is on the streaming hot path (every stream start
  * and every recovery tune) and a per-call deps object would allocate on each tune. It is cycle-safe: none of channelSelection/consent/blockedPage/profiles import
  * video.ts, and every member is a hoisted function declaration, so the const's references resolve at load with no temporal-dead-zone hazard.
- * markDomainAuthRequired stays a direct import - it is not a substituted collaborator (the test asserts the real domain-auth state). This is the
+ * recordSignInVerdict stays a direct import - it is not a substituted collaborator (the test asserts the real domain-auth state). This is the
  * collaborator-injection form of the library's Clock port.
  */
 export interface VideoTuneDeps {
@@ -2503,8 +2503,8 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
   const domain = extractDomain(requestedUrl);
 
-  // Resolve the provider whose guide lives on this domain, when one is registered. Its declared auth wall indicators (when defined) sharpen the classification,
-  // and a provider match, or else a site's domain configuration, authorizes the needs-sign-in mark below.
+  // Resolve the provider whose sign-in record's state key is this domain, when one is registered. The wall its sign-in record declares (when defined) sharpens
+  // the classification, and a provider match, or else a site's domain configuration, authorizes the needs-sign-in mark below.
   const provider = deps.getProvidersForDomain(domain)[0];
   const limitScreen = provider?.streamLimit?.screenText;
 
@@ -2542,21 +2542,21 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
   // classifyBlockedPage is never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies
   // unknown internally, and the original failure stands.
-  const classification = await deps.classifyBlockedPage(page, { clock: deps.clock, indicators: provider?.authWallIndicators, requestedUrl });
+  const classification = await deps.classifyBlockedPage(page, { clock: deps.clock, indicators: provider?.signIn.wall, requestedUrl });
 
   switch(classification.kind) {
 
     case "authWall": {
 
       /* A wall on a domain PrismCast knows is marked before the error is answered, so the stream setup layer reads the needs-sign-in state while composing the
-       * client-visible message for this very failure. A provider is named by its label; a site no provider owns, whose domain a domain configuration carries, by
-       * the name the service list gives it, and the login alert lists that site by the mark.
+       * client-visible message for this very failure. A provider is named by its sign-in record's name; a site no provider owns, whose domain a domain
+       * configuration carries, by the name the service list gives it, and the login alert lists that site by the mark.
        */
-      const known = provider?.label ?? ((deps.getDomainConfig(requestedUrl) === undefined) ? null : getServiceDisplayName(requestedUrl));
+      const known = provider?.signIn.name ?? ((deps.getDomainConfig(requestedUrl) === undefined) ? null : getServiceDisplayName(requestedUrl));
 
       if(known !== null) {
 
-        markDomainAuthRequired(domain, classification.ask);
+        recordSignInVerdict(domain, { ask: classification.ask, verdict: "loggedOut" });
 
         LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
           "icon in the channel table.", known, classification.evidence);

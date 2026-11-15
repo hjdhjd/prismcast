@@ -5,42 +5,44 @@
 import type { Dialog, Page } from "puppeteer-core";
 import { LOG, assertNever, evaluateWithAbort, formatError, isPageDeathError, pollUntil, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
 import type { LoginCheck, ProviderPageDeps } from "./precaching.ts";
-import type { Nullable, ProviderModule } from "../types/index.ts";
+import type { Nullable, ProviderModule, SignIn } from "../types/index.ts";
 import { askOf, landedPageOf } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   isSavedLoginApprovalOn, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { endLoginAttempt, getDomainAuthState, getLoginAttemptEnd, isHealthStateLoaded, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
-import { getProviderBySlug, getProvidersForDomain, isProviderInUse, isProviderStreaming, resolveProviderAuthDomain } from "./channelSelection.ts";
+import { getProvidersForDomain, isProviderInUse, isProviderStreaming } from "./channelSelection.ts";
 import { isProviderPageHeld, requestAutomaticLoginCheck, withProviderPage } from "./precaching.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { LoginAttemptStop } from "../config/health.ts";
 import { askChromeForSavedLogin } from "./savedLogin.ts";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { getAllStreams } from "../streaming/registry.ts";
+import { getSignIn } from "../providers/index.ts";
 import { isAutomaticLoginEnabled } from "../config/services.ts";
 import { loadDocument } from "./navigation.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
 
 /* A service whose login lapses while its automatic login is on gets one background login attempt, on a page of its own opened through the shared page helper
- * in precaching.ts, after health.json holds the attempt's record. Automatic login is off for every service by default, and only a provider that declares a
- * route offers it. The record is the attempt limit: recordLoginAttempt writes it inside the page before any site loads, a standing record drops every later
- * attempt on the domain, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit.
+ * in precaching.ts, after health.json holds the attempt's record. Automatic login is off for every service by default, and only a provider whose sign-in record
+ * declares a route offers it. The record is the attempt limit: recordLoginAttempt writes it inside the page before any site loads, a standing record drops every
+ * later attempt on the domain, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit.
  *
- * Each offering provider has one slot, written only through writeSlot: armed with the timer of its attempt, or running. How each lifecycle event moves a slot:
+ * Each offering provider has one slot, held under its sign-in record's id and written only through writeSlot: armed with the timer of its attempt, or running.
+ * How each lifecycle event moves a slot:
  *
  * - A needs-login mark from the health store, which every login wall a tune, a guide read or a session renewal meets already raises, reaches the trigger, which
- *   asks for an attempt on the mark's domain. Each provider on it that declares a route, has automatic login on and holds no slot is armed a few seconds out,
- *   so the page that raised the mark has closed. A mark from a page that asks a person for something besides a login arms nothing, and a mark on a provider
- *   whose slot stands arms nothing more.
+ *   asks for an attempt on the mark's domain. Each provider on it whose sign-in record declares a route, has automatic login on and holds no slot is armed a few
+ *   seconds out, so the page that raised the mark has closed. A mark from a page that asks a person for something besides a login arms nothing, and a mark on a
+ *   provider whose slot stands arms nothing more.
  * - A fire reads its gates in a fixed order, synchronously, with no await before the helper acquires the browser: a shutdown, no browser, the setting off, a
  *   provider not in use, a health store whose load could not read health.json, a domain not needing a login or asking for something else, a standing
  *   record, a route that asks Chrome while the running Chrome lacks its one-time approval, and a login on screen each drop the slot, so no blank tab opens when
  *   no record could land. A capture impairment, a stream on the provider and another page of the provider each re-arm the slot after the re-arm delay.
- * - A running attempt arms its deadline first, then writes the record, ending at once when health.json does not hold it, then loads the guide and walks the
- *   login pages it reaches. A stop it meets is written to the record with its reason, logged with what the page showed and told to the stop observer, and a
- *   submitted login asks for an automatic login check and a cookie carry once its page has closed. The check's confirmed answer lifts the record, and its
- *   logged-out answer ends the record as unrecognized.
+ * - A running attempt arms its deadline first, then writes the record, ending at once when health.json does not hold it, then loads its sign-in record's start
+ *   page and walks the login pages it reaches. A stop it meets is written to the record with its reason, logged with what the page showed and told to the stop
+ *   observer, and a submitted login asks for an automatic login check and a cookie carry once its page has closed. The check's confirmed answer lifts the
+ *   record, and its logged-out answer ends the record as unrecognized.
  * - A login on screen and the setting turned off are read before every click, and each ends the attempt with no end written, so a person always takes over.
  *   A tune of the same service during an attempt meets the login wall and fails fast, as it would with no attempt running.
  * - A browser relaunch, for any cause, kills the attempt's page, which ends the attempt with no end written; the record stands, so the relaunched browser never
@@ -61,7 +63,7 @@ const REARM_DELAY_MS = 60000;
 
 /* The attempt's time budget, from the first statement of its page's work to that page's close, in milliseconds. It sits under heldPageWaitMs, the bound on a
  * wait for another page of a provider to close, so a person's login check and a channel browser read waiting on the attempt's page never lapse on it, however
- * long the guide's load takes.
+ * long the start page's load takes.
  */
 const ATTEMPT_DEADLINE_MS = 60000;
 
@@ -91,8 +93,8 @@ export const LOGIN_TAG_SELECTORS: Readonly<Record<"agree" | "entry" | "password"
 };
 
 /**
- * What one read of a login page answers, booleans alone, so no field's value ever leaves the page: whether the provider's declared agree control is rendered,
- * whether a declared marker that is not itself an input is rendered, whether any other text, tel, number or password input is visible, and for the username
+ * What one read of a login page answers, booleans alone, so no field's value ever leaves the page: whether the sign-in record's declared agree control is
+ * rendered, whether a declared marker that is not itself an input is rendered, whether any other text, tel, number or password input is visible, and for the username
  * field, the password field, the submit control, the terms-agreement box and the keep-signed-in box the read chose, whether each field holds a value, whether
  * the control is enabled and whether each box is ticked, or null when the read found none.
  */
@@ -109,9 +111,10 @@ export interface LoginPageReading {
 }
 
 /* AutomaticLoginDeps is the surface the attempt composes on: the shared page helper's own members, the clock among them, every gate a fire reads before it opens a
- * page, the health store's record verbs and readers, the guide load, the click, the ask of Chrome for a saved login, and the check and the cookie carry a
- * submitted login asks for. It is injected as a default parameter threaded through the module's functions, so a test drives an attempt on a virtual clock with
- * stub gates, a stub page and a double of the ask, while production uses defaultAutomaticLoginDeps, built from the functions this module imports.
+ * page, the health store's record verbs and readers, the start page's load, the click, the ask of Chrome for a saved login, the check and the cookie carry a
+ * submitted login asks for, and the sign-in record lookup the check's answer reads. It is injected as a default parameter threaded through the module's
+ * functions, so a test drives an attempt on a virtual clock with stub gates, a stub page and a double of the ask, while production uses
+ * defaultAutomaticLoginDeps, built from the functions this module imports.
  */
 export interface AutomaticLoginDeps extends ProviderPageDeps {
 
@@ -122,8 +125,8 @@ export interface AutomaticLoginDeps extends ProviderPageDeps {
   readonly getCaptureImpairment: typeof getCaptureImpairment;
   readonly getDomainAuthState: typeof getDomainAuthState;
   readonly getLoginAttemptEnd: typeof getLoginAttemptEnd;
-  readonly getProviderBySlug: typeof getProviderBySlug;
   readonly getProvidersForDomain: typeof getProvidersForDomain;
+  readonly getSignIn: typeof getSignIn;
   readonly isAutomaticLoginEnabled: typeof isAutomaticLoginEnabled;
   readonly isBrowserConnected: typeof isBrowserConnected;
   readonly isGracefulShutdown: typeof isGracefulShutdown;
@@ -151,8 +154,8 @@ export const defaultAutomaticLoginDeps: AutomaticLoginDeps = {
   getCurrentBrowser,
   getDomainAuthState,
   getLoginAttemptEnd,
-  getProviderBySlug,
   getProvidersForDomain,
+  getSignIn,
   isAutomaticLoginEnabled,
   isBrowserConnected,
   isGracefulShutdown,
@@ -174,7 +177,7 @@ export const defaultAutomaticLoginDeps: AutomaticLoginDeps = {
 // A slot's state: the timer of its attempt, or the attempt in progress.
 type AttemptSlot = { readonly kind: "armed"; readonly timer: Disposable } | { readonly kind: "running" };
 
-// Every offering provider's slot, by slug. writeSlot is its only writer.
+// Every offering provider's slot, by its sign-in record's id. writeSlot is its only writer.
 const slots = new Map<string, AttemptSlot>();
 
 /* The stop controller every attempt carries, as the page helper's abort signal and its waits' signal. The exit sequence's stop aborts it, which closes a running
@@ -255,13 +258,13 @@ const TARGET_WORDS: Readonly<Record<ClickTarget, string>> = { agree: "its terms 
  * Writes a provider's slot, and is the only code that does. It disposes the timer the current slot holds when the next slot does not hold that same timer,
  * compared by identity, and then stores the next slot, or drops the slot when there is none, so no path can replace an armed slot and leave its timer armed.
  * Disposing a timer that already fired does nothing, so a fire moves its own slot through here as well.
- * @param slug - The provider's slug.
+ * @param id - The provider's sign-in record's id.
  * @param next - The slot to store, or null to drop it.
  */
-function writeSlot(slug: string, next: Nullable<AttemptSlot>): void {
+function writeSlot(id: string, next: Nullable<AttemptSlot>): void {
 
   const timerOf = (slot: Nullable<AttemptSlot> | undefined): Disposable | undefined => (slot?.kind === "armed") ? slot.timer : undefined;
-  const current = timerOf(slots.get(slug));
+  const current = timerOf(slots.get(id));
 
   if(current && (current !== timerOf(next))) {
 
@@ -270,10 +273,10 @@ function writeSlot(slug: string, next: Nullable<AttemptSlot>): void {
 
   if(next) {
 
-    slots.set(slug, next);
+    slots.set(id, next);
   } else {
 
-    slots.delete(slug);
+    slots.delete(id);
   }
 }
 
@@ -291,7 +294,7 @@ function armSlot(provider: ProviderModule, delayMs: number, deps: AutomaticLogin
     void runAttempt(provider, deps);
   }), delayMs);
 
-  writeSlot(provider.slug, { kind: "armed", timer });
+  writeSlot(provider.signIn.id, { kind: "armed", timer });
 }
 
 /**
@@ -321,9 +324,9 @@ export function installAutomaticLoginTrigger(deps: AutomaticLoginDeps = defaultA
 }
 
 /**
- * Asks for an automatic login on an auth domain that needs one: arms, a few seconds out, each provider on the domain that declares a route, has automatic login
- * on and holds no slot, so a repeat mark arms nothing more. A mark raised by a page asking a person for something besides a login arms nothing, since no
- * attempt could finish that page. Returns at once during a graceful shutdown. Everything else is read again when the attempt fires.
+ * Asks for an automatic login on an auth domain that needs one: arms, a few seconds out, each provider on the domain whose sign-in record declares a route, has
+ * automatic login on and holds no slot, so a repeat mark arms nothing more. A mark raised by a page asking a person for something besides a login arms nothing,
+ * since no attempt could finish that page. Returns at once during a graceful shutdown. Everything else is read again when the attempt fires.
  * @param domain - The auth domain the needs-login mark names.
  * @param deps - The injected dependencies; defaults to defaultAutomaticLoginDeps.
  */
@@ -339,14 +342,16 @@ export function requestAutomaticLogin(domain: string, deps: AutomaticLoginDeps =
 
     for(const provider of deps.getProvidersForDomain(domain)) {
 
-      if((provider.automaticLogin === undefined) || !deps.isAutomaticLoginEnabled(provider.slug) || slots.has(provider.slug)) {
+      const { id, name, route } = provider.signIn;
+
+      if((route === undefined) || !deps.isAutomaticLoginEnabled(id) || slots.has(id)) {
 
         continue;
       }
 
       armSlot(provider, ARM_DELAY_MS, deps);
 
-      LOG.debug("browser:automaticLogin", "Arming an automatic login of %s in %ds after its login lapsed.", provider.label, ARM_DELAY_MS / 1000);
+      LOG.debug("browser:automaticLogin", "Arming an automatic login of %s in %ds after its login lapsed.", name, ARM_DELAY_MS / 1000);
     }
   });
 }
@@ -377,20 +382,20 @@ function tellStopObserver(): void {
 
 /**
  * Logs a stop at warn with what the attempt saw, in the words a person reads to know the service needs them. This is the one statement of the stop's line.
- * @param provider - The provider the attempt was on.
+ * @param signIn - The sign-in record the attempt was for.
  * @param evidence - What the attempt saw, and where.
  */
-function warnStop(provider: ProviderModule, evidence: string): void {
+function warnStop({ name }: SignIn, evidence: string): void {
 
   LOG.warn("PrismCast couldn't finish logging in to %s automatically (%s). Log in to %s from the alert at the top of PrismCast's web page, or from any %s " +
-    "channel's login icon in the channel table.", provider.label, evidence, provider.label, provider.label);
+    "channel's login icon in the channel table.", name, evidence, name, name);
 }
 
 /**
  * Notes an automatic login check's report: a logged-out answer means the submitted login did not take, so it ends the record as unrecognized and, when the end
  * changed, warns and tells the stop observer. Every other state writes nothing: a confirmed answer has already lifted the record, Checking says nothing yet, and
  * an unconfirmed answer is answered again by the check's re-attempt. The composition root (app.ts) wires this as the automatic login check observer.
- * @param check - The check's service and state.
+ * @param check - The check's service, the id of the sign-in record it checked, and its state.
  * @param deps - The injected dependencies; defaults to defaultAutomaticLoginDeps.
  */
 export function noteAutomaticLoginCheck(check: LoginCheck, deps: AutomaticLoginDeps = defaultAutomaticLoginDeps): void {
@@ -400,14 +405,14 @@ export function noteAutomaticLoginCheck(check: LoginCheck, deps: AutomaticLoginD
     return;
   }
 
-  const provider = deps.getProviderBySlug(check.service);
+  const signIn = deps.getSignIn(check.service);
 
-  if(!provider || !deps.endLoginAttempt(resolveProviderAuthDomain(provider), "unrecognized")) {
+  if(!signIn || !deps.endLoginAttempt(signIn.stateKey, "unrecognized")) {
 
     return;
   }
 
-  warnStop(provider, "its login check after the submit found it still logged out");
+  warnStop(signIn, "its login check after the submit found it still logged out");
   tellStopObserver();
 }
 
@@ -420,9 +425,9 @@ export function stopAutomaticLogin(): void {
   stopController.abort();
   stopController = new AbortController();
 
-  for(const slug of Array.from(slots.keys())) {
+  for(const id of Array.from(slots.keys())) {
 
-    writeSlot(slug, null);
+    writeSlot(id, null);
   }
 }
 
@@ -435,23 +440,22 @@ export function stopAutomaticLogin(): void {
  */
 async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): Promise<void> {
 
-  const { label, slug } = provider;
+  const { id, name, route, startPage, stateKey } = provider.signIn;
 
   // A fire finds its own record in the slot, because every write that replaces an armed record disposes that record's timer first.
-  if(slots.get(slug)?.kind !== "armed") {
+  if(slots.get(id)?.kind !== "armed") {
 
     return;
   }
 
-  const domain = resolveProviderAuthDomain(provider);
   const drop = (reason: string): void => {
 
-    LOG.debug("browser:automaticLogin", "Skipping the automatic login of %s: %s.", label, reason);
-    writeSlot(slug, null);
+    LOG.debug("browser:automaticLogin", "Skipping the automatic login of %s: %s.", name, reason);
+    writeSlot(id, null);
   };
   const rearm = (reason: string): void => {
 
-    LOG.debug("browser:automaticLogin", "Holding the automatic login of %s: %s. Re-arming in %ds.", label, reason, REARM_DELAY_MS / 1000);
+    LOG.debug("browser:automaticLogin", "Holding the automatic login of %s: %s. Re-arming in %ds.", name, reason, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, deps);
   };
 
@@ -474,7 +478,7 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
     return;
   }
 
-  if(!deps.isAutomaticLoginEnabled(slug)) {
+  if(!deps.isAutomaticLoginEnabled(id)) {
 
     drop("its automatic login is off");
 
@@ -496,7 +500,7 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
     return;
   }
 
-  const entry = deps.getDomainAuthState(domain);
+  const entry = deps.getDomainAuthState(stateKey);
 
   if((entry?.status !== "needsLogin") || (entry.ask !== undefined)) {
 
@@ -505,7 +509,7 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
     return;
   }
 
-  if(deps.getLoginAttemptEnd(domain) !== null) {
+  if(deps.getLoginAttemptEnd(stateKey) !== null) {
 
     drop("the record of an earlier attempt stands until a login check confirms a login");
 
@@ -514,7 +518,7 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
 
   // The running Chrome was launched without the one-time approval, so an ask of Chrome on its page would be refused, and the attempt would spend its record for
   // nothing. The next quiet restart seeds the approval while the setting asks for it.
-  if((provider.automaticLogin === "askChrome") && !deps.isSavedLoginApprovalOn()) {
+  if((route === "askChrome") && !deps.isSavedLoginApprovalOn()) {
 
     drop("the running browser was launched without the approval its route needs");
 
@@ -535,14 +539,15 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
     return;
   }
 
-  if(isProviderStreaming(slug, deps)) {
+  // A stream's page is matched to the module by its site rather than to a sign-in slot, so this gate reads the module's slug.
+  if(isProviderStreaming(provider.slug, deps)) {
 
     rearm("a stream on it holds its site open");
 
     return;
   }
 
-  if(deps.isProviderPageHeld(slug)) {
+  if(deps.isProviderPageHeld(id)) {
 
     rearm("another page of its site is open");
 
@@ -552,16 +557,16 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
   const { signal } = stopController;
   const running: AttemptSlot = { kind: "running" };
 
-  writeSlot(slug, running);
+  writeSlot(id, running);
 
-  LOG.debug("browser:automaticLogin", "Opening %s to log in to %s automatically.", provider.guideUrl, label);
+  LOG.debug("browser:automaticLogin", "Opening %s to log in to %s automatically.", startPage, name);
 
   let outcome: AttemptOutcome;
 
   try {
 
     // The record lands inside the page before any document loads, so the helper loads nothing itself, and the overlay poll runs for the whole attempt.
-    outcome = await withProviderPage({ discoveryOverlay: true, provider, signal, url: provider.guideUrl, waitUntil: null,
+    outcome = await withProviderPage({ discoveryOverlay: true, provider, signal, url: startPage, waitUntil: null,
       work: async ({ page }): Promise<AttemptOutcome> => attemptLogin(page, provider, signal, deps) }, deps);
   } catch(error) {
 
@@ -569,9 +574,9 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
   }
 
   // A stop during the attempt has already dropped the slot, and a slot armed since then is another attempt's.
-  if(slots.get(slug) === running) {
+  if(slots.get(id) === running) {
 
-    writeSlot(slug, null);
+    writeSlot(id, null);
   }
 
   settleAttempt(provider, outcome, deps);
@@ -587,21 +592,21 @@ async function runAttempt(provider: ProviderModule, deps: AutomaticLoginDeps): P
  */
 function settleAttempt(provider: ProviderModule, outcome: AttemptOutcome, deps: AutomaticLoginDeps): void {
 
-  const { label } = provider;
+  const { signIn } = provider;
 
   switch(outcome.kind) {
 
     case "aborted": {
 
-      LOG.debug("browser:automaticLogin", "The automatic login of %s was stopped.", label);
+      LOG.debug("browser:automaticLogin", "The automatic login of %s was stopped.", signIn.name);
 
       break;
     }
 
     case "ended": {
 
-      deps.endLoginAttempt(resolveProviderAuthDomain(provider), outcome.stop);
-      warnStop(provider, outcome.evidence);
+      deps.endLoginAttempt(signIn.stateKey, outcome.stop);
+      warnStop(signIn, outcome.evidence);
       tellStopObserver();
 
       break;
@@ -609,14 +614,14 @@ function settleAttempt(provider: ProviderModule, outcome: AttemptOutcome, deps: 
 
     case "failed": {
 
-      LOG.warn("The automatic login of %s failed: %s. Its record stands until a login check confirms a login.", label, formatError(outcome.error));
+      LOG.warn("The automatic login of %s failed: %s. Its record stands until a login check confirms a login.", signIn.name, formatError(outcome.error));
 
       break;
     }
 
     case "submitted": {
 
-      LOG.debug("browser:automaticLogin", "Submitted the automatic login of %s; its login check follows.", label);
+      LOG.debug("browser:automaticLogin", "Submitted the automatic login of %s; its login check follows.", signIn.name);
       deps.requestAutomaticLoginCheck(provider);
       deps.requestCookieCarry();
 
@@ -625,14 +630,14 @@ function settleAttempt(provider: ProviderModule, outcome: AttemptOutcome, deps: 
 
     case "unrecorded": {
 
-      LOG.debug("browser:automaticLogin", "Ending the automatic login of %s before its load: health.json did not take its record.", label);
+      LOG.debug("browser:automaticLogin", "Ending the automatic login of %s before its load: health.json did not take its record.", signIn.name);
 
       break;
     }
 
     case "yielded": {
 
-      LOG.debug("browser:automaticLogin", "The automatic login of %s gave way: %s.", label, outcome.reason);
+      LOG.debug("browser:automaticLogin", "The automatic login of %s gave way: %s.", signIn.name, outcome.reason);
 
       break;
     }
@@ -647,8 +652,8 @@ function settleAttempt(provider: ProviderModule, outcome: AttemptOutcome, deps: 
 /**
  * The work of an attempt's page. The deadline arms first, ahead of the record and the load, and closes the page when it runs out, so the page closes the
  * deadline's span after the work began however long its load takes. The record comes next, before any document loads, and an answer that health.json does not
- * hold it ends the work with the blank page having contacted no site. Then the dialog and popup listeners, the guide's load and the window policy, and the page
- * walk. A dialog is dismissed and a popup closed, and each closes the page and stops the attempt as unrecognized. The deadline stops an attempt that had not
+ * hold it ends the work with the blank page having contacted no site. Then the dialog and popup listeners, the start page's load and the window policy, and the
+ * page walk. A dialog is dismissed and a popup closed, and each closes the page and stops the attempt as unrecognized. The deadline stops an attempt that had not
  * yet submitted a password as unrecognized, and ends one that had as submitted, save one whose walk was reading again a step it submitted, which stops on
  * that step.
  * @param page - The attempt's page, prepared and blank.
@@ -695,7 +700,7 @@ async function attemptLogin(page: Page, provider: ProviderModule, signal: AbortS
 
   try {
 
-    if(!(await deps.recordLoginAttempt(resolveProviderAuthDomain(provider)))) {
+    if(!(await deps.recordLoginAttempt(provider.signIn.stateKey))) {
 
       return { kind: "unrecorded" };
     }
@@ -703,12 +708,12 @@ async function attemptLogin(page: Page, provider: ProviderModule, signal: AbortS
     page.on("dialog", onDialog);
     page.on("popup", onPopup);
 
-    await deps.loadDocument(page, provider.guideUrl, { clock: deps.clock, readiness: "domcontentloaded" });
+    await deps.loadDocument(page, provider.signIn.startPage, { clock: deps.clock, readiness: "domcontentloaded" });
 
     // The load restores a minimized window on its way in, so the window policy returns it before the walk begins.
     await deps.syncWindowVisibility();
 
-    return await walkLoginPages({ deadline: deadline.signal, deps, markers: provider.authWallIndicators?.selectors ?? [], page, progress, provider, signal });
+    return await walkLoginPages({ deadline: deadline.signal, deps, markers: provider.signIn.wall?.selectors ?? [], page, progress, provider, signal });
   } catch(error) {
 
     if(signal.aborted) {
@@ -738,7 +743,7 @@ async function attemptLogin(page: Page, provider: ProviderModule, signal: AbortS
 }
 
 /**
- * Walks the login pages from the guide's first read to the attempt's end, judging one page at a time.
+ * Walks the login pages from the start page's first read to the attempt's end, judging one page at a time.
  * @param walk - The attempt's page walk.
  * @returns How the attempt ended.
  */
@@ -759,16 +764,16 @@ async function walkLoginPages(walk: AttemptWalk): Promise<AttemptOutcome> {
  * Judges one page from its first read, and answers the next page the attempt reaches or the attempt's end.
  *
  * Before this attempt's password submit, a page is judged on its first read that shows a marker, a form or another input, and a page whose reads show none of
- * them for the page wait stops. A page its provider declares as asking a person for something besides a login stops at its first read as needing a person,
- * whatever it renders. A site swaps in its next step a moment after a submit, so a page still showing the step this attempt submitted is read again until it
- * has shown that step for the page wait, and stops then. After the password submit, a password field is such a step, stopping the attempt as needing a
- * person, and a read with no form and no other input ends it submitted. Before it, a rendered agree control, which a provider declares for the terms prompt
- * its logged-out page can cover its sign-in with, takes one click before anything else on the page is judged, and a second prompt stops; and a rendered
- * declared marker that is not itself an input makes an entry page, which takes one click on the entry marker and has nothing else on it judged, so a guide's
- * search box or email field is never filled or read as a login form, and a second entry page stops. Another input that is no login field stops, since it asks
- * for something a saved login cannot give. An attempt takes one password submit and one submit per email-only page, so an email-only form at an address
- * already submitted is such a step too. Any other login form waits for Chrome's fill, asking Chrome when a field stays empty, ticks its terms-agreement box
- * and then a keep-signed-in box its provider declares, each when the read finds it unticked, and takes one click on its submit.
+ * them for the page wait stops. A page its sign-in record's wall declares as asking a person for something besides a login stops at its first read as needing
+ * a person, whatever it renders. A site swaps in its next step a moment after a submit, so a page still showing the step this attempt submitted is read again
+ * until it has shown that step for the page wait, and stops then. After the password submit, a password field is such a step, stopping the attempt as needing
+ * a person, and a read with no form and no other input ends it submitted. Before it, a rendered agree control, which a sign-in record's steps declare for the
+ * terms prompt its logged-out page can cover its sign-in with, takes one click before anything else on the page is judged, and a second prompt stops; and a
+ * rendered declared marker that is not itself an input makes an entry page, which takes one click on the entry marker and has nothing else on it judged, so a
+ * guide's search box or email field is never filled or read as a login form, and a second entry page stops. Another input that is no login field stops, since
+ * it asks for something a saved login cannot give. An attempt takes one password submit and one submit per email-only page, so an email-only form at an
+ * address already submitted is such a step too. Any other login form waits for Chrome's fill, asking Chrome when a field stays empty, ticks its
+ * terms-agreement box and then a keep-signed-in box its sign-in record's steps declare, each when the read finds it unticked, and takes one click on its submit.
  * @param walk - The attempt's page walk.
  * @param first - The page's first read.
  * @param stepShownAt - When the walk first read this page still on the step it submitted, or undefined for a page that has not shown it.
@@ -777,7 +782,7 @@ async function walkLoginPages(walk: AttemptWalk): Promise<AttemptOutcome> {
 async function judgePage(walk: AttemptWalk, first: PageRead, stepShownAt?: number): Promise<WalkStep> {
 
   const { deps, progress, provider } = walk;
-  const asking = (next: PageRead): boolean => askOf(next.landed, provider.authWallIndicators?.askPages ?? []) !== null;
+  const asking = (next: PageRead): boolean => askOf(next.landed, provider.signIn.wall?.askPages ?? []) !== null;
   let read = first;
 
   if(!progress.passwordSubmitted && !recognizes(read.reading)) {
@@ -946,7 +951,8 @@ async function awaitFill(walk: AttemptWalk, found: PageRead): Promise<FormStep> 
     return endAttempt(walk, "needsPerson", "a login field stayed empty after Chrome filled its saved login");
   }
 
-  LOG.debug("browser:automaticLogin", "PrismCast asked Chrome for the %s login it saved for %s, and Chrome filled it in.", walk.provider.label, landedPageOf(page));
+  LOG.debug("browser:automaticLogin", "PrismCast asked Chrome for the %s login it saved for %s, and Chrome filled it in.", walk.provider.signIn.name,
+    landedPageOf(page));
 
   return { kind: "ready", read };
 }
@@ -988,13 +994,14 @@ async function tickBox(walk: AttemptWalk, filled: PageRead, box: "remember" | "t
       return endAttempt(walk, "unrecognized", "its terms-agreement box did not take a tick");
     }
 
-    LOG.debug("browser:automaticLogin", "The keep-signed-in box on %s did not take a tick for %s, so the login goes on without it.", read.address, provider.label);
+    LOG.debug("browser:automaticLogin", "The keep-signed-in box on %s did not take a tick for %s, so the login goes on without it.", read.address,
+      provider.signIn.name);
 
     return { kind: "ready", read };
   }
 
   LOG.debug("browser:automaticLogin", (box === "terms") ? "Ticked its terms-agreement box on %s for %s." : "Ticked its keep-signed-in box on %s for %s.",
-    read.address, provider.label);
+    read.address, provider.signIn.name);
 
   return { kind: "ready", read };
 }
@@ -1006,7 +1013,7 @@ async function tickBox(walk: AttemptWalk, filled: PageRead, box: "remember" | "t
  */
 function giveWayBeforeClick(walk: AttemptWalk): Nullable<AttemptOutcome> {
 
-  if(!walk.deps.isAutomaticLoginEnabled(walk.provider.slug)) {
+  if(!walk.deps.isAutomaticLoginEnabled(walk.provider.signIn.id)) {
 
     return { kind: "yielded", reason: "its automatic login was turned off" };
   }
@@ -1072,7 +1079,7 @@ async function clickAndAwaitChange(walk: AttemptWalk, target: ClickTarget, start
           progress.emailSubmits.add(read.address);
         }
 
-        LOG.debug("browser:automaticLogin", "Clicked %s on %s for %s.", TARGET_WORDS[target], read.address, provider.label);
+        LOG.debug("browser:automaticLogin", "Clicked %s on %s for %s.", TARGET_WORDS[target], read.address, provider.signIn.name);
 
         return awaitChange(walk, target, read);
       }
@@ -1179,7 +1186,7 @@ async function readPage(walk: AttemptWalk): Promise<PageRead> {
 
   try {
 
-    const reading = await evaluateWithAbort(page, readLoginPage, [ markers, provider.loginAgreeSelector ?? null, provider.loginRememberSelector ?? null ],
+    const reading = await evaluateWithAbort(page, readLoginPage, [ markers, provider.signIn.steps?.agree ?? null, provider.signIn.steps?.remember ?? null ],
       { clock: deps.clock });
 
     return { address: landedPageOf(page), landed: page.url(), reading };
@@ -1211,7 +1218,7 @@ function endAttempt(walk: AttemptWalk, stop: LoginAttemptStop, seen: string): At
  * read chose and a control a later render hid is never clicked by an old tag, and then answers what the page shows and tags what it chose with
  * data-prismcast-login, whose selectors LOGIN_TAG_SELECTORS holds. An element is visible when its rectangle has area and its computed visibility is not hidden.
  *
- * - Agree: the first visible match of the provider's declared agree selector, tagged agree.
+ * - Agree: the first visible match of the sign-in record's declared agree selector, tagged agree.
  * - Entry: the first rendered declared marker that is not itself an input, tagged entry.
  * - Username: the first visible input of type email, or of type text or tel whose autocomplete holds username or email or whose id or name holds user, email,
  *   login or phone, tagged username.
@@ -1222,15 +1229,15 @@ function endAttempt(walk: AttemptWalk, stop: LoginAttemptStop, seen: string): At
  *   Show or a Continue beside it is never one, tagged submit, with whether it is enabled.
  * - Terms: in that field's form alone, the first visible checkbox whose label text, aria-label, name or id reads as agreeing to terms, a license or consent,
  *   and none of them as remember-me or an opt-in to email, offers, a newsletter or marketing, tagged terms, with whether it is ticked.
- * - Remember: the first visible match of the provider's declared keep-signed-in selector in any root, tagged remember, with whether it is ticked.
+ * - Remember: the first visible match of the sign-in record's declared keep-signed-in selector in any root, tagged remember, with whether it is ticked.
  * - Filled: whether a field matches :autofill or holds a value that is not empty, a boolean, so no value leaves the page.
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its arguments and the page's document and
  * window globals, with every input a parameter and zero outer-scope references, and it walks the roots itself rather than sharing a walk with the pointer
  * click's twins. Exported so unit tests can run it against a synthetic DOM.
- * @param markers - The provider's declared marker selectors.
- * @param agreeSelector - The provider's declared agree selector, or null when it declares none.
- * @param rememberSelector - The provider's declared keep-signed-in selector, or null when it declares none.
+ * @param markers - The sign-in record's declared marker selectors.
+ * @param agreeSelector - The sign-in record's declared agree selector, or null when it declares none.
+ * @param rememberSelector - The sign-in record's declared keep-signed-in selector, or null when it declares none.
  * @returns What the page shows.
  */
 export function readLoginPage(markers: readonly string[], agreeSelector: Nullable<string> = null, rememberSelector: Nullable<string> = null): LoginPageReading {

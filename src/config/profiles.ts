@@ -2,11 +2,12 @@
  *
  * profiles.ts: Site profile resolution and validation for PrismCast.
  */
-import { DEFAULT_SITE_PROFILE, DOMAIN_CONFIG, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles } from "./sites.ts";
+import { DEFAULT_SITE_PROFILE, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles } from "./sites.ts";
 import type { DomainConfig, ProfileCategory, ProfileResolutionResult, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
 import { LOG, extractDomain } from "../utils/index.ts";
 import { getUserDomains, getUserProfile, getUserProfiles, isKnownProfile, validateDomain, validateProfile } from "./userProfiles.ts";
 import { CHANNELS } from "../channels/index.ts";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 
 /* Profile resolution is the process of determining which behavior flags to use for a given stream. The resolution process handles inheritance, merging parent and
  * child profile properties, and falling back to defaults for unspecified flags.

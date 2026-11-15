@@ -5,7 +5,7 @@
 import type { ChannelMap, DomainConfig, ProfilesValidationResult, ServicePack, SiteProfile } from "../types/index.ts";
 import { getChannelListing, isUserChannel, mutateChannels, validateChannelKey, validateChannelUrl } from "./userChannels.ts";
 import { getUserDomains, getUserProfiles, mutateProfiles, normalizeLegacyProfileFlags, validateImportedProfiles } from "./userProfiles.ts";
-import { ownEntry, sanitizeString } from "../utils/index.ts";
+import { isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 
 /* Service packs bundle a profile, domain mapping(s), and optionally channels into a single JSON file for distribution. On import, the contents are validated
  * and split into profiles.json and channels.json. On export, a user profile and its associated domain mappings and channels are packaged for sharing.
@@ -79,12 +79,12 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
 
   const errors: string[] = [];
 
-  if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
+  if(!isPlainObject(data)) {
 
     return { errors: ["A service pack must be a JSON object."] };
   }
 
-  const raw = data as Record<string, unknown>;
+  const raw = data;
 
   // Validate required fields. Sanitize the pack name after the type check.
   if((typeof raw["name"] !== "string") || (raw["name"].trim() === "")) {
@@ -103,7 +103,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
     errors.push("A service pack's version must be at most " + String(CURRENT_VERSION) + ".");
   }
 
-  if(!raw["profiles"] || (typeof raw["profiles"] !== "object") || Array.isArray(raw["profiles"]) || (Object.keys(raw["profiles"]).length === 0)) {
+  if(!isPlainObject(raw["profiles"]) || (Object.keys(raw["profiles"]).length === 0)) {
 
     errors.push("A service pack must hold at least one profile.");
   }
@@ -141,17 +141,17 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
 
   if(!options.skipChannels && raw["channels"]) {
 
-    if((typeof raw["channels"] !== "object") || Array.isArray(raw["channels"])) {
+    if(!isPlainObject(raw["channels"])) {
 
       errors.push("A service pack's channels must be a JSON object.");
     } else {
 
       // Basic channel structure validation - detailed validation happens during importServicePack.
-      for(const [ key, value ] of Object.entries(raw["channels"] as Record<string, unknown>)) {
+      for(const [ key, value ] of Object.entries(raw["channels"])) {
 
-        if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+        if(isPlainObject(value)) {
 
-          const ch = value as Record<string, unknown>;
+          const ch = value;
 
           if((typeof ch["url"] === "string") && (typeof ch["name"] === "string")) {
 
@@ -205,7 +205,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
               ch["profile"] = sanitizeString(ch["profile"]);
             }
 
-            channels[key] = value as ChannelMap[string];
+            channels[key] = value as unknown as ChannelMap[string];
           } else {
 
             errors.push("Channel '" + key + "': A channel needs a name and a URL.");

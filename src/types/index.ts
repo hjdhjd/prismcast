@@ -12,10 +12,12 @@ export { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEY
 export type { BuiltinDomainConfig, ChannelSelectionConfig, ChannelSelectionStrategy, DomainConfig, ProfileCategory, ProfileCategoryInfo, ProfilePicker,
   ProfileResolutionResult, ProfilesValidationResult, ResolvedSiteProfile, ServicePack, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "./profiles.ts";
 export { PROFILE_CATEGORIES } from "./profiles.ts";
-export type { AskPage, AuthWallIndicators, AutomaticLoginRoute, CategoryResolution, CategoryResolutionConfig, CategoryResolutionFailure,
-  CategoryResolutionSuccess, ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DiscoveredChannel,
-  DocumentLoadBudget, GuideLineup, PlaybackWall, ProviderModule, ServiceAsk, SessionRenewalConfig, StrategyNavigator, TuneResult } from "./selection.ts";
+export type { CategoryResolution, CategoryResolutionConfig, CategoryResolutionFailure, CategoryResolutionSuccess, ChannelSelectionProfile, ChannelSelectorResult,
+  ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, PlaybackWall, ProviderModule, StrategyNavigator,
+  TuneResult } from "./selection.ts";
+export type { AskPage, AuthWallIndicators, AutomaticLoginRoute, LoginVerdict, ServiceAsk, SessionRenewalConfig, SignIn, SignInReading, SignInSteps } from "./signIn.ts";
 export type { ChannelSortField, Nullable, SortDirection } from "./shared.ts";
 export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, StreamingMode, UrlValidationResult, VideoSelectorType, VideoState } from "./streaming.ts";
 export { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, largerSize, pixelArea, sameSize } from "./streaming.ts";
-export { SERVICE_ASKS, isChannelSelectionProfile } from "./selection.ts";
+export { SERVICE_ASKS } from "./signIn.ts";
+export { isChannelSelectionProfile } from "./selection.ts";

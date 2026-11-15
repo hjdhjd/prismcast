@@ -16,7 +16,7 @@ import { systemClock } from "homebridge-plugin-utils";
 
 /* Several streaming sites ask which profile is watching before they show anything else, and a tune or a guide read that meets the screen waits out its own
  * timeout behind it. A site routes to the screen after its load or lays it over the page it loaded, and the builtin domain table declares which for each site,
- * with the selectors the pass reads (config/sites.ts, read through getProfilePicker).
+ * with the selectors the pass reads (the site's row under providers/, read through getProfilePicker).
  *
  * The screen arrives at no fixed moment, so no single probe at the load event can catch it and no fixed wait should tax every tune for it. Instead a consumer's
  * own first wait after a load is raced against a watch for the screen (waitPastProfilePicker): a page with no screen pays nothing beyond the watch's cheap reads,

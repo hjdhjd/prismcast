@@ -38,6 +38,7 @@ import { format } from "node:util";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { isProviderPageHeld } from "./precaching.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -78,15 +79,18 @@ const FULL_HOLD = Array.from({ length: HOLD_MS / HOLD_CADENCE_MS }, () => HOLD_C
  * because the page double answers every expiry read itself. The double-cast documents that the scheduler and the helper touch only this subset of the provider
  * surface.
  */
-const PROVIDER = {
+const PROVIDER_STUB = {
 
-  authWallIndicators: { hosts: ["auth." + DOMAIN] },
   guideUrl: "https://www." + DOMAIN + "/guide",
   label: "Stub Renewal",
-  sessionRenewal: { holdMs: HOLD_MS, leadMs: LEAD_MS, readExpiry: (): Nullable<number> => null, url: RENEWAL_URL },
   slug: "stub-renewal",
   strategy: {}
-} as unknown as SessionRenewalProvider;
+};
+const PROVIDER = { ...PROVIDER_STUB, signIn: makeSignIn(PROVIDER_STUB, {
+
+  renewal: { holdMs: HOLD_MS, leadMs: LEAD_MS, readExpiry: (): Nullable<number> => null, url: RENEWAL_URL },
+  wall: { hosts: ["auth." + DOMAIN] }
+}) } as unknown as SessionRenewalProvider;
 
 // What one expiry read answers: a stored expiry, no session, or a read that throws.
 type ExpiryAnswer = Error | Nullable<number>;
@@ -1214,7 +1218,8 @@ describe("session renewal - the confirmed login", () => {
   test("a renewal records a confirmed login on the provider's guide domain with its health event, and none on the renewal page's own domain", async (t) => {
 
     // The renewal page sits on a domain of its own here, so the row tells the guide's domain, the one a signed-out finding marks, from the page's.
-    const elsewhere: SessionRenewalProvider = { ...PROVIDER, sessionRenewal: { ...PROVIDER.sessionRenewal, url: "https://www.stub-renewal-home.test/home" } };
+    const elsewhere: SessionRenewalProvider = { ...PROVIDER, signIn: { ...PROVIDER.signIn, renewal: { ...PROVIDER.signIn.renewal,
+      url: "https://www.stub-renewal-home.test/home" } } };
     const events = collectHealthEvents(t);
 
     deps = { ...deps, getSessionRenewalProviders: (): SessionRenewalProvider[] => [elsewhere] };

@@ -1049,6 +1049,19 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     assert.equal((result.body as { error: string }).error, "A settings file imports only when every setting in it is valid.\nThe browser settings must be an object.");
   });
 
+  test("POST /config/import - returns 400 when a known category is an array", async () => {
+
+    // An array is an object to typeof, and every setting under it reads as absent, so no setting's validation refuses it and the category check has to.
+    const { app, invoke } = makeExpressStub();
+
+    setupSettingsRoutes(app as never);
+
+    const result = await invoke("post", "/config/import", { body: { browser: [1] } });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal((result.body as { error: string }).error, "A settings file imports only when every setting in it is valid.\nThe browser settings must be an object.");
+  });
+
   test("POST /config/import - returns 400 when a setting value fails its validation rule", async () => {
 
     // browser.initTimeout has a numeric min/max. A value below min is rejected and surfaces in the validationErrors list with the setting's label.

@@ -12,8 +12,7 @@
  * open past the wait's bound or a shutdown had begun, neither of which arms a re-attempt. And we cover the answer for a service that needs a login: the empty
  * list a request with nothing cached and no read running is answered with at once, and the login header every read the recorder judges logged out carries.
  */
-import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
-import type { GuideRead, LoginVerdict } from "../browser/precaching.ts";
+import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setServiceOrder } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
@@ -22,6 +21,7 @@ import { initializeUserChannels, mutateChannels } from "../config/userChannels.t
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { CONFIG } from "../config/index.ts";
+import type { GuideRead } from "../browser/precaching.ts";
 import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import type { Server } from "node:http";
@@ -31,6 +31,7 @@ import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { providerNeedsLogin } from "../browser/channelSelection.ts";
@@ -180,8 +181,9 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     let checks = 0;
 
-    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => (((query === "?refresh=true") || (checks++ > 0)) ? held : null), label: "Stub Refresh",
-      slug: "stub-refresh", strategy: {} } as unknown as ProviderModule;
+    const stub = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => (((query === "?refresh=true") || (checks++ > 0)) ? held : null), label: "Stub Refresh",
+      slug: "stub-refresh", strategy: {} };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
     const created = await makeServer({
 
       armDeferredRetry: (armedProvider, cause, armedDeps): boolean => {
@@ -448,7 +450,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
     let reattempted = 0;
     let walks = 0;
 
-    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => {
+    const stub = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => {
 
       if(++checks === 2) {
 
@@ -456,7 +458,8 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a service that n
       }
 
       return row.held;
-    }, label: "Stub Login", slug: "stub-login", strategy: {} } as unknown as ProviderModule;
+    }, label: "Stub Login", slug: "stub-login", strategy: {} };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     const created = await makeServer({
 
@@ -653,13 +656,14 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
   let cachedChannels = lineupChannels;
 
-  const lineupProvider = {
+  const lineupStub = {
 
     getCachedChannels: (): DiscoveredChannel[] => cachedChannels,
     label: "Stub Lineup",
     slug: "stub-lineup",
     strategy: {}
-  } as unknown as ProviderModule;
+  };
+  const lineupProvider = { ...lineupStub, signIn: makeSignIn(lineupStub) } as unknown as ProviderModule;
 
   let dir: string;
   let lineupPort = 0;

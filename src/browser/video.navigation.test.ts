@@ -28,7 +28,7 @@ import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
 import { StreamLimitError } from "./streamLimit.ts";
 import assert from "node:assert/strict";
-import { huluProvider } from "./tuning/hulu.ts";
+import { huluProvider } from "../providers/hulu/tuning.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isPageWaitError } from "./pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";

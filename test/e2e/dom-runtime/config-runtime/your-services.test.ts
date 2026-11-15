@@ -22,7 +22,7 @@ const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../
 const { RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 const { generateLeaveNoticeLabelDeclaration, generateServiceList, generateServicesPanel, leaveNoticeLabel, offeredServiceOrder } =
   await import("../../../../src/routes/config/channels/servicesPanel.ts");
-const { getProviderBySlug, resolveProviderAuthDomain } = await import("../../../../src/browser/channelSelection.ts");
+const { getProviderBySlug } = await import("../../../../src/browser/channelSelection.ts");
 const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
 const { markDomainAuth, markDomainAuthRequired } = await import("../../../../src/config/health.ts");
 const configModule = await import("../../../../src/config/index.ts");
@@ -289,7 +289,7 @@ describe("the Services tab as the server serves it", () => {
 
     assert.ok((verified !== undefined) && (lapsed !== undefined), "precondition: the catalog offers two provider services");
 
-    const domainOf = (slug: string): string => resolveProviderAuthDomain(getProviderBySlug(slug)!);
+    const domainOf = (slug: string): string => getProviderBySlug(slug)!.signIn.stateKey;
 
     markDomainAuth(domainOf(verified));
     markDomainAuthRequired(domainOf(lapsed));

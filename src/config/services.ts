@@ -2,7 +2,8 @@
  *
  * services.ts: Service group management for multi-service channels.
  */
-import type { BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
+import type { AskPage, BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel,
+  ServiceGroup } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
 import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
@@ -12,7 +13,7 @@ import { getDomainAuthState, readSourceBand, readSourceDelivery } from "./health
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
-import { DOMAIN_CONFIG } from "./sites.ts";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { StreamLimitReading } from "./demotion.ts";
 import { getDomainConfig } from "./profiles.ts";
@@ -1013,6 +1014,18 @@ export function getProfilePicker(url: string): Nullable<DeclaredProfilePicker> {
   const picker = readBuiltinDomainField(url, "profilePicker");
 
   return picker ? { label: getServiceDisplayName(url), picker } : null;
+}
+
+/**
+ * Answers the pages a URL's site declares as asking a person for something besides a login, for the blocked-page classifier in browser/blockedPage.ts, which reads
+ * them beside the sign-in's wall. Only the builtin DOMAIN_CONFIG is read, because an ask page is a fact about a site's own pages, which user domain mappings do not
+ * carry.
+ * @param url - The URL whose site to read.
+ * @returns The site's declared ask pages, empty for a site that declares none.
+ */
+export function getSiteAskPages(url: string): readonly AskPage[] {
+
+  return readBuiltinDomainField(url, "askPages") ?? [];
 }
 
 /**

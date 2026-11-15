@@ -11,7 +11,6 @@ import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelS
   getSourceLabel, getTuneWalk, isUntrackedSource, listChannelSources } from "../../../config/services.ts";
 import { generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
-import { getProviderBySlug, resolveProviderAuthDomain } from "../../../browser/channelSelection.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import type { ChannelListingEntry } from "../../../types/index.ts";
@@ -19,6 +18,7 @@ import { ICON_GLOBE } from "../../icons.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { escapeHtml } from "../../../utils/index.ts";
 import { getDomainAuthState } from "../../../config/health.ts";
+import { getSignIn } from "../../../providers/index.ts";
 import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
 
 // The examples the side column shows.
@@ -55,16 +55,15 @@ export interface ChannelTagSet {
 }
 
 /**
- * Reads the services a login has been recorded for: a provider's through its own auth domain, any other through its tag's domain. An entry reading as needing login
- * counts, because the user has an account there all the same. Channel Website has no domain, so it never answers.
+ * Reads the services a login has been recorded for: one whose tag is a sign-in record's id through that record's state key, any other through its tag's domain.
+ * An entry reading as needing login counts, because the user has an account there all the same. Channel Website has no domain, so it never answers.
  * @returns The service tags, in the order getAllServiceTags answers.
  */
 function recordedLoginTags(): string[] {
 
   return getAllServiceTags().filter(({ domain, tag }) => {
 
-    const provider = getProviderBySlug(tag);
-    const authDomain = provider ? resolveProviderAuthDomain(provider) : domain;
+    const authDomain = getSignIn(tag)?.stateKey ?? domain;
 
     return Boolean(authDomain) && (getDomainAuthState(authDomain ?? "") !== null);
   }).map(({ tag }) => tag);
@@ -320,10 +319,10 @@ const SOURCE_LOGIN_WORDS: Readonly<Record<SourceLogin["status"], string>> = {
 };
 
 /**
- * Renders one source's row of the login panel. A provider's login goes through its service, because the server chooses its page, and any other source's through its own
- * URL, because a login by channel key opens the channel's first source, which for a source the list leaves out is another service. The button closes the panel, so the
- * login box it opens is not left beneath it, and carries the channel's key so the box gives the focus back to the row's icon rather than to a button the panel has
- * hidden.
+ * Renders one source's row of the login panel. The login of a source whose tag is a sign-in record's id goes through its service, because the server chooses its
+ * page, and any other source's through its own URL, because a login by channel key opens the channel's first source, which for a source the list leaves out is
+ * another service. The button closes the panel, so the login box it opens is not left beneath it, and carries the channel's key so the box gives the focus back
+ * to the row's icon rather than to a button the panel has hidden.
  * @param options - The row's options.
  * @param options.canonicalKey - The channel's key.
  * @param options.info - What the service list knows of the source's service, absent for a tag it does not know.
@@ -336,7 +335,7 @@ function renderSourceLoginRow({ canonicalKey, info, source }: { canonicalKey: st
 
   const { status } = describeSourceLogin(source.key);
   const stateClass = (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
-  const target = getProviderBySlug(source.tag) ? "data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(source.tag) + "\"" :
+  const target = getSignIn(source.tag) ? "data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(source.tag) + "\"" :
     "data-click-action=\"" + ACTIONS.startSourceLogin + "\" data-url=\"" + escapeHtml(getResolvedChannel(source.key)?.url ?? "") + "\"";
   const buttonClass = (status === "verified") ? "btn-secondary" : "btn-primary";
 

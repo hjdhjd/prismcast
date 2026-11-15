@@ -17,11 +17,11 @@
  * :autofill false, so its rows stub each shown element's rectangle and each Chrome-filled field's match of :autofill.
  */
 import type { AutomaticLoginDeps, LoginPageReading } from "./automaticLogin.ts";
+import type { AutomaticLoginRoute, Nullable, ProviderModule, SignIn } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, formatError, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { LOGIN_TAG_SELECTORS, defaultAutomaticLoginDeps, installAutomaticLoginTrigger, noteAutomaticLoginCheck, readLoginPage, requestAutomaticLogin,
   setAutomaticLoginStopObserver, stopAutomaticLogin } from "./automaticLogin.ts";
-import type { Nullable, ProviderModule } from "../types/index.ts";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearDomainAuthRequirement, endLoginAttempt, flushHealthStateNow, getDomainAuthState, getLoginAttemptEnd, isHealthStateLoaded, loadHealthState,
@@ -29,7 +29,7 @@ import { clearDomainAuthRequirement, endLoginAttempt, flushHealthStateNow, getDo
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   isSavedLoginApprovalOn, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { firstOf, makeFakePage, requireElement, stubRect, withDocument } from "../testing.helpers.ts";
-import { getProviderBySlug, getProvidersForDomain, isProviderInUse } from "./channelSelection.ts";
+import { getProvidersForDomain, isProviderInUse } from "./channelSelection.ts";
 import { heldPageWaitMs, isProviderPageHeld, requestAutomaticLoginCheck } from "./precaching.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
@@ -42,8 +42,10 @@ import assert from "node:assert/strict";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { getHealthFilePath } from "../config/paths.ts";
+import { getSignIn } from "../providers/index.ts";
 import { isAutomaticLoginEnabled } from "../config/services.ts";
 import { loadDocument } from "./navigation.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { readFileSync } from "node:fs";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -140,12 +142,15 @@ const SIGNED_IN = view(HOME_URL);
  * Builds the stand-in provider with a route, or with none for a provider that does not offer automatic login. The double-cast documents that the driver and the
  * helper touch only this subset of the provider surface.
  * @param route - The provider's declared route, or undefined for none.
+ * @param signIn - The record's fields a row declares beyond the route and the marker, on top of them.
  * @returns The provider.
  */
-function makeProvider(route?: ProviderModule["automaticLogin"]): ProviderModule {
+function makeProvider(route?: AutomaticLoginRoute, signIn: Partial<SignIn> = {}): ProviderModule {
 
-  return { authWallIndicators: { selectors: ["a.sign-in"] }, ...((route === undefined) ? {} : { automaticLogin: route }), guideUrl: GUIDE_URL, label: "Stub Login",
-    slug: SLUG, strategy: {} } as unknown as ProviderModule;
+  const stub = { guideUrl: GUIDE_URL, label: "Stub Login", slug: SLUG, strategy: {} };
+  const record = makeSignIn(stub, { ...((route === undefined) ? {} : { route }), wall: { selectors: ["a.sign-in"] }, ...signIn });
+
+  return { ...stub, signIn: record } as unknown as ProviderModule;
 }
 
 /**
@@ -358,7 +363,6 @@ function makeDeps(rowClock: TestClock): AutomaticLoginDeps {
     },
     getDomainAuthState,
     getLoginAttemptEnd,
-    getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === SLUG) ? provider : undefined),
     getProvidersForDomain: (domain: string): ProviderModule[] => {
 
       if(lookupThrows) {
@@ -368,6 +372,7 @@ function makeDeps(rowClock: TestClock): AutomaticLoginDeps {
 
       return (domain === DOMAIN) ? [provider] : [];
     },
+    getSignIn: (id: string): SignIn | undefined => ((id === SLUG) ? provider.signIn : undefined),
     isAutomaticLoginEnabled: (tag: string): boolean => enabled.has(tag),
     isBrowserConnected: (): boolean => browserConnected,
     isGracefulShutdown: (): boolean => shuttingDown,
@@ -921,7 +926,7 @@ describe("automatic login - the walks", () => {
 
   test("the attempt's page read is handed its provider's declared agree selector", async () => {
 
-    provider = { ...makeProvider("chromeFill"), loginAgreeSelector: "#prompt button" };
+    provider = makeProvider("chromeFill", { steps: { agree: "#prompt button" } });
     current = view(GUIDE_URL, { other: true });
 
     await markAndLoad();
@@ -932,7 +937,7 @@ describe("automatic login - the walks", () => {
 
   test("the attempt's page read is handed its provider's declared keep-signed-in selector", async () => {
 
-    provider = { ...makeProvider("chromeFill"), loginRememberSelector: "#remember" };
+    provider = makeProvider("chromeFill", { steps: { remember: "#remember" } });
     current = view(GUIDE_URL, { other: true });
 
     await markAndLoad();
@@ -1004,8 +1009,8 @@ interface StopCase {
 describe("automatic login - the stops", () => {
 
   // The stand-in provider declaring its emailed-code page as a page that needs a person, as Hulu declares its own.
-  const declaringCodePage = (): ProviderModule => ({ ...makeProvider("askChrome"),
-    authWallIndicators: { askPages: [{ ask: "oneTimeCode", page: "auth." + DOMAIN + "/passcode" }], selectors: ["a.sign-in"] } });
+  const declaringCodePage = (): ProviderModule => makeProvider("askChrome",
+    { wall: { askPages: [{ ask: "oneTimeCode", page: "auth." + DOMAIN + "/passcode" }], selectors: ["a.sign-in"] } });
 
   const stopCases: readonly StopCase[] = [
 
@@ -1783,8 +1788,8 @@ describe("defaultAutomaticLoginDeps", () => {
       getCurrentBrowser,
       getDomainAuthState,
       getLoginAttemptEnd,
-      getProviderBySlug,
       getProvidersForDomain,
+      getSignIn,
       isAutomaticLoginEnabled,
       isBrowserConnected,
       isGracefulShutdown,

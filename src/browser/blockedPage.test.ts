@@ -16,16 +16,16 @@ import { firstOf, requireElement, stubRect, withDocument } from "../testing.help
 import type { Page } from "puppeteer-core";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
-import { coxProvider } from "./tuning/cox.ts";
-import { directvProvider } from "./tuning/directv.ts";
-import { fiosProvider } from "./tuning/fios.ts";
-import { foxProvider } from "./tuning/fox.ts";
-import { hboProvider } from "./tuning/hbo.ts";
-import { huluProvider } from "./tuning/hulu.ts";
+import { coxProvider } from "../providers/cox/tuning.ts";
+import { directvProvider } from "../providers/directv/tuning.ts";
+import { fiosProvider } from "../providers/fios/tuning.ts";
+import { foxProvider } from "../providers/foxone/tuning.ts";
+import { hboProvider } from "../providers/hbomax/tuning.ts";
+import { huluProvider } from "../providers/hulu/tuning.ts";
 import { isAnySelectorRendered } from "./consent.ts";
-import { spectrumProvider } from "./tuning/spectrum.ts";
-import { xfinityProvider } from "./tuning/xfinity.ts";
-import { yttvProvider } from "./tuning/youtubeTv.ts";
+import { spectrumProvider } from "../providers/spectrum/tuning.ts";
+import { xfinityProvider } from "../providers/xfinity/tuning.ts";
+import { yttvProvider } from "../providers/yttv/tuning.ts";
 
 // The collector arguments the production adapter passes. Mirrored here so collector tests exercise the same bounds production uses.
 const COLLECTOR_ARGS = { maxDepth: 6, textLimit: 500 };
@@ -624,7 +624,7 @@ describe("classifyBlockedPage - Fios TV's declared indicators", () => {
     // The signed-out guide address lands on the site's home page, which carries the header Sign In button and no sign-in form for the generic rule to read.
     const fixture = "<header><div id=\"signInDiv\"><button class=\"signInButton\">Sign In</button></div></header><main><div class=\"hero\"></div></main>";
     const { page } = makeDomBackedPage(fixture, "https://tv.verizon.com/watch/home/", HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.signIn.wall, requestedUrl: fiosProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -633,7 +633,7 @@ describe("classifyBlockedPage - Fios TV's declared indicators", () => {
 
     const fixture = "<header><div id=\"profileDiv\"><button class=\"profileButton\">Account</button></div></header><div id=\"schedule-container\"></div>";
     const { page } = makeDomBackedPage(fixture, fiosProvider.guideUrl, HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.signIn.wall, requestedUrl: fiosProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -647,7 +647,7 @@ describe("classifyBlockedPage - Hulu's declared indicators", () => {
     const fixture = "<header><nav><a class=\"navigation__login-button navigation__logged-out-button\" href=\"https://auth.hulu.com/web/login\">LOG IN</a></nav>" +
       "</header><main><div class=\"hero\"></div></main>";
     const { page } = makeDomBackedPage(fixture, "https://www.hulu.com/welcome", HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.signIn.wall, requestedUrl: huluProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -657,7 +657,7 @@ describe("classifyBlockedPage - Hulu's declared indicators", () => {
     // The account link shares the LOG IN link's nav and class prefix, so a selector broadened past the logged-out class would read this page as a wall.
     const fixture = "<header><nav><a class=\"navigation__account-button\" href=\"https://www.hulu.com/account\">Account</a></nav></header><div id=\"CHANNELS\"></div>";
     const { page } = makeDomBackedPage(fixture, huluProvider.guideUrl, HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.signIn.wall, requestedUrl: huluProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -671,7 +671,7 @@ describe("classifyBlockedPage - YouTube TV's declared indicators", () => {
     const fixture = "<header><div class=\"lb-header__row\"><a class=\"lb-button lb-button--signin\" href=\"https://accounts.google.com/AccountChooser\">SIGN IN</a>" +
       "</div></header><main><div class=\"hero\"></div></main>";
     const { page } = makeDomBackedPage(fixture, "https://tv.youtube.com/welcome/", HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.signIn.wall, requestedUrl: yttvProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -682,7 +682,7 @@ describe("classifyBlockedPage - YouTube TV's declared indicators", () => {
     const fixture = "<header><div class=\"lb-header__row\"><a class=\"lb-button lb-button--overlay\" href=\"https://tv.youtube.com/library\">Library</a></div></header>" +
       "<div id=\"guide\"></div>";
     const { page } = makeDomBackedPage(fixture, yttvProvider.guideUrl, HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.signIn.wall, requestedUrl: yttvProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -695,7 +695,7 @@ describe("classifyBlockedPage - HBO Max's declared indicators", () => {
     // The signed-out guide address lands on the home page, which carries the header Sign In link to the sign-in page and no sign-in form for the generic rule.
     const fixture = "<header><a id=\"header-secondary-cta-default\" href=\"https://auth.hbomax.com/login\">Sign In</a></header><main><div class=\"hero\"></div></main>";
     const { page } = makeDomBackedPage(fixture, "https://www.hbomax.com/", HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.signIn.wall, requestedUrl: hboProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -705,7 +705,7 @@ describe("classifyBlockedPage - HBO Max's declared indicators", () => {
     // The header link points at the same sign-in host on another path, so a selector broadened past the login path would read this page as a wall.
     const fixture = "<header><a id=\"header-account\" href=\"https://auth.hbomax.com/account\">Account</a></header><div class=\"rail\"></div>";
     const { page } = makeDomBackedPage(fixture, hboProvider.guideUrl, HEADER_CONTROLS);
-    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
+    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.signIn.wall, requestedUrl: hboProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -781,7 +781,7 @@ for(const { fixture, form, laidOut, landedUrl, provider, shown } of DECLARED_LOG
     test("the marker the signed-out login page shows classifies the page as the provider's login page", async () => {
 
       const { page } = makeDomBackedPage(fixture, landedUrl, laidOut);
-      const result = await classifyBlockedPage(page, { clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
+      const result = await classifyBlockedPage(page, { clock, indicators: provider.signIn.wall, requestedUrl: provider.guideUrl });
 
       assert.deepEqual(result, { evidence: shown, kind: "authWall" }, "the declared marker decided, naming the page and the guide the read asked for");
     });
@@ -789,7 +789,7 @@ for(const { fixture, form, laidOut, landedUrl, provider, shown } of DECLARED_LOG
     test("the same markup hidden classifies unknown, a marker and an input the page does not show each deciding nothing", async () => {
 
       const { page } = makeDomBackedPage("<div style=\"display: none\">" + fixture + "</div>", landedUrl, laidOut);
-      const result = await classifyBlockedPage(page, { clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
+      const result = await classifyBlockedPage(page, { clock, indicators: provider.signIn.wall, requestedUrl: provider.guideUrl });
 
       assert.deepEqual(result, { kind: "unknown" }, "nothing the page does not show decides");
     });
@@ -808,9 +808,9 @@ for(const { fixture, form, laidOut, landedUrl, provider, shown } of DECLARED_LOG
   });
 }
 
-/* Fox One declares the page it shows in the guide's place after a TV provider link until a person enters a ZIP code. The page is matched by its host and path
- * alone, so a landing there classifies with no page read at all, whatever its query or a trailing slash, while any other path on the same host classifies exactly as
- * Fox's login indicators alone read it.
+/* Fox One's site row on fox.com declares the page the site shows in the guide's place after a TV provider link until a person enters a ZIP code, and the classifier
+ * reads it for an address requested on fox.com. The page is matched by its host and path alone, so a landing there classifies with no page read at all, whatever
+ * its query or a trailing slash, while any other path on the same host classifies exactly as Fox's login indicators alone read it.
  */
 describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
 
@@ -822,7 +822,7 @@ describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
     test("a read landing on " + landedUrl + " classifies as Fox One's wall carrying the ZIP code ask, with no page read", async () => {
 
       const { evaluateCalls, page } = makeDomBackedPage(ZIP_PAGE, landedUrl);
-      const result = await classifyBlockedPage(page, { clock, indicators: foxProvider.authWallIndicators, requestedUrl: foxProvider.guideUrl });
+      const result = await classifyBlockedPage(page, { clock, indicators: foxProvider.signIn.wall, requestedUrl: foxProvider.guideUrl });
 
       assert.deepEqual(result, { ask: "zipCode", evidence: "the landed URL matches a provider page that needs a person at " + new URL(landedUrl).host +
         new URL(landedUrl).pathname, kind: "authWall" }, "the declared page decided, carrying its ask");
@@ -830,8 +830,10 @@ describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
     });
   }
 
-  /* Each page is classified twice, once with Fox One's indicators and once with its login indicators alone, so the rows read exactly what the ask page adds: on
-   * another path of the same host, nothing. The guide classifies unknown, and a page showing the sign-in form's email field classifies as the login it is.
+  /* Each page is classified twice, once with Fox One's wall and once with the wall's marker selectors alone, each for the same address requested on fox.com. The
+   * ZIP code page is the site row's rather than the wall's, so the row's calls hand the classifier equal walls, and what the rows read is the second assertion: on
+   * another path of the same host the site's ask page adds no ask. The guide classifies unknown, and a page showing the sign-in form's email field classifies as
+   * the login it is.
    */
   const OTHER_PAGES = [
     [ "https://www.fox.com/live/channels", "<div class=\"guide\"><button>FOX</button></div>", [] ],
@@ -842,8 +844,8 @@ describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
 
     test("a read landing on " + landedUrl + " classifies as Fox One's login indicators alone read it", async () => {
 
-      const loginOnly = { selectors: foxProvider.authWallIndicators?.selectors };
-      const declared = await classifyBlockedPage(makeDomBackedPage(fixture, landedUrl, laidOut).page, { clock, indicators: foxProvider.authWallIndicators,
+      const loginOnly = { selectors: foxProvider.signIn.wall?.selectors };
+      const declared = await classifyBlockedPage(makeDomBackedPage(fixture, landedUrl, laidOut).page, { clock, indicators: foxProvider.signIn.wall,
         requestedUrl: foxProvider.guideUrl });
       const login = await classifyBlockedPage(makeDomBackedPage(fixture, landedUrl, laidOut).page, { clock, indicators: loginOnly, requestedUrl: foxProvider.guideUrl });
 
@@ -851,6 +853,19 @@ describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
       assert.ok(!("ask" in declared), "and the classification carries no ask key");
     });
   }
+
+  // The ZIP code page is declared on the site's row, so a classification handed no wall at all reads it for an address requested on fox.com and on no other site.
+  test("a read landing on the ZIP code page with no wall handed carries the ask for a request on fox.com, and reads as the generic probes do for one elsewhere",
+    async () => {
+
+      const landedUrl = "https://www.fox.com/onboarding/zipcode";
+      const onSite = await classifyBlockedPage(makeDomBackedPage(ZIP_PAGE, landedUrl).page, { clock, requestedUrl: "https://www.fox.com/live/channels" });
+      const offSite = await classifyBlockedPage(makeDomBackedPage(ZIP_PAGE, landedUrl).page, { clock, requestedUrl: "https://www.zip-elsewhere.test/guide" });
+
+      assert.deepEqual(onSite, { ask: "zipCode", evidence: "the landed URL matches a provider page that needs a person at www.fox.com/onboarding/zipcode",
+        kind: "authWall" }, "a request on fox.com reads the site's ZIP code page");
+      assert.deepEqual(offSite, { kind: "unknown" }, "and a request on another site reads the page as the generic probes do");
+    });
 });
 
 describe("landedPageOf", () => {

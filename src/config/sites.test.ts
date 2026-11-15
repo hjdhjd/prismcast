@@ -1,11 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sites.test.ts: Unit tests for the site profile and domain mapping module. The module is the SSOT for builtin profile data, the default profile, the
- * domain-to-profile mappings, and the provider-module profile registry. We exercise each table's contents and the profile registration guards.
+ * sites.test.ts: Unit tests for the site profile module and the builtin site table. The module is the SSOT for builtin profile data, the default profile and
+ * the provider-module profile registry, and the providers' registry composes the table of domain-to-profile mappings. We exercise each table's contents and the
+ * profile registration guards.
  */
-import { DEFAULT_SITE_PROFILE, DOMAIN_CONFIG, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles, isProviderProfile,
+import { DEFAULT_SITE_PROFILE, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles, isProviderProfile,
   registerProviderModuleProfile } from "./sites.ts";
 import { describe, test } from "node:test";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { SiteProfile } from "../types/index.ts";
 import assert from "node:assert/strict";
 

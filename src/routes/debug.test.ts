@@ -359,6 +359,27 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
     assert.equal(getLoadedConfiguration().logging.debugFilter, "tuning:hulu,recovery", "the loaded snapshot follows the save");
   });
 
+  test("reads a form-encoded body as it reads the same members sent as JSON", async () => {
+
+    // The page posts its form urlencoded, so the object the urlencoded parser builds must reach the body reader and the save as the parsed JSON object does.
+    const members = { pattern: "tuning:hulu" };
+    const answer = async (init: RequestInit): Promise<[ number, unknown ]> => {
+
+      await writeFile(path.join(tempDataDir, "config.json"), "{}\n");
+
+      const res = await fetch(urlFor("/debug"), { ...init, method: "POST", redirect: "manual" });
+
+      await res.text();
+
+      return [ res.status, await readPersistedFilter() ];
+    };
+    const form = await answer({ body: new URLSearchParams(members) });
+    const json = await answer({ body: JSON.stringify(members), headers: { "content-type": "application/json" } });
+
+    assert.deepEqual(form, [ 303, "tuning:hulu" ], "the form body redirects and saves the pattern");
+    assert.deepEqual(json, form, "the JSON body answers as the form body does");
+  });
+
   test("logs the save's outcome at info, because the redirect carries no response body", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);

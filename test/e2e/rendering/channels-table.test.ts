@@ -27,7 +27,7 @@ import { getAuthDomainForChannel, getResolvedChannel, getServiceGroup, getServic
   setServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import { CONFIG } from "../../../src/config/index.ts";
-import { DOMAIN_CONFIG } from "../../../src/config/sites.ts";
+import { DOMAIN_CONFIG } from "../../../src/providers/index.ts";
 import type { Mock } from "node:test";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";

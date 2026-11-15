@@ -13,7 +13,7 @@ import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } fro
 import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry, getAllServiceTags,
   getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
   getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder,
-  getServiceTagForChannel, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
+  getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
   isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
   mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder,
   setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
@@ -30,8 +30,10 @@ import type { SourceRead } from "./health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { applySourceOrder } from "./userChannels.ts";
 import assert from "node:assert/strict";
+import { getDomainConfig } from "./profiles.ts";
 import { initializeDataDir } from "./paths.ts";
 import { makeChannel } from "./userChannels.helpers.ts";
+import { mutateProfiles } from "./userProfiles.ts";
 import os from "node:os";
 import { readConfig } from "./userConfig.ts";
 import { readFile } from "node:fs/promises";
@@ -122,6 +124,47 @@ describe("getProfilePicker", () => {
     assert.equal(getProfilePicker("https://www.nbc.com/live"), null, "a site with an entry but no screen");
     assert.equal(getProfilePicker("https://example.example/"), null, "a site with no entry at all");
     assert.equal(getProfilePicker("not a url"), null, "and an address that cannot be parsed");
+  });
+});
+
+describe("getSiteAskPages", () => {
+
+  // The page Fox One's site row declares, which its site shows after a TV provider link until a person enters a ZIP code.
+  const FOX_ZIP_PAGE = [{ ask: "zipCode", page: "www.fox.com/onboarding/zipcode" }];
+
+  test("answers the ask pages a site's builtin row declares, and none for a site whose row declares none", () => {
+
+    assert.deepEqual(getSiteAskPages("https://www.fox.com/live/channels"), FOX_ZIP_PAGE, "fox.com declares its ZIP code page");
+    assert.deepEqual(getSiteAskPages("https://www.nbc.com/live"), [], "a site with a row but no ask page");
+    assert.deepEqual(getSiteAskPages("https://example.example/"), [], "a site with no row at all");
+    assert.deepEqual(getSiteAskPages("not a url"), [], "and an address that cannot be parsed");
+  });
+
+  test("reads the builtin row alone, so a user mapping on the site's host leaves its ask pages in place", async () => {
+
+    // The mapping lands through the user profile store on a data directory of its own, as a user's saved mapping would, and leaves with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.fox.com"] = { profile: "fullscreenApi", service: "Mapped Fox" };
+        });
+
+        assert.equal(getDomainConfig("https://www.fox.com/live/channels")?.service, "Mapped Fox", "precondition: the domain lookup answers the user mapping");
+        assert.deepEqual(getSiteAskPages("https://www.fox.com/live/channels"), FOX_ZIP_PAGE, "while the site's ask pages are its builtin row's");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.fox.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
   });
 });
 

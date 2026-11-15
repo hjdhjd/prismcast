@@ -1632,7 +1632,7 @@ export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandR
  * and false when a record already stands, when the latest load could not read health.json, when the write did not land, or when a lift, a load or a record set
  * in its place took the record before the answer. A record whose write failed stays in memory, so this process makes no further attempt on the domain, and a
  * later write carries it. Emits no health event.
- * @param domain - The auth domain of the account the password goes to, as resolveProviderAuthDomain resolves it.
+ * @param domain - The auth domain of the account the password goes to, the state key of its sign-in record.
  * @returns True once health.json holds the record, and false otherwise.
  */
 export async function recordLoginAttempt(domain: string): Promise<boolean> {

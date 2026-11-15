@@ -2,11 +2,11 @@
  *
  * services.ts: Service channel discovery route for PrismCast.
  */
-import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead,
   recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import type { Express, Request, Response } from "express";
-import type { GuideRead, LoginVerdict, PrecachingDeps } from "../browser/precaching.ts";
+import type { GuideRead, PrecachingDeps } from "../browser/precaching.ts";
 import { LOG, formatError, formatProseDuration } from "../utils/index.ts";
 import { findServiceEntries, findServiceEntry, getChannelServiceLabel, getEffectiveOrder, getResolvedChannel, getServiceTagForChannel,
   hasAlternativeService, hasPredefinedSuffix } from "../config/services.ts";
@@ -291,7 +291,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     // A notice can wake the wait in the same turn an abort lands, so every pass reads the signal before it joins or opens anything.
     throwIfDiscoveryAborted(signal);
 
-    const background = deps.joinBackgroundRead(provider.slug);
+    const background = deps.joinBackgroundRead(provider.signIn.id);
 
     if(background) {
 
@@ -326,7 +326,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
       throw new DiscoveryShutdownError(provider.label);
     }
 
-    if(!deps.isProviderPageHeld(provider.slug)) {
+    if(!deps.isProviderPageHeld(provider.signIn.id)) {
 
       return runDiscovery(provider, signal, deps);
     }
@@ -344,7 +344,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     try {
 
       // eslint-disable-next-line no-await-in-loop -- Each pass waits on what the service holds at that pass.
-      noticed = await deps.awaitProviderPageNotice(provider.slug, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.now(), 0) });
+      noticed = await deps.awaitProviderPageNotice(provider.signIn.id, { clock, signal, timeoutMs: Math.max(wait.deadline - clock.now(), 0) });
     } catch(error) {
 
       throwIfDiscoveryAborted(signal);
@@ -360,7 +360,7 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
     // A lapse can land with an abort, which is an abort, and the page can close as the bound runs out, which sends the request round again.
     throwIfDiscoveryAborted(signal);
 
-    if(deps.isProviderPageHeld(provider.slug)) {
+    if(deps.isProviderPageHeld(provider.signIn.id)) {
 
       throw new ProviderPageBusyError(provider.label, wait.waitMs);
     }
@@ -613,7 +613,7 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
        * refresh or a login check reads it coalesces or joins below, and that read's verdict decides the header, since that read may be the one that finds the
        * login completed. joinBackgroundRead hands back the read's own promise, so asking it here creates nothing.
        */
-      if(!entry && !deps.joinBackgroundRead(provider.slug) && deps.providerNeedsLogin(provider)) {
+      if(!entry && !deps.joinBackgroundRead(provider.signIn.id) && deps.providerNeedsLogin(provider)) {
 
         LOG.debug("precache", "%s needs a login and holds no channel lineup, so the request is answered without reading its guide.", provider.label);
 

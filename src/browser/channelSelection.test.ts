@@ -19,7 +19,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
   getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isProviderInUse, isProviderStreaming,
-  needsSavedLoginApproval, resolveDirectUrl, resolveProviderAuthDomain, selectChannel } from "./channelSelection.ts";
+  needsSavedLoginApproval, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import { makeFakePage as makePageDouble, withTempDir } from "../testing.helpers.ts";
@@ -35,6 +35,7 @@ import { initializeDataDir } from "../config/paths.ts";
 import { installChannelNameNormalizer } from "./tuning/shared.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 import { tileClickStrategy } from "./tuning/tileClick.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -164,7 +165,9 @@ describe("isProviderInUse", () => {
    */
   function inUseProvider(slug: string): ProviderModule {
 
-    return { guideUrl: "https://www." + slug + ".test/guide", slug } as unknown as ProviderModule;
+    const stub = { guideUrl: "https://www." + slug + ".test/guide", slug };
+
+    return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
   }
 
   beforeEach(async () => {
@@ -228,7 +231,8 @@ describe("isProviderStreaming", () => {
 
   test("over a handed lookup, counts a stream whose URL the lookup matches to the provider, and no other provider", () => {
 
-    const standIn = { slug: "stream-stand-in" } as unknown as ProviderModule;
+    const stub = { slug: "stream-stand-in" };
+    const standIn = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
     const reads = {
 
       getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: "https://watch.stream-stand-in.test/live/1" })],
@@ -691,7 +695,7 @@ describe("sessionRenewal registration", () => {
      * site around the clock, and a missing one would let a short-lived session lapse. The census reads the declarations off the registry directly, and the reader
      * the scheduler arms from has to return exactly that set.
      */
-    const declaring = getProviderSlugs().filter((slug) => getProviderBySlug(slug)?.sessionRenewal !== undefined).sort();
+    const declaring = getProviderSlugs().filter((slug) => getProviderBySlug(slug)?.signIn.renewal !== undefined).sort();
 
     assert.deepEqual(declaring, ["fios"], "Fios TV is the one provider that declares session renewal");
     assert.deepEqual(getSessionRenewalProviders().map((provider) => provider.slug).sort(), declaring,
@@ -709,7 +713,7 @@ describe("automaticLogin registration", () => {
      */
     const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
 
-      const route = getProviderBySlug(slug)?.automaticLogin;
+      const route = getProviderBySlug(slug)?.signIn.route;
 
       return (route === undefined) ? [] : [[ slug, route ] as const];
     }));
@@ -723,7 +727,7 @@ describe("automaticLogin registration", () => {
     const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
 
       const provider = getProviderBySlug(slug);
-      const askPages = (provider?.automaticLogin === undefined) ? undefined : provider.authWallIndicators?.askPages;
+      const askPages = (provider?.signIn.route === undefined) ? undefined : provider.signIn.wall?.askPages;
 
       return (askPages === undefined) ? [] : [[ slug, askPages ] as const];
     }));
@@ -735,7 +739,7 @@ describe("automaticLogin registration", () => {
 
     const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
 
-      const selector = getProviderBySlug(slug)?.loginRememberSelector;
+      const selector = getProviderBySlug(slug)?.signIn.steps?.remember;
 
       return (selector === undefined) ? [] : [[ slug, selector ] as const];
     }));
@@ -747,7 +751,7 @@ describe("automaticLogin registration", () => {
 
     const declared = Object.fromEntries(getProviderSlugs().flatMap((slug) => {
 
-      const selector = getProviderBySlug(slug)?.loginAgreeSelector;
+      const selector = getProviderBySlug(slug)?.signIn.steps?.agree;
 
       return (selector === undefined) ? [] : [[ slug, selector ] as const];
     }));
@@ -806,12 +810,12 @@ describe("needsSavedLoginApproval", () => {
 
       assert.ok(hulu, "precondition: the hulu provider is registered");
 
-      markDomainAuthRequired(resolveProviderAuthDomain(hulu));
+      markDomainAuthRequired(hulu.signIn.stateKey);
 
       assert.equal(needsSavedLoginApproval(), false, "a provider that needs login with its automatic login off needs no approval");
 
       CONFIG.channels.automaticLoginServices = ["hulu"];
-      markDomainAuth(resolveProviderAuthDomain(hulu));
+      markDomainAuth(hulu.signIn.stateKey);
 
       assert.equal(needsSavedLoginApproval(), true, "and a verified login with its automatic login on still needs it");
     } finally {

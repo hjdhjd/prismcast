@@ -9,11 +9,12 @@ import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts
 import { getAllServiceTags, getAuthDomainForChannel, getServiceDisplayName, isAutomaticLoginEnabled, isServiceTagEnabled,
   listChannelSources } from "../../config/services.ts";
 import { getDomainAuthState, getDomainsNeedingLogin, getLoginAttemptEnd, subscribeToHealth } from "../../config/health.ts";
-import { getProviderBySlug, getProvidersForDomain, resolveProviderAuthDomain } from "../../browser/channelSelection.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAttemptStop } from "../../config/health.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
 import { getChannelListing } from "../../config/userChannels.ts";
+import { getProvidersForDomain } from "../../browser/channelSelection.ts";
+import { getSignIn } from "../../providers/index.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
 import { serviceDisplaySpan } from "../components.ts";
@@ -34,8 +35,8 @@ import { serviceDisplaySpan } from "../components.ts";
  * A service's line and its logged-out pop-up say one thing for a needs-login entry with no ask and another for one carrying an ask. For the first they say the
  * service needs you to log in, and for the second, raised by a page asking a person for something besides a login, they say the login is unfinished and its page
  * asks for something PrismCast can't complete on its own. The line reads the ask from the entry of the domain collectLoginAlerts walks, which the alert's entry
- * carries, and the pop-up reads it from the entry of the domain the service's provider's login is recorded under, because the check's own answer carries none;
- * the menu row, the badge and the buttons read as a login's whatever the entry carries.
+ * carries, and the pop-up reads it from the entry under the state key of the service's sign-in record, because the check's own answer carries none; the menu
+ * row, the badge and the buttons read as a login's whatever the entry carries.
  *
  * A line says a third thing for a service whose automatic login could not finish, while that service's automatic login is on: it needs you to log in,
  * PrismCast couldn't finish logging in to it automatically, and the reason the attempt stopped. collectLoginAlerts reads the stop from the record of the
@@ -66,7 +67,7 @@ interface ServiceDisplay {
   // The icon the service declares, which the page tries before the icons its domain derives; absent when it declares none.
   readonly iconUrl?: string;
 
-  // The name the alert shows: the service's Service Setup name, or the provider's label when the service list has none.
+  // The name the alert shows: the service's Service Setup name, or its sign-in record's name when the service list has none.
   readonly name: string;
 }
 
@@ -158,17 +159,17 @@ let lastView: Nullable<LoginAlertView> = null;
 const checksInProgress = new Set<string>();
 
 /**
- * Reads how the login alert and the login check's pop-ups show services: a service's Service Setup name, or the provider's label when the service list has
- * none, and the tag itself for a tag no provider carries, with the domain and icon URL the service list carries for the service, the ones the Services link
- * reads. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every service its caller asks
- * for from that one read.
+ * Reads how the login alert and the login check's pop-ups show services: a service's Service Setup name, or the name of the sign-in record whose id is the tag
+ * when the service list has none, and the tag itself for a tag no record holds, with the domain and icon URL the service list carries for the service, the
+ * ones the Services link reads. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every
+ * service its caller asks for from that one read.
  * @returns The lookup, which takes a service tag, a provider's slug, and answers the service as the alert shows it.
  */
 function readServiceDisplays(): (tag: string) => ServiceDisplay {
 
   const byTag = new Map(getAllServiceTags().map(({ displayName, domain, iconUrl, tag }): [ string, ServiceDisplay ] => [ tag, { domain, iconUrl, name: displayName } ]));
 
-  return (tag) => byTag.get(tag) ?? { name: getProviderBySlug(tag)?.label ?? tag };
+  return (tag) => byTag.get(tag) ?? { name: getSignIn(tag)?.name ?? tag };
 }
 
 /**
@@ -246,7 +247,7 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
       if(isServiceTagEnabled(provider.slug)) {
 
         // A stop shows only while the service's automatic login is on, so turning the setting off takes the words about its last attempt off the line.
-        const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(provider.slug)) ? { stop } : {};
+        const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(provider.signIn.id)) ? { stop } : {};
 
         // The entry takes the service's own domain from the lookup rather than the login domain this loop walks, which can differ from it, so the alert draws
         // the icon the Services link draws for the service.
@@ -381,16 +382,16 @@ export function installLoginAlertBridge(): () => void {
 }
 
 /**
- * Reads what the page that flagged a service's login asks a person for besides a login, from the entry of the domain its provider's login is recorded under, read
- * as every provider-keyed read of the flag reads it. A service no provider carries reads as a login.
- * @param service - The service tag, a provider's slug.
- * @returns The entry's ask, or undefined when the entry carries none or no provider carries the service.
+ * Reads what the page that flagged a service's login asks a person for besides a login, from the entry under the state key of the sign-in record whose id is
+ * the service, read as every provider-keyed read of the flag reads it. A service no record holds reads as a login.
+ * @param service - The service, the id of a sign-in record.
+ * @returns The entry's ask, or undefined when the entry carries none or no sign-in record holds the service.
  */
 function askOfService(service: string): ServiceAsk | undefined {
 
-  const provider = getProviderBySlug(service);
+  const signIn = getSignIn(service);
 
-  return provider ? getDomainAuthState(resolveProviderAuthDomain(provider))?.ask : undefined;
+  return signIn ? getDomainAuthState(signIn.stateKey)?.ask : undefined;
 }
 
 /**

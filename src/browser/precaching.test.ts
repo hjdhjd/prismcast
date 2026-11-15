@@ -23,14 +23,14 @@
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
  * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
  */
-import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
+import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
   precacheService, recordDiscoveryOutcome, requestLoginCheck, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
 import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
-import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
+import type { GuideWalk, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
@@ -43,7 +43,8 @@ import assert from "node:assert/strict";
 import { createProviderChannelCache } from "./tuning/cache.ts";
 import { format } from "node:util";
 import { getEventListeners } from "node:events";
-import { huluProvider } from "./tuning/hulu.ts";
+import { huluProvider } from "../providers/hulu/tuning.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -217,14 +218,15 @@ describe("startPrecaching", () => {
       isClosed: (): boolean => false
     } as unknown as Page;
 
-    const provider = {
+    const stub = {
 
       guideUrl: "https://www.context-retry.test/guide",
       handlesOwnNavigation: false,
       label: "Context Retry",
       slug: "context-retry",
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     const deps: PrecachingDeps = {
 
@@ -234,6 +236,7 @@ describe("startPrecaching", () => {
       emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       getProviderBySlug: (): ProviderModule => provider,
+      getProviderForSignIn: (): ProviderModule => provider,
       getProviderSlugs: (): string[] => ["context-retry"],
       isBrowserConnected: (): boolean => browserConnected,
       isGracefulShutdown: recordingShutdownCheck(observed),
@@ -281,13 +284,15 @@ describe("recordDiscoveryOutcome", () => {
     await disposeHealthStore();
   });
 
-  /* Builds a minimal ProviderModule carrying only the fields recordDiscoveryOutcome reads (authWallIndicators, exportDurableLineup, guideUrl, label, slug,
-   * validatePrecache). The double-cast documents that the recorder's contract touches this subset, not the full provider surface.
+  /* Builds a minimal ProviderModule carrying only the fields recordDiscoveryOutcome reads (exportDurableLineup, guideUrl, label, slug, validatePrecache, and the
+   * wall on its sign-in record). The double-cast documents that the recorder's contract touches this subset, not the full provider surface.
    */
-  function makeProvider(overrides: { authWallIndicators?: AuthWallIndicators; exportDurableLineup?: () => Nullable<PersistedLineupChannel[]>; guideUrl: string;
-    slug?: string; validatePrecache?: (channels: DiscoveredChannel[]) => boolean; }): ProviderModule {
+  function makeProvider({ wall, ...overrides }: { exportDurableLineup?: () => Nullable<PersistedLineupChannel[]>; guideUrl: string; slug?: string;
+    validatePrecache?: (channels: DiscoveredChannel[]) => boolean; wall?: AuthWallIndicators; }): ProviderModule {
 
-    return { label: "Stub Service", slug: "stub-service", ...overrides } as unknown as ProviderModule;
+    const stub = { label: "Stub Service", slug: "stub-service", ...overrides };
+
+    return { ...stub, signIn: makeSignIn(stub, (wall === undefined) ? {} : { wall }) } as unknown as ProviderModule;
   }
 
   /* Builds a Page stub whose evaluate routes on the argument shape, mirroring the consent.test.ts stub convention: a string array is the CMP-detect probe, an
@@ -310,12 +315,12 @@ describe("recordDiscoveryOutcome", () => {
 
   test("an empty result classified as an auth wall marks the domain needs-sign-in and warns with the remedy", async (t) => {
 
-    /* Traced path: channels.length === 0 -> classifyBlockedPage returns authWall via the provider host indicator -> the recorder's authWall case calls
-     * markDomainAuthRequired(extractDomain(guideUrl)) and emits the WARN. Dropping the mark would leave the state read null; dropping the WARN drops the operator
-     * signal this warning exists to provide.
+    /* Traced path: channels.length === 0 -> classifyBlockedPage returns authWall via the provider host indicator -> the recorder's authWall case hands
+     * recordSignInVerdict a logged-out verdict for extractDomain(guideUrl) and emits the WARN. Dropping the mark would leave the state read null; dropping the WARN
+     * drops the operator signal this warning exists to provide.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
-    const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall.test"] }, guideUrl: "https://www.case-wall.test/guide" });
+    const provider = makeProvider({ guideUrl: "https://www.case-wall.test/guide", wall: { hosts: ["auth.case-wall.test"] } });
 
     const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://auth.case-wall.test/login"), recorderDeps);
 
@@ -352,8 +357,8 @@ describe("recordDiscoveryOutcome", () => {
        * authWall case marks the domain with that ask and warns in the login wall's own words, the evidence naming the page.
        */
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
-      const provider = makeProvider({ authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.case-ask.test/onboarding/zipcode" }] },
-        guideUrl: "https://www.case-ask.test/guide" });
+      const provider = makeProvider({ guideUrl: "https://www.case-ask.test/guide",
+        wall: { askPages: [{ ask: "zipCode", page: "www.case-ask.test/onboarding/zipcode" }] } });
 
       const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://www.case-ask.test/onboarding/zipcode?step=1"), recorderDeps);
 
@@ -395,7 +400,7 @@ describe("recordDiscoveryOutcome", () => {
 
   test("a non-empty result with no validatePrecache marks the domain verified (today's semantics)", async () => {
 
-    // Traced path: channels.length > 0 -> the !provider.validatePrecache disjunct -> markDomainAuth. This is the verified mark.
+    // Traced path: channels.length > 0 -> the !provider.validatePrecache disjunct -> a confirmed verdict to recordSignInVerdict. This is the verified mark.
     const provider = makeProvider({ guideUrl: "https://www.case-plain.test/guide" });
 
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-plain.test/guide"), recorderDeps), "confirmed",
@@ -406,7 +411,7 @@ describe("recordDiscoveryOutcome", () => {
 
   test("a non-empty result passing validatePrecache marks the domain verified", async () => {
 
-    // Traced path: channels.length > 0 -> validatePrecache returns true -> markDomainAuth.
+    // Traced path: channels.length > 0 -> validatePrecache returns true -> a confirmed verdict to recordSignInVerdict.
     const provider = makeProvider({ guideUrl: "https://www.case-validated.test/guide", validatePrecache: (): boolean => true });
 
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-validated.test/guide"), recorderDeps), "confirmed",
@@ -706,7 +711,7 @@ describe("recordDiscoveryOutcome", () => {
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall-again.test"] }, guideUrl: "https://www.case-wall-again.test/guide" });
+    const provider = makeProvider({ guideUrl: "https://www.case-wall-again.test/guide", wall: { hosts: ["auth.case-wall-again.test"] } });
     const walkToWall = async (): Promise<LoginVerdict> => recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://auth.case-wall-again.test/login"),
       recorderDeps);
     const STANDING_LINE = "%s returned no channels because it needs you to log in (%s), and it is already marked as needing login.";
@@ -780,6 +785,7 @@ describe("recordDiscoveryOutcome", () => {
         },
         getPersistedLineup: (): Nullable<PersistedLineupChannel[]> => savedLineup,
         getProviderBySlug: (): ProviderModule => provider,
+        getProviderForSignIn: (): ProviderModule => provider,
         getStreamCount: (): number => 0,
         isBrowserConnected: (): boolean => true,
         isGracefulShutdown: (): boolean => false,
@@ -870,6 +876,7 @@ describe("recordDiscoveryOutcome", () => {
           throw new DiscoveryWalkTimeoutError(provider.label, DISCOVERY_WALK_TIMEOUT);
         },
         getProviderBySlug: (): ProviderModule => provider,
+        getProviderForSignIn: (): ProviderModule => provider,
         getStreamCount: (): number => 0,
         isBrowserConnected: (): boolean => true,
         isGracefulShutdown: (): boolean => false,
@@ -949,7 +956,7 @@ describe("withProviderGuidePage - page preparation", () => {
       unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
     };
 
-    const provider = {
+    const stub = {
 
       discoverChannels: async (): Promise<GuideLineup> => ({ channels: [{ channelSelector: "Stub", name: "Stub" }], complete: true }),
       guideUrl: "https://www.hulu.com/live",
@@ -957,7 +964,8 @@ describe("withProviderGuidePage - page preparation", () => {
       label: "Stub Guide",
       slug: "stub-guide",
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     const prepared: Page[] = [];
 
@@ -1083,7 +1091,7 @@ describe("withProviderPage", () => {
    */
   function heldProvider(slug: string, discoverChannels: () => Promise<DiscoveredChannel[]> = async (): Promise<DiscoveredChannel[]> => []): ProviderModule {
 
-    return {
+    const stub = {
 
       discoverChannels: async (): Promise<GuideLineup> => {
 
@@ -1096,7 +1104,9 @@ describe("withProviderPage", () => {
       label: "Held Stub",
       slug,
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+
+    return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
   }
 
   beforeEach(() => {
@@ -1533,7 +1543,7 @@ describe("precacheService - the held lineup", () => {
     held.markComplete();
     held.commit();
 
-    const provider = {
+    const stub = {
 
       discoverChannels: async (page: Page): Promise<GuideLineup> => walkIntoDraft({ cache, listeners: () => ({}), page,
         walk: async (draft): Promise<DiscoveredChannel[]> => {
@@ -1556,7 +1566,8 @@ describe("precacheService - the held lineup", () => {
       slug: "held-lineup",
       strategy: { clearCache: (): void => { clears++; } },
       validatePrecache: (): boolean => false
-    } as unknown as ProviderModule;
+    };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     return { cache, provider };
   }

@@ -5,11 +5,11 @@
 import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getFirstSource, getResolvedChannel } from "../config/services.ts";
-import { getProviderBySlug, resolveProviderAuthDomain } from "../browser/channelSelection.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearDomainAuthRequirement } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
+import { getSignIn } from "../providers/index.ts";
 import { readTextField } from "../utils/index.ts";
 
 /* These routes manage the login workflow for TV provider authentication. Many streaming channels require users to authenticate with their TV provider (cable,
@@ -28,8 +28,8 @@ import { readTextField } from "../utils/index.ts";
  * During login mode, new stream requests are blocked to prevent interference.
  *
  * A service or a site flagged as needing login stays flagged until a confirmed login, so POST /auth/dismiss gives the user the other way out: it dismisses the
- * alert's row without a login by clearing the flag, on the provider's domain for a service and on the site's own domain for a site no provider owns, and a later
- * tune, guide read or session renewal that finds the login page flags it again.
+ * alert's row without a login by clearing the flag, under the state key of its sign-in record for a service and on the site's own domain for a site no provider
+ * owns, and a later tune, guide read or session renewal that finds the login page flags it again.
  */
 
 /**
@@ -40,7 +40,7 @@ interface DismissRequest {
   // The domain of a site no provider owns whose login alert row to dismiss (e.g., "example.com"), read when the body carries no service.
   domain?: unknown;
 
-  // The service tag whose login alert row to dismiss (e.g., "fios"), a provider's slug.
+  // The service tag whose login alert row to dismiss (e.g., "fios"), the id of its sign-in record.
   service?: unknown;
 }
 
@@ -60,18 +60,18 @@ interface LoginRequest {
 }
 
 /**
- * Resolves the page a login started for a service opens: the guide page of the provider whose slug is the tag, else the home page of the domain the service list
- * gives the tag. The route's login page override step applies after this, so a provider whose guide page carries an override opens that override instead.
+ * Resolves the page a login started for a service opens: the start page of the sign-in record whose id is the tag, else the home page of the domain the service
+ * list gives the tag. The route's login page override step applies after this, so a record whose start page carries an override opens that override instead.
  * @param tag - The service tag (e.g., "fios", "disneyplus").
- * @returns The page to open, or null when no provider has the tag as its slug and the service list gives the tag no domain.
+ * @returns The page to open, or null when no sign-in record has the tag as its id and the service list gives the tag no domain.
  */
 export function resolveServiceLoginUrl(tag: string): Nullable<string> {
 
-  const provider = getProviderBySlug(tag);
+  const signIn = getSignIn(tag);
 
-  if(provider) {
+  if(signIn) {
 
-    return provider.guideUrl;
+    return signIn.startPage;
   }
 
   const domain = getAllServiceTags().find((entry) => (entry.tag === tag))?.domain;
@@ -131,7 +131,7 @@ export function setupAuthEndpoint(app: Express): void {
       url = channel.url;
     } else if(serviceTag) {
 
-      // The server chooses a service's page because it holds the provider registry and the service list, so every client that logs in by service opens the
+      // The server chooses a service's page because it holds the sign-in records and the service list, so every client that logs in by service opens the
       // same page.
       const serviceUrl = resolveServiceLoginUrl(serviceTag);
 
@@ -191,12 +191,12 @@ export function setupAuthEndpoint(app: Express): void {
    * POST /auth/dismiss - Dismiss a service's or a site's login alert row.
    *
    * Request body:
-   * - service: The service tag (e.g., "fios") of the provider whose needs-login flag to clear
+   * - service: The service tag (e.g., "fios") of the sign-in record whose needs-login flag to clear
    * - domain: The domain (e.g., "example.com") of a site no provider owns whose needs-login flag to clear, read when no service is given
    *
-   * A provider's flag lives on the registrable domain of its guide page, so that is the domain a service's dismissal clears, and a tag no provider has as its
-   * slug answers not found, since a tag names no domain of its own. A site's flag lives on its own domain, which the dismissal clears as given. A domain that is
-   * not flagged answers success with nothing to clear.
+   * A sign-in's flag lives under its record's state key, so that is the key a service's dismissal clears, and a tag no record holds as its id answers not
+   * found, since a tag names no domain of its own. A site's flag lives on its own domain, which the dismissal clears as given. A domain that is not flagged
+   * answers success with nothing to clear.
    */
   app.post("/auth/dismiss", (req: Request, res: Response): void => {
 
@@ -229,16 +229,16 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
-    const provider = getProviderBySlug(service);
+    const signIn = getSignIn(service);
 
-    if(!provider) {
+    if(!signIn) {
 
       sendNotFoundError(res, "Service not found.");
 
       return;
     }
 
-    clearDomainAuthRequirement(resolveProviderAuthDomain(provider));
+    clearDomainAuthRequirement(signIn.stateKey);
 
     sendSuccess(res);
   });

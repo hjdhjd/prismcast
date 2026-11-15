@@ -7,6 +7,7 @@ import { consentOverlayPresent, isAnySelectorRendered } from "./consent.ts";
 import { evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
+import { getSiteAskPages } from "../config/services.ts";
 
 /* When a channel discovery walk answers short of the whole lineup, the page it walked is still open - and what is on that page is evidence. This module classifies that
  * still-open page as a provider authentication wall, a consent overlay, or unknown, so the discovery-outcome policy in precaching.ts can persist the needs-sign-in
@@ -19,12 +20,12 @@ import type { Page } from "puppeteer-core";
  * collector writes the check's shown test out as its own shown closure, and the row "writes out the same shown test the shown-marker check makes" in
  * blockedPage.test.ts holds the two equal.
  *
- * Decision order: (a) provider-declared indicators - the pages that ask a person for something besides a login first, read from the landed URL alone, then the
- * login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. An ask page classifies as the provider's
- * wall carrying what the page asks for, so the needs-sign-in mark it raises says so. Consent is checked before the generic shape because a CMP banner can mask a
- * wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs its own consent-overlay poll (see
- * consent.ts), which dismisses the banner proactively, so a consentOverlay classification here means that poll could not clear it - the banner is the standing
- * obstacle, and dismissing it manually is the actionable next step.
+ * Decision order: (a) declared indicators - the pages that ask a person for something besides a login first, the sign-in wall's and the requested site's own,
+ * read from the landed URL alone, then the login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown.
+ * An ask page classifies as the provider's wall carrying what the page asks for, so the needs-sign-in mark it raises says so. Consent is checked before the
+ * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk
+ * runs its own consent-overlay poll (see consent.ts), which dismisses the banner proactively, so a consentOverlay classification here means that poll could not
+ * clear it - the banner is the standing obstacle, and dismissing it manually is the actionable next step.
  *
  * classifyBlockedPage never throws: classification is best-effort advisory evidence, so any internal failure (the page closed or navigated mid-probe, an evaluate
  * error) degrades to the unknown classification rather than propagating into the discovery path.
@@ -85,7 +86,7 @@ export interface ClassifyBlockedPageOptions {
   // The clock every timer the classification arms runs on: the bound on the whole gathering and each page read's own bound.
   clock: Clock;
 
-  // Provider-declared auth wall indicators, when the provider defines them. Checked ahead of the generic shape probe.
+  // The wall of the sign-in the page belongs to, when its record declares one. Checked, with the requested site's own ask pages, ahead of the generic shape probe.
   indicators?: AuthWallIndicators;
 
   // The URL the discovery originally requested. Compared against the landed URL to strengthen evidence - a URL change alone never classifies.
@@ -400,7 +401,7 @@ export async function isDeclaredMarkerRendered(page: Page, selectors: readonly s
  * earlier signal already decides the outcome - and hands them to the pure decision core. The gathering is bounded by BLOCKED_PAGE_CLASSIFY_TIMEOUT internally,
  * so the classifier is both never-throwing AND never-hanging: every caller gets an advisory result within the budget with no wrapper of its own.
  * @param page - The still-open discovery page.
- * @param options - The clock, the provider's optional auth wall indicators and the originally requested URL.
+ * @param options - The clock, the sign-in's optional wall and the originally requested URL, whose site's own ask pages are read beside the wall's.
  * @returns The page's classification.
  */
 export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPageOptions): Promise<BlockedPageClassification> {
@@ -415,9 +416,9 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
 
       const landedUrl = page.url();
 
-      // An ask page is read from the landed URL alone, ahead of every other signal, and its match is an indicator match: it skips the host test and the marker
-      // read as a host match does, and the consent and container reads as any indicator match does.
-      const indicatorAsk = askOf(landedUrl, options.indicators?.askPages ?? []);
+      // An ask page, the wall's or one the requested site's own row declares, is read from the landed URL alone, ahead of every other signal, and its match is an
+      // indicator match: it skips the host test and the marker read as a host match does, and the consent and container reads as any indicator match does.
+      const indicatorAsk = askOf(landedUrl, [ ...(options.indicators?.askPages ?? []), ...getSiteAskPages(options.requestedUrl) ]);
       const landedHost = hostnameOf(landedUrl);
       const indicatorHostMatched = (indicatorAsk === null) && (landedHost !== null) &&
         (options.indicators?.hosts ?? []).some((pattern) => hostMatchesPattern(landedHost, pattern));

@@ -2,6 +2,7 @@
  *
  * profiles.ts: Site profile, channel selection config, and service pack type definitions for PrismCast.
  */
+import type { AskPage } from "./signIn.ts";
 import type { ChannelMap } from "./channels.ts";
 import type { Nullable } from "./shared.ts";
 
@@ -325,7 +326,7 @@ export interface ProfileResolutionResult {
 
 /**
  * Domain-level configuration associating domain patterns with site profiles and service display names. Each entry can specify a site profile for behavior
- * configuration and/or a service display name for friendly UI labels. Used by both builtin domain mappings in sites.ts and user-defined mappings in profiles.json.
+ * configuration and/or a service display name for friendly UI labels. Used by both the builtin site rows under providers/ and user-defined mappings in profiles.json.
  */
 export interface DomainConfig {
 
@@ -430,10 +431,14 @@ export interface ProfilePickerRoute {
 export type ProfilePicker = ProfilePickerOverlay | ProfilePickerRoute;
 
 /**
- * A builtin domain mapping in sites.ts: everything a user mapping in profiles.json declares, plus the facts about a site's own markup that only a release can keep
- * current, which no user mapping carries.
+ * A builtin site row, declared in its provider's folder under providers/ or in the rows table beside the folders: everything a user mapping in profiles.json
+ * declares, plus the facts about a site's own markup that only a release can keep current, which no user mapping carries.
  */
 export interface BuiltinDomainConfig extends DomainConfig {
+
+  // The site's own pages that ask a person for something besides a login, such as a page a TV provider link leads to, which the blocked-page classifier reads
+  // beside the sign-in's wall for an address requested on this site. Omit for sites that declare none.
+  readonly askPages?: readonly AskPage[];
 
   // Whether a catalog channel's own site on this tagged domain is a channel website, one with no login or a TV Everywhere sign-in, rather than a subscription service.
   readonly channelWebsite?: boolean;

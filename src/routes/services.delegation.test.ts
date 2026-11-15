@@ -35,10 +35,10 @@
  * first wait or between two; and a shutdown during the wait fails the read with nothing walked.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
   withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
-import type { GuideRead, LoginVerdict, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
+import type { GuideRead, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -54,6 +54,7 @@ import { closeServer } from "../testing.helpers.ts";
 import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { walkIntoDraft } from "../browser/tuning/shared.ts";
@@ -67,7 +68,7 @@ const STUB_GUIDE_URL = "https://www.stub-delegation.test/guide";
 // The channels the stub discoverChannels returns, deliberately out of name order so the route's own sort (by name) is observable in the response body.
 const UNSORTED_CHANNELS = [ { channelSelector: "Bravo", name: "Bravo" }, { channelSelector: "AMC", name: "AMC" } ] as unknown as DiscoveredChannel[];
 
-const stubProvider = {
+const stubFields = {
 
   discoverChannels: async (): Promise<GuideLineup> => ({ channels: UNSORTED_CHANNELS, complete: true }),
   getCachedChannels: (): null => null,
@@ -77,7 +78,8 @@ const stubProvider = {
   slug: DRIVEN_SLUG,
   strategy: {},
   validatePrecache: (): boolean => false
-} as unknown as ProviderModule;
+};
+const stubProvider = { ...stubFields, signIn: makeSignIn(stubFields) } as unknown as ProviderModule;
 
 // An ordered log of the stub page's operations and the overlay-poll options the injected startOverlayHandling records, so the test can assert the helper's observable
 // sequence - the mute-before-navigation ordering, the discovery-phase poll, the guide navigation target, and the page close - without a live Chrome.
@@ -169,6 +171,7 @@ const stubPrecachingDeps: PrecachingDeps = {
   getCurrentBrowser: async (): Promise<Browser> => stubBrowser,
   getPersistedLineup: (): null => null,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
+  getProviderForSignIn: (id: string): ProviderModule | undefined => ((id === stubProvider.signIn.id) ? stubProvider : undefined),
   getProviderSlugs: (): string[] => [DRIVEN_SLUG],
   getProvidersForDomain: (): ProviderModule[] => [],
   getStreamCount: (): number => 0,
@@ -355,7 +358,7 @@ function registerSequencedService(slug: string): SequencedService {
   // The stub provider surface the route touches: the cached-check, which answers the real cache's lineup and misses until a walk commits one, and a clearCache
   // that records any call in the shared event log, so a clear anywhere in the sequence is observable.
   const cache = createProviderChannelCache<DiscoveredChannel>((entry) => entry);
-  const provider = {
+  const stub = {
 
     getCachedChannels: (): Nullable<DiscoveredChannel[]> => {
 
@@ -367,7 +370,8 @@ function registerSequencedService(slug: string): SequencedService {
     label: slug,
     slug,
     strategy: { clearCache: (): void => { events.push("cleared"); } }
-  } as unknown as ProviderModule;
+  };
+  const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
   const looked = (): ProviderModule => {
 
@@ -1041,8 +1045,9 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
     // The read the scheduler runs: the service's guide walked through the real precacheService, whose validator rejects it so its outcome writes nothing.
-    const reader = { discoverChannels: async (): Promise<GuideLineup> => ({ channels: await gate.promise, complete: true }), guideUrl: service.provider.guideUrl,
-      handlesOwnNavigation: true, label: slug, slug, strategy: {}, validatePrecache: (): boolean => false } as unknown as ProviderModule;
+    const readerStub = { discoverChannels: async (): Promise<GuideLineup> => ({ channels: await gate.promise, complete: true }), guideUrl: service.provider.guideUrl,
+      handlesOwnNavigation: true, label: slug, slug, strategy: {}, validatePrecache: (): boolean => false };
+    const reader = { ...readerStub, signIn: makeSignIn(readerStub) } as unknown as ProviderModule;
 
     service.walk(0).result.resolve(SEQUENCED_CHANNELS);
 

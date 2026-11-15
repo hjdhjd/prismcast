@@ -2,10 +2,11 @@
  *
  * userProfiles.ts: User profile and domain mapping persistence for PrismCast.
  */
-import { DOMAIN_CONFIG, getBuiltinProfile, isProviderProfile } from "./sites.ts";
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
-import { LOG, containsNonPrintable, formatError, ownEntry } from "../utils/index.ts";
+import { LOG, containsNonPrintable, formatError, isPlainObject, ownEntry } from "../utils/index.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
+import { getBuiltinProfile, isProviderProfile } from "./sites.ts";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { Migration } from "./persistence.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import { createFileStore } from "./persistence.ts";
@@ -52,11 +53,11 @@ function extractObjectMap<T>(raw: unknown, noun: string): Record<string, T> {
 
   const result: Record<string, T> = {};
 
-  if((typeof raw === "object") && (raw !== null) && !Array.isArray(raw)) {
+  if(isPlainObject(raw)) {
 
-    for(const [ key, value ] of Object.entries(raw as Record<string, unknown>)) {
+    for(const [ key, value ] of Object.entries(raw)) {
 
-      if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+      if(isPlainObject(value)) {
 
         if(key === "__proto__") {
 
@@ -757,7 +758,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
   const validProfiles: Record<string, SiteProfile> = {};
   const validDomains: Record<string, DomainConfig> = {};
 
-  if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
+  if(!isPlainObject(data)) {
 
     return { domains: {}, errors: ["A service pack's profiles and domains must be a JSON object."], profiles: {}, valid: false };
   }
@@ -767,7 +768,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
   // Validate profiles.
   if(parsed.profiles) {
 
-    if((typeof parsed.profiles !== "object") || Array.isArray(parsed.profiles)) {
+    if(!isPlainObject(parsed.profiles)) {
 
       errors.push("A service pack's profiles must be a JSON object.");
     } else {
@@ -808,7 +809,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
   // Validate domains.
   if(parsed.domains) {
 
-    if((typeof parsed.domains !== "object") || Array.isArray(parsed.domains)) {
+    if(!isPlainObject(parsed.domains)) {
 
       errors.push("A service pack's domains must be a JSON object.");
     } else {

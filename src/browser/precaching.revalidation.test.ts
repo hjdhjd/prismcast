@@ -27,10 +27,10 @@
  * written to a temporary data directory; the one row that reads a channel browser request joined to a requested read stands the discovery route up on the same
  * stubs, as a row of the read order does to read a walk a refresh aborts.
  */
+import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
-import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceOrderPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
   isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestAutomaticLoginCheck, requestLoginCheck, requestServiceReads,
   resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage,
@@ -56,6 +56,7 @@ import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { isPageWaitError } from "./pageWait.ts";
+import { makeSignIn } from "../providers/index.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { providerNeedsLogin } from "./channelSelection.ts";
@@ -175,6 +176,7 @@ function makeDeps(rowClock: Clock): PrecachingDeps {
     },
     getPersistedLineup: (): null => null,
     getProviderBySlug: (slug: string): ProviderModule | undefined => mockProviders[slug],
+    getProviderForSignIn: (id: string): ProviderModule | undefined => Object.values(mockProviders).find((provider) => provider.signIn.id === id),
     getProviderSlugs: (): string[] => Object.keys(mockProviders),
     getProvidersForDomain: (domain: string): ProviderModule[] => Object.entries(mockGuideUrls)
       .filter(([ , guideUrl ]) => extractDomain(guideUrl) === domain).flatMap(([slug]) => mockProviders[slug] ?? []),
@@ -254,7 +256,7 @@ function lineupOf(channels: DiscoveredChannel[]): GuideLineup {
  */
 function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
 
-  return {
+  const stub = {
 
     discoverChannels: async (page: Page): Promise<GuideLineup> => lineupOf(await discoverChannels(page)),
     guideUrl: "https://www.stub-check.test/guide",
@@ -262,7 +264,20 @@ function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredCh
     label: "Stub Check",
     slug: "stub-check",
     strategy: {}
-  } as unknown as ProviderModule;
+  };
+
+  return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
+}
+
+/**
+ * Gives a stand-in provider the wall a row declares on its sign-in record, the record's other fields kept.
+ * @param provider - The stand-in provider.
+ * @param wall - The wall the row declares.
+ * @returns The provider carrying the wall.
+ */
+function withWall(provider: ProviderModule, wall: AuthWallIndicators): ProviderModule {
+
+  return { ...provider, signIn: { ...provider.signIn, wall } };
 }
 
 // One discovered channel - enough for recordDiscoveryOutcome's non-empty arm to mark the domain verified.
@@ -501,7 +516,7 @@ describe("requestLoginCheck", () => {
   test("a check of a flagged domain reads its guide and clears the flag on a confirmed read, and a tag no provider has falls back to the domain", async () => {
 
     /* The happy path: the end of a login by service checks the provider the tag names, and the recorder's accepted walk marks the domain verified through
-     * markDomainAuth, the single mutation point, and confirms the check. A tag no provider has as its slug, a service the service list knows only by domain,
+     * recordSignInVerdict, the one writer, and confirms the check. A tag no provider has as its slug, a service the service list knows only by domain,
      * checks the providers on the session page's domain instead.
      */
     markDomainAuthRequired("stub-check.test");
@@ -677,7 +692,7 @@ describe("requestLoginCheck", () => {
     assert.equal(await recordLoginAttempt("stub-check.test"), false, "the unconfirmed check left the record standing");
 
     // The provider names the stub page's host as its login wall, as the wall rows below declare one, so its empty walk classifies as the wall.
-    mockProviders = { "stub-check": { ...makeStubProvider(async (): Promise<DiscoveredChannel[]> => []), authWallIndicators: { hosts: ["www.stub-check.test"] } } };
+    mockProviders = { "stub-check": withWall(makeStubProvider(async (): Promise<DiscoveredChannel[]> => []), { hosts: ["www.stub-check.test"] }) };
 
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
@@ -701,6 +716,12 @@ describe("requestLoginCheck", () => {
         providerLookups++;
 
         return deps.getProviderBySlug(slug);
+      },
+      getProviderForSignIn: (id: string): ProviderModule | undefined => {
+
+        providerLookups++;
+
+        return deps.getProviderForSignIn(id);
       },
       getProvidersForDomain: (domain: string): readonly ProviderModule[] => {
 
@@ -903,7 +924,7 @@ describe("the deferred discovery re-attempt", () => {
 
     const attemptedPages = new WeakSet<Page>();
 
-    return {
+    const stub = {
 
       discoverChannels: async (page: Page): Promise<GuideLineup> => {
 
@@ -927,7 +948,9 @@ describe("the deferred discovery re-attempt", () => {
       label: slug,
       slug,
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+
+    return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
   }
 
   /**
@@ -1533,7 +1556,7 @@ describe("the deferred discovery re-attempt", () => {
 
     t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
 
-    enable({ ...deferredProvider("wall-flagged"), authWallIndicators: { hosts: ["stub-check.test"] } }, deferredProvider("wall-unexplained"));
+    enable(withWall(deferredProvider("wall-flagged"), { hosts: ["stub-check.test"] }), deferredProvider("wall-unexplained"));
 
     startPrecaching(deps);
 
@@ -3376,7 +3399,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await settle(SETTLE_TURNS);
 
-      withdrawServiceReads(new Set([ "pick-first", "pick-second" ]));
+      withdrawServiceReads(new Set([ "pick-first", "pick-second" ]), deps);
       gate.resolve(ONE_CHANNEL);
 
       await settle(SETTLE_TURNS);
@@ -3867,6 +3890,57 @@ describe("the deferred discovery re-attempt", () => {
         assert.deepEqual(statesOf("wait-close"), [ "checking", "confirmed" ], "and answered");
       });
 
+      test("a service whose sign-in record's id differs from its slug is picked, withdrawn, held and checked under the record's id", async () => {
+
+        /* A pick and a withdrawal name the service by its slug, a login by service names it by its record's id, and every record the scheduler keeps for the
+         * service is keyed by that id, so a stub whose record's id differs from its slug reads apart a site that keys or resolves by the slug. The login ends off
+         * the service's domain, so a check whose service resolved by slug would find no provider on the page's domain rather than reach the service by its domain.
+         */
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const stub = deferredProvider("apart-svc");
+        const provider = { ...stub, signIn: makeSignIn(stub, { id: "apart-record" }) };
+
+        mockProviders = { "apart-first": deferredProvider("apart-first", async (): Promise<DiscoveredChannel[]> => gate.promise), "apart-svc": provider };
+        walkResults = { "apart-svc": ONE_CHANNEL };
+
+        requestServiceReads(new Set(["apart-first"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        requestServiceReads(new Set(["apart-svc"]), deps);
+        withdrawServiceReads(new Set(["apart-svc"]), deps);
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "apart-first": 1 }, "the pick withdrawn before its turn was never read");
+
+        requestServiceReads(new Set(["apart-svc"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "apart-first": 1, "apart-svc": 1 }, "the pick kept read the service's guide");
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        requestLoginCheck({ service: "apart-record", url: "https://www.apart-login.test/login" }, deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "apart-first": 1, "apart-svc": 1 }, "the check opened no page beside the one held");
+        assert.deepEqual(checks, [{ service: "apart-record", state: "checking" }], "it started under the record's id and waits");
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "apart-first": 1, "apart-svc": 2 }, "the page's close woke the check, which walked once");
+        assert.deepEqual(checks, [ { service: "apart-record", state: "checking" }, { service: "apart-record", state: "confirmed" } ],
+          "and answered under the record's id");
+      });
+
       test("a wait that runs out answers unconfirmed and earns a check's re-attempt", async (t) => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
@@ -4049,7 +4123,7 @@ describe("the deferred discovery re-attempt", () => {
 
         checkLogin("pu-check");
         requestServiceReads(new Set(["pu-check"]), deps);
-        withdrawServiceReads(new Set(["pu-check"]));
+        withdrawServiceReads(new Set(["pu-check"]), deps);
         gate.resolve(ONE_CHANNEL);
 
         await settle(SETTLE_TURNS);
@@ -4306,7 +4380,7 @@ describe("the deferred discovery re-attempt", () => {
         mockProviders = {
 
           "consent-svc": deferredProvider("consent-svc"),
-          "wall-svc": Object.assign(deferredProvider("wall-svc"), { authWallIndicators: { hosts: ["www.stub-check.test"] } })
+          "wall-svc": withWall(deferredProvider("wall-svc"), { hosts: ["www.stub-check.test"] })
         };
 
         checkLogin("wall-svc");
@@ -4340,7 +4414,7 @@ describe("the deferred discovery re-attempt", () => {
           // The provider declares the stub page as a page asking a person for something besides a login, so its empty walk lands on that page.
           mockProviders = {
 
-            "ask-svc": Object.assign(deferredProvider("ask-svc"), { authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.stub-check.test/guide" }] } })
+            "ask-svc": withWall(deferredProvider("ask-svc"), { askPages: [{ ask: "zipCode", page: "www.stub-check.test/guide" }] })
           };
 
           checkLogin("ask-svc");
@@ -4639,7 +4713,7 @@ describe("the deferred discovery re-attempt", () => {
 
           "ans-confirmed": failingOnce("ans-confirmed", ONE_CHANNEL),
           "ans-rejected": Object.assign(failingOnce("ans-rejected", ONE_CHANNEL), { validatePrecache: (): boolean => false }),
-          "ans-wall": Object.assign(failingOnce("ans-wall", []), { authWallIndicators: { hosts: ["www.stub-check.test"] } })
+          "ans-wall": withWall(failingOnce("ans-wall", []), { hosts: ["www.stub-check.test"] })
         };
 
         checkLogin("ans-confirmed");
@@ -5007,7 +5081,7 @@ describe("the deferred discovery re-attempt", () => {
          * and the newer check meets the login wall, which answers logged out and arms nothing, so the older entry stays unsettled and keeps its own mark.
          */
         enable(deferredProvider("sup-other"));
-        mockProviders = { ...mockProviders, "sup-wall": Object.assign(failingOnce("sup-wall", []), { authWallIndicators: { hosts: ["www.stub-check.test"] } }) };
+        mockProviders = { ...mockProviders, "sup-wall": withWall(failingOnce("sup-wall", []), { hosts: ["www.stub-check.test"] }) };
 
         checkLogin("sup-wall");
 
@@ -5383,7 +5457,7 @@ describe("the deferred discovery re-attempt", () => {
 
             // The wall provider names the stub page's host as its login wall, so its empty walk classifies as the wall, and the other's first walk fails.
             const failing = failingOnce("auto-failed", ONE_CHANNEL);
-            const wall = Object.assign(deferredProvider("auto-wall"), { authWallIndicators: { hosts: ["www.stub-check.test"] } });
+            const wall = withWall(deferredProvider("auto-wall"), { hosts: ["www.stub-check.test"] });
 
             mockProviders = { "auto-failed": failing, "auto-wall": wall };
 
@@ -5747,7 +5821,7 @@ describe("precacheService - navigation and cleanup", () => {
 
     stubBrowser = { newPage: async (): Promise<Page> => page } as unknown as Browser;
 
-    const provider = {
+    const stub = {
 
       discoverChannels: async (): Promise<GuideLineup> => lineupOf(ONE_CHANNEL),
       guideUrl: "https://www.stub-check.test/guide",
@@ -5755,7 +5829,8 @@ describe("precacheService - navigation and cleanup", () => {
       label: "Stub Navigate",
       slug: "stub-navigate",
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+    const provider = { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 
     await precacheService(provider, {}, deps);
 
@@ -5971,7 +6046,7 @@ describe("withProviderGuidePage", () => {
    */
   function guideProvider(handlesOwnNavigation: boolean, discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
 
-    return {
+    const stub = {
 
       discoverChannels: async (page: Page): Promise<GuideLineup> => lineupOf(await discoverChannels(page)),
       guideUrl: "https://www.stub-guide.test/guide",
@@ -5979,7 +6054,9 @@ describe("withProviderGuidePage", () => {
       label: "Stub Guide",
       slug: "stub-guide",
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+
+    return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
   }
 
   test("installs the mute override and launches the discovery poll before navigation, then hands afterWalk a poll-quiet page", async () => {
@@ -6203,7 +6280,7 @@ describe("withProviderGuidePage", () => {
       })
     } as unknown as Browser;
 
-    const provider = { ...guideProvider(true, async (): Promise<DiscoveredChannel[]> => gate.promise), authWallIndicators: { selectors: [".stub-login"] } };
+    const provider = withWall(guideProvider(true, async (): Promise<DiscoveredChannel[]> => gate.promise), { selectors: [".stub-login"] });
 
     return { pending: withProviderGuidePage(provider, {}, deps), reads: (): number => reads, release: (channels): void => gate.resolve(channels) };
   }
@@ -6335,10 +6412,8 @@ describe("withProviderGuidePage - the incomplete-walk retry", () => {
    */
   function retryProvider(options: { handlesOwnNavigation?: boolean; marker?: string; wallIndicators?: boolean } = {}): ProviderModule {
 
-    return {
+    const stub = {
 
-      ...(options.wallIndicators === true ? { authWallIndicators: { hosts: ["stub-guide.test"] } } : {}),
-      ...(options.marker !== undefined ? { authWallIndicators: { selectors: [options.marker] } } : {}),
       discoverChannels: async (): Promise<GuideLineup> => {
 
         const result = walkResults[walks] ?? [];
@@ -6352,7 +6427,13 @@ describe("withProviderGuidePage - the incomplete-walk retry", () => {
       label: "Stub Guide",
       slug: "stub-guide",
       strategy: {}
-    } as unknown as ProviderModule;
+    };
+
+    return { ...stub, signIn: makeSignIn(stub, {
+
+      ...(options.wallIndicators === true ? { wall: { hosts: ["stub-guide.test"] } } : {}),
+      ...(options.marker !== undefined ? { wall: { selectors: [options.marker] } } : {})
+    }) } as unknown as ProviderModule;
   }
 
   // The outcome hook every row installs: records what it was handed so the assertions can read the whole call history rather than one flag.
