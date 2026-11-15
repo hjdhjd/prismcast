@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * precaching.revalidation.test.ts: Unit tests for the check after a login window closes (requestLoginCheck), the window syncs around a discovery walk, and the
- * guarded guide-page session (withProviderGuidePage) in precaching.ts. Running a login check or a guide-page walk drives getCurrentBrowser/newPage, which would
- * launch a real Chrome; precaching.ts accepts its browser accessors, provider-registry lookups, and the discovery-phase overlay-poll launcher as an injected
- * PrecachingDeps parameter, so we substitute stubs at that PrecachingDeps injection point and never drive a browser. The injected startOverlayHandling stub records
- * each poll's options, so the guide-page tests observe the discovery phase and its abort timing without a live poll. The health and login modules are real - state
- * assertions go through getDomainAuthState, and login mode is driven through the real startLoginMode/clearLoginState with stub accessors. A login check tells
- * the login check observer where it stands, and the rows that read a check install an observer that records each report.
+ * guarded guide-page session (withProviderGuidePage) in precaching.ts, with the check an automatic login asks for (requestAutomaticLoginCheck) read beside the check
+ * after a login window closes. Running a login check or a guide-page walk drives getCurrentBrowser/newPage, which would launch a real Chrome; precaching.ts accepts
+ * its browser accessors, provider-registry lookups, and the discovery-phase overlay-poll launcher as an injected PrecachingDeps parameter, so we substitute stubs at
+ * that PrecachingDeps injection point and never drive a browser. The injected startOverlayHandling stub records each poll's options, so the guide-page tests observe
+ * the discovery phase and its abort timing without a live poll. The health and login modules are real - state assertions go through getDomainAuthState, and login
+ * mode is driven through the real startLoginMode/clearLoginState with stub accessors. A login check tells its observer where it stands, and the rows that read a
+ * check install an observer that records each report.
  *
  * The same injection point carries two further surfaces: the lineup write the discovery-outcome recorder performs, observed rather than executed, and the
  * incomplete-walk retry the guarded session owns, whose rows drive a stub page that records what it was asked to do and a provider whose successive walks are scripted.
@@ -31,15 +32,16 @@ import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceOrderPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
-  isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
-  setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
+  isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestAutomaticLoginCheck, requestLoginCheck, requestServiceReads,
+  resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage,
+  withdrawServiceReads } from "./precaching.ts";
 import type { GuideWalk, LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { LOG, extractDomain, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { TMPDIR_PREFIX, makeFakePage } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
-import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { endLoginAttempt, getDomainAuthState, getLoginAttemptEnd, markDomainAuth, markDomainAuthRequired, recordLoginAttempt } from "../config/health.ts";
 import { getServiceOrder, mutateServiceOrder, setServiceOrder, setServiceOrderObserver } from "../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -639,6 +641,50 @@ describe("requestLoginCheck", () => {
     assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "PrismCast could not confirm the %s login after the login window closed.") &&
       (call.arguments[1] === "Stub Check")), "and the result is logged");
     assert.equal(clock.requested.filter((requested) => requested === PRECACHE_RETRY_DELAY).length, 1, "the unconfirmed check armed the deferred re-attempt");
+  });
+
+  test("a confirmed check lifts the record of an automatic login attempt on its domain", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
+
+    assert.equal(await recordLoginAttempt("stub-check.test"), true, "precondition: the record landed");
+
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "precondition: the check confirmed the login");
+    assert.equal(await recordLoginAttempt("stub-check.test"), true, "the confirmed check lifted the record, so a new attempt records one");
+  });
+
+  test("an unconfirmed check and a logged-out check each leave the record of an automatic login attempt on their domain standing", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The checks' result lines are not under test here. */ });
+    t.mock.method(LOG, "warn", () => { /* The failure's and the recorder's lines are not under test here. */ });
+
+    assert.equal(await recordLoginAttempt("stub-check.test"), true, "precondition: the record landed");
+
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
+
+      throw new Error("Navigation timeout of 30000 ms exceeded");
+    }) };
+
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "unconfirmed" ], "precondition: the check could not confirm the login");
+    assert.equal(await recordLoginAttempt("stub-check.test"), false, "the unconfirmed check left the record standing");
+
+    // The provider names the stub page's host as its login wall, as the wall rows below declare one, so its empty walk classifies as the wall.
+    mockProviders = { "stub-check": { ...makeStubProvider(async (): Promise<DiscoveredChannel[]> => []), authWallIndicators: { hosts: ["www.stub-check.test"] } } };
+
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(checks.slice(2).map(({ state }) => state), [ "checking", "loggedOut" ], "precondition: the check found the login wall");
+    assert.equal(await recordLoginAttempt("stub-check.test"), false, "the logged-out check left the record standing");
   });
 
   test("a check requested during a shutdown queues nothing, reads nothing and tells nothing", async () => {
@@ -4083,7 +4129,8 @@ describe("the deferred discovery re-attempt", () => {
         await settle(SETTLE_TURNS);
 
         assert.deepEqual(statesOf("throw-check"), [ "checking", "confirmed" ], "the throw at the check's start ended nothing, and the check answered");
-        assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === "The login check observer failed: %s.").length, 2, "each throw is contained at warn");
+        assert.equal(warn.mock.calls.filter((call) => (call.arguments[0] === "The %s observer failed: %s.") && (call.arguments[1] === "login check")).length, 2,
+          "each throw is contained at warn, naming the login check observer");
       });
 
       test("a browser lost during a check's wait answers the check unconfirmed at the turn the page's close runs again", async () => {
@@ -4279,6 +4326,37 @@ describe("the deferred discovery re-attempt", () => {
         assert.deepEqual(statesOf("consent-svc"), [ "checking", "unconfirmed" ], "an overlay answers unconfirmed");
         assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and earns the check's re-attempt");
       });
+
+      test("a check that lands on a provider page asking for something besides a login answers logged out in the unfinished login's words, earning no re-attempt",
+        async (t) => {
+
+          const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+          const askLine = "%s still needs you to finish logging in: its guide read after the login window closed reached a page asking for something PrismCast " +
+            "can't complete on its own. Finish logging in to %s from the alert at the top of PrismCast's web page, or from any %s channel's login icon in the " +
+            "channel table.";
+
+          t.mock.method(LOG, "warn", () => { /* The recorder's line is not under test here. */ });
+
+          // The provider declares the stub page as a page asking a person for something besides a login, so its empty walk lands on that page.
+          mockProviders = {
+
+            "ask-svc": Object.assign(deferredProvider("ask-svc"), { authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.stub-check.test/guide" }] } })
+          };
+
+          checkLogin("ask-svc");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("ask-svc"), [ "checking", "loggedOut" ], "the page answers logged out");
+          assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt is armed, since no read passes the page until a person answers it");
+
+          const entry = getDomainAuthState("ask-svc.test");
+
+          assert.equal(entry?.status, "needsLogin", "the domain is flagged");
+          assert.equal(entry.ask, "zipCode", "carrying the page's ask");
+          assert.ok(info.mock.calls.some((call) => (call.arguments[0] === askLine) && (call.arguments.slice(1).join(",") === "ask-svc,ask-svc,ask-svc")),
+            "the result is logged in the unfinished login's words, naming the service");
+        });
 
       test("a check whose guide load gives up warns the give-up's line once, writes no debug copy of it, and answers unconfirmed with its re-attempt armed",
         async (t) => {
@@ -5202,6 +5280,349 @@ describe("the deferred discovery re-attempt", () => {
 
         assert.deepEqual(attempts, { "merge-plain": 2 }, "the merged entry read the service out of use");
         assert.deepEqual(statesOf("merge-plain"), [ "checking", "unconfirmed", "confirmed" ], "and answered the check");
+      });
+
+      /* The check an automatic login asks for runs on the same queue as a person's, and its kind decides who hears it: the automatic login check observer, which
+       * each row here records beside the page's, and the automatic lines in the log. A person's check that still owes them an answer takes an automatic request as
+       * theirs, so each row reads the page's observer beside the automatic one.
+       */
+      describe("the check an automatic login asks for", () => {
+
+        // The lines a check's answer logs, read off the info and debug mocks by their formats.
+        const AUTOMATIC_CONFIRMED = "PrismCast logged in to %s automatically: its guide read found its channels.";
+        const AUTOMATIC_LOGGED_OUT = "The automatic %s login check found the service still logged out.";
+        const AUTOMATIC_UNCONFIRMED = "The automatic %s login check could not confirm the login.";
+        const PERSON_CONFIRMED = "%s is logged in: its guide read after the login window closed found its channels.";
+        const PERSON_UNCONFIRMED = "PrismCast could not confirm the %s login after the login window closed.";
+
+        // The reports the automatic login check observer heard, in order.
+        let automaticChecks: LoginCheck[] = [];
+
+        beforeEach(() => {
+
+          automaticChecks = [];
+          setAutomaticLoginCheckObserver((check) => {
+
+            automaticChecks.push(check);
+          });
+        });
+
+        afterEach(() => {
+
+          setAutomaticLoginCheckObserver(() => { /* No observer between rows. */ });
+        });
+
+        /**
+         * Reads the states the automatic login check observer heard for one service, in order.
+         * @param slug - The service's slug.
+         * @returns The states.
+         */
+        function automaticStatesOf(slug: string): string[] {
+
+          return automaticChecks.filter(({ service }) => service === slug).map(({ state }) => state);
+        }
+
+        test("an automatic check tells the automatic observer alone, logs the automatic line for its confirmed answer, and that answer lifts the ended record",
+          async (t) => {
+
+            const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+            const provider = deferredProvider("auto-confirm");
+
+            mockProviders = { "auto-confirm": provider };
+            walkResults = { "auto-confirm": ONE_CHANNEL };
+
+            assert.equal(await recordLoginAttempt("auto-confirm.test"), true, "precondition: the record landed");
+            assert.equal(endLoginAttempt("auto-confirm.test", "unrecognized"), true, "precondition: a stop ended it");
+
+            requestAutomaticLoginCheck(provider, deps);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(automaticStatesOf("auto-confirm"), [ "checking", "confirmed" ], "the automatic observer heard the check start and confirm");
+            assert.deepEqual(checks, [], "and the page's observer heard nothing");
+            assert.ok(info.mock.calls.some((call) => (call.arguments[0] === AUTOMATIC_CONFIRMED) && (call.arguments[1] === "auto-confirm")),
+              "the automatic line is logged");
+            assert.ok(!info.mock.calls.some((call) => call.arguments[0] === PERSON_CONFIRMED), "and a person's line is not");
+            assert.equal(getLoginAttemptEnd("auto-confirm.test"), null, "the confirmed answer lifted the ended record");
+          });
+
+        test("an automatic observer that throws is contained at warn naming it, and the run goes on to the check's verdict", async (t) => {
+
+          t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
+
+          const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+          const provider = deferredProvider("auto-throw");
+
+          mockProviders = { "auto-throw": provider };
+          walkResults = { "auto-throw": ONE_CHANNEL };
+
+          // The observer records each report before it throws, so the row reads every report the run made whether or not the throw was contained.
+          setAutomaticLoginCheckObserver((check): void => {
+
+            automaticChecks.push(check);
+
+            throw new Error("The observer failed.");
+          });
+
+          requestAutomaticLoginCheck(provider, deps);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(automaticStatesOf("auto-throw"), [ "checking", "confirmed" ], "the throw at the check's start ended nothing, and the check answered");
+          assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === "The %s observer failed: %s.").map((call) => call.arguments[1]),
+            [ "automatic login check", "automatic login check" ], "each throw is contained at warn, naming the automatic login check observer");
+        });
+
+        test("an automatic check's logged-out and unconfirmed answers each log one debug line and no info line, and its re-attempt tells the automatic observer",
+          async (t) => {
+
+            const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+            const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+            t.mock.method(LOG, "warn", () => { /* The failure's and the recorder's lines are not under test here. */ });
+
+            // The wall provider names the stub page's host as its login wall, so its empty walk classifies as the wall, and the other's first walk fails.
+            const failing = failingOnce("auto-failed", ONE_CHANNEL);
+            const wall = Object.assign(deferredProvider("auto-wall"), { authWallIndicators: { hosts: ["www.stub-check.test"] } });
+
+            mockProviders = { "auto-failed": failing, "auto-wall": wall };
+
+            requestAutomaticLoginCheck(failing, deps);
+            requestAutomaticLoginCheck(wall, deps);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(automaticStatesOf("auto-failed"), [ "checking", "unconfirmed" ], "the failed walk answered unconfirmed");
+            assert.deepEqual(automaticStatesOf("auto-wall"), [ "checking", "loggedOut" ], "and the wall logged out");
+            assert.ok(debugLogged(debug.mock.calls, AUTOMATIC_UNCONFIRMED, "auto-failed"), "the unconfirmed answer logs its debug line");
+            assert.ok(debugLogged(debug.mock.calls, AUTOMATIC_LOGGED_OUT, "auto-wall"), "and the logged-out answer its own");
+            // Every answer line a check logs at info, a person's logged-out lines among them, which open alike; the read's own timing line is no answer.
+            const answerFormats: readonly string[] = [ AUTOMATIC_CONFIRMED, PERSON_CONFIRMED, PERSON_UNCONFIRMED ];
+            const answerLines = info.mock.calls.map(({ arguments: [format] }) => String(format))
+              .filter((format) => answerFormats.includes(format) || format.startsWith("%s still needs you to"));
+
+            assert.deepEqual(answerLines, [], "neither logs an answer line at info");
+            assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "the unconfirmed answer earned the check's re-attempt");
+
+            await fire(PRECACHE_RETRY_DELAY);
+
+            assert.deepEqual(automaticStatesOf("auto-failed"), [ "checking", "unconfirmed", "confirmed" ], "whose verdict the automatic observer heard");
+            assert.deepEqual(checks, [], "and the page's observer heard nothing of these checks");
+          });
+
+        test("an automatic request over a person's check not yet answered takes it as theirs, so the page hears its verdict and its re-attempt's", async (t) => {
+
+          t.mock.method(LOG, "info", () => { /* The checks' result lines are not under test here. */ });
+          t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+          // A pick's walk holds the run, so the person's check waits in the queue, unanswered, when the automatic request lands.
+          const gate = Promise.withResolvers<DiscoveredChannel[]>();
+          const provider = failingOnce("join-unanswered", ONE_CHANNEL);
+
+          mockProviders = { "join-first": deferredProvider("join-first", async (): Promise<DiscoveredChannel[]> => gate.promise), "join-unanswered": provider };
+
+          requestServiceReads(new Set(["join-first"]), deps);
+
+          await settle(SETTLE_TURNS);
+
+          checkLogin("join-unanswered");
+          requestAutomaticLoginCheck(provider, deps);
+          gate.resolve(ONE_CHANNEL);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("join-unanswered"), [ "checking", "unconfirmed" ], "the page heard the check start and its walk fail to confirm the login");
+
+          await fire(PRECACHE_RETRY_DELAY);
+
+          assert.deepEqual(statesOf("join-unanswered"), [ "checking", "unconfirmed", "confirmed" ], "and heard its re-attempt's verdict");
+          assert.deepEqual(automaticStatesOf("join-unanswered"), [], "while the automatic observer heard nothing");
+        });
+
+        test("an automatic request over a person's check still owed its re-attempt's answer takes it as theirs, and once nothing is owed a request is automatic",
+          async (t) => {
+
+            const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+            t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
+
+            // The person's check walks first and the joined check second, each failing, so the joined check earns the re-attempt whose read confirms the login.
+            let walksSeen = 0;
+
+            const provider = deferredProvider("join-owed", async (): Promise<DiscoveredChannel[]> => {
+
+              if(++walksSeen <= 2) {
+
+                throw new Error("The guide failed to render.");
+              }
+
+              return ONE_CHANNEL;
+            });
+
+            mockProviders = { "join-owed": provider };
+
+            checkLogin("join-owed");
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(statesOf("join-owed"), [ "checking", "unconfirmed" ], "precondition: the person's check is owed its re-attempt's answer");
+
+            requestAutomaticLoginCheck(provider, deps);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(statesOf("join-owed"), [ "checking", "unconfirmed", "checking", "unconfirmed" ], "the page heard the joined check start and fail");
+            assert.equal(info.mock.calls.filter((call) => call.arguments[0] === PERSON_UNCONFIRMED).length, 2, "each in a person's line");
+
+            await fire(PRECACHE_RETRY_DELAY);
+
+            assert.deepEqual(statesOf("join-owed").slice(4), ["confirmed"], "the page heard the re-attempt's verdict");
+            assert.deepEqual(automaticStatesOf("join-owed"), [], "and the automatic observer nothing");
+
+            requestAutomaticLoginCheck(provider, deps);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(automaticStatesOf("join-owed"), [ "checking", "confirmed" ], "a request once the person's check owes nothing is automatic");
+            assert.equal(statesOf("join-owed").length, 5, "and the page heard nothing of it");
+          });
+
+        test("an automatic request while the re-attempt pass walks another service takes as theirs a person's check that pass still owes an answer", async (t) => {
+
+          t.mock.method(LOG, "info", () => { /* The checks' result lines are not under test here. */ });
+          t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+          /* The pass owes the first service a plain re-attempt and the person's service its check's, in that order, and its fire takes its record out of the slot,
+           * so while it walks the first service the person's entry stands with the pass alone. The first service is in use, so the pass walks it, and its walk
+           * waits on the gate.
+           */
+          const gate = Promise.withResolvers<DiscoveredChannel[]>();
+          const first = deferredProvider("pass-first", async (): Promise<DiscoveredChannel[]> => gate.promise);
+          const owed = failingOnce("pass-owed", ONE_CHANNEL);
+
+          mockProviders = { "pass-first": first, "pass-owed": owed };
+          setServiceOrder(["pass-first"]);
+          armDeferredRetry(first, "rejected", deps);
+          checkLogin("pass-owed");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("pass-owed"), [ "checking", "unconfirmed" ], "precondition: the person's check could not confirm the login");
+
+          await fire(PRECACHE_RETRY_DELAY);
+
+          assert.equal(attempts["pass-first"], 1, "precondition: the pass walks the first service, with the person's still ahead of it");
+
+          requestAutomaticLoginCheck(owed, deps);
+          gate.resolve(ONE_CHANNEL);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("pass-owed"), [ "checking", "unconfirmed", "checking", "confirmed" ], "the page heard the joined check start and confirm");
+          assert.deepEqual(automaticStatesOf("pass-owed"), [], "and the automatic observer heard nothing");
+        });
+
+        test("a person's login end while an automatic check walks withholds the automatic answer, and the person's check answers from that walk's read",
+          async (t) => {
+
+            const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+            const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+            const gate = Promise.withResolvers<DiscoveredChannel[]>();
+            const provider = deferredProvider("withhold", async (): Promise<DiscoveredChannel[]> => gate.promise);
+
+            mockProviders = { withhold: provider };
+
+            requestAutomaticLoginCheck(provider, deps);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(automaticStatesOf("withhold"), ["checking"], "precondition: the automatic check walks");
+
+            checkLogin("withhold");
+            gate.resolve(ONE_CHANNEL);
+
+            await settle(SETTLE_TURNS);
+
+            assert.deepEqual(automaticStatesOf("withhold"), ["checking"], "the automatic check's answer was withheld");
+            assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "withhold"),
+              "and logged as withheld");
+            assert.ok(!info.mock.calls.some((call) => call.arguments[0] === AUTOMATIC_CONFIRMED), "so no automatic line is logged");
+            assert.deepEqual(statesOf("withhold"), ["confirmed"], "the person's check answered confirmed from the walk's read");
+          });
+
+        test("a person's login end while an announced automatic check waits on a held page starts the person's check unannounced, so the page hears Checking " +
+          "and then its verdict, on a bound of its own", async (t) => {
+
+          t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
+
+          const provider = deferredProvider("held-auto");
+
+          mockProviders = { "held-auto": provider };
+
+          const holding = holdPage(provider);
+
+          await settle(SETTLE_TURNS);
+
+          requestAutomaticLoginCheck(provider, deps);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(automaticStatesOf("held-auto"), ["checking"], "precondition: the automatic check started and waits for the other page");
+
+          clock.advance(heldPageWaitMs() / 2);
+          checkLogin("held-auto");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("held-auto"), [], "the person's check, queued unannounced, has not started");
+
+          clock.advance(heldPageWaitMs() / 2);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("held-auto"), ["checking"], "the automatic check's lapse answered nothing, and the person's check started at its own turn");
+          assert.deepEqual(automaticStatesOf("held-auto"), ["checking"], "while the automatic observer heard nothing more");
+
+          clock.advance(heldPageWaitMs() - 1);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("held-auto"), ["checking"], "the person's check waits out a bound of its own");
+
+          clock.advance(1);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("held-auto"), [ "checking", "unconfirmed" ], "and its own lapse answers it");
+
+          holding.release();
+          await holding.session;
+          await settle(SETTLE_TURNS);
+        });
+
+        test("an automatic request during a shutdown queues nothing, and one with no browser answers unconfirmed at once to the automatic observer", async (t) => {
+
+          t.mock.method(LOG, "debug", () => { /* The answer's line is not under test here. */ });
+
+          const provider = deferredProvider("auto-gone");
+
+          mockProviders = { "auto-gone": provider };
+
+          requestAutomaticLoginCheck(provider, { ...deps, isGracefulShutdown: (): boolean => true });
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(automaticStatesOf("auto-gone"), [], "the shutdown queued and told nothing");
+
+          browserConnected = false;
+          requestAutomaticLoginCheck(provider, deps);
+          browserConnected = true;
+
+          assert.deepEqual(automaticStatesOf("auto-gone"), ["unconfirmed"], "with no browser the check answered unconfirmed at once");
+          assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and earned its re-attempt");
+          assert.deepEqual(attempts, {}, "having read nothing");
+          assert.deepEqual(checks, [], "and the page's observer heard nothing");
+        });
       });
     });
   });

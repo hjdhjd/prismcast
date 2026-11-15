@@ -6,13 +6,14 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEnt
   SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
-import { getServiceOrder, isServiceTagEnabled } from "../config/services.ts";
+import { getServiceOrder, isAutomaticLoginEnabled, isServiceTagEnabled } from "../config/services.ts";
 import { resolveMatchSelector, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
 import { StreamLimitError } from "./streamLimit.ts";
+import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { coxProvider } from "./tuning/cox.ts";
 import { directvProvider } from "./tuning/directv.ts";
 import { fiosProvider } from "./tuning/fios.ts";
@@ -23,6 +24,7 @@ import { hboProvider } from "./tuning/hbo.ts";
 import { huluProvider } from "./tuning/hulu.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { isPageWaitError } from "./pageWait.ts";
+import { listStreamPages } from "../streaming/registry.ts";
 import { registerProviderModuleProfile } from "../config/sites.ts";
 import { slingProvider } from "./tuning/sling.ts";
 import { spectrumProvider } from "./tuning/spectrum.ts";
@@ -261,6 +263,42 @@ export function isProviderInUse(provider: ProviderModule): boolean {
   }
 
   return getDomainAuthState(resolveProviderAuthDomain(provider)) !== null;
+}
+
+/**
+ * The reads the rule of a stream on a provider makes, of the stream registry's entries and of the provider registry's domain match.
+ */
+interface ProviderStreamReads {
+
+  readonly getAllStreams: () => readonly StreamRegistryEntry[];
+  readonly getProvidersForDomain: typeof getProvidersForDomain;
+}
+
+/**
+ * Reports whether a stream holds a page on a provider's site, the page it plays or one still tuning, and is the one statement of that rule. The match is the
+ * provider registry's domain match over each page the stream holds, as the registry's page reader names them, so a pending stream counts before its page exists
+ * and an attempt a failover or a head start is tuning on the provider counts beside the page the stream plays elsewhere. The caller hands in its injected reads,
+ * so a gate built on the rule is read over the doubles its own dependencies carry.
+ * @param slug - The provider's slug.
+ * @param reads - The caller's reads of the stream registry and of the provider registry's domain match.
+ * @returns True when a stream holds a page on the provider's site.
+ */
+export function isProviderStreaming(slug: string, reads: ProviderStreamReads): boolean {
+
+  const onProvider = (url: string): boolean => reads.getProvidersForDomain(extractDomain(url)).some((candidate) => candidate.slug === slug);
+
+  return reads.getAllStreams().some((entry) => listStreamPages(entry).some(({ url }) => onProvider(url)));
+}
+
+/**
+ * Reports whether Chrome's one-time approval of saved-login requests is needed, and is the one statement of that rule: it is needed while any provider whose
+ * route asks Chrome for its saved login has its automatic login on. The rule reads the setting alone and never a provider's login state, so a health mark never
+ * moves it. Each browser launch seeds the profile from it, and the restart tick compares it with what the running browser was launched with.
+ * @returns True when a provider declaring the "askChrome" route has its automatic login on.
+ */
+export function needsSavedLoginApproval(): boolean {
+
+  return providerModules.some((provider) => (provider.automaticLogin === "askChrome") && isAutomaticLoginEnabled(provider.slug));
 }
 
 /**

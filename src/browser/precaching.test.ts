@@ -33,7 +33,7 @@ import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStr
 import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
+import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
@@ -345,12 +345,35 @@ describe("recordDiscoveryOutcome", () => {
     assert.equal(warn.mock.calls.length, 1, "the overlay is reported at WARN");
   });
 
-  test("an empty result classified unknown changes no state and does not warn", async (t) => {
+  test("an empty result classified as a provider page asking a person for something besides a login marks the domain carrying the ask and reads as logged out",
+    async (t) => {
+
+      /* Traced path: channels.length === 0 -> classifyBlockedPage returns authWall carrying the ask through the provider's declared ask page -> the recorder's
+       * authWall case marks the domain with that ask and warns in the login wall's own words, the evidence naming the page.
+       */
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const provider = makeProvider({ authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.case-ask.test/onboarding/zipcode" }] },
+        guideUrl: "https://www.case-ask.test/guide" });
+
+      const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://www.case-ask.test/onboarding/zipcode?step=1"), recorderDeps);
+
+      assert.equal(verdict, "loggedOut", "the ask page reads as logged out");
+      assert.deepEqual(getDomainAuthState("case-ask.test"), { ask: "zipCode", status: "needsLogin", timestamp: BASE_TIME_MS }, "the mark carries the ask");
+
+      const [ message, ...args ] = warn.mock.calls[0]?.arguments ?? [];
+
+      assert.equal(format(message, ...args), "Stub Service returned no channels because it needs you to log in (the landed URL matches a provider page that needs a " +
+        "person at www.case-ask.test/onboarding/zipcode). Log in to Stub Service from the alert at the top of PrismCast's web page, or from any Stub Service " +
+        "channel's login icon in the channel table.", "the warning reads as a login wall's, its evidence naming the page");
+    });
+
+  test("an empty result classified unknown changes no state, does not warn, and names the page at debug", async (t) => {
 
     /* Traced path: channels.length === 0 -> no indicators, no consent, no sign-in containers (the collector probe returns []) -> unknown case: debug-only, no
-     * mutation. An unexplained empty walk is not evidence of anything.
+     * mutation. An unexplained empty walk is not evidence of anything, and its debug line names the page the read landed on, without its query.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const provider = makeProvider({ guideUrl: "https://www.case-unknown.test/guide" });
     const page = makePage("https://www.case-unknown.test/guide", (arg) => {
 
@@ -366,6 +389,8 @@ describe("recordDiscoveryOutcome", () => {
     assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "a page that explains nothing confirms nothing");
     assert.equal(getDomainAuthState("case-unknown.test"), null, "no auth state change on unknown");
     assert.equal(warn.mock.calls.length, 0, "no WARN on unknown");
+    assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "precache", "%s returned no channels and the page at %s did not classify as a login wall or " +
+      "consent overlay; leaving domain auth unchanged.", "Stub Service", "www.case-unknown.test/guide" ]], "the debug line names the service and the page");
   });
 
   test("a non-empty result with no validatePrecache marks the domain verified (today's semantics)", async () => {
@@ -388,6 +413,18 @@ describe("recordDiscoveryOutcome", () => {
       "a walk the validator accepts confirms the login");
 
     assert.deepEqual(getDomainAuthState("case-validated.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified through the validator");
+  });
+
+  test("an accepted walk's verified mark leaves the record of an automatic login attempt on the domain standing", async () => {
+
+    // Only a confirmed login check lifts a record, so the verified mark the recorder makes, which replaces the domain's entry whole, leaves it as it stands.
+    const provider = makeProvider({ guideUrl: "https://www.case-attempt.test/guide" });
+
+    assert.equal(await recordLoginAttempt("case-attempt.test"), true, "precondition: the record landed");
+    assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-attempt.test/guide"), recorderDeps), "confirmed",
+      "precondition: the walk confirmed the login");
+    assert.equal(getDomainAuthState("case-attempt.test")?.status, "verified", "precondition: the walk marked the domain verified");
+    assert.equal(await recordLoginAttempt("case-attempt.test"), false, "and the record still stands");
   });
 
   test("a non-empty result failing validatePrecache leaves a standing needs-sign-in flag as it stands", async () => {

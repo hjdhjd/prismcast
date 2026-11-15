@@ -30,9 +30,10 @@
  *   - getExecutablePath (the env-var-or-search executable resolver)
  *   - emitCurrentSystemStatus (the status emitter wrapper - we drain the resulting SSE event)
  *   - composeSystemStatus (the pure status composition the emitter wrapper calls, driven with a connected browser double)
- *   - seedProfilePreferences (the profile Preferences merge that enables Chrome's extension developer mode)
+ *   - seedProfilePreferences (the profile Preferences merge that enables Chrome's extension developer mode and sets or removes its saved-login approval through
+ *     a renamed write)
  *   - isBrowserIdleForRestart (the pure cause-specific idleness decision both restart guards read)
- *   - decideRestartQuietPeriod (the pure maintenance quiet-period decision the restart check's tick carries out)
+ *   - decideRestartQuietPeriod (the pure quiet-period decision the restart check's tick carries out)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
  *   - defaultBrowserAdapterPorts (the production Chrome-facing ports, read member by member against the functions the module wires in)
  *   - capability detection's late results (a probe page and a GPU session that land after their bound gave up, closed and detached as they land, driven
@@ -40,7 +41,8 @@
  *   - createBrowserAdapter (the lifecycle core over recording ports and capture-browser doubles: the launch sequence's order, the mark that settles only once its
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
- *     clear in place tells, and the containment of a throw from that observer or from the ready observer)
+ *     clear in place tells, the containment of a throw from that observer or from the ready observer, the saved-login approval each launch seeds and records,
+ *     and the quiet-period countdown a moved approval rule or the browser's age makes due)
  *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync, the shared window's renewal and the resting
  *     tab's successor on the adapter it installs
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
@@ -61,8 +63,8 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
   installBrowserAdapter, installStreamPageLogging,
-  isBrowserConnected, isBrowserIdleForRestart, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
-  noteSharedWindow,
+  isBrowserConnected, isBrowserIdleForRestart, isGracefulShutdown, isSavedLoginApprovalOn, makeFocusReaffirmCallback, noteBrowserCaptureImpaired,
+  noteBrowserCaptureRestored, noteSharedWindow,
   observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow,
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
@@ -71,8 +73,8 @@ import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamContext, runWi
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
@@ -2520,7 +2522,7 @@ describe("seedProfilePreferences", () => {
 
       const profileDir = path.join(dir, "chromedata");
 
-      seedProfilePreferences(profileDir);
+      seedProfilePreferences(profileDir, false);
 
       const preferencesPath = path.join(profileDir, "Default", "Preferences");
 
@@ -2545,7 +2547,7 @@ describe("seedProfilePreferences", () => {
       profile: { name: "Person 1" }
     }));
 
-    seedProfilePreferences(profileDir);
+    seedProfilePreferences(profileDir, false);
 
     const written = JSON.parse(readFileSync(path.join(profileDir, "Default", "Preferences"), "utf8")) as {
       extensions: { settings: { abcdef: { state: number } }; ui: { developer_mode: boolean; other_flag: number } };
@@ -2569,8 +2571,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, original);
 
-    seedProfilePreferences(profileDir);
-
+    assert.equal(seedProfilePreferences(profileDir, false), false, "a profile asked for no approval holds none");
     assert.equal(readFileSync(preferencesPath, "utf8"), original, "an already-seeded profile is left byte-identical");
   });
 
@@ -2585,7 +2586,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, "{ this is not json");
 
-    assert.doesNotThrow(() => seedProfilePreferences(profileDir));
+    assert.doesNotThrow(() => seedProfilePreferences(profileDir, false));
 
     assert.equal(readFileSync(preferencesPath, "utf8"), "{ this is not json", "the unparseable file is left untouched");
     assert.equal(warn.mock.callCount(), 1, "exactly one warning is emitted");
@@ -2602,7 +2603,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, "[]");
 
-    assert.doesNotThrow(() => seedProfilePreferences(profileDir));
+    assert.doesNotThrow(() => seedProfilePreferences(profileDir, false));
 
     assert.equal(readFileSync(preferencesPath, "utf8"), "[]", "the unusable file is left untouched");
     assert.equal(warn.mock.callCount(), 1, "exactly one warning is emitted");
@@ -2618,7 +2619,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, JSON.stringify({ extensions: "unexpected", profile: { name: "Person 1" } }));
 
-    assert.doesNotThrow(() => seedProfilePreferences(profileDir));
+    assert.doesNotThrow(() => seedProfilePreferences(profileDir, false));
 
     const written = JSON.parse(readFileSync(preferencesPath, "utf8")) as { extensions: { ui: { developer_mode: boolean } }; profile: { name: string } };
 
@@ -2636,7 +2637,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, JSON.stringify({ extensions: [], profile: { name: "Person 1" } }));
 
-    assert.doesNotThrow(() => seedProfilePreferences(profileDir));
+    assert.doesNotThrow(() => seedProfilePreferences(profileDir, false));
 
     const written = JSON.parse(readFileSync(preferencesPath, "utf8")) as { extensions: { ui: { developer_mode: boolean } }; profile: { name: string } };
 
@@ -2653,7 +2654,7 @@ describe("seedProfilePreferences", () => {
     mkdirSync(path.join(profileDir, "Default"), { recursive: true });
     writeFileSync(preferencesPath, JSON.stringify({ extensions: { settings: { abcdef: { state: 1 } }, ui: null } }));
 
-    assert.doesNotThrow(() => seedProfilePreferences(profileDir));
+    assert.doesNotThrow(() => seedProfilePreferences(profileDir, false));
 
     const written = JSON.parse(readFileSync(preferencesPath, "utf8")) as {
       extensions: { settings: { abcdef: { state: number } }; ui: { developer_mode: boolean } };
@@ -2661,6 +2662,158 @@ describe("seedProfilePreferences", () => {
 
     assert.equal(written.extensions.ui.developer_mode, true, "the flag was seeded into a rebuilt ui branch");
     assert.equal(written.extensions.settings.abcdef.state, 1, "the sibling branch inside extensions survives");
+  });
+
+  /* The rows below read Chrome's saved-login approval, which the seed sets while a service that asks Chrome has automatic login on and removes otherwise. Each
+   * reads the answer the seed gives, which is whether the preferences as it leaves them hold the approval, beside the file itself.
+   */
+
+  // The preferences these rows read back: developer mode, and the approval as the profile branch records it beside the branch's other keys.
+  interface ApprovalPreferences {
+
+    extensions: { ui: { developer_mode: boolean } };
+    profile?: { name?: string; was_auto_sign_in_first_run_experience_shown?: boolean };
+  }
+
+  // The permission bits of a file's mode.
+  const modeOf = (filePath: string): number => statSync(filePath).mode & 0o777;
+
+  test("seeds the approval into a profile Chrome has never launched, in a new file only its owner can read, leaving nothing beside it", async () => {
+
+    await withTempDir(async (dir) => {
+
+      const profileDir = path.join(dir, "chromedata");
+      const preferencesPath = path.join(profileDir, "Default", "Preferences");
+
+      assert.equal(seedProfilePreferences(profileDir, true), true, "the seed answers that the profile holds the approval");
+
+      const written = JSON.parse(readFileSync(preferencesPath, "utf8")) as ApprovalPreferences;
+
+      assert.equal(written.extensions.ui.developer_mode, true, "developer mode is seeded beside it");
+      assert.equal(written.profile?.was_auto_sign_in_first_run_experience_shown, true, "the approval is seeded");
+      assert.equal(modeOf(preferencesPath), 0o600, "a new file is written for its owner alone");
+      assert.deepEqual(readdirSync(path.dirname(preferencesPath)), ["Preferences"], "the renamed write leaves no temporary file behind");
+    });
+  });
+
+  test("adds the approval to a seeded profile and removes it again, keeping every other preference in the profile branch", () => {
+
+    const profileDir = path.join(tempDataDir, "approval-toggle-profile");
+    const preferencesPath = path.join(profileDir, "Default", "Preferences");
+
+    mkdirSync(path.join(profileDir, "Default"), { recursive: true });
+    writeFileSync(preferencesPath, JSON.stringify({ extensions: { ui: { "developer_mode": true } }, profile: { name: "Person 1" } }));
+
+    assert.equal(seedProfilePreferences(profileDir, true), true, "a profile asked for the approval holds it");
+
+    const added = JSON.parse(readFileSync(preferencesPath, "utf8")) as ApprovalPreferences;
+
+    assert.equal(added.profile?.was_auto_sign_in_first_run_experience_shown, true, "the approval was added though developer mode needed nothing");
+    assert.equal(added.profile.name, "Person 1", "the profile branch keeps its other keys");
+
+    assert.equal(seedProfilePreferences(profileDir, false), false, "and once asked for none, it holds none");
+
+    const removed = JSON.parse(readFileSync(preferencesPath, "utf8")) as ApprovalPreferences;
+
+    assert.ok(removed.profile, "the profile branch stays");
+    assert.equal(Object.hasOwn(removed.profile, "was_auto_sign_in_first_run_experience_shown"), false, "the approval was removed");
+    assert.equal(removed.profile.name, "Person 1", "and the branch's other keys survive its removal");
+    assert.equal(removed.extensions.ui.developer_mode, true, "while developer mode stays seeded");
+  });
+
+  test("removes an approval a person gave, even one Chrome recorded as false, since only a missing key reads as no approval", () => {
+
+    const profileDir = path.join(tempDataDir, "approval-false-profile");
+    const preferencesPath = path.join(profileDir, "Default", "Preferences");
+
+    mkdirSync(path.join(profileDir, "Default"), { recursive: true });
+    writeFileSync(preferencesPath, JSON.stringify({ extensions: { ui: { "developer_mode": true } }, profile: { "was_auto_sign_in_first_run_experience_shown": false } }));
+
+    assert.equal(seedProfilePreferences(profileDir, false), false);
+
+    const written = JSON.parse(readFileSync(preferencesPath, "utf8")) as ApprovalPreferences;
+
+    assert.equal(Object.hasOwn(written.profile ?? {}, "was_auto_sign_in_first_run_experience_shown"), false, "the recorded key was removed");
+  });
+
+  test("does not rewrite the file when developer mode and the approval are already in place", () => {
+
+    // The second steady state: a profile seeded while a service asks Chrome. The file is indented, a shape JSON.stringify as the seed calls it never produces,
+    // so any rewrite would show in its bytes.
+    const profileDir = path.join(tempDataDir, "approval-seeded-profile");
+    const preferencesPath = path.join(profileDir, "Default", "Preferences");
+    const original = JSON.stringify({ extensions: { ui: { "developer_mode": true } }, profile: { "was_auto_sign_in_first_run_experience_shown": true } }, null, 2);
+
+    mkdirSync(path.join(profileDir, "Default"), { recursive: true });
+    writeFileSync(preferencesPath, original);
+
+    assert.equal(seedProfilePreferences(profileDir, true), true, "a profile asked for the approval it already holds still holds it");
+    assert.equal(readFileSync(preferencesPath, "utf8"), original, "an already-seeded profile is left byte-identical");
+  });
+
+  test("keeps an existing file's permissions across the renamed write", () => {
+
+    const profileDir = path.join(tempDataDir, "permissions-profile");
+    const preferencesPath = path.join(profileDir, "Default", "Preferences");
+
+    mkdirSync(path.join(profileDir, "Default"), { recursive: true });
+    writeFileSync(preferencesPath, JSON.stringify({ profile: { name: "Person 1" } }));
+    chmodSync(preferencesPath, 0o640);
+
+    assert.equal(seedProfilePreferences(profileDir, true), true);
+    assert.equal(modeOf(preferencesPath), 0o640, "the replacement takes the permissions of the file it replaced");
+    assert.deepEqual(readdirSync(path.dirname(preferencesPath)), ["Preferences"], "and leaves no temporary file behind");
+  });
+
+  test("answers what the file held when the write fails, with one warning and the file as it was", (t) => {
+
+    // A Default directory the process cannot write to refuses the temporary file, so the seed's write fails before anything reaches the file Chrome reads.
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const cases = [
+      { approval: false, label: "a profile that held the approval still holds it when its removal fails", recorded: true },
+      { approval: true, label: "a profile that held none still holds none when the approval's write fails", recorded: false }
+    ];
+
+    for(const [ index, { approval, label, recorded } ] of cases.entries()) {
+
+      const profileDir = path.join(tempDataDir, "unwritable-profile-" + String(index));
+      const defaultDir = path.join(profileDir, "Default");
+      const preferencesPath = path.join(defaultDir, "Preferences");
+      const original = JSON.stringify({ extensions: { ui: { "developer_mode": true } }, profile: { "was_auto_sign_in_first_run_experience_shown": recorded } });
+
+      mkdirSync(defaultDir, { recursive: true });
+      writeFileSync(preferencesPath, original);
+      chmodSync(defaultDir, 0o500);
+
+      try {
+
+        assert.equal(seedProfilePreferences(profileDir, approval), recorded, label);
+        assert.equal(readFileSync(preferencesPath, "utf8"), original, "the file is left as it was");
+      } finally {
+
+        chmodSync(defaultDir, 0o700);
+      }
+    }
+
+    assert.equal(warn.mock.callCount(), cases.length, "each failed write warns once");
+  });
+
+  test("answers false when it cannot read the file, whatever it was asked", (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const profileDir = path.join(tempDataDir, "unreadable-approval-profile");
+    const preferencesPath = path.join(profileDir, "Default", "Preferences");
+
+    mkdirSync(path.join(profileDir, "Default"), { recursive: true });
+    writeFileSync(preferencesPath, "{ this is not json");
+
+    assert.equal(seedProfilePreferences(profileDir, true), false, "an unparseable file holds no approval the seed can vouch for");
+
+    writeFileSync(preferencesPath, "[]");
+
+    assert.equal(seedProfilePreferences(profileDir, true), false, "and neither does a file that is not an object");
+    assert.equal(readFileSync(preferencesPath, "utf8"), "[]", "the unusable file is left untouched");
+    assert.equal(warn.mock.callCount(), 2, "each unreadable file warns once");
   });
 });
 
@@ -2857,6 +3010,23 @@ describe("isBrowserIdleForRestart", () => {
     assert.equal(isBrowserIdleForRestart("impairment", waitingTune), true, "the repair the waiting tune needs is not blocked by the waiting tune");
     assert.equal(isBrowserIdleForRestart("maintenance", waitingTune), false, "while housekeeping still defers to it");
   });
+
+  test("approval waits as maintenance does, for an empty registry and no page held in flight", () => {
+
+    assert.equal(isBrowserIdleForRestart("approval", { establishedStreams: false, inFlightPages: 0, streamCount: 0 }), true,
+      "an empty registry with no page in flight is the only state an approval restart runs in");
+    assert.equal(isBrowserIdleForRestart("approval", { establishedStreams: false, inFlightPages: 0, streamCount: 1 }), false,
+      "the deciding row's pending entry defers it, where the repair's rule would not");
+    assert.equal(isBrowserIdleForRestart("approval", { establishedStreams: false, inFlightPages: 1, streamCount: 0 }), false,
+      "and so does a background page held in flight");
+  });
+
+  test("maintenance waits for a background page held in flight to close", () => {
+
+    // A guide read or a login check holds its page in flight with no stream registered, and closing Chrome under it would end the person's read or check.
+    assert.equal(isBrowserIdleForRestart("maintenance", { establishedStreams: false, inFlightPages: 1, streamCount: 0 }), false,
+      "a page in flight defers scheduled maintenance");
+  });
 });
 
 // BROWSER_MAX_AGE is module-private, so the rows state its value rather than reaching for the constant, and go red against a threshold that moves without them.
@@ -2864,23 +3034,23 @@ const MAX_AGE = 6 * 60 * 60 * 1000;
 
 describe("decideRestartQuietPeriod", () => {
 
-  test("a browser younger than the maximum age leaves the countdown as it stands, whatever the registry holds", () => {
+  test("with no restart due, the countdown is left as it stands, whatever the registry holds", () => {
 
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE - 1, quietPending: false, streamCount: 0 }), "skip", "an idle young browser starts no countdown");
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE - 1, quietPending: true, streamCount: 1 }), "skip", "and a busy one cancels nothing");
+    assert.equal(decideRestartQuietPeriod({ due: false, quietPending: false, streamCount: 0 }), "skip", "an idle browser with nothing due starts no countdown");
+    assert.equal(decideRestartQuietPeriod({ due: false, quietPending: true, streamCount: 1 }), "skip", "and a busy one cancels nothing");
   });
 
-  test("an old browser with an empty registry starts the countdown once", () => {
+  test("with a restart due and an empty registry, the countdown starts once", () => {
 
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: false, streamCount: 0 }), "arm", "the threshold itself is old enough");
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: true, streamCount: 0 }), "skip", "a countdown already running is left to run");
+    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: false, streamCount: 0 }), "arm", "a due restart starts the countdown");
+    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: true, streamCount: 0 }), "skip", "a countdown already running is left to run");
   });
 
-  test("an old browser with streams registered cancels a running countdown and starts none", () => {
+  test("with a restart due and streams registered, a running countdown is cancelled and none starts", () => {
 
     // A stream that starts during the quiet period resets the countdown, so the next empty tick starts it afresh rather than resuming one that had partly elapsed.
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: true, streamCount: 1 }), "cancel", "a running countdown is cancelled");
-    assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: false, streamCount: 1 }), "skip", "with none running there is nothing to cancel");
+    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: true, streamCount: 1 }), "cancel", "a running countdown is cancelled");
+    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: false, streamCount: 1 }), "skip", "with none running there is nothing to cancel");
   });
 });
 
@@ -3032,6 +3202,12 @@ interface AdapterWorld {
   // How many times a clear of a capture impairment told the capture-restored observer port.
   restoredObserverCalls: number;
 
+  // What the profile seed answers about the approval, for a row that stands a seed that cannot write; null answers what was asked, as a seed that writes does.
+  seedAnswer: Nullable<boolean>;
+
+  // What each launch asked the profile seed for about Chrome's saved-login approval, in launch order.
+  readonly seeded: boolean[];
+
   // A hold the teardown awaits while it is set, so a row can stand a close or a restart inside its drain.
   teardownHold: Nullable<Promise<void>>;
 }
@@ -3138,9 +3314,12 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
       world.recheckCalls++;
     },
-    seedProfile: (): void => {
+    seedProfile: (_profileDir: string, approval: boolean): boolean => {
 
       upcoming().timeline.push("seedProfile");
+      world.seeded.push(approval);
+
+      return world.seedAnswer ?? approval;
     },
     streamTerminator: options.streamTerminator ?? ((): void => {
 
@@ -3159,7 +3338,7 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
   };
 
   const world: AdapterWorld = { adapter: createBrowserAdapter(ports), clock, doubles, installHold: null, launchHold: null, launched: 0, probeHold: null,
-    recheckCalls: 0, restoredObserverCalls: 0, teardownHold: null };
+    recheckCalls: 0, restoredObserverCalls: 0, seedAnswer: null, seeded: [], teardownHold: null };
 
   return world;
 }
@@ -3203,6 +3382,7 @@ describe("createBrowserAdapter", () => {
   afterEach(() => {
 
     CONFIG.browser.executablePath = originalExecutablePath;
+    CONFIG.channels.automaticLoginServices = [];
   });
 
   test("a launch runs every step in order and publishes the browser it built", async () => {
@@ -3662,6 +3842,9 @@ describe("createBrowserAdapter", () => {
   // A terminator for the rows below, none of which registers a stream, so a readiness loss reaching it terminates nothing.
   const NO_STREAMS = { streamTerminator: (): void => { /* These rows register no stream. */ } };
 
+  // BROWSER_RESTART_QUIET_PERIOD is module-private, so the rows state its value (5 minutes) rather than reaching for the constant.
+  const QUIET_PERIOD_MS = 300000;
+
   // A day's step back on the wall reading, as a system clock change moves it. TestClock moves its monotonic reading on a forward step alone, so the step holds the
   // world's wall and monotonic readings apart.
   const WALL_STEP_BACK_MS = 86400000;
@@ -3770,8 +3953,6 @@ describe("createBrowserAdapter", () => {
      * steps back, so an age taken from now() would read negative and arm nothing. The registry the tick arms on is disposed once the tick has run, so the row reads
      * what it armed off the clock's request ledger, which keeps a timer its disposal cancelled.
      */
-    // BROWSER_RESTART_QUIET_PERIOD is module-private, so the row states its value (5 minutes) rather than reaching for the constant.
-    const quietPeriodMs = 300000;
     const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
 
     await world.adapter.acquire("page");
@@ -3784,7 +3965,199 @@ describe("createBrowserAdapter", () => {
 
     await tickRestartCheck(world, world.clock);
 
-    assert.deepEqual(world.clock.requested.slice(requested), [quietPeriodMs], "the tick armed the quiet period and nothing else");
+    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the tick armed the quiet period and nothing else");
+  });
+
+  test("a tick one millisecond short of the maximum age arms nothing", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+
+    await world.adapter.acquire("page");
+
+    assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
+    world.clock.advance(MAX_AGE - 1);
+
+    const requested = world.clock.requested.length;
+
+    await tickRestartCheck(world, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [], "a browser short of the maximum age with its approval as launched has no restart due");
+  });
+
+  /* The quiet-period countdown a moved saved-login approval rule makes due. Each row ticks on a registry it keeps over the world's clock, so the countdown the
+   * tick arms is still there to fire when the row advances the clock through the quiet period, and reads a restart off the retiring double's teardown and the
+   * restart's line. The rule reads the running setting, which each row moves and the describe's hook restores.
+   */
+  const APPROVAL_LINE = "Restarting the browser so the automatic login setting takes effect (uptime: %sh %sm).";
+  const MAINTENANCE_LINE = "Restarting browser for scheduled maintenance (uptime: %sh %sm).";
+
+  // How many times the info mock logged the given line.
+  const countLines = (info: { mock: { calls: readonly { arguments: readonly unknown[] }[] } }, line: string): number => {
+
+    return info.mock.calls.filter((call) => call.arguments[0] === line).length;
+  };
+
+  test("a moved approval rule with an empty registry arms one countdown, whose fire restarts the browser once for the approval", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const retiring = firstOf(world.doubles);
+    const relaunched = nthOf(world.doubles, 1);
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    await world.adapter.acquire("page");
+
+    assert.deepEqual(world.seeded, [false], "precondition: the launch seeded no approval while automatic login is off for every service");
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+
+    const requested = world.clock.requested.length;
+
+    world.adapter.checkRestart(timers, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the moved rule armed the quiet period and nothing else");
+
+    world.clock.advance(QUIET_PERIOD_MS);
+    await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+
+    assert.equal(countLines(info, APPROVAL_LINE), 1, "the fire restarted the browser once, for the approval");
+    assert.equal(retiring.timeline.filter((step) => step === "terminateChrome").length, 1, "tearing the running browser down once");
+    assert.deepEqual(world.seeded, [ false, true ], "and the relaunch seeded the approval the rule now reads");
+    assert.equal(world.adapter.savedLoginApprovalHeld(), true, "which the profile holds");
+  });
+
+  test("a moved approval rule with a stream registered arms no countdown", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+    const entry = makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "approval-channel" } });
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    await world.adapter.acquire("page");
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    registerStream(entry);
+
+    try {
+
+      const requested = world.clock.requested.length;
+
+      world.adapter.checkRestart(timers, world.clock);
+
+      assert.deepEqual(world.clock.requested.slice(requested), [], "the restart waits for the stream rather than counting down under it");
+    } finally {
+
+      unregisterStream(entry.id);
+    }
+  });
+
+  test("a page held in flight when the countdown fires aborts the restart, and the next tick arms the countdown afresh", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const retiring = firstOf(world.doubles);
+    const held = fakePage();
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    await world.adapter.acquire("page");
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    world.adapter.checkRestart(timers, world.clock);
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      world.clock.advance(QUIET_PERIOD_MS);
+      await immediate();
+
+      assert.equal(countLines(info, APPROVAL_LINE), 0, "the fire found a background page in use and restarted nothing");
+      assert.ok(!retiring.timeline.includes("terminateChrome"), "so the running browser stands");
+      assert.equal(world.adapter.current(), retiring.browser, "and stays published");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+
+    const requested = world.clock.requested.length;
+
+    world.adapter.checkRestart(timers, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the next tick arms a fresh quiet period");
+  });
+
+  test("a rule moved back during the countdown makes its fire restart nothing", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const retiring = firstOf(world.doubles);
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    await world.adapter.acquire("page");
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    world.adapter.checkRestart(timers, world.clock);
+    CONFIG.channels.automaticLoginServices = [];
+
+    world.clock.advance(QUIET_PERIOD_MS);
+    await immediate();
+
+    assert.equal(countLines(info, APPROVAL_LINE), 0, "the running browser was launched as the rule now reads");
+    assert.ok(!retiring.timeline.includes("terminateChrome"), "so nothing was torn down");
+    assert.equal(world.adapter.current(), retiring.browser, "and the browser stays published");
+  });
+
+  test("an old browser with a moved approval rule restarts once, for the approval, and the fresh browser's next tick arms nothing", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const retiring = firstOf(world.doubles);
+    const relaunched = nthOf(world.doubles, 1);
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    await world.adapter.acquire("page");
+
+    assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
+    world.clock.advance(MAX_AGE);
+    CONFIG.channels.automaticLoginServices = ["xfinity"];
+    world.adapter.checkRestart(timers, world.clock);
+
+    world.clock.advance(QUIET_PERIOD_MS);
+    await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+
+    assert.equal(countLines(info, APPROVAL_LINE), 1, "the one restart ran for the approval");
+    assert.equal(countLines(info, MAINTENANCE_LINE), 0, "and no maintenance restart ran beside it");
+    assert.equal(retiring.timeline.filter((step) => step === "terminateChrome").length, 1, "the old browser was torn down once");
+
+    const requested = world.clock.requested.length;
+
+    world.adapter.checkRestart(timers, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [], "the fresh browser is young and was launched as the rule reads, so nothing is due");
+  });
+
+  test("a seed that could not write the approval makes no restart due, so no restart loop follows", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+
+    using timers = new TimerRegistry({ clock: world.clock });
+
+    world.seedAnswer = false;
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+
+    await world.adapter.acquire("page");
+
+    assert.deepEqual(world.seeded, [true], "the launch asked the seed for the approval the rule reads");
+    assert.equal(world.adapter.savedLoginApprovalHeld(), false, "and records that the profile does not hold it");
+
+    const requested = world.clock.requested.length;
+
+    world.adapter.checkRestart(timers, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [], "the rule reads what the launch asked for, so no restart is due");
   });
 
   test("a tick relaunches a marked browser once its hold is released, and re-checks nothing", async () => {
@@ -4068,6 +4441,7 @@ describe("the facades with no adapter installed", () => {
     assert.equal(getBrowserInstance(), null, "no browser");
     assert.equal(getCaptureImpairment(), null, "no impairment");
     assert.equal(isBrowserConnected(), false, "not connected");
+    assert.equal(isSavedLoginApprovalOn(), false, "no saved-login approval");
     assert.deepEqual(await getBrowserPages(), [], "no pages");
 
     await assert.doesNotReject(cleanupStalePages(0), "the stale-page sweep has nothing to sweep");

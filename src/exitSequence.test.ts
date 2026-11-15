@@ -34,6 +34,7 @@ import { releaseInstanceSlot } from "./instanceSlot.ts";
 import { saveResumeState } from "./streaming/hlsResume.ts";
 import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
+import { stopAutomaticLogin } from "./browser/automaticLogin.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
 import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
@@ -53,8 +54,8 @@ const INIT_VERSION = 3;
 type AsyncPort = "closeBrowser" | "closeMainServer" | "disposeBackgroundServices" | "flushHealthStateNow" | "shutdownFileLogger" | "stopHdhrServer";
 
 // The ports whose steps the sequence catches, through the step runner or the synchronous guard, any of which a row can make throw.
-type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "scheduleRelaunch" | "stopPrecaching" | "stopSessionRenewal" |
-  "terminateStream";
+type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "scheduleRelaunch" | "stopAutomaticLogin" | "stopPrecaching" |
+  "stopSessionRenewal" | "terminateStream";
 
 // The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
 const FAILURE_LINE = "The %s failed during shutdown: %s. Shutdown continues.";
@@ -66,6 +67,7 @@ const CAUGHT_STEPS: readonly { readonly name: string; readonly port: CaughtPort 
   { name: "background services disposal", port: "disposeBackgroundServices" },
   { name: "precache stop", port: "stopPrecaching" },
   { name: "session renewal stop", port: "stopSessionRenewal" },
+  { name: "automatic login stop", port: "stopAutomaticLogin" },
   { name: "resume state save", port: "saveResumeState" },
   { name: "stream termination", port: "terminateStream" },
   { name: "health flush", port: "flushHealthStateNow" },
@@ -194,6 +196,10 @@ function makeSequenceRig({ held = {}, overrides = {}, streams = [], throwing }: 
         record("setGracefulShutdown", value);
       },
       shutdownFileLogger: asyncPort("shutdownFileLogger"),
+      stopAutomaticLogin: (): void => {
+
+        record("stopAutomaticLogin");
+      },
       stopHdhrServer: asyncPort("stopHdhrServer"),
       stopPrecaching: (): void => {
 
@@ -291,6 +297,7 @@ describe("runExitSequence", () => {
       { name: "disposeBackgroundServices", received: [] },
       { name: "stopPrecaching", received: [] },
       { name: "stopSessionRenewal", received: [] },
+      { name: "stopAutomaticLogin", received: [] },
       { name: "getAllStreams", received: [] },
       { name: "saveResumeState", received: [ [expectedEntry("alpha", 4)], CLOCK_START ] },
       { name: "terminateStream", received: [ stream.id, "alpha", "server shutdown" ] },
@@ -370,6 +377,7 @@ describe("runExitSequence", () => {
       { name: "disposeBackgroundServices", received: [] },
       { name: "stopPrecaching", received: [] },
       { name: "stopSessionRenewal", received: [] },
+      { name: "stopAutomaticLogin", received: [] },
       { name: "getAllStreams", received: [] },
       { name: "saveResumeState", received: [ [expectedEntry("alpha", 4)], CLOCK_START ] },
       { name: "terminateStream", received: [ stream.id, "alpha", "server shutdown" ] },
@@ -430,8 +438,8 @@ describe("runExitSequence", () => {
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ FAILURE_LINE, "relaunch helper", "The scheduleRelaunch port failed" ]],
       "the guard's failure line, with the step's name and the error");
     assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "scheduleRelaunch", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "stopSessionRenewal",
-      "getAllStreams", "saveResumeState", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger",
-      "exit" ], "every later step ran once and the exit ran last");
+      "stopAutomaticLogin", "getAllStreams", "saveResumeState", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer",
+      "shutdownFileLogger", "exit" ], "every later step ran once and the exit ran last");
   });
 
   test("the browser close finishes before any later step or the exit runs", async (t) => {
@@ -573,8 +581,8 @@ describe("runExitSequence", () => {
       assert.deepEqual(warn.mock.calls.map((call) => call.arguments), (port === "terminateStream") ? [ failure, failure ] : [failure],
         "the failure was logged with the step's name and the error, once for each call of the step");
       assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "stopSessionRenewal",
-        "getAllStreams", "saveResumeState", "terminateStream", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer",
-        "shutdownFileLogger", "exit" ], "every step ran once for the sequence and once for each stream, and the exit ran last");
+        "stopAutomaticLogin", "getAllStreams", "saveResumeState", "terminateStream", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot",
+        "closeMainServer", "shutdownFileLogger", "exit" ], "every step ran once for the sequence and once for each stream, and the exit ran last");
     });
   }
 
@@ -661,6 +669,7 @@ describe("defaultExitSequenceDeps", () => {
     assert.equal(defaultExitSequenceDeps.scheduleRelaunch, scheduleRelaunch, "the relaunch step is the relaunch module's own");
     assert.equal(defaultExitSequenceDeps.setGracefulShutdown, setGracefulShutdown, "the flag setter is the browser module's own");
     assert.equal(defaultExitSequenceDeps.shutdownFileLogger, shutdownFileLogger, "the logger drain is the file logger's own");
+    assert.equal(defaultExitSequenceDeps.stopAutomaticLogin, stopAutomaticLogin, "the automatic login stop is the automatic login module's own");
     assert.equal(defaultExitSequenceDeps.stopHdhrServer, stopHdhrServer, "the HDHomeRun stop is the HDHomeRun module's own");
     assert.equal(defaultExitSequenceDeps.stopPrecaching, stopPrecaching, "the precache stop is the precaching module's own");
     assert.equal(defaultExitSequenceDeps.stopSessionRenewal, stopSessionRenewal, "the session renewal stop is the session renewal module's own");

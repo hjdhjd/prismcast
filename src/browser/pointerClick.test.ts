@@ -10,7 +10,8 @@
  * needs geometry stubs it on its own elements and its own document.
  */
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { clickAtPoint, clickSelectorByCoordinate, clickSelectorInPage, clickSelectorSynthetic, isSelectorAtPoint, locateSelectorCoordinate } from "./pointerClick.ts";
+import { clickAtPoint, clickSelectorByCoordinate, clickSelectorInPage, clickSelectorSynthetic, isPiercingSelectorAtPoint, isSelectorAtPoint,
+  locatePiercingSelectorCoordinate, locateSelectorCoordinate } from "./pointerClick.ts";
 import { describe, test } from "node:test";
 import { requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
@@ -39,8 +40,9 @@ function makePointPage(): { clicks: { x: number; y: number }[]; page: Page } {
 }
 
 /**
- * Builds a page double for a selector click: the target resolves to one point, the hit test answers whether the target paints there, running a row's hook as
- * it answers, and an in-page click answers "clicked". Each page function the click hands the page and each pointer click it dispatches is recorded.
+ * Builds a page double for a selector click: the target resolves to one point through each resolver, each hit test answers whether the target paints
+ * there, running a row's hook as it answers, and an in-page click answers "clicked". Each page function the click hands the page and each pointer click it
+ * dispatches is recorded.
  * @param options - What the hit test answers, and the hook it runs first.
  * @returns The pointer clicks and the page functions evaluated, in order, and the page.
  */
@@ -55,12 +57,12 @@ function makeSelectorPage(options: { onHitTest?: () => void; onTop: boolean }): 
 
       evaluated.push(fn);
 
-      if(fn === locateSelectorCoordinate) {
+      if((fn === locateSelectorCoordinate) || (fn === locatePiercingSelectorCoordinate)) {
 
         return { x: 30, y: 40 };
       }
 
-      if(fn === isSelectorAtPoint) {
+      if((fn === isSelectorAtPoint) || (fn === isPiercingSelectorAtPoint)) {
 
         options.onHitTest?.();
 
@@ -297,6 +299,164 @@ describe("clickSelectorByCoordinate - selector click", () => {
         (onTop ? "uncovered" : "covered"));
       assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
     }
+  });
+
+  test("a piercing click resolves and hit-tests through the piercing twins and dispatches its pointer click at the point", async () => {
+
+    const clock = new TestClock();
+    const selectorPage = makeSelectorPage({ onTop: true });
+    const clicking = clickSelectorByCoordinate(selectorPage.page, "#submit", { clock, inPageFallback: false, piercing: true });
+
+    await drainClock(clock);
+
+    assert.equal(await clicking, true, "the target was clicked");
+    assert.deepEqual(selectorPage.evaluated, [ locatePiercingSelectorCoordinate, isPiercingSelectorAtPoint ], "the twins resolved and hit-tested the target");
+    assert.deepEqual(selectorPage.clicks, [{ x: 30, y: 40 }], "one pointer click went out at the resolved point");
+  });
+
+  test("a piercing click on a covered target with the in-page fallback off sends nothing", async () => {
+
+    const clock = new TestClock();
+    const selectorPage = makeSelectorPage({ onTop: false });
+    const clicking = clickSelectorByCoordinate(selectorPage.page, "#submit", { clock, inPageFallback: false, piercing: true });
+
+    await drainClock(clock);
+
+    assert.equal(await clicking, false, "a covered target is not clicked");
+    assert.deepEqual(selectorPage.evaluated, [ locatePiercingSelectorCoordinate, isPiercingSelectorAtPoint ], "no in-page click ran after the hit test");
+    assert.deepEqual(selectorPage.clicks, [], "no pointer click is dispatched at a covered point");
+  });
+});
+
+describe("the piercing twins - shadow roots", () => {
+
+  /* One fixture serves every row: a submit control inside nested shadow roots, holding an icon in a shadow root of its own, beside a light-DOM decoy matching the same
+   * class where a row places one. happy-dom implements no layout and answers null from
+   * the document's elementFromPoint and has none on a shadow root, so a row assigns each root's hit as stubRect assigns a rect.
+   */
+  interface ShadowFixture {
+
+    readonly button: Element;
+    readonly buttonRoot: ShadowRoot;
+    readonly icon: Element;
+    readonly inner: Element;
+    readonly innerRoot: ShadowRoot;
+    readonly outer: Element;
+    readonly outerRoot: ShadowRoot;
+  }
+
+  const buildFixture = (): ShadowFixture => {
+
+    const outer = document.createElement("div");
+    const outerRoot = outer.attachShadow({ mode: "open" });
+
+    outerRoot.innerHTML = "<div id=\"inner\"></div>";
+
+    const inner = outerRoot.querySelector("#inner");
+
+    assert.ok(inner, "the inner host is in the outer shadow root");
+
+    const innerRoot = inner.attachShadow({ mode: "open" });
+
+    innerRoot.innerHTML = "<form><button class=\"go\" type=\"submit\">Sign in</button></form>";
+
+    const button = innerRoot.querySelector("button");
+
+    assert.ok(button, "the button is in the inner shadow root");
+
+    const buttonRoot = button.attachShadow({ mode: "open" });
+
+    buttonRoot.innerHTML = "<span id=\"icon\">Go</span>";
+
+    const icon = buttonRoot.querySelector("#icon");
+
+    assert.ok(icon, "the icon is in the button's own shadow root");
+
+    document.body.append(outer);
+
+    return { button, buttonRoot, icon, inner, innerRoot, outer, outerRoot };
+  };
+
+  // Assigns what each root answers for any point, as stubRect assigns a rect.
+  const stubHit = (root: Document | ShadowRoot, hit: Element | null): void => {
+
+    Object.defineProperty(root, "elementFromPoint", { configurable: true, value: (): Element | null => hit });
+  };
+
+  test("the resolver finds a control inside nested shadow roots, scrolls it into view and answers its center", () => {
+
+    withDocument("<p>Guide</p>", () => {
+
+      const { button } = buildFixture();
+      let scrolled = false;
+
+      stubRect(button, { height: 40, width: 100, x: 200, y: 300 });
+      Object.defineProperty(button, "scrollIntoView", { configurable: true, value: (): void => { scrolled = true; } });
+
+      assert.deepEqual(locatePiercingSelectorCoordinate("button.go"), { x: 250, y: 320 }, "the center of the control inside the shadow roots");
+      assert.equal(scrolled, true, "the control was scrolled into view");
+      assert.equal(locateSelectorCoordinate("button.go"), null, "the light-DOM resolver cannot reach it, which is why the twin exists");
+    });
+  });
+
+  test("the resolver takes a light-DOM match ahead of a shadow one, and answers null when no root holds the selector", () => {
+
+    withDocument("<p>Guide</p><button id=\"decoy\" class=\"go\">Decoy</button>", () => {
+
+      buildFixture();
+
+      const decoy = requireElement("#decoy");
+
+      stubRect(decoy, { height: 10, width: 10, x: 0, y: 0 });
+      Object.defineProperty(decoy, "scrollIntoView", { configurable: true, value: (): void => { /* No layout to move. */ } });
+
+      assert.deepEqual(locatePiercingSelectorCoordinate("button.go"), { x: 5, y: 5 }, "the document's own match comes first");
+      assert.equal(locatePiercingSelectorCoordinate("#missing"), null, "a selector no root holds resolves to nothing");
+    });
+  });
+
+  test("the hit test descends through each shadow root's hit and passes the control and what its own shadow tree paints", () => {
+
+    withDocument("<p>Guide</p>", () => {
+
+      const { button, buttonRoot, icon, inner, innerRoot, outer, outerRoot } = buildFixture();
+
+      stubHit(document, outer);
+      stubHit(outerRoot, inner);
+      stubHit(innerRoot, button);
+      stubHit(buttonRoot, button);
+
+      assert.equal(isPiercingSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), true, "the control paints at the point");
+      assert.equal(isSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), false, "the light-DOM hit test cannot see it");
+
+      stubHit(buttonRoot, icon);
+
+      assert.equal(isPiercingSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), true, "the icon in the control's own shadow tree counts as the control");
+    });
+  });
+
+  test("the hit test answers false when another element paints there, when nothing does, and when no root holds the selector", () => {
+
+    withDocument("<p>Guide</p><button id=\"decoy\" class=\"other\">Decoy</button>", () => {
+
+      const { inner, innerRoot, outer, outerRoot } = buildFixture();
+      const decoy = requireElement("#decoy");
+
+      stubHit(document, outer);
+      stubHit(outerRoot, inner);
+      stubHit(innerRoot, inner);
+
+      assert.equal(isPiercingSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), false, "the descent ends at a host whose root answers itself");
+
+      stubHit(document, decoy);
+
+      assert.equal(isPiercingSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), false, "another element paints at the point");
+
+      stubHit(document, null);
+
+      assert.equal(isPiercingSelectorAtPoint({ selector: "button.go", x: 1, y: 1 }), false, "nothing paints at the point");
+      assert.equal(isPiercingSelectorAtPoint({ selector: "#missing", x: 1, y: 1 }), false, "a selector no root holds is never on top");
+    });
   });
 });
 

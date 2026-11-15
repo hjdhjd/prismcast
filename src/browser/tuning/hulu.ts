@@ -2608,8 +2608,13 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
 
 export const huluProvider: ProviderModule = {
 
-  // The selector marks the signed-out welcome page's header LOG IN link, which a signed-in page does not render.
-  authWallIndicators: { selectors: ["a.navigation__logged-out-button"] },
+  // The selector marks the signed-out welcome page's header LOG IN link, which a signed-in page does not render. The ask page is the login's emailed-code step,
+  // which can follow the password and only a person can answer.
+  authWallIndicators: { askPages: [{ ask: "oneTimeCode", page: "auth.hulu.com/web/login/enter-passcode" }], selectors: ["a.navigation__logged-out-button"] },
+
+  // The login at auth.hulu.com asks for the email and the password on pages of their own, which Chrome does not fill, so PrismCast asks Chrome for the saved
+  // login on each.
+  automaticLogin: "askChrome",
   discoverChannels: discoverHuluChannels,
   getCachedChannels: huluCache.cached,
   guideUrl: "https://www.hulu.com/live",

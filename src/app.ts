@@ -9,7 +9,8 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceOrderPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
+import { applyServiceOrderPicks, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver,
+  startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { cleanupIdleStreams, serviceStreamReader } from "./streaming/hls.ts";
 import { clearStreamLimits, setServiceStreamReader } from "./config/demotion.ts";
@@ -21,6 +22,7 @@ import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/prero
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedSourceKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
+import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/automaticLogin.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
@@ -812,6 +814,15 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * the precache scheduler stays free of the page.
    */
   setLoginCheckObserver(reportLoginCheck);
+
+  /* Wire the automatic login after the login alert's bridge, so the health state it reads is loaded and the alert it refreshes is installed. The trigger turns
+   * each needs-login mark into a request for an attempt, so no site that raises a mark learns of the automatic login. Each stop an attempt or its check writes
+   * refreshes the alert, whose line then carries the stop's words, so the automatic login stays free of the page. An automatic login's check reports to the
+   * automatic login alone, so the page that shows a person's checks hears nothing of it and the precache scheduler stays free of what the check's answer means.
+   */
+  installAutomaticLoginTrigger();
+  setAutomaticLoginStopObserver(refreshLoginAlert);
+  setAutomaticLoginCheckObserver(noteAutomaticLoginCheck);
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams

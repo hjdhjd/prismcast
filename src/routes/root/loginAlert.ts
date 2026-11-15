@@ -3,14 +3,16 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
-import { assertNever, serializeAttrs } from "../../utils/index.ts";
+import type { Nullable, ServiceAsk } from "../../types/index.ts";
+import { assertNever, escapeHtml, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
-import { getAllServiceTags, getAuthDomainForChannel, getServiceDisplayName, isServiceTagEnabled, listChannelSources } from "../../config/services.ts";
-import { getDomainsNeedingLogin, subscribeToHealth } from "../../config/health.ts";
-import { getProviderBySlug, getProvidersForDomain } from "../../browser/channelSelection.ts";
+import { getAllServiceTags, getAuthDomainForChannel, getServiceDisplayName, isAutomaticLoginEnabled, isServiceTagEnabled,
+  listChannelSources } from "../../config/services.ts";
+import { getDomainAuthState, getDomainsNeedingLogin, getLoginAttemptEnd, subscribeToHealth } from "../../config/health.ts";
+import { getProviderBySlug, getProvidersForDomain, resolveProviderAuthDomain } from "../../browser/channelSelection.ts";
 import { ACTIONS } from "../clientActions.ts";
+import type { LoginAttemptStop } from "../../config/health.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
-import type { Nullable } from "../../types/index.ts";
 import { getChannelListing } from "../../config/userChannels.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
@@ -23,9 +25,23 @@ import { serviceDisplaySpan } from "../components.ts";
  * event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the rows
  * generateChannelRowHtml renders.
  *
- * The view changes only when the domains needing login change, which the health store announces with an event for every such change, or when the running
- * service list changes, which the service list's observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to
- * the second. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last one it sent.
+ * The view changes when the domains needing login change, which the health store announces with an event for every such change, when the running service
+ * list changes, which the service list's observer announces, and when an automatic login writes a stop, which the automatic login's stop observer announces.
+ * The bridge refreshes on the first, and the composition root wires refreshLoginAlert to the others. A change to the automatic login setting is announced by
+ * none, so it shows at the next refresh. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last
+ * one it sent.
+ *
+ * A service's line and its logged-out pop-up say one thing for a needs-login entry with no ask and another for one carrying an ask. For the first they say the
+ * service needs you to log in, and for the second, raised by a page asking a person for something besides a login, they say the login is unfinished and its page
+ * asks for something PrismCast can't complete on its own. The line reads the ask from the entry of the domain collectLoginAlerts walks, which the alert's entry
+ * carries, and the pop-up reads it from the entry of the domain the service's provider's login is recorded under, because the check's own answer carries none;
+ * the menu row, the badge and the buttons read as a login's whatever the entry carries.
+ *
+ * A line says a third thing for a service whose automatic login could not finish, while that service's automatic login is on: it needs you to log in,
+ * PrismCast couldn't finish logging in to it automatically, and the reason the attempt stopped. collectLoginAlerts reads the stop from the record of the
+ * attempt on the domain it walks, which stands until a confirmed login check lifts it, so the words show for as long as the flag does, survive a restart, and
+ * leave with the flag dismissed, or at the next render after the setting is turned off. An ask's words take the line's place first, and no pop-up carries the
+ * stop, since no person's login check reported it.
  *
  * A login check, the guide read the precache scheduler makes when a login window closes, reaches the page as pop-ups rather than in the alert: Checking when the
  * check starts, and then its result, with one more result alone, later, when the check could not confirm the login and its re-attempt reads the guide again.
@@ -57,7 +73,15 @@ interface ServiceDisplay {
 /**
  * A service the login alert names: a provider's, by its service tag, or a site no provider owns, by the domain its needs-login flag is kept under.
  */
-export type LoginAlertEntry = ServiceDisplay & ({
+export type LoginAlertEntry = ServiceDisplay & {
+
+  // What the page that flagged the entry's domain asks a person for besides a login, present only when the domain's needs-login entry carries one.
+  readonly ask?: ServiceAsk;
+} & ({
+
+  // Why the service's automatic login could not finish, present only when the record of the attempt on the domain ends in a stop and the service's automatic
+  // login is on.
+  readonly stop?: LoginAttemptStop;
 
   // The service tag, a provider's slug, which the alert's buttons carry to the login and the dismissal.
   readonly tag: string;
@@ -104,6 +128,18 @@ export interface LoginCheckView {
 
 // The words an Overview line adds after the service's name. The space keeps the sentence whole for a screen reader, and the row's flex layout sets what the eye sees.
 const LINE_WORDS = " <span class=\"login-alert-words\">needs you to log in.</span>";
+
+// The words a line and a logged-out pop-up say for a service whose needs-login entry carries an ask: the login is unfinished, and its page asks for something
+// PrismCast cannot give. The line's words open with the same space and span as a login's.
+const ASK_SENTENCE = "Its page is asking for something PrismCast can't complete on its own.";
+const ASK_LINE_WORDS = " <span class=\"login-alert-words\">needs you to finish logging in. " + ASK_SENTENCE + "</span>";
+
+// The reason a line gives for each stop of an automatic login, after the words saying PrismCast couldn't finish logging in to the service automatically.
+const STOP_REASONS: Readonly<Record<LoginAttemptStop, string>> = {
+
+  needsPerson: "Its login page asked for something PrismCast can't complete on its own.",
+  unrecognized: "Its login page showed something PrismCast didn't recognize."
+};
 
 /* The view the open pages hold, which a refresh compares against. Installing the bridge seeds it with the current render, the view a page that connects receives
  * in its snapshot, so the first refresh after boot sends nothing those pages already hold, and each view a refresh emits replaces it. A connecting page's
@@ -160,8 +196,9 @@ function readListedDomains(): ReadonlySet<string> {
 
 /**
  * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running list enables,
- * each shown as readServiceDisplays shows it, and every such domain no provider owns that a channel lists a source on under an enabled tag, a site named by the
- * name the service list gives its domain and drawn by the domain.
+ * each shown as readServiceDisplays shows it, with the domain's ask, and the stop its automatic login attempt's record ends in while the service's automatic
+ * login is on, and every such domain no provider owns that a channel lists a source on under an enabled tag, a site named by the name the service list gives
+ * its domain, drawn by the domain and carrying the domain's ask.
  * @returns The services, sorted by name, and empty when no domain needs login.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
@@ -182,6 +219,14 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
     const providers = getProvidersForDomain(domain);
 
+    // The domain's entry says whether its page asked for a login or for something else a person has to give, read once for every service on the domain, a
+    // site's included, and the record of an automatic login attempt on the domain whether that attempt stopped short of a login, read once for every provider
+    // on the domain.
+    const ask = getDomainAuthState(domain)?.ask;
+    const asked = (ask === undefined) ? {} : { ask };
+    const end = getLoginAttemptEnd(domain);
+    const stop = ((end !== null) && (end !== "unfinished")) ? end : undefined;
+
     // A domain no provider owns is a site's, which the alert names only while a channel could tune a source there, so a site whose channels are gone, edited off
     // the domain or on a service the user turned off leaves the alert. The channel listing is read only when such a domain needs login, and then once.
     if(providers.length === 0) {
@@ -190,7 +235,7 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
       if(listed.has(domain)) {
 
-        entries.push({ domain, name: getServiceDisplayName("https://" + domain + "/") });
+        entries.push({ ...asked, domain, name: getServiceDisplayName("https://" + domain + "/") });
       }
 
       continue;
@@ -200,9 +245,12 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
       if(isServiceTagEnabled(provider.slug)) {
 
+        // A stop shows only while the service's automatic login is on, so turning the setting off takes the words about its last attempt off the line.
+        const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(provider.slug)) ? { stop } : {};
+
         // The entry takes the service's own domain from the lookup rather than the login domain this loop walks, which can differ from it, so the alert draws
         // the icon the Services link draws for the service.
-        entries.push({ ...serviceOf(provider.slug), tag: provider.slug });
+        entries.push({ ...serviceOf(provider.slug), ...asked, ...shownStop, tag: provider.slug });
       }
     }
   }
@@ -249,6 +297,38 @@ function renderServiceRow({ closesDropdown, entry, words }: { closesDropdown: bo
 }
 
 /**
+ * Renders the words an Overview line says for a service whose automatic login could not finish: the service needs you to log in, PrismCast couldn't finish
+ * logging in to it automatically, and the stop's reason. They open with the same space and span as a login's, and name the service again inside the sentence,
+ * escaped here, since the span that names it ahead of the words escapes only its own copy.
+ * @param name - The service's name.
+ * @param stop - Why the automatic login stopped.
+ * @returns The line's words.
+ */
+function stopLineWords(name: string, stop: LoginAttemptStop): string {
+
+  return " <span class=\"login-alert-words\">needs you to log in. PrismCast couldn't finish logging in to " + escapeHtml(name) + " automatically. " + STOP_REASONS[stop] +
+    "</span>";
+}
+
+/**
+ * Reads the words an Overview line says after a service's name: the unfinished login's for an entry with an ask, the stop's for an entry with a stop, and a
+ * login's otherwise. Only a provider's row can carry a stop, because automatic login runs for a provider's service alone.
+ * @param entry - The service.
+ * @returns The line's words.
+ */
+function lineWordsOf(entry: LoginAlertEntry): string {
+
+  if(entry.ask !== undefined) {
+
+    return ASK_LINE_WORDS;
+  }
+
+  const stop = ("tag" in entry) ? entry.stop : undefined;
+
+  return (stop === undefined) ? LINE_WORDS : stopLineWords(entry.name, stop);
+}
+
+/**
  * Renders the login alert's view for the services it names, each string empty when there are none.
  * @param entries - The services to name, in the order the alert shows them.
  * @returns The view.
@@ -263,8 +343,9 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   const count = entries.length;
   const badge = String(count) + ((count === 1) ? " service needs login" : " services need login");
 
-  // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it.
-  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, words: LINE_WORDS })).join("");
+  // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it, and a
+  // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped says why.
+  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, words: lineWordsOf(entry) })).join("");
   const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, words: "" })).join("");
 
   return { badge, lines, menu };
@@ -300,6 +381,19 @@ export function installLoginAlertBridge(): () => void {
 }
 
 /**
+ * Reads what the page that flagged a service's login asks a person for besides a login, from the entry of the domain its provider's login is recorded under, read
+ * as every provider-keyed read of the flag reads it. A service no provider carries reads as a login.
+ * @param service - The service tag, a provider's slug.
+ * @returns The entry's ask, or undefined when the entry carries none or no provider carries the service.
+ */
+function askOfService(service: string): ServiceAsk | undefined {
+
+  const provider = getProviderBySlug(service);
+
+  return provider ? getDomainAuthState(resolveProviderAuthDomain(provider))?.ask : undefined;
+}
+
+/**
  * Renders a login check's pop-up for where the check stands, naming the service as the login alert names it.
  * @param check - The check's service, a provider's slug, and its state.
  * @param serviceOf - The lookup that names the service; defaults to one read of the service list, and a caller rendering several checks hands each the same
@@ -323,6 +417,12 @@ export function renderLoginCheck({ service, state }: LoginCheck, serviceOf: (tag
     }
 
     case "loggedOut": {
+
+      // The check's own answer carries no ask, so the pop-up reads it from the entry of the service's provider's domain, as the alert's line does.
+      if(askOfService(service) !== undefined) {
+
+        return { message: name + " still needs you to finish logging in. " + ASK_SENTENCE, service, state, type: "warning" };
+      }
 
       return { message: name + " still needs you to log in.", service, state, type: "warning" };
     }

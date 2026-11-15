@@ -11,10 +11,11 @@ import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.t
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
-import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isProcessRunning, listProcesses,
-  runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isPlainObject, isProcessRunning,
+  listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
-import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
+import { clearChannelSelectionCaches, getStrategyPreparer, needsSavedLoginApproval } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, identifyTab, installStrayOpenTabReaper, minimizeWindow, onTabActivation, openSharedWindowTab, readWindows,
@@ -202,8 +203,9 @@ interface StalePageSweep {
 let stalePageSweep: Nullable<StalePageSweep> = null;
 
 /* Opportunistic browser restart state. Chrome accumulates memory pressure, GPU process issues, and general flakiness over multi-hour sessions with continuous
- * media playback. We proactively restart Chrome after it has been running for BROWSER_MAX_AGE, waiting for a quiet period with zero active streams before
- * executing the restart. After the restart, a fresh browser is launched immediately so it is ready for the next stream request.
+ * media playback. We proactively restart Chrome after it has been running for BROWSER_MAX_AGE, and once the automatic login setting moves Chrome's saved-login
+ * approval away from what the running Chrome was launched with, waiting in each case for a quiet period with zero active streams before executing the
+ * restart. After the restart, a fresh browser is launched immediately so it is ready for the next stream request.
  */
 
 // Maximum browser uptime before considering a restart (6 hours).
@@ -215,10 +217,10 @@ const BROWSER_RESTART_QUIET_PERIOD = 5 * 60 * 1000;
 // How often to check whether the browser qualifies for a restart (30 seconds).
 const BROWSER_RESTART_CHECK_INTERVAL = 30000;
 
-// Why a restart is running. The maintenance cause is the age-driven one the quiet period gates; the impairment cause is the relaunch of a browser that can no
-// longer start captures, which waits on nothing depending on the browser instead of on age. The routine's log line, its trigger, and the idleness it waits for
-// differ by cause; everything else it does is shared.
-export type BrowserRestartCause = "impairment" | "maintenance";
+// Why a restart is running. The maintenance cause is the age-driven one, and the approval cause is the one a moved saved-login approval rule makes due; the one
+// quiet-period countdown gates each. The impairment cause is the relaunch of a browser that can no longer start captures, which waits on nothing depending on
+// the browser instead of on a countdown. The routine's log line, its trigger, and the idleness it waits for differ by cause; everything else it does is shared.
+export type BrowserRestartCause = "approval" | "impairment" | "maintenance";
 
 // The identity of the periodic eligibility check on the restart owner's registry.
 const RESTART_CHECK_KEY = "check";
@@ -226,10 +228,10 @@ const RESTART_CHECK_KEY = "check";
 // The identity of the quiet-period countdown on the restart owner's registry.
 const RESTART_QUIET_KEY = "quiet";
 
-/* The restart owner's timers, keyed on one registry built on the clock its start receives: the periodic eligibility check, and - while the browser has exceeded
- * BROWSER_MAX_AGE and we are waiting for BROWSER_RESTART_QUIET_PERIOD to elapse with zero active streams - the quiet-period countdown, which a stream starting
- * during the wait cancels. Holding both on one registry is what makes the stop drain the countdown along with the check. Null until the check is started, and
- * again once it is stopped.
+/* The restart owner's timers, keyed on one registry built on the clock its start receives: the periodic eligibility check, and - while a maintenance or approval
+ * restart is due and we are waiting for BROWSER_RESTART_QUIET_PERIOD to elapse with zero active streams - the quiet-period countdown those causes share, which a
+ * stream starting during the wait cancels. Holding both on one registry is what makes the stop drain the countdown along with the check. Null until the check is
+ * started, and again once it is stopped.
  */
 let restartTimers: Nullable<TimerRegistry> = null;
 
@@ -1399,9 +1401,9 @@ function ensureObjectAt(parent: Record<string, unknown>, key: string): Record<st
 
   const existing = parent[key];
 
-  if((typeof existing === "object") && (existing !== null) && !Array.isArray(existing)) {
+  if(isPlainObject(existing)) {
 
-    return existing as Record<string, unknown>;
+    return existing;
   }
 
   const created: Record<string, unknown> = {};
@@ -1411,19 +1413,83 @@ function ensureObjectAt(parent: Record<string, unknown>, key: string): Record<st
   return created;
 }
 
+// The key under the profile branch of Chrome's Preferences that records Chrome's one-time approval of saved-login requests, which Chrome requires before it
+// answers a page's silent request for a saved login.
+const SAVED_LOGIN_APPROVAL_KEY = "was_auto_sign_in_first_run_experience_shown";
+
+// The permissions a Preferences file the seed creates is written with, readable and writable by its owner alone, as befits a person's browser profile.
+const NEW_PREFERENCES_MODE = 0o600;
+
+// The permission bits of a file's mode, which a renamed write carries from the Preferences file it replaces.
+const PERMISSION_BITS = 0o777;
+
+// The suffix of the temporary file a renamed write lands beside Preferences before it is renamed over it.
+const PREFERENCES_TEMPORARY_SUFFIX = ".prismcast-seed";
+
 /**
- * Seeds the extension developer-mode preference into the Chrome profile so the capture extension loads. Chrome loads an unpacked extension only when the profile
- * has extension developer mode enabled, and PrismCast's capture extension is loaded unpacked...without the flag the extension never registers and the capture
- * probe fails the launch gate. We write the preference into the profile ourselves rather than asking the user to find the toggle on Chrome's extensions page, and
- * we merge it into whatever the file already holds so every other profile setting survives. Chrome merges a Preferences file it finds on startup, so a file
- * carrying only this flag is a valid starting point for a profile that has never been launched.
+ * Replaces a Preferences file through a temporary file beside it and a rename, so Chrome never reads a file torn by a write that failed partway: the rename swaps
+ * the whole file in at once. The temporary file takes the existing file's permissions, or owner-only ones for a file that does not exist yet, before it is
+ * renamed into place, and a write that fails leaves no temporary file behind.
+ * @param preferencesPath - The Preferences file to replace.
+ * @param contents - The file's new contents.
+ * @throws When the existing file cannot be read for its permissions, or the new file cannot be written or renamed into place.
+ */
+function replacePreferencesFile(preferencesPath: string, contents: string): void {
+
+  const temporaryPath = preferencesPath + PREFERENCES_TEMPORARY_SUFFIX;
+
+  let mode = NEW_PREFERENCES_MODE;
+
+  try {
+
+    mode = fs.statSync(preferencesPath).mode & PERMISSION_BITS;
+  } catch(error: unknown) {
+
+    if((error as NodeJS.ErrnoException).code !== "ENOENT") {
+
+      throw error;
+    }
+  }
+
+  try {
+
+    /* A temporary file a killed process left behind is removed first, so the exclusive create below makes a fresh file that is never more open than the mode
+     * asks. The process umask can narrow the mode a create applies, so the mode is then set outright, which carries an existing file's permissions over whole.
+     */
+    fs.rmSync(temporaryPath, { force: true });
+    fs.writeFileSync(temporaryPath, contents, { encoding: "utf8", flag: "wx", mode });
+    fs.chmodSync(temporaryPath, mode);
+    fs.renameSync(temporaryPath, preferencesPath);
+  } catch(error: unknown) {
+
+    fs.rmSync(temporaryPath, { force: true });
+
+    throw error;
+  }
+}
+
+/**
+ * Seeds the Chrome profile's preferences before Chrome reads them: extension developer mode, which the capture extension needs, and Chrome's one-time approval of
+ * saved-login requests, on or off as asked. Chrome loads an unpacked extension only when the profile has extension developer mode enabled, and PrismCast's capture
+ * extension is loaded unpacked...without the flag the extension never registers and the capture probe fails the launch gate, so every seed sets it whatever it
+ * is asked about the approval. The approval is set while a service whose automatic login asks Chrome for its saved login has automatic login on, and removed
+ * otherwise, an approval a person gave through Chrome's own prompt included, so no page can ask Chrome for a saved login without a prompt while nothing needs
+ * it. We write the preferences into the profile ourselves rather than asking the user to find these settings in Chrome, and we merge them into whatever the file
+ * already holds so every other profile setting survives. Chrome merges a Preferences file it finds on startup, so a file carrying only these preferences is a
+ * valid starting point for a profile that has never been launched.
+ *
+ * A file that already holds each preference as asked is left alone, so the steady state writes nothing and the file stays byte for byte as Chrome wrote it.
+ * Any other seed writes through replacePreferencesFile, whose rename never leaves Chrome a torn file that would cost the next launch its capture extension.
  *
  * Nothing here is allowed to break a launch. A profile we cannot read or cannot write earns one warning and the launch proceeds without the seed: Chrome rewrites
  * a Preferences file it cannot parse, so the next launch seeds the replacement.
  *
  * @param profileDir - The Chrome user data directory holding the profile.
+ * @param approval - Whether the profile is to hold Chrome's saved-login approval.
+ * @returns Whether the preferences as the seed leaves them hold the approval: the asked value after a write or a skip, the value it read when the write failed,
+ *   and false when it could not read the file.
  */
-export function seedProfilePreferences(profileDir: string): void {
+export function seedProfilePreferences(profileDir: string, approval: boolean): boolean {
 
   const profileDefaultDir = path.join(profileDir, "Default");
   const preferencesPath = path.join(profileDefaultDir, "Preferences");
@@ -1435,47 +1501,64 @@ export function seedProfilePreferences(profileDir: string): void {
     const parsed: unknown = JSON.parse(fs.readFileSync(preferencesPath, "utf8"));
 
     // A Preferences file that parses to anything other than an object is one we have no way to merge into, so we leave it alone and let Chrome regenerate it.
-    if((typeof parsed !== "object") || (parsed === null) || Array.isArray(parsed)) {
+    if(!isPlainObject(parsed)) {
 
-      LOG.warn("The Chrome profile preferences at %s are not a JSON object, so extension developer mode was not seeded.", preferencesPath);
+      LOG.warn("The Chrome profile preferences at %s are not a JSON object, so they were not seeded.", preferencesPath);
 
-      return;
+      return false;
     }
 
-    preferences = parsed as Record<string, unknown>;
+    preferences = parsed;
   } catch(error: unknown) {
 
     // A missing file is the fresh-profile case and seeds a new file below. Any other failure - unparseable JSON, a permissions problem, a file held open by
     // another process - earns one warning and no write.
     if((error as NodeJS.ErrnoException).code !== "ENOENT") {
 
-      LOG.warn("Unable to load the Chrome profile preferences at %s, so extension developer mode was not seeded: %s.", preferencesPath, formatError(error));
+      LOG.warn("Unable to load the Chrome profile preferences at %s, so they were not seeded: %s.", preferencesPath, formatError(error));
 
-      return;
+      return false;
     }
   }
 
-  const extensionPreferences = ensureObjectAt(preferences, "extensions");
-  const uiPreferences = ensureObjectAt(extensionPreferences, "ui");
+  const uiPreferences = ensureObjectAt(ensureObjectAt(preferences, "extensions"), "ui");
 
-  // The flag is already set, so there is nothing to write. Rewriting the file on every launch would churn a file Chrome reads at startup for no gain.
-  if(uiPreferences["developer_mode"] === true) {
+  // The profile branch is read without building it, because a seed that removes the approval from a profile holding none has nothing to write there.
+  const profileBranch = preferences["profile"];
+  const profilePreferences = isPlainObject(profileBranch) ? profileBranch : null;
+  const recorded = (profilePreferences !== null) && Object.hasOwn(profilePreferences, SAVED_LOGIN_APPROVAL_KEY);
+  const held = profilePreferences?.[SAVED_LOGIN_APPROVAL_KEY] === true;
 
-    return;
+  // Each preference already reads as asked, so there is nothing to write. Rewriting the file on every launch would churn a file Chrome reads at startup for no gain.
+  if((uiPreferences["developer_mode"] === true) && (approval ? held : !recorded)) {
+
+    return approval;
   }
 
   uiPreferences["developer_mode"] = true;
+
+  if(approval) {
+
+    ensureObjectAt(preferences, "profile")[SAVED_LOGIN_APPROVAL_KEY] = true;
+  } else if(profilePreferences) {
+
+    Reflect.deleteProperty(profilePreferences, SAVED_LOGIN_APPROVAL_KEY);
+  }
 
   try {
 
     // The Default directory does not exist on a profile Chrome has never launched, so the seed creates it before writing the file Chrome merges on its first run.
     fs.mkdirSync(profileDefaultDir, { recursive: true });
-    fs.writeFileSync(preferencesPath, JSON.stringify(preferences) + "\n", "utf8");
+    replacePreferencesFile(preferencesPath, JSON.stringify(preferences) + "\n");
 
-    LOG.debug("browser:lifecycle", "Seeded extension developer mode into the Chrome profile preferences at %s.", preferencesPath);
+    LOG.debug("browser:lifecycle", "Seeded the Chrome profile preferences at %s, with the saved-login approval %s.", preferencesPath, approval ? "on" : "off");
+
+    return approval;
   } catch(error: unknown) {
 
-    LOG.warn("Unable to write the Chrome profile preferences at %s, so extension developer mode was not seeded: %s.", preferencesPath, formatError(error));
+    LOG.warn("Unable to write the Chrome profile preferences at %s, so they were not seeded: %s.", preferencesPath, formatError(error));
+
+    return held;
   }
 }
 
@@ -2403,6 +2486,9 @@ export interface BrowserAdapter {
   // Relaunches a marked browser once nothing depends on it, settling once the relaunch has. It answers true when it handed the browser to the restart and false
   // when no mark stands or the browser is not idle. restartBrowserIfImpairedAndIdle delegates here.
   readonly restartIfImpairedAndIdle: () => Promise<boolean>;
+
+  // Whether the profile held Chrome's saved-login approval as the latest launch's seed left it, false before any launch. isSavedLoginApprovalOn delegates here.
+  readonly savedLoginApprovalHeld: () => boolean;
 }
 
 /**
@@ -2431,8 +2517,9 @@ export interface BrowserAdapterChromePorts {
   // The relaunch governor's bounds, read fresh at each governor decision so a saved recovery setting applies without rebuilding anything.
   readonly policy: () => LaunchGovernorPolicy;
 
-  // Seeds the Chrome profile in the given directory with what the capture extension needs, before Chrome reads the profile.
-  readonly seedProfile: (profileDir: string) => void;
+  // Seeds the Chrome profile in the given directory before Chrome reads it, with what the capture extension needs and with Chrome's saved-login approval on or
+  // off as asked, answering whether the profile then holds the approval.
+  readonly seedProfile: (profileDir: string, approval: boolean) => boolean;
 
   // Ends one Chrome: closes it through its own shutdown while its DevTools connection is live, with the signal ladder as the fallback, waits a bounded time for
   // it to exit, drops the DevTools connection and sweeps the profile's lock files. The close and every bounded wait run on the clock it is handed, the adapter's.
@@ -2484,6 +2571,12 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
   // The instance metadata: the version of the Chrome this adapter launched, captured when the launch becomes capture-ready and surfaced by the health endpoint,
   // and cleared on every path that ends that browser's session. The browser itself, its launch time and the launch in flight live in the supervisor's state.
   let currentChromeVersion: Nullable<string> = null;
+
+  /* What the latest launch asked the profile seed for about Chrome's saved-login approval, and whether the profile then held it, each launch replacing the
+   * record. The restart tick compares the approval rule with what was asked, so a seed that could not write makes no restart due, and an automatic login that
+   * asks Chrome reads what was held. Before any launch, nothing was asked and nothing is held.
+   */
+  let savedLoginApproval: { readonly asked: boolean; readonly held: boolean } = { asked: false, held: false };
 
   /* This adapter's capture-readiness supervisor. It owns the lifecycle state (one discriminated union covering every phase from absent to closing) that unifies
    * the browser reference, launch promise, and launch timestamp, and routes every relaunch through one loop-safe governor. The adapter injects the impure
@@ -2620,9 +2713,13 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
     const browserElapsed = startTimer(ports.clock);
 
-    // Seed the profile's extension developer-mode flag before Chrome reads the profile. Chrome loads the unpacked capture extension only when the flag is set, and
-    // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
-    ports.seedProfile(getChromeDataDir(CONFIG));
+    /* Seed the profile before Chrome reads it: the extension developer-mode flag the unpacked capture extension needs, and Chrome's saved-login approval as the
+     * approval rule reads at this launch, so a relaunch for any cause takes the setting as it stands. This is the one function every launch passes through, so it
+     * is also the only place that runs before the first-ever launch on a fresh install.
+     */
+    const asked = needsSavedLoginApproval();
+
+    savedLoginApproval = { asked, held: ports.seedProfile(getChromeDataDir(CONFIG), asked) };
 
     /* The Chrome this launch started, recorded by the launch port itself. The capture module's launcher installs the extension after Chrome is up and throws without
      * a browser when that install fails, so this record is what lets a failure at any step after Chrome started tear that Chrome down on the same path a gate
@@ -2904,8 +3001,9 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
   /**
    * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
    * graceful shutdown in progress, a login on screen, browser not ready. A marked browser is handed to the impairment path, which relaunches it once nothing
-   * depends on it and otherwise re-checks whether it can start a capture again. Otherwise the tick drives the supervisor's health-gated governor reset and
-   * carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
+   * depends on it and otherwise re-checks whether it can start a capture again, and the tick goes no further. Otherwise the tick drives the supervisor's
+   * health-gated governor reset, reads which restart is due, and carries out what decideRestartQuietPeriod decides about the quiet period. The tick starts no
+   * restart itself past the marked browser's path, so a countdown is never armed against a browser a restart is replacing.
    * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
    * nullable module binding and needs no null branch of its own.
    * @param clock - The clock the check was started with, which the browser's age is measured on.
@@ -2949,22 +3047,28 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
     }
 
-    /* The age is measured on the monotonic reading of the clock this check was started with, against the launch time the supervisor stamps from the adapter's
-     * clock's monotonic reading, so a system clock change moves neither. Production starts the check on the system clock and wires the adapter's clock to the
-     * system clock as well, so in production the launch time and the reading it is subtracted from come from the same source.
+    /* A restart is due for the approval cause when the saved-login approval rule no longer reads what this browser's launch asked the seed for, and otherwise for
+     * the maintenance cause once the browser has reached BROWSER_MAX_AGE. Each waits on the one quiet-period countdown, so the seconds between two recordings never
+     * read as quiet, and the countdown fires the cause that was due when it armed. The age is measured on the monotonic reading of the clock this check was
+     * started with, against the launch time the supervisor stamps from the adapter's clock's monotonic reading, so a system clock change moves neither.
+     * Production starts the check on the system clock and wires the adapter's clock to the system clock as well, so in production the launch time and the
+     * reading it is subtracted from come from the same source.
      */
-    const action = decideRestartQuietPeriod({ age: clock.monotonic() - launchTime, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
+    const approvalMoved = needsSavedLoginApproval() !== savedLoginApproval.asked;
+    const cause: BrowserRestartCause = approvalMoved ? "approval" : "maintenance";
+    const due = approvalMoved || ((clock.monotonic() - launchTime) >= BROWSER_MAX_AGE);
+    const action = decideRestartQuietPeriod({ due, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
 
     switch(action) {
 
       case "arm": {
 
-        LOG.debug("browser:lifecycle", "Browser uptime exceeds threshold. Quiet period started - restart will proceed if no streams start within %s minutes.",
-          Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
+        LOG.debug("browser:lifecycle", "A browser restart is due (%s). Quiet period started - restart will proceed if no streams start within %s minutes.",
+          cause, Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
 
         timers.setTimeout(RESTART_QUIET_KEY, () => {
 
-          void executeBrowserRestart("maintenance");
+          void executeBrowserRestart(cause);
         }, BROWSER_RESTART_QUIET_PERIOD);
 
         break;
@@ -2988,8 +3092,9 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
   /**
    * Executes a browser restart: a final guard check, then the current instance is retired and torn down and a fresh one is launched in its place. The guard's
-   * idleness test and the log line that announces the restart both depend on the cause; the teardown and relaunch sequence is shared by every cause.
-   * @param cause - Why the restart is running, for the guard's idleness test and the announcement.
+   * idleness test and the log line that announces the restart depend on the cause, and so does the approval cause's re-read of its rule; the teardown and
+   * relaunch sequence is shared by every cause, and the relaunch seeds the profile from the approval rule whatever the cause.
+   * @param cause - Why the restart is running, for the guard and the announcement.
    */
   async function executeBrowserRestart(cause: BrowserRestartCause): Promise<void> {
 
@@ -2998,14 +3103,18 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // restart the fresh instance a second time.
     cancelRestartQuietTimer();
 
-    // Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, a login
-    // came on screen, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
-    // consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
-    // not the same set of streams.
+    /* Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, a login
+     * came on screen, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
+     * consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
+     * not the same set of streams. An approval restart also re-reads its rule, because a setting moved back during the countdown leaves the running browser
+     * launched as the rule reads, with nothing for a restart to bring into effect.
+     */
     const browser = browserSupervisor.current();
     const launchTime = browserSupervisor.currentLaunchTime();
+    const approvalSettled = (cause === "approval") && (needsSavedLoginApproval() === savedLoginApproval.asked);
 
-    if(gracefulShutdownInProgress || isLoginOnScreen() || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected || (launchTime === null)) {
+    if(gracefulShutdownInProgress || isLoginOnScreen() || approvalSettled || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected ||
+      (launchTime === null)) {
 
       LOG.debug("browser:lifecycle", "Browser restart aborted - preconditions no longer met.");
 
@@ -3016,12 +3125,28 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     const hours = Math.floor(age / 3600000);
     const minutes = Math.floor((age % 3600000) / 60000);
 
-    if(cause === "impairment") {
+    switch(cause) {
 
-      LOG.info("Restarting the browser because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
-    } else {
+      case "approval": {
 
-      LOG.info("Restarting browser for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
+        LOG.info("Restarting the browser so the automatic login setting takes effect (uptime: %sh %sm).", hours, minutes);
+
+        break;
+      }
+
+      case "impairment": {
+
+        LOG.info("Restarting the browser because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
+
+        break;
+      }
+
+      case "maintenance": {
+
+        LOG.info("Restarting browser for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
+
+        break;
+      }
     }
 
     try {
@@ -3087,7 +3212,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     inspect: browserSupervisor.inspect,
     noteCaptureImpaired,
     noteCaptureRestored,
-    restartIfImpairedAndIdle
+    restartIfImpairedAndIdle,
+    savedLoginApprovalHeld: (): boolean => savedLoginApproval.held
   };
 }
 
@@ -3231,6 +3357,17 @@ export function isBrowserConnected(): boolean {
   const browser = getBrowserInstance();
 
   return !!browser && browser.connected;
+}
+
+/**
+ * Reports whether Chrome's profile holds its one-time approval of saved-login requests as the latest launch's seed left it: true when that launch's preferences
+ * hold it, and false before any launch, after a launch that seeded it off, and after one whose seed could neither write it nor find it already in place. The
+ * seed runs before Chrome reads the profile, so this is what the running Chrome was launched with. Like getBrowserInstance this does not launch.
+ * @returns True when the latest launch left the approval in the profile.
+ */
+export function isSavedLoginApprovalOn(): boolean {
+
+  return installed?.savedLoginApprovalHeld() ?? false;
 }
 
 /**
@@ -3601,6 +3738,10 @@ registerConfigChangeHandler("recovery.stalePageCleanupInterval", applyStalePageC
  * streams, starts a quiet period timer. The quiet timer is cancelled if a stream starts, ensuring active viewers are never disrupted. When the timer expires, the
  * browser is closed and immediately re-launched.
  *
+ * The approval cause shares that countdown. Chrome reads its saved-login approval from the profile at launch, so when the approval rule moves away from what the
+ * running browser's launch seeded, the restart that brings the setting into effect waits for the same quiet period, and its final guard reads the rule again so
+ * a setting moved back during the countdown restarts nothing.
+ *
  * The impairment cause is a repair rather than hygiene: a browser that can no longer start captures is unusable for new tunes no matter how young it is, so age and
  * the quiet period do not apply to it. It relaunches the moment nothing depends on the browser any more, which the mark itself, every stream end, the end of login
  * mode and the periodic tick each check for.
@@ -3626,13 +3767,14 @@ interface RestartFacts {
  * Decides whether the browser may be torn down for the given cause, from facts read at the call. Each cause asks a different question of the same registry, so
  * the decision is stated once here rather than spelled out at each guard.
  *
- * Maintenance is opportunistic housekeeping, so it waits for an empty registry outright: a pending entry is a tune in progress, and replacing the browser under
- * one would fail it for nothing better than a fresher instance. Impairment is a repair the tunes themselves are waiting on, so it asks the narrower question of
- * what a teardown would actually destroy - a stream established on this browser, whose entry holds its page, or a page an operation still holds in flight. A tune
- * refused a capture start holds neither while it waits for the relaunch, so the very pending entry that maintenance would defer to is not a reason to leave an
- * unusable browser in place. A tune that has acquired the browser but not yet opened its page falls outside every dependency source for the same reason and
- * deliberately so: it holds nothing a relaunch would destroy, neither a page nor a capture, and its own capture start would meet the impaired browser in any
- * case, so the relaunch may run under it.
+ * Maintenance and approval are opportunistic, so they wait for an empty registry outright and for no page held in flight: a pending entry is a tune in
+ * progress, and replacing the browser under one would fail it for nothing better than a fresher instance, and a background page held in flight - a guide read,
+ * a login check or an automatic login - is someone using Chrome as surely as a stream is. Impairment is a repair the tunes themselves are waiting on, so it asks
+ * the narrower question of what a teardown would actually destroy - a stream established on this browser, whose entry holds its page, or a page an operation
+ * still holds in flight. A tune refused a capture start holds neither while it waits for the relaunch, so the very pending entry that maintenance and approval
+ * defer to is not a reason to leave an unusable browser in place. A tune that has acquired the browser but not yet opened its page falls outside every
+ * dependency source for the same reason and deliberately so: it holds nothing a relaunch would destroy, neither a page nor a capture, and its own capture start
+ * would meet the impaired browser in any case, so the relaunch may run under it.
  * @param cause - Why the restart wants to run.
  * @param facts - The registry facts read at the call.
  * @returns True when the browser may be torn down for this cause.
@@ -3641,14 +3783,15 @@ export function isBrowserIdleForRestart(cause: BrowserRestartCause, facts: Resta
 
   switch(cause) {
 
+    case "approval":
+    case "maintenance": {
+
+      return (facts.streamCount === 0) && (facts.inFlightPages === 0);
+    }
+
     case "impairment": {
 
       return !facts.establishedStreams && (facts.inFlightPages === 0);
-    }
-
-    case "maintenance": {
-
-      return facts.streamCount === 0;
     }
   }
 }
@@ -3663,13 +3806,13 @@ function readRestartFacts(): RestartFacts {
 }
 
 /**
- * The facts the maintenance quiet period is decided from. One shape, read by the restart check's tick and judged by decideRestartQuietPeriod, so the decision is
- * a pure function of stated facts in the way the idleness decision is.
+ * The facts the quiet period is decided from. One shape, read by the restart check's tick and judged by decideRestartQuietPeriod, so the decision is a pure
+ * function of stated facts in the way the idleness decision is.
  */
 interface QuietPeriodFacts {
 
-  // How long the published browser has been running, in milliseconds, measured on the restart check's own clock.
-  readonly age: number;
+  // Whether a restart is due: the published browser has reached BROWSER_MAX_AGE, or the saved-login approval rule no longer reads what its launch asked for.
+  readonly due: boolean;
 
   // Whether a quiet-period countdown is already armed.
   readonly quietPending: boolean;
@@ -3678,20 +3821,19 @@ interface QuietPeriodFacts {
   readonly streamCount: number;
 }
 
-// What a restart check's tick does about the maintenance quiet period: arm a fresh countdown, cancel the pending one, or leave the countdown as it stands.
+// What a restart check's tick does about the quiet period: arm a fresh countdown, cancel the pending one, or leave the countdown as it stands.
 export type QuietPeriodAction = "arm" | "cancel" | "skip";
 
 /**
- * Decides what a restart check's tick does about the maintenance quiet period. A browser younger than BROWSER_MAX_AGE needs no maintenance, so the tick leaves
- * the countdown as it stands. An old browser with streams registered waits for them: a countdown already running is cancelled, so a stream that starts during
- * the quiet period resets it, and with no countdown running there is nothing to do. An old browser with an empty registry starts the countdown, unless one is
- * already running.
- * @param facts - The browser's age, the registry's size and the countdown's state, read at the tick.
+ * Decides what a restart check's tick does about the quiet period. With no restart due, the tick leaves the countdown as it stands. With one due and streams
+ * registered, the tick waits for them: a countdown already running is cancelled, so a stream that starts during the quiet period resets it, and with no
+ * countdown running there is nothing to do. With one due and an empty registry, the tick starts the countdown, unless one is already running.
+ * @param facts - Whether a restart is due, the registry's size and the countdown's state, read at the tick.
  * @returns The action the tick takes.
  */
 export function decideRestartQuietPeriod(facts: QuietPeriodFacts): QuietPeriodAction {
 
-  if(facts.age < BROWSER_MAX_AGE) {
+  if(!facts.due) {
 
     return "skip";
   }

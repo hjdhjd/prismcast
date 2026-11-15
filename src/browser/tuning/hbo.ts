@@ -368,11 +368,17 @@ export const hboProvider: ProviderModule = {
 
   // The selector marks the signed-out home page's header Sign In link to the sign-in page, which a signed-in page does not render.
   authWallIndicators: { selectors: ["a[href^=\"https://auth.hbomax.com/login\"]"] },
+
+  // Chrome fills the email and the password on the sign-in page at www.hbomax.com/auth/login, inside its shadow roots, with the login it saved for the site.
+  automaticLogin: "chromeFill",
   discoverChannels: discoverHboChannels,
   exportDurableLineup: exportHboLineup,
   getCachedChannels: hboCache.cached,
   guideUrl: HBO_CHANNELS_URL,
   label: "HBO Max",
+
+  // HBO Max's logged-out page can cover its Sign In links with its Legal Terms and Privacy prompt, whose Agree button is its only way out.
+  loginAgreeSelector: "#modal-test-id-consent-modal button",
 
   // Profile for HBO Max live channels (play.hbomax.com/channels). The /channels hub contains an "Everything You Love From HBO" rail showing the current live linear
   // channels (e.g., HBO, HBO Hits) as tiles. The hboGrid strategy reads the rail for the watch URL matching the channelSelector name and navigates to it. Extends

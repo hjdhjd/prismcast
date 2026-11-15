@@ -29,9 +29,11 @@ import { systemClock } from "homebridge-plugin-utils";
  *    they remain per-site configuration rather than a global pattern. They are folded into this one poll so a single mechanism - and a single auto-dismiss logging
  *    convention - owns all "click an overlay out of the way" behavior.
  *
- * A site's "who's watching" profile selection screen is the one interstitial answered outside this poll: the profile picker pass in profilePicker.ts runs inside
- * the waits it is raced against, because answering the screen can mean loading the requested page back and waiting again, which a poll running beside its
- * consumer cannot do. The pass reports what it chose through this module's auto-dismiss logging convention.
+ * A site's "who's watching" profile selection screen is answered outside this poll: the profile picker pass in profilePicker.ts runs inside the waits it is
+ * raced against, because answering the screen can mean loading the requested page back and waiting again, which a poll running beside its consumer cannot do.
+ * The pass reports what it chose through this module's auto-dismiss logging convention. A provider's terms prompt over its sign-in is answered outside it
+ * too, by an automatic login's page walk in automaticLogin.ts, because the agreement belongs to that service's automatic login and its setting, and every click
+ * the walk makes first reads that setting and whether a person's login is on screen.
  *
  * Which of the permitted actions a given poll may take, and how long it may run, is not a call-site decision: it is declared by an OverlayPhase and read from the
  * PHASE_POLICY table below. The video wait is the only phase that composes with an embed-gate accept - accepting a gate is a page-mutating, reload-triggering action

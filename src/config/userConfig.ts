@@ -823,6 +823,9 @@ export interface UserStreamingConfig {
  */
 export interface UserChannelsConfig {
 
+  // Service tags whose automatic login is on, off for every service by default.
+  automaticLoginServices?: string[];
+
   // Whether automatic ranking orders each channel's sources, for every channel that follows the Services tab.
   automaticRanking?: boolean;
 
@@ -1638,6 +1641,7 @@ export const DEFAULTS: Config = {
 
   channels: {
 
+    automaticLoginServices: [],
     automaticRanking: false,
     channelSortDirection: "asc",
     channelSortField: "name",
@@ -2465,6 +2469,7 @@ export type ProcessField =
  */
 const PROCESS_FIELD_TABLE = {
 
+  "channels.automaticLoginServices": { kind: "state", reactivity: "live" },
   "channels.automaticRanking": { kind: "state", reactivity: "live" },
   "channels.channelSortDirection": { kind: "state", reactivity: "live" },
   "channels.channelSortField": { kind: "state", reactivity: "live" },

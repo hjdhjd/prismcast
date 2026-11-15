@@ -2,8 +2,8 @@
  *
  * comcastPolymer.ts: Shared Comcast Polymer SPA factory for providers built on the TV-APP platform (Xfinity Stream, Cox Contour TV).
  */
-import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable,
-  ProviderModule } from "../../types/index.ts";
+import type { AuthWallIndicators, AutomaticLoginRoute, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel,
+  GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { installOncePerPage, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
@@ -236,6 +236,10 @@ export interface ComcastPolymerProviderConfig {
   // this platform signs a visitor in through a page of its own, so each declares its own marker.
   authWallIndicators?: AuthWallIndicators;
 
+  // How Chrome supplies the provider's saved login to an automatic login, passed through to the provider module, whose field states the offer. Each provider on
+  // this platform signs a visitor in through a page of its own, so each declares its own route or none.
+  automaticLogin?: AutomaticLoginRoute;
+
   // Debug log category (e.g., "tuning:xfinity", "tuning:cox"). Must have a corresponding entry in DEBUG_CATEGORIES in debugFilter.ts.
   debugCategory: string;
 
@@ -244,6 +248,10 @@ export interface ComcastPolymerProviderConfig {
 
   // Human-readable provider display name (e.g., "Xfinity Stream", "Cox Contour TV").
   label: string;
+
+  // The selector of the provider's keep-signed-in box, one a person signing in may tick (e.g., Xfinity's), passed through to the provider module, whose field
+  // states the tick. Omitted for a provider whose login form offers no such box to tick.
+  loginRememberSelector?: string;
 
   // Channel preset suffix for logAvailableChannels (e.g., "-xfinity", "-cox").
   presetSuffix: string;
@@ -1287,11 +1295,13 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   return {
 
     authWallIndicators: config.authWallIndicators,
+    automaticLogin: config.automaticLogin,
     discoverChannels,
     getCachedChannels: channelCache.cached,
     guideUrl: config.guideUrl,
     handlesOwnNavigation: true,
     label: config.label,
+    loginRememberSelector: config.loginRememberSelector,
     // This Polymer SPA has no cacheable direct watch URL - every tune is a full guide-page SPA load with in-page channel switching - so it opts out of the
     // direct-URL tuning optimization; the UI uses this to emit slow-initialization warnings and omit it from the "later tunes skip the guide" description.
     noDirectTuneOptimization: true,

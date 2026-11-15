@@ -15,6 +15,7 @@ import { releaseInstanceSlot } from "./instanceSlot.ts";
 import { saveResumeState } from "./streaming/hlsResume.ts";
 import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
+import { stopAutomaticLogin } from "./browser/automaticLogin.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
 import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
@@ -194,6 +195,9 @@ export interface ExitSequenceDeps {
   // Drains the file logger and closes its file.
   readonly shutdownFileLogger: () => Promise<void>;
 
+  // Cancels the automatic login's armed attempts and aborts a running one.
+  readonly stopAutomaticLogin: () => void;
+
   // Stops HDHomeRun emulation and releases its sockets.
   readonly stopHdhrServer: () => Promise<void>;
 
@@ -227,6 +231,7 @@ export const defaultExitSequenceDeps: ExitSequenceDeps = {
   scheduleRelaunch,
   setGracefulShutdown,
   shutdownFileLogger,
+  stopAutomaticLogin,
   stopHdhrServer,
   stopPrecaching,
   stopSessionRenewal,
@@ -349,13 +354,15 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
   }
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
-  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache and session renewal schedulers, whose
-  // cycles browser launches and logins arm rather than the boot starting them, are cancelled separately - their graceful-shutdown guards have already
-  // neutralized them through the flag set above, and these clear their pending timers, each stop also aborting a page its scheduler holds open.
+  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache, session renewal and automatic login
+  // schedulers, whose work browser launches, logins and needs-login marks arm rather than the boot starting it, are cancelled separately - their graceful-shutdown
+  // guards have already neutralized them through the flag set above, and these clear their pending timers, each stop also aborting a page its scheduler holds
+  // open.
   await runStep({ bounded: true, name: "HDHomeRun stop", step: deps.stopHdhrServer });
   await runStep({ bounded: true, name: "background services disposal", step: deps.disposeBackgroundServices });
   guardStep({ name: "precache stop", step: deps.stopPrecaching });
   guardStep({ name: "session renewal stop", step: deps.stopSessionRenewal });
+  guardStep({ name: "automatic login stop", step: deps.stopAutomaticLogin });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
   // close below closes Chrome, and every page dies with it.

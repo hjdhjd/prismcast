@@ -3,9 +3,9 @@
  * health.ts: Source health, domain authentication, and delivered-size state persistence for PrismCast.
  */
 import { LOG, isPlainObject, runOutsideStreamContext } from "../utils/index.ts";
-import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk } from "../types/index.ts";
+import { SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
-import { largerSize, pixelArea, sameSize } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
@@ -47,7 +47,9 @@ import { tuningOf } from "./channelIdentity.ts";
  *    sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. A
  *    needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on the user's dismissal of the service's login alert,
  *    which removes it back to unknown, and on nothing else: a non-empty discovery that cannot prove paid access leaves it standing, because channels coming back
- *    without that proof say nothing about the login the entry reports.
+ *    without that proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for something besides a login
+ *    carries that ask, and one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of the flag reads an entry
+ *    as a login whatever it carries, and the login alert's words read the ask.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
@@ -67,6 +69,17 @@ import { tuningOf } from "./channelIdentity.ts";
  *
  *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
  *    streams learn them again.
+ *
+ * 4. Automatic login attempts - one record per auth domain, written by recordLoginAttempt so a password is never submitted without a durable trace of the
+ *    attempt. A record stands until a confirmed login check lifts it, because only that check proves a login worked, and nothing else reaches it:
+ *    the marks replace a domain's entry whole, the dismissal of a login alert and the prune delete it and the TTL expires it, so the records live in a map of
+ *    their own, which none of those touch. The map is keyed by the auth domain of the account the password goes to, the key the domain entries use, carries no
+ *    timestamp, and emits no health event. A record is written at once on the store's queue rather than at the debounce, so a crash cannot outrun it. Its end
+ *    says how the attempt ended: unfinished as the record is written, or the stop that took its place when the attempt could not finish the login, which reaches
+ *    health.json with the debounce, since the record it ends is already there.
+ *
+ *    Downgrade note: an older binary writing a v6 health file emits only the maps it knows, so its next write drops the map and lifts every record. One that
+ *    knows the map but not a stop loads a stopped record as unfinished, so the record still stands.
  *
  * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired and malformed
  * results and domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the
@@ -149,22 +162,12 @@ export interface SourceDelivery {
 export type EstablishedDelivery = { readonly mode: "capture" } | (Omit<SourceDelivery, "at" | "mode"> & { readonly mode: "native" });
 
 /**
- * Authentication status for a domain. "verified" means success evidence exists within the TTL window; "needsLogin" means a confirmed provider auth wall was observed
- * and the user must sign in. The unknown state is represented by the absence of an entry.
+ * A domain's authentication state entry. status is "verified" when success evidence exists within the TTL window, or "needsLogin" when a confirmed provider auth
+ * wall was observed and a person must sign in; the unknown state is represented by the absence of an entry. timestamp is the Unix millisecond instant the success
+ * evidence was recorded (verified) or the wall was detected (needsLogin). ask names what the page that raised a needsLogin entry asks a person for besides a login;
+ * it is absent on an entry raised by a login page, and a verified entry never carries one, so an entry with no ask is a login.
  */
-export type DomainAuthStatus = "needsLogin" | "verified";
-
-/**
- * A domain's authentication state entry.
- */
-export interface DomainAuthEntry {
-
-  // The domain's authentication status.
-  status: DomainAuthStatus;
-
-  // Unix millisecond timestamp: when success evidence was recorded (verified) or when the auth wall was detected (needsLogin).
-  timestamp: number;
-}
+export type DomainAuthEntry = { ask?: ServiceAsk; status: "needsLogin"; timestamp: number } | { ask?: never; status: "verified"; timestamp: number };
 
 /**
  * What a result names: the channel the attempt tuned the source as, its auth domain, and the source.
@@ -218,13 +221,42 @@ interface DeliveredSizeEntry {
   sizes: PixelSize[];
 }
 
+/**
+ * Every way an automatic login attempt is recorded as ending, the one definition the LoginAttemptEnd type and the load's test of a persisted record derive from.
+ * Unfinished is the end recordLoginAttempt writes, and the record keeps it, through a crash or a restart, until clearLoginAttempt lifts it. Every other end is a
+ * stop, which the automatic login writes through endLoginAttempt in unfinished's place when it could not finish the login: needsPerson when the login page asked
+ * for something only a person can give, and unrecognized when the page showed something the automatic login does not recognize. A stopped record stands as an
+ * unfinished one does, until a confirmed login check lifts it, so a stop never opens the way to another attempt.
+ */
+export const LOGIN_ATTEMPT_ENDS = [ "unfinished", "needsPerson", "unrecognized" ] as const;
+
+/**
+ * How an automatic login attempt is recorded as ending, one of LOGIN_ATTEMPT_ENDS.
+ */
+export type LoginAttemptEnd = typeof LOGIN_ATTEMPT_ENDS[number];
+
+/**
+ * Why an automatic login attempt stopped short of a submitted login: every end LOGIN_ATTEMPT_ENDS holds but unfinished.
+ */
+export type LoginAttemptStop = Exclude<LoginAttemptEnd, "unfinished">;
+
+interface LoginAttemptEntry {
+
+  // How the attempt is recorded as ending. The record reads no time, so it carries no timestamp.
+  end: LoginAttemptEnd;
+}
+
 interface HealthState {
 
   // The delivered-size records, keyed by source key. They carry no timestamp, so no TTL reaches them.
   deliveredSizes: Record<string, DeliveredSizeEntry>;
 
-  // Domain auth entries carry a status and a timestamp. The unknown state is the absence of an entry.
+  // Domain auth entries carry a status and a timestamp, and a needs-sign-in entry the ask of the page that raised it when that page asked for something besides a
+  // login. The unknown state is the absence of an entry.
   domains: Record<string, DomainAuthEntry>;
+
+  // The automatic login attempt records, keyed by auth domain. They carry no timestamp, so no TTL reaches them.
+  loginAttempts: Record<string, LoginAttemptEntry>;
 
   // Audit trail of schema migrations applied to this file. Managed by the file store framework's migration runner.
   migrationsApplied: string[];
@@ -318,15 +350,24 @@ const isHealthExpired = (timestamp: number, now: number): boolean => (now - time
  */
 const isDomainAuthExpired = (entry: DomainAuthEntry, now: number): boolean => (entry.status === "verified") && isHealthExpired(entry.timestamp, now);
 
+/* Copies a domain auth entry for a reader, so no caller holds the store's own object. The single-key read and the snapshot share it, and it carries the ask by the
+ * key's presence rather than its value, so every reader sees an entry's ask key exactly as the store holds it and an entry without one reaches it with no ask key.
+ */
+const copyDomainAuthEntry = (entry: DomainAuthEntry): DomainAuthEntry => ("ask" in entry) ? { ...entry } : { status: entry.status, timestamp: entry.timestamp };
+
 // Returns true when a value is a finite number, the only timestamp a domain auth entry can carry.
 const isTimestamp = (value: unknown): value is number => Number.isFinite(value);
 
+// Returns true when a value is an ask SERVICE_ASKS holds, the only ask a needs-sign-in entry can carry.
+const isServiceAsk = (value: unknown): value is ServiceAsk => (SERVICE_ASKS as readonly unknown[]).includes(value);
+
 /* Adopts a persisted domain auth value at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed. Bare numbers are the
  * legacy timestamp form, whose presence meant verified. An object whose status is needsLogin or verified and whose timestamp is a finite number is copied to exactly
- * those fields, and anything else - a null, or a status the store never writes - is null. The v1 to v2 schema migration converts whole files through this function,
- * leaving out a value it answers null for, and the load path applies it per-value as well, skipping such a value: an older binary performing a forward-compatible read
- * of a v2 file writes bare numbers back into it without downgrading the schema version, so the migration never re-runs for that file and tolerance has to live at
- * the load boundary too. One converter, two call sites, one definition of the legacy form.
+ * those fields, and a needsLogin entry's ask with them when SERVICE_ASKS holds it; anything else - a null, or a status the store never writes - is null. The v1 to
+ * v2 schema migration converts whole files through this function, leaving out a value it answers null for, and the load path applies it per-value as well,
+ * skipping such a value: an older binary performing a forward-compatible read of a v2 file writes bare numbers back into it without downgrading the schema
+ * version, so the migration never re-runs for that file and tolerance has to live at the load boundary too. One converter, two call sites, one definition of the
+ * legacy form.
  */
 const adoptDomainAuthValue = (value: unknown): Nullable<DomainAuthEntry> => {
 
@@ -340,6 +381,7 @@ const adoptDomainAuthValue = (value: unknown): Nullable<DomainAuthEntry> => {
     return null;
   }
 
+  const ask = value["ask"];
   const status = value["status"];
   const timestamp = value["timestamp"];
 
@@ -348,7 +390,8 @@ const adoptDomainAuthValue = (value: unknown): Nullable<DomainAuthEntry> => {
     return null;
   }
 
-  return { status, timestamp };
+  // A needs-sign-in entry keeps an ask SERVICE_ASKS holds, and any other ask, or one on a verified entry, is left out, so the entry reads as the login it then is.
+  return ((status === "needsLogin") && isServiceAsk(ask)) ? { ask, status, timestamp } : { status, timestamp };
 };
 
 // Returns true when a value is a whole number of pixels above zero, the only dimension a delivered size can have.
@@ -395,6 +438,19 @@ const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> =
   }
 
   return { domain, sizes: sizes.map(copySize) };
+};
+
+// Returns true when a value is an end LOGIN_ATTEMPT_ENDS holds.
+const isLoginAttemptEnd = (value: unknown): value is LoginAttemptEnd => (LOGIN_ATTEMPT_ENDS as readonly unknown[]).includes(value);
+
+/* Adopts a persisted login attempt record at the load boundary. A record's presence is what stops another attempt on its domain, so the load keeps every key: a
+ * record whose end LOGIN_ATTEMPT_ENDS does not hold, or a value that is no record at all, adopts as unfinished rather than being dropped.
+ */
+const adoptLoginAttemptEntry = (value: unknown): LoginAttemptEntry => {
+
+  const end = isPlainObject(value) ? value["end"] : undefined;
+
+  return { end: isLoginAttemptEnd(end) ? end : "unfinished" };
 };
 
 // Returns true when a value is a result the store keeps: an instant and one of the outcomes.
@@ -498,6 +554,9 @@ const domainAuth = new Map<string, DomainAuthEntry>();
  */
 const deliveredSizes = new Map<string, DeliveredSizeEntry>();
 
+// The automatic login attempt records, keyed by auth domain. A record stands until a confirmed login check lifts it, whatever happens to the domain's entry.
+const loginAttempts = new Map<string, LoginAttemptEntry>();
+
 /* Each source's lapse one-shot, keyed by source key, armed at the next moment the source's band or results move with no write. A write arms its source's again,
  * the removal of a source's entry disposes it, and a load disposes every one before it reads.
  */
@@ -525,12 +584,13 @@ let healthTimers = new TimerRegistry();
  */
 let healthStateLoaded = false;
 
-/* The change version and the persisted version, which let the shutdown flush skip a write when nothing changed since the last write landed. The change version counts the
- * changes the maps have taken: every arm of the debounce bumps it, every result, delivery, domain auth change and delivered-size record arms one, and the load
- * bumps it too, because the load re-derives the file in memory. The prune and the read-path deletions arm nothing, so they reach disk with the next write, each
- * deleting an entry the next load or read deletes again. The persisted version is the change version the last landed write read as it copied the maps, and null
- * until a write has landed, so a flush before any write reaches the load gate rather than skipping on a comparison. A failed write never advances it, so the
- * versions stay apart and the shutdown flush retries the write.
+/* The change version and the persisted version, which let an immediate write skip when nothing changed since the last write landed, and tell recordLoginAttempt
+ * whether a landed write copied the maps at or after its record. The change version counts the changes the maps have taken: every arm of the debounce bumps it,
+ * every result, delivery, domain auth change, delivered-size record, and lift or end of an attempt record arms one, an attempt record, written at once rather
+ * than armed, bumps it as an arm does, and the load bumps it too, because the load re-derives the file in memory. The prune and the read-path deletions arm
+ * nothing, so they reach disk with the next write, each deleting an entry the next load or read deletes again. The persisted version is the change version the
+ * last landed write read as it copied the maps, and null until a write has landed, so an immediate write made before any has landed reaches the load gate
+ * rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the next immediate write retries the write.
  */
 let healthVersion = 0;
 let persistedVersion: Nullable<number> = null;
@@ -548,7 +608,8 @@ const isNewerResult = (result: SourceResult, than: SourceResult): boolean => (re
  * skip or delete the stale state of the single key they touch, never the untouched remainder, so a source tuned once and never revisited would linger forever. We
  * run this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
  * process that stops mutating still sheds its expired state. A source left with no result and no delivery drops whole, and one holding a delivery keeps it. The
- * delivered-size map carries no timestamp and is bounded by its keys instead, so the prune leaves it alone.
+ * delivered-size map and the login attempt map carry no timestamp, so the prune leaves them alone: the delivered sizes are bounded by their keys instead, and a
+ * login attempt record stands until a confirmed login check lifts it.
  */
 const pruneExpiredEntries = (): void => {
 
@@ -579,8 +640,10 @@ const pruneExpiredEntries = (): void => {
  *   4 - Source-naming channel records. Each channel record names the source its tune reached and the channel's first source when that tune began.
  *   5 - Per-source results. A top-level sources map holds each source's recent results under the binding and domain they were recorded under, in place of the
  *       per-channel records, each of which becomes a result of the source it names.
+ *   6 - Automatic login attempt records. A top-level loginAttempts map holds a record per auth domain for each automatic login attempt a confirmed login check
+ *       has not yet followed.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 5;
+const CURRENT_HEALTH_SCHEMA_VERSION = 6;
 
 /**
  * Reads a v4 channel record as the result it becomes on the source it names, or null when the record cannot say where or when its tune ended: a source, domain or
@@ -684,6 +747,17 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       data.sources = sources;
     },
     description: "Keep each channel record as a result of the source it names"
+  },
+
+  6: {
+
+    apply: (data: HealthState): void => {
+
+      // Cast to the pre-migration shape: a v5 file predates the map. The parser defaults it too, as it does the delivered-size map, so over a parsed file this
+      // step's lasting effect is the version stamp and the audit-trail entry.
+      (data as Partial<HealthState>).loginAttempts ??= {};
+    },
+    description: "Add the automatic login attempt map"
   }
 };
 
@@ -702,7 +776,8 @@ const healthStore = createFileStore<HealthState>({
 
   beforeWrite: (data: HealthState): unknown => {
 
-    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, domains: data.domains, schemaVersion: data.schemaVersion, sources: data.sources };
+    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, domains: data.domains, loginAttempts: data.loginAttempts,
+      schemaVersion: data.schemaVersion, sources: data.sources };
 
     if(data.migrationsApplied.length > 0) {
 
@@ -712,7 +787,8 @@ const healthStore = createFileStore<HealthState>({
     return output;
   },
   currentSchemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
-  defaultValue: (): HealthState => ({ deliveredSizes: {}, domains: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION, sources: {} }),
+  defaultValue: (): HealthState => ({ deliveredSizes: {}, domains: {}, loginAttempts: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
+    sources: {} }),
   getSchemaVersion: (data: HealthState): number => data.schemaVersion,
   label: "health state",
   migrations: healthMigrations,
@@ -746,6 +822,7 @@ const healthStore = createFileStore<HealthState>({
 
       deliveredSizes: mapOrEmpty(parsed.deliveredSizes),
       domains: mapOrEmpty(parsed.domains) as Record<string, DomainAuthEntry>,
+      loginAttempts: mapOrEmpty(parsed.loginAttempts),
       migrationsApplied,
       schemaVersion,
       sources: mapOrEmpty(parsed.sources)
@@ -799,6 +876,7 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   sourceHealth.clear();
   deliveredSizes.clear();
   domainAuth.clear();
+  loginAttempts.clear();
 
   /* A read that failed, or found no usable copy of the file, leaves the maps empty and the write chokepoint shut, for the reason healthStateLoaded states. A mark
    * made from here on lives in memory alone, and the file is left as it is for a person, after the store's own line about the read. A later load that reads the
@@ -845,6 +923,12 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     }
   }
 
+  // Every record is kept, whatever it holds, because its presence is what stops another attempt on its domain.
+  for(const [ key, value ] of Object.entries(result.data.loginAttempts)) {
+
+    loginAttempts.set(key, adoptLoginAttemptEntry(value));
+  }
+
   // Each source the load kept holds its lapse from here, on the caller's clock, so a band read from the persisted results lifts on time across a restart.
   for(const key of sourceHealth.keys()) {
 
@@ -867,10 +951,10 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 
 /**
  * Writes the current in-memory health maps to health.json via the transactional file store. Health writes always emit the full state - there is no per-key delta
- * semantic. Shared by the debounced flushHealthState (on the timer) and the immediate flushHealthStateNow (on shutdown), so both go through one write definition.
- * The write is gated on a clean load, so neither path can persist the empty startup state, or the defaults a load that could not read the file left, over the
- * file. A landed write records the change version its mutate callback read as the persisted version, which is what the shutdown flush compares to tell whether
- * anything changed since.
+ * semantic. Shared by the debounced flushHealthState (on the timer) and writeHealthStateNow, the immediate write that flushHealthStateNow (on shutdown) and
+ * recordLoginAttempt go through, so every write has one definition. The write is gated on a clean load, so neither path can persist the empty startup
+ * state, or the defaults a load that could not read the file left, over the file. A landed write records the change version its mutate callback read as the
+ * persisted version, which writeHealthStateNow compares to tell whether anything changed since, and which recordLoginAttempt reads for its answer.
  * @returns A promise that resolves to true once the store has committed the write, and to false when the load gate skipped it, before a load or after one that
  *   could not read the file.
  */
@@ -893,7 +977,7 @@ async function writeHealthState(): Promise<boolean> {
   pruneExpiredEntries();
 
   /* The callback reads the change version in the same synchronous stretch that copies the maps, so the version this write records is exactly the state it
-   * wrote. A change made after the copy bumps the change version past it, which leaves the shutdown flush that change to write.
+   * wrote. A change made after the copy bumps the change version past it, which leaves that change to a later write.
    */
   let writtenVersion = healthVersion;
 
@@ -902,6 +986,7 @@ async function writeHealthState(): Promise<boolean> {
     writtenVersion = healthVersion;
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.domains = Object.fromEntries(domainAuth);
+    state.loginAttempts = Object.fromEntries(loginAttempts);
     state.sources = Object.fromEntries(sourceHealth);
   });
 
@@ -913,9 +998,9 @@ async function writeHealthState(): Promise<boolean> {
 /**
  * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
  * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every result, delivery, domain
- * auth change and delivered-size record arms through here, so the arm is where the change version is bumped; the prune and the read-path deletions arm nothing
- * and reach disk with the next write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's
- * serialization queue runs it behind any write still in flight.
+ * auth change, delivered-size record, and lift or end of an attempt record arms through here, so the arm is where each of them bumps the change version; the
+ * prune and the read-path deletions arm nothing and reach disk with the next write. The write the timer starts becomes the module's pending write, which every
+ * immediate write awaits, and the store's serialization queue runs it behind any write still in flight.
  */
 function flushHealthState(): void {
 
@@ -933,14 +1018,15 @@ function flushHealthState(): void {
 }
 
 /**
- * Flushes the health state to disk on shutdown, cancelling any pending debounced write, and answers whether it wrote. It awaits the module's pending write first,
- * so a debounced write already under way lands before the comparison, and then writes only when the change version is newer than the version the last landed
- * write recorded. An exit that follows a debounced write by moments rewrites nothing, while a change made inside the FLUSH_DELAY window, or one a failed write
- * left unpersisted, is written before the process exits.
- * @returns A promise that resolves to true when this flush wrote the state, and to false when nothing changed since the last landed write, when the load gate
- * skipped the write, before a load or after one that could not read the file, or when the write failed.
+ * Writes the health state at once rather than at the debounce, and answers whether it wrote. It retires the armed debounce first, since this write carries whatever
+ * that one would have, then awaits the module's pending write, so a write already under way lands before the comparison, and then writes only when the change
+ * version is newer than the version the last landed write recorded. The write becomes the module's pending write, which never rejects: a store failure is handed
+ * to the caller's report, so each caller logs it in its own line, and settles to false, so the next write that awaits this one carries on.
+ * @param reportFailure - Logs the write's failure in the caller's own words, given the failure's message.
+ * @returns A promise that resolves to true when this call wrote the state, and to false when nothing changed since the last landed write, when the load gate
+ *   skipped the write, before a load or after one that could not read the file, or when the write failed.
  */
-export async function flushHealthStateNow(): Promise<boolean> {
+async function writeHealthStateNow(reportFailure: (message: string) => void): Promise<boolean> {
 
   healthTimers.clear(FLUSH_TIMER_KEY);
 
@@ -951,16 +1037,32 @@ export async function flushHealthStateNow(): Promise<boolean> {
     return false;
   }
 
-  // Best-effort write: a store failure during shutdown is logged and settles to false rather than rejecting, so the exit carries on, and so does the next flush,
-  // which awaits this write as the pending one. This mirrors the debounced path's catch above - each write path logs and continues on error rather than throwing.
   pendingWrite = writeHealthState().catch((error: unknown): boolean => {
 
-    LOG.warn("Failed to write health state during shutdown: %s.", (error instanceof Error) ? error.message : String(error));
+    reportFailure((error instanceof Error) ? error.message : String(error));
 
     return false;
   });
 
   return pendingWrite;
+}
+
+/**
+ * Flushes the health state to disk on shutdown, cancelling any pending debounced write, and answers whether it wrote. It writes through writeHealthStateNow, so a
+ * debounced write already under way lands before the comparison, and only a change newer than the last landed write is written. An exit that follows a debounced
+ * write by moments rewrites nothing, while a change made inside the FLUSH_DELAY window, or one a failed write left unpersisted, is written before the process
+ * exits.
+ * @returns A promise that resolves to true when this flush wrote the state, and to false when nothing changed since the last landed write, when the load gate
+ * skipped the write, before a load or after one that could not read the file, or when the write failed.
+ */
+export async function flushHealthStateNow(): Promise<boolean> {
+
+  // Best-effort write: a store failure during shutdown is logged and settles to false rather than rejecting, so the exit carries on, and so does the next flush,
+  // which awaits this write as the pending one. This mirrors the debounced path's catch above - each write path logs and continues on error rather than throwing.
+  return writeHealthStateNow((message) => {
+
+    LOG.warn("Failed to write health state during shutdown: %s.", message);
+  });
 }
 
 // Write chokepoints. Every result flows through appendSourceResult, every write of a source's entry through writeSourceEntry and every removal through
@@ -1175,14 +1277,16 @@ export function markDomainAuth(domain: string): void {
 
 /**
  * Records that a domain needs sign-in. Used when a confirmed provider authentication wall is observed during channel discovery. Overwrites any existing entry for
- * the domain, triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status.
+ * the domain, triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status. The entry carries an ask only when one
+ * is given, so a mark raised by a login page writes no ask key at all.
  * @param domain - The domain that needs sign-in.
+ * @param ask - What the page that raised the mark asks a person for besides a login, or nothing for a login page.
  */
-export function markDomainAuthRequired(domain: string): void {
+export function markDomainAuthRequired(domain: string, ask?: ServiceAsk): void {
 
   const now = healthClock.now();
 
-  domainAuth.set(domain, { status: "needsLogin", timestamp: now });
+  domainAuth.set(domain, { ...((ask === undefined) ? {} : { ask }), status: "needsLogin", timestamp: now });
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { channelKey: "", domain, status: "needsLogin", timestamp: now } satisfies HealthEvent);
@@ -1286,7 +1390,7 @@ export function getDomainAuthState(domain: string): Nullable<DomainAuthEntry> {
     return null;
   }
 
-  return { status: entry.status, timestamp: entry.timestamp };
+  return copyDomainAuthEntry(entry);
 }
 
 /**
@@ -1521,6 +1625,106 @@ export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandR
 }
 
 /**
+ * Records an automatic login attempt on an auth domain and answers whether health.json holds the record, so a password is submitted only once a durable trace of
+ * the attempt stands. The test that no record stands and the record's set run in one synchronous stretch, so of the calls made in one turn with no lift between
+ * them at most the first answers true, and the record is written at once on the store's queue rather than at the debounce, so a crash after a true answer leaves
+ * it in health.json. The answer is true only once a landed write copied the maps at or after the record's change while the record this call set still stands,
+ * and false when a record already stands, when the latest load could not read health.json, when the write did not land, or when a lift, a load or a record set
+ * in its place took the record before the answer. A record whose write failed stays in memory, so this process makes no further attempt on the domain, and a
+ * later write carries it. Emits no health event.
+ * @param domain - The auth domain of the account the password goes to, as resolveProviderAuthDomain resolves it.
+ * @returns True once health.json holds the record, and false otherwise.
+ */
+export async function recordLoginAttempt(domain: string): Promise<boolean> {
+
+  /* After a load that could not read health.json the write chokepoint is shut, so the write below could not land and the answer would be false all the same. The
+   * test answers here, sparing the record and the write.
+   */
+  if(!healthStateLoaded || loginAttempts.has(domain)) {
+
+    return false;
+  }
+
+  const record: LoginAttemptEntry = { end: "unfinished" };
+
+  loginAttempts.set(domain, record);
+
+  // The record is a change as a mark's arm is, and the version it takes is the one a landed write has to reach for the answer to be true.
+  const recordedVersion = ++healthVersion;
+
+  await writeHealthStateNow((message) => {
+
+    LOG.warn("Failed to write health state: %s.", message);
+  });
+
+  /* A landed write at or after the record's version lacks the record when a lift came before the write copied the maps, so the answer also asks that the record
+   * this call set still stands, and a lift, a load or a record set in its place before the answer reads false.
+   */
+  return (persistedVersion !== null) && (persistedVersion >= recordedVersion) && (loginAttempts.get(domain) === record);
+}
+
+/**
+ * Lifts the record of an automatic login attempt on an auth domain. A confirmed login check is the one proof a login worked, whichever login it follows, so it is
+ * the one remover. The removal reaches health.json with the debounced write, armed only when a record stood, so a call with none is a no-op. Emits no health event.
+ * @param domain - The auth domain whose record to lift.
+ */
+export function clearLoginAttempt(domain: string): void {
+
+  if(!loginAttempts.delete(domain)) {
+
+    return;
+  }
+
+  flushHealthState();
+}
+
+/**
+ * Ends the record of an automatic login attempt on an auth domain with the stop that ended the attempt, in the place of the end the record held, and answers
+ * whether the end changed. Only a standing record takes an end, so a call with no record writes nothing, and a call naming the end the record already holds
+ * changes nothing. The record stands whatever its end, so the next attempt still waits for a confirmed login check to lift it. The end replaces the record whole,
+ * as every map's verbs replace an entry, so a recordLoginAttempt still awaiting its write reads it as a record set in its place and answers false. The end
+ * reaches health.json with the debounced write, armed only when the end changed. Emits no health event.
+ * @param domain - The auth domain whose record to end.
+ * @param stop - Why the attempt stopped.
+ * @returns True when the record's end changed.
+ */
+export function endLoginAttempt(domain: string, stop: LoginAttemptStop): boolean {
+
+  const record = loginAttempts.get(domain);
+
+  if((record === undefined) || (record.end === stop)) {
+
+    return false;
+  }
+
+  loginAttempts.set(domain, { end: stop });
+
+  flushHealthState();
+
+  return true;
+}
+
+/**
+ * Returns how the record of an automatic login attempt on an auth domain is recorded as ending. Emits no health event.
+ * @param domain - The auth domain whose record to read.
+ * @returns The record's end, or null when no record stands.
+ */
+export function getLoginAttemptEnd(domain: string): Nullable<LoginAttemptEnd> {
+
+  return loginAttempts.get(domain)?.end ?? null;
+}
+
+/**
+ * Reports whether the latest load read health.json cleanly. A record can land only once one has, because until then the write chokepoint stays shut, before any
+ * load and after one that could not read the file, so recordLoginAttempt answers false whatever it is asked.
+ * @returns True when the latest load read health.json cleanly.
+ */
+export function isHealthStateLoaded(): boolean {
+
+  return healthStateLoaded;
+}
+
+/**
  * Returns a snapshot of current health state for SSE initial payloads: each source's newest result and every domain's auth entry. Stale entries (older than
  * HEALTH_TTL) are excluded.
  * @returns Snapshot with the source and domain auth maps.
@@ -1536,7 +1740,7 @@ export function getHealthSnapshot(): HealthSnapshot {
 
   for(const [ domainKey, entry ] of domainAuth) {
 
-    domains[domainKey] = { status: entry.status, timestamp: entry.timestamp };
+    domains[domainKey] = copyDomainAuthEntry(entry);
   }
 
   // An entry's results are in written order, so the last is its newest, and an entry holding a delivery alone has no result to name.

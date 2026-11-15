@@ -2556,7 +2556,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
       if(known !== null) {
 
-        markDomainAuthRequired(domain);
+        markDomainAuthRequired(domain, classification.ask);
 
         LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
           "icon in the channel table.", known, classification.evidence);

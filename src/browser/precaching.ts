@@ -6,8 +6,8 @@ import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./naviga
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal,
   withEvaluateBound } from "../utils/index.ts";
-import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
-import { clearDomainAuthRequirement, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { classifyBlockedPage, landedPageOf, watchForLoginPage } from "./blockedPage.ts";
+import { clearDomainAuthRequirement, clearLoginAttempt, getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
@@ -46,6 +46,11 @@ import { startOverlayHandling } from "./consent.ts";
  * observer when it starts and then its verdict - confirmed, still logged out, or unconfirmed - which the recorder that decides the outcome of its read gives. A
  * check stays queued until its walk starts or it answers, and one that meets no browser or an impaired one answers unconfirmed at once. Only a service's newest
  * check answers: once a newer check of the service is requested, an older one answers nothing more, its re-attempt included, and arms no re-attempt.
+ *
+ * An automatic login's submit requests its check through requestAutomaticLoginCheck, on the same queue and the same terms. That check is of the automatic kind:
+ * it tells the automatic login check observer rather than the login check observer and logs lines of its own, so the page that shows a person's checks hears
+ * nothing of it. A person's check of the service that still owes them an answer, unanswered or still owed its re-attempt's, takes the request as a check of the
+ * person's kind instead, so the person hears Checking, its verdict and its re-attempt's as they would for their own login alone.
  *
  * A channel browser request that would walk a service's guide - a refresh, or a read with nothing cached - answers the scheduler's read of that service already
  * in progress, through joinBackgroundRead, rather than walking the guide a second time beside it, and meets that read's channels and its verdict: the read's own
@@ -191,8 +196,9 @@ let precacheInProgress = false;
 let requestedScope: Nullable<PrecacheScope> = null;
 
 /* A read waiting its turn in the requested run: a pick, the read a list change asked for when it added the service, in Service Setup or from the Channels tab,
- * or a login check, the read the end of a login session asks for. Each carries the order of its request from the read counter, and a check carries whether the
- * run has told the login check observer it started, which goes with the entry, so a check a gate sends back to the queue is never announced twice.
+ * or a login check, the read the end of a login session or an automatic login's submit asks for. Each carries the order of its request from the read counter,
+ * and a check carries whether the run has told its observer it started, which goes with the entry, so a check a gate sends back to the queue is never announced
+ * twice.
  */
 type RequestedRead = { readonly kind: "pick"; readonly order: number } | { readonly announced: boolean; readonly kind: "check"; readonly order: number };
 
@@ -225,13 +231,18 @@ let readOrder = 0;
 // The order of each provider's last confirmed read, by slug, which only the recorder writes. A provider with none is absent.
 const lastSuccessOrder = new Map<string, number>();
 
-/* The order of each provider's newest login check request, by slug, which is that check's identity: requestLoginCheck writes it beside the queued check it gives
- * the same order, and stopPrecaching clears it. A check answers only while its identity is the one held here, so once a newer check of a service is requested an
- * older one answers nothing more, its first answer and its re-attempt's alike. The record outlives the queued entry, which leaves the queue as its walk starts,
- * and the re-attempt's entry, so each answer is read against it as the answer would go out rather than any queue or slot write keeping it in step. Orders only
- * grow, so every check whose identity differs from the one held here is older than it.
+/* Each provider's newest login check request, by slug: its order, which is that check's identity, its kind, and whether it has answered. queueLoginChecks
+ * writes it beside the queued check it gives the same order, answerLoginCheck marks it answered, and stopPrecaching clears it. A check answers only while its
+ * identity is the one held here, so once a newer check of a service is requested an older one answers nothing more, its first answer and its re-attempt's
+ * alike. The record outlives the queued entry, which leaves the queue as its walk starts, and the re-attempt's entry, so each answer is read against it as the
+ * answer would go out rather than any queue or slot write keeping it in step. Orders only grow, so every check whose identity differs from the one held here is
+ * older than it.
+ *
+ * The kind says which observer hears the check: a person's check, which the end of a login session asks for, tells the login check observer, and an automatic
+ * check, which an automatic login's submit asks for, tells the automatic login check observer. The answered mark stays set once any answer has gone out, so an
+ * automatic request reads it, beside the re-attempt still owed, to tell whether a person's check still owes them an answer.
  */
-const newestCheckOrder = new Map<string, number>();
+const newestChecks = new Map<string, { readonly answered: boolean; readonly automatic: boolean; readonly order: number }>();
 
 /* The scheduler's pending work, one value with a slot for each kind: the cycle armed and not yet fired, with the scope it will walk; the periodic tick that
  * requests the next full pass; and the deferred re-attempt, with the services it still owes a read and the order each one's failure took, and its timer, or
@@ -251,13 +262,13 @@ const newestCheckOrder = new Map<string, number>();
  *   cycle's fire resumes the requested reads as the launch's does. A tick that fires with no browser running arms the login checks' entries the re-attempt
  *   slot holds with no timer as a launch does, and their pass, finding no browser, holds them again: one empty pass for each tick, which wakes no browser.
  * - A requested read is queued in requestedReads rather than a slot: a pick - a service a list change adds, in Service Setup or from the Channels tab - while a
- *   browser is connected, and a login check whenever a login session ends outside a shutdown. Its run starts at once when no read holds the guard and no login
- *   session is on screen, outside a shutdown. The run holds the guard and walks the queue whatever is streaming, every check ahead of the picks. It ends with
- *   the rest queued when it finds a login session, ends with the picks queued and every check answered unconfirmed when it finds no browser or an impaired one,
- *   and clears the queue at a shutdown. A pick it fails, or one whose site has another page open, arms the re-attempt slot as a cycle's does; a check whose site
- *   has another page open waits for that page to close, bounded by heldPageWaitMs, and a check that cannot confirm its login arms the re-attempt marked with
- *   the check's identity, unless a newer check of its service has been requested. Its release hands requestedScope on and never runs the queue, so a run that
- *   cannot walk ends rather than starting itself again.
+ *   browser is connected, and a login check whenever a login session ends or an automatic login submits, outside a shutdown. Its run starts at once when no read
+ *   holds the guard and no login session is on screen, outside a shutdown. The run holds the guard and walks the queue whatever is streaming, every check ahead of
+ *   the picks. It ends with the rest queued when it finds a login session, ends with the picks queued and every check answered unconfirmed when it finds no browser
+ *   or an impaired one, and clears the queue at a shutdown. A pick it fails, or one whose site has another page open, arms the re-attempt slot as a cycle's does; a
+ *   check whose site has another page open waits for that page to close, bounded by heldPageWaitMs, and a check that cannot confirm its login arms the re-attempt
+ *   marked with the check's identity, unless a newer check of its service has been requested. Its release hands requestedScope on and never runs the queue, so a run
+ *   that cannot walk ends rather than starting itself again.
  * - A background read's release - a cycle's or a re-attempt's - runs a queue that holds a service, outside a shutdown and with no login session on screen,
  *   ahead of its hand-off, and requestedScope waits for the run's release. A cycle or a re-attempt with a requested read waiting yields at its
  *   next turn after the login stand-aside, pausing as a stream pauses it, so the queue runs at its release; during a login session its turns stand aside for the
@@ -315,6 +326,13 @@ interface OwedRead {
 
 // The scheduler's pending work. updateSchedule is its only writer.
 let schedule: PrecacheSchedule = { cycle: null, periodic: null, retry: null };
+
+/* The services the re-attempt pass in progress has yet to finish, from the one its turn is on, each with what it owes, or null while no pass runs. A pass takes
+ * its record out of the slot at its fire, so this is where an entry it holds stands until that service's turn ends, and an automatic login check's request
+ * reads it beside the slot to tell whether a person's check is still owed its re-attempt's answer. runDeferredRetry is its only writer: each turn writes it
+ * before its first await, and the pass's end clears it, so it never names a service whose turn has ended.
+ */
+let retryPassOwed: Nullable<ReadonlyMap<string, OwedRead>> = null;
 
 /**
  * Writes the scheduler state, and is the only code that does. It builds the next value from the current one and the change, disposes each timer the current
@@ -588,7 +606,7 @@ export function stopPrecaching(): void {
 
   requestedScope = null;
   requestedReads.clear();
-  newestCheckOrder.clear();
+  newestChecks.clear();
   precacheInProgress = false;
 }
 
@@ -743,12 +761,12 @@ export interface LoginCheck {
 let loginCheckObserver: Nullable<(check: LoginCheck) => void> = null;
 
 /**
- * Registers the observer told of each login check: checking, once, when the check starts, and then the check's verdict, or the verdict alone for a check
- * answered before it started, confirmed by a read made since its request, or unconfirmed because its request or its turn found no browser or an impaired one.
- * A check that could not confirm its login is answered once more, later, by its re-attempt's verdict alone. Only a service's newest check answers: once a newer
- * check of the service is requested, the observer hears nothing more of an older one, neither its verdict nor its re-attempt's, and the newer check's own
- * reports follow any Checking the older one left. The contract is fire-and-forget: a synchronous throw is contained here, so it cannot end a run of the requested
- * reads or a re-attempt's pass.
+ * Registers the observer told of each person's login check, which is every check but one of the automatic kind, whose states setAutomaticLoginCheckObserver's
+ * observer hears instead: checking, once, when the check starts, and then the check's verdict, or the verdict alone for a check answered before it started, confirmed
+ * by a read made since its request, or unconfirmed because its request or its turn found no browser or an impaired one. A check that could not confirm its login is
+ * answered once more, later, by its re-attempt's verdict alone. Only a service's newest check answers: once a newer check of the service is requested, the observer
+ * hears nothing more of an older one, neither its verdict nor its re-attempt's, and the newer check's own reports follow any Checking the older one left. The
+ * contract is fire-and-forget: a synchronous throw is contained here, so it cannot end a run of the requested reads or a re-attempt's pass.
  * @param observer - Function to call with the check's service and state.
  */
 export function setLoginCheckObserver(observer: (check: LoginCheck) => void): void {
@@ -756,19 +774,40 @@ export function setLoginCheckObserver(observer: (check: LoginCheck) => void): vo
   loginCheckObserver = observer;
 }
 
+// The automatic login check observer injected by the composition root (app.ts) through setAutomaticLoginCheckObserver(), so this module stays free of what an
+// automatic login does with its check's answer. Null until wired.
+let automaticLoginCheckObserver: Nullable<(check: LoginCheck) => void> = null;
+
 /**
- * Tells the login check observer where a provider's check stands.
+ * Registers the observer told of each automatic login check, the check an automatic login's submit requests, on the terms the login check observer is told of a
+ * person's: checking, once, when the check starts, and then its verdict, with its re-attempt's verdict alone later when it could not confirm the login. A check of
+ * the automatic kind is told here alone, so the page that shows a person's checks hears nothing of a check no person asked for. The contract is
+ * fire-and-forget, as the login check observer's is.
+ * @param observer - Function to call with the check's service and state.
+ */
+export function setAutomaticLoginCheckObserver(observer: (check: LoginCheck) => void): void {
+
+  automaticLoginCheckObserver = observer;
+}
+
+/**
+ * Tells the observer of a provider's newest check where that check stands: the automatic login check observer for a check of the automatic kind, and the login
+ * check observer for a person's. Every state told is the newest check's, because a check starts only from the queue, whose entry shares the newest check's order,
+ * and answers only while it is its service's newest. A throw from the observer is contained with one warning that names it.
  * @param provider - The provider whose login is checked.
  * @param state - Checking, or the check's verdict.
  */
 function tellLoginCheck(provider: ProviderModule, state: LoginCheck["state"]): void {
 
+  const automatic = newestChecks.get(provider.slug)?.automatic === true;
+  const observer = automatic ? automaticLoginCheckObserver : loginCheckObserver;
+
   try {
 
-    loginCheckObserver?.({ service: provider.slug, state });
+    observer?.({ service: provider.slug, state });
   } catch(error) {
 
-    LOG.warn("The login check observer failed: %s.", formatError(error));
+    LOG.warn("The %s observer failed: %s.", automatic ? "automatic login check" : "login check", formatError(error));
   }
 }
 
@@ -779,7 +818,9 @@ function tellLoginCheck(provider: ProviderModule, state: LoginCheck["state"]): v
  * silences it whichever path answers. A check's first answer and its re-attempt's each come through here, and only the first answer's call site arms the
  * re-attempt marked with the check's identity, for a login it could not confirm and only when the answer went out, so a login that stays unconfirmed earns one
  * more read and no loop, and a superseded check earns none. A login the check found logged out earns no re-attempt, because no walk gets past the login wall
- * until the user logs in.
+ * until the user logs in. A confirmed answer is the one proof a login worked, whichever login it follows, so it lifts the record of an automatic login attempt
+ * on the provider's auth domain, and a withheld answer lifts nothing. An answer that goes out marks the check answered. A check of the automatic kind logs lines
+ * of its own, since no person closed a login window for it: an info line when it confirms the login, and a debug line naming any other verdict.
  * @param provider - The provider whose login was checked.
  * @param check - The identity of the check answered, its request's order.
  * @param verdict - The check's verdict.
@@ -787,16 +828,30 @@ function tellLoginCheck(provider: ProviderModule, state: LoginCheck["state"]): v
  */
 function answerLoginCheck(provider: ProviderModule, check: number, verdict: LoginVerdict): boolean {
 
-  if(newestCheckOrder.get(provider.slug) !== check) {
+  const newest = newestChecks.get(provider.slug);
+
+  if(newest?.order !== check) {
 
     LOG.debug("precache", "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", provider.label);
 
     return false;
   }
 
+  newestChecks.set(provider.slug, { ...newest, answered: true });
+
   switch(verdict) {
 
     case "confirmed": {
+
+      // A confirmed check is the one proof a login worked, whichever login it follows, so it lifts the record of an automatic login attempt on the domain.
+      clearLoginAttempt(resolveProviderAuthDomain(provider));
+
+      if(newest.automatic) {
+
+        LOG.info("PrismCast logged in to %s automatically: its guide read found its channels.", provider.label);
+
+        break;
+      }
 
       LOG.info("%s is logged in: its guide read after the login window closed found its channels.", provider.label);
 
@@ -805,6 +860,24 @@ function answerLoginCheck(provider: ProviderModule, check: number, verdict: Logi
 
     case "loggedOut": {
 
+      if(newest.automatic) {
+
+        LOG.debug("precache", "The automatic %s login check found the service still logged out.", provider.label);
+
+        break;
+      }
+
+      // The flag's entry says whether the read reached a login page or a page asking a person for something else, read as every provider-keyed read of the flag
+      // reads it, so the line names what the read reached in the words the check's pop-up uses.
+      if(getDomainAuthState(resolveProviderAuthDomain(provider))?.ask !== undefined) {
+
+        LOG.info("%s still needs you to finish logging in: its guide read after the login window closed reached a page asking for something PrismCast can't " +
+          "complete on its own. Finish logging in to %s from the alert at the top of PrismCast's web page, or from any %s channel's login icon in the channel " +
+          "table.", provider.label, provider.label, provider.label);
+
+        break;
+      }
+
       LOG.info("%s still needs you to log in: its guide read after the login window closed reached its login page. Log in to %s from the alert at the top of " +
         "PrismCast's web page, or from any %s channel's login icon in the channel table.", provider.label, provider.label, provider.label);
 
@@ -812,6 +885,13 @@ function answerLoginCheck(provider: ProviderModule, check: number, verdict: Logi
     }
 
     case "unconfirmed": {
+
+      if(newest.automatic) {
+
+        LOG.debug("precache", "The automatic %s login check could not confirm the login.", provider.label);
+
+        break;
+      }
 
       LOG.info("PrismCast could not confirm the %s login after the login window closed.", provider.label);
 
@@ -868,13 +948,13 @@ function answerQueuedChecksUnconfirmed(deps: PrecachingDeps): void {
 /**
  * Requests the check of the login a login session just ended on: a fresh read of the guide of the service the session was opened for, or of every provider whose
  * guide lives on the domain of the session's page when the session named none or named a service no provider has as its slug, whatever that domain's login state.
- * The login-end observer, which app.ts composes, calls it. Each provider is queued as a check at the next order, which the run takes ahead of every pick, a
- * provider already queued keeping its place and, for a check, its announcement; that order is the check's identity and is recorded as the provider's newest
- * check, so every earlier check of the provider answers nothing more. Then the run starts when it can, which also runs the picks the login session held. A
- * browser that is gone or impaired answers every queued check unconfirmed at once instead. A session whose page no provider owns, a site's login, queues no
- * check and clears its page's domain's needs-login flag instead, because no guide read can confirm a site's login and the site's next tune confirms it or flags it
- * again. Returns at once during a graceful shutdown. Apart from that answer, it tells the login check observer nothing itself: the run tells it as each check
- * starts and as it answers.
+ * The login-end observer, which app.ts composes, calls it. Each provider is queued through queueLoginChecks as a person's check at the next order, which the run
+ * takes ahead of every pick, a provider already queued keeping its place and, for a person's check, its announcement; that order is the check's identity and is
+ * recorded as the provider's newest check, so every earlier check of the provider answers nothing more. Then the run starts when it can, which also runs the
+ * picks the login session held. A browser that is gone or impaired answers every queued check unconfirmed at once instead. A session whose page no provider
+ * owns, a site's login, queues no check and clears its page's domain's needs-login flag instead, because no guide read can confirm a site's login and the site's
+ * next tune confirms it or flags it again. Returns at once during a graceful shutdown. Apart from that answer, it tells the login check observer nothing itself:
+ * the run tells it as each check starts and as it answers.
  * @param session - The ended session: the service tag it was opened for, or null, and its URL.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
@@ -894,13 +974,56 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
     clearDomainAuthRequirement(domain);
   }
 
+  queueLoginChecks({ automatic: false, providers }, deps);
+}
+
+/**
+ * Requests the check of a login an automatic login just submitted: a fresh read of the provider's guide, queued as requestLoginCheck queues a named provider, so
+ * the run takes it ahead of every pick and its order becomes the provider's newest check. The check is of the automatic kind, which tells the automatic login
+ * check observer and logs lines of its own, unless the provider's newest check is a person's that still owes them an answer: one not yet answered, or one whose
+ * deferred re-attempt is still owed. Then the request takes the person's kind, so the person hears Checking, its verdict and its re-attempt's as for their own
+ * login. Returns at once during a graceful shutdown, and a browser that is gone or impaired answers the check unconfirmed at once instead.
+ * @param provider - The provider an automatic login just submitted on.
+ * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
+ */
+export function requestAutomaticLoginCheck(provider: ProviderModule, deps: PrecachingDeps = defaultPrecachingDeps): void {
+
+  if(deps.isGracefulShutdown()) {
+
+    return;
+  }
+
+  /* A person's check still owes them its re-attempt's answer while that re-attempt's entry is owed, which is read rather than a mark set on the last answer,
+   * because every answer, the re-attempt's own unconfirmed one included, goes out through answerLoginCheck, which cannot tell which answer is the last.
+   */
+  const newest = newestChecks.get(provider.slug);
+  const owesPerson = (newest?.automatic === false) && (!newest.answered || owesReattemptAnswer(provider.slug));
+
+  queueLoginChecks({ automatic: !owesPerson, providers: [provider] }, deps);
+}
+
+/**
+ * Queues a login check of each provider at the next order, which the run takes ahead of every pick, records that order and the check's kind as the provider's
+ * newest check, so every earlier check of the provider answers nothing more, and then starts the run when it can, which also runs the picks a login session held.
+ * A browser that is gone or impaired answers every queued check unconfirmed at once instead. A provider already queued keeps its place, and a queued check keeps
+ * its announcement only for a request of its own kind: a queued check always shares its order with the newest check's record, so that record's kind is the
+ * queued check's, and a request of the other kind starts unannounced, so the run tells that kind's observer Checking and starts the check's held-page bound
+ * afresh. The lapse of a wait answers only an announced entry, so a check that changed kind is never answered on the bound the other kind's check started.
+ * @param options - The checks to queue.
+ * @param options.automatic - Whether the checks are of the automatic kind.
+ * @param options.providers - The providers whose login to check.
+ * @param deps - The injected dependencies.
+ */
+function queueLoginChecks({ automatic, providers }: { automatic: boolean; providers: readonly ProviderModule[] }, deps: PrecachingDeps): void {
+
   for(const provider of providers) {
 
     const queued = requestedReads.get(provider.slug);
     const order = ++readOrder;
+    const announced = (queued?.kind === "check") && queued.announced && (newestChecks.get(provider.slug)?.automatic === automatic);
 
-    newestCheckOrder.set(provider.slug, order);
-    requestedReads.set(provider.slug, { announced: (queued?.kind === "check") && queued.announced, kind: "check", order });
+    newestChecks.set(provider.slug, { answered: false, automatic, order });
+    requestedReads.set(provider.slug, { announced, kind: "check", order });
   }
 
   if(browserCannotRead(deps)) {
@@ -957,7 +1080,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
         // service and a read that finds a flag already standing, a background cycle's among them, logs at debug rather than warning again.
         const flagged = providerNeedsLogin(provider);
 
-        markDomainAuthRequired(domain);
+        markDomainAuthRequired(domain, outcome.ask);
 
         if(flagged) {
 
@@ -982,8 +1105,8 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
 
       case "unknown": {
 
-        LOG.debug("precache", "%s returned no channels and the page did not classify as a login wall or consent overlay; leaving domain auth unchanged.",
-          provider.label);
+        LOG.debug("precache", "%s returned no channels and the page at %s did not classify as a login wall or consent overlay; leaving domain auth unchanged.",
+          provider.label, landedPageOf(page));
 
         return "unconfirmed";
       }
@@ -1803,7 +1926,18 @@ type DeferredRetryCause = "check" | "deferred" | "incomplete" | "rejected";
  */
 function owesCheckAnswer(slug: string, owedRead: OwedRead): boolean {
 
-  return (owedRead.check !== null) && (newestCheckOrder.get(slug) === owedRead.check);
+  return (owedRead.check !== null) && (newestChecks.get(slug)?.order === owedRead.check);
+}
+
+/**
+ * Reads whether the deferred re-attempt still owes a service's newest check its answer, wherever the re-attempt's entry for the service stands: in the slot, or
+ * with the pass in progress, which took its record out of the slot at its fire and holds the service until its turn has ended.
+ * @param slug - The service.
+ * @returns True when an entry for the service owes its newest check an answer.
+ */
+function owesReattemptAnswer(slug: string): boolean {
+
+  return [ schedule.retry?.owed.get(slug), retryPassOwed?.get(slug) ].some((owedRead) => (owedRead !== undefined) && owesCheckAnswer(slug, owedRead));
 }
 
 /**
@@ -2461,6 +2595,9 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
     for(const [ index, [ slug, owedRead ] ] of owed.entries()) {
 
+      // The services from this turn's on are what the pass still owes, so a request reading them while this turn's walk runs finds this service's entry too.
+      retryPassOwed = new Map(owed.slice(index));
+
       // Re-checked every iteration, exactly as the cycle's own loop does: a shutdown that begins mid-pass must stop opening discovery pages, or the next
       // getCurrentBrowser relaunches the Chrome that teardown just closed.
       if(deps.isGracefulShutdown()) {
@@ -2639,6 +2776,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
     }
   } finally {
 
+    retryPassOwed = null;
     releasePrecacheGuard(deps);
   }
 }

@@ -1,20 +1,25 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service
- * list: who it names, by which name, with which domain and icon URL, and in what order. renderLoginAlert is read for the view's strings: the badge's words,
- * the service display span and the escaping of each name, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are
+ * list: who it names, by which name, with which domain and icon URL, and in what order, and the stop an automatic login attempt's record ends in, carried while
+ * the service's automatic login is on. renderLoginAlert is read for the view's strings: the badge's words, the service display span and the escaping of each
+ * name, each line's words for a login, an ask and a stop, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are
  * read through the status stream: one emit per change, a seeded install that sends nothing the page already shows, a health event refreshing the alert, and
  * the unsubscribe ending that. renderLoginCheck is read for each state's text, kind and state, and for naming a service as the alert does, and reportLoginCheck
  * through the status stream, one loginCheck event per report. collectLoginChecks is read for the checks in progress the reports keep: a checking report listing
  * its service and a verdict removing it, one entry per service, the order the checks started, the names read at the collect, and none during a graceful shutdown.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { clearLoginAttempt, endLoginAttempt, markDomainAuth, markDomainAuthRequired, recordLoginAttempt } from "../../config/health.ts";
 import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck,
   reportLoginCheck } from "./loginAlert.ts";
 import { getAllServiceTags, setServiceOrder } from "../../config/services.ts";
-import { markDomainAuth, markDomainAuthRequired } from "../../config/health.ts";
+import { noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "../../browser/automaticLogin.ts";
 import { ACTIONS } from "../clientActions.ts";
+import { CONFIG } from "../../config/index.ts";
+import { LOG } from "../../utils/index.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
+import type { LoginAttemptStop } from "../../config/health.ts";
 import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
 import type { StatusEventType } from "../../streaming/statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -52,6 +57,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 
+  CONFIG.channels.automaticLoginServices = [];
   setServiceOrder([]);
   await dispose();
 });
@@ -167,6 +173,21 @@ describe("collectLoginAlerts", () => {
 
     assert.deepEqual(collectLoginAlerts(), [], "and with Disney+ off, it is not");
   });
+
+  test("carries the ask of a needs-login entry raised by a page asking for something besides a login", () => {
+
+    markDomainAuthRequired(FOX_DOMAIN, "zipCode");
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => ({ ask: entry.ask, name: entry.name, tag: ("tag" in entry) ? entry.tag : null })),
+      [{ ask: "zipCode", name: "Fox One", tag: "foxone" }]);
+  });
+
+  test("carries the ask of a site's needs-login entry as it carries a provider's", () => {
+
+    markDomainAuthRequired(SITE_DOMAIN, "zipCode");
+
+    assert.deepEqual(collectLoginAlerts(), [{ ask: "zipCode", domain: SITE_DOMAIN, name: "USA Network" }]);
+  });
 });
 
 describe("renderLoginAlert", () => {
@@ -273,6 +294,22 @@ describe("renderLoginAlert", () => {
 
     assert.deepEqual(renderLoginAlert([]), { badge: "", lines: "", menu: "" });
   });
+
+  test("renders an entry with an ask as an unfinished login in its line, and its menu row, badge and buttons as a login's", () => {
+
+    const { badge, lines, menu } = renderLoginAlert([{ ask: "zipCode", name: "Fox One", tag: "foxone" }]);
+    const textOf = (html: string): string => html.replaceAll(/<[^>]*>/g, "");
+
+    assert.equal(textOf(lines), "Fox One needs you to finish logging in. Its page is asking for something PrismCast can't complete on its own.Log inDismiss",
+      "the line says the login is unfinished, ahead of its buttons");
+    assert.equal(textOf(menu), "Fox OneLog inDismiss", "the menu row carries no words");
+    assert.equal(badge, "1 service needs login", "the badge reads as a login's");
+
+    for(const html of [ lines, menu ]) {
+
+      assert.deepEqual(buttonsOf(html).map(({ label }) => label), [ "Log in", "Dismiss" ], "and the buttons are a login's");
+    }
+  });
 });
 
 describe("refreshLoginAlert", () => {
@@ -332,6 +369,25 @@ describe("installLoginAlertBridge", () => {
     }
   });
 
+  test("refreshes the alert once when a standing flag gains an ask", () => {
+
+    // The plain flag stands before the install, so the seeded view already names the service as a login, and the ask is the one change the refresh can send.
+    markDomainAuthRequired(FOX_DOMAIN);
+
+    const unsubscribe = installLoginAlertBridge();
+
+    try {
+
+      const views = statusEmits(() => { markDomainAuthRequired(FOX_DOMAIN, "zipCode"); });
+
+      assert.equal(views.length, 1, "one emit for the ask");
+      assert.ok((views[0] as LoginAlertView).lines.includes("needs you to finish logging in."), "carrying the unfinished login's words");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
   test("stops refreshing once unsubscribed", () => {
 
     const unsubscribe = installLoginAlertBridge();
@@ -339,6 +395,169 @@ describe("installLoginAlertBridge", () => {
     unsubscribe();
 
     assert.deepEqual(statusEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); }), [], "a health event after the unsubscribe emits nothing");
+  });
+});
+
+/* The stop of an automatic login: Hulu's needs-login flag stands, a record of an automatic login attempt on its domain ends in a stop, and the running list of
+ * services whose automatic login is on, which the suite's teardown empties, says whether the line shows it. Each row reads the line's text with its tags
+ * stripped, so the words are read byte for byte as a person reads them.
+ */
+describe("an automatic login's stop", () => {
+
+  // The line's words for each stop, after the service's name and ahead of its buttons.
+  const STOP_WORDS: Readonly<Record<LoginAttemptStop, string>> = {
+
+    needsPerson: " needs you to log in. PrismCast couldn't finish logging in to Hulu automatically. Its login page asked for something PrismCast can't complete on " +
+      "its own.",
+    unrecognized: " needs you to log in. PrismCast couldn't finish logging in to Hulu automatically. Its login page showed something PrismCast didn't recognize."
+  };
+
+  /**
+   * Reads the text of a fragment of markup with its tags stripped.
+   * @param html - The markup.
+   * @returns The text.
+   */
+  function textOf(html: string): string {
+
+    return html.replaceAll(/<[^>]*>/g, "");
+  }
+
+  /**
+   * Records an automatic login attempt on a domain and ends it with a stop, each step asserted as the precondition it is.
+   * @param domain - The auth domain.
+   * @param stop - The stop to end the record with.
+   */
+  async function stopAttempt(domain: string, stop: LoginAttemptStop): Promise<void> {
+
+    assert.equal(await recordLoginAttempt(domain), true, "precondition: the record landed");
+    assert.equal(endLoginAttempt(domain, stop), true, "precondition: the stop ended the record");
+  }
+
+  test("each stop shows in the line in its own words, while the menu row, the badge, the buttons and the logged-out pop-up stay a login's", async () => {
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    markDomainAuthRequired(HULU_DOMAIN);
+
+    for(const stop of [ "needsPerson", "unrecognized" ] as const) {
+
+      // eslint-disable-next-line no-await-in-loop
+      await stopAttempt(HULU_DOMAIN, stop);
+
+      const entries = collectLoginAlerts();
+      const { badge, lines, menu } = renderLoginAlert(entries);
+
+      assert.deepEqual(entries.map((entry) => ("tag" in entry) ? { carried: entry.stop, tag: entry.tag } : { domain: entry.domain }),
+        [{ carried: stop, tag: "hulu" }], "the entry carries the " + stop + " stop");
+      assert.equal(textOf(lines), "Hulu" + STOP_WORDS[stop] + "Log inDismiss", "the line says the " + stop + " stop's words, ahead of its buttons");
+      assert.equal(textOf(menu), "HuluLog inDismiss", "the menu row carries no words");
+      assert.equal(badge, "1 service needs login", "the badge reads as a login's");
+      assert.deepEqual(buttonsOf(lines).map(({ label }) => label), [ "Log in", "Dismiss" ], "and the buttons are a login's");
+      assert.equal(renderLoginCheck({ service: "hulu", state: "loggedOut" }).message, "Hulu still needs you to log in.", "the logged-out pop-up says nothing of it");
+
+      // The lift a confirmed login check makes, so the next stop starts from no record.
+      clearLoginAttempt(HULU_DOMAIN);
+    }
+  });
+
+  test("a stop shows only while the service's automatic login is on", async () => {
+
+    markDomainAuthRequired(HULU_DOMAIN);
+    await stopAttempt(HULU_DOMAIN, "unrecognized");
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STOP_WORDS.unrecognized + "Log inDismiss", "precondition: the stop shows");
+
+    CONFIG.channels.automaticLoginServices = [];
+
+    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "the entry carries no stop");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "and the line says a login's words");
+
+    CONFIG.channels.automaticLoginServices = ["cox"];
+
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "another service's automatic login shows none");
+  });
+
+  test("an unfinished record, and no record at all, show a login's words while the service's automatic login is on", async () => {
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    markDomainAuthRequired(HULU_DOMAIN);
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => "stop" in entry), [false], "no record stands, so the entry carries no stop");
+
+    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed, unfinished");
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => "stop" in entry), [false], "an unfinished record carries no stop");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "and the line says a login's words");
+  });
+
+  test("an ask's words take the line's place ahead of a stop's", () => {
+
+    const { lines } = renderLoginAlert([{ ask: "zipCode", name: "Fox One", stop: "unrecognized", tag: "foxone" }]);
+
+    assert.equal(textOf(lines), "Fox One needs you to finish logging in. Its page is asking for something PrismCast can't complete on its own.Log inDismiss");
+  });
+
+  test("escapes the service name the stop's words carry", () => {
+
+    const { lines } = renderLoginAlert([{ name: "A&B <Service>", stop: "needsPerson", tag: "hulu" }]);
+
+    assert.ok(lines.includes("couldn't finish logging in to A&amp;B &lt;Service&gt; automatically."), "the words carry the escaped name");
+    assert.ok(!lines.includes("<Service>"), "and never the raw one");
+  });
+
+  test("an end emits no health event, so the bridge sends nothing, and a refresh sends the stop's words once", async () => {
+
+    // The record stands unfinished before the install, so the seeded view says a login's words, and the stop is the one change a refresh can send.
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    markDomainAuthRequired(HULU_DOMAIN);
+
+    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed");
+
+    const unsubscribe = installLoginAlertBridge();
+
+    try {
+
+      assert.deepEqual(statusEmits(() => { endLoginAttempt(HULU_DOMAIN, "needsPerson"); }), [], "the end raised no health event for the bridge to refresh on");
+
+      const views = statusEmits(() => {
+
+        refreshLoginAlert();
+        refreshLoginAlert();
+      });
+
+      assert.equal(views.length, 1, "the first refresh sent the changed view, and the second nothing");
+      assert.equal(textOf((views[0] as LoginAlertView).lines), "Hulu" + STOP_WORDS.needsPerson + "Log inDismiss", "carrying the stop's words");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("a stop the automatic login writes refreshes the alert once through the stop observer, as the composition root wires it", async (t) => {
+
+    // The automatic login check's logged-out answer is the stop written outside an attempt's page, on the default ports, so the row reads the real end and the
+    // real observer call app.ts wires.
+    t.mock.method(LOG, "warn", () => { /* The stop's warning is the automatic login suite's to read. */ });
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    markDomainAuthRequired(HULU_DOMAIN);
+
+    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed");
+
+    const unsubscribe = installLoginAlertBridge();
+
+    setAutomaticLoginStopObserver(refreshLoginAlert);
+
+    try {
+
+      const views = statusEmits(() => { noteAutomaticLoginCheck({ service: "hulu", state: "loggedOut" }); });
+
+      assert.equal(views.length, 1, "the stop refreshed the alert once");
+      assert.equal(textOf((views[0] as LoginAlertView).lines), "Hulu" + STOP_WORDS.unrecognized + "Log inDismiss", "carrying the stop's words");
+    } finally {
+
+      setAutomaticLoginStopObserver(() => { /* No page to refresh. */ });
+      unsubscribe();
+    }
   });
 });
 
@@ -354,14 +573,22 @@ describe("renderLoginCheck", () => {
     ]);
   });
 
-  test("names a service as the login alert names it, by its Service Setup name rather than its provider's label", () => {
+  test("names a service through the login alert's lookup", () => {
 
-    // Fox One's provider is labeled Fox, so a pop-up naming it by the label would read apart from the alert's line for the same service.
+    // The pop-up and the alert's line read the service's name through the same lookup, so the two name the service alike.
     markDomainAuthRequired(FOX_DOMAIN);
 
     assert.deepEqual(collectLoginAlerts().map((entry) => ({ name: entry.name, tag: ("tag" in entry) ? entry.tag : null })), [{ name: "Fox One", tag: "foxone" }],
       "the alert names the service by its Service Setup name");
     assert.equal(renderLoginCheck({ service: "foxone", state: "checking" }).message, "Checking your Fox One login...", "the pop-up names it the same way");
+  });
+
+  test("renders a logged-out check of a service whose domain's entry carries an ask in the unfinished login's words", () => {
+
+    markDomainAuthRequired(FOX_DOMAIN, "zipCode");
+
+    assert.deepEqual(renderLoginCheck({ service: "foxone", state: "loggedOut" }), { message: "Fox One still needs you to finish logging in. Its page is asking for " +
+      "something PrismCast can't complete on its own.", service: "foxone", state: "loggedOut", type: "warning" });
   });
 });
 
@@ -440,7 +667,7 @@ describe("collectLoginChecks", () => {
   test("names the services at the collect, reading the service list once for the whole list and not at all while no check is in progress", (t) => {
 
     /* The service list read scans every channel, and its first step reads the keys of the predefined channels, which nothing else a collect runs reads, so the
-     * row counts the reads by those calls. Fox One's provider is labeled Fox, so its view also shows the collect names a service as the alert does.
+     * row counts the reads by those calls. Each view also shows the collect names a service through the alert's lookup.
      */
     const keys = t.mock.method(Object, "keys");
     const reads = (): number => keys.mock.calls.filter((call) => call.arguments[0] === PREDEFINED_CHANNELS).length;

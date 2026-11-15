@@ -525,8 +525,9 @@ async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
 export const foxProvider: ProviderModule = {
 
   // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at auth.fox.com, a page a signed-in visitor
-  // never reaches.
-  authWallIndicators: { selectors: ["#email-input"] },
+  // never reaches. The ZIP code page shows in the guide's place after a TV provider link until a person enters a ZIP code, so a read landing there is a login
+  // a person has to finish.
+  authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.fox.com/onboarding/zipcode" }], selectors: ["#email-input"] },
 
   // Category resolution for Fox: "FOXD2C" is a category title shared across every Fox-owned local affiliate Fox.com surfaces in the user's market. Each user gets
   // a per-market resolution (e.g., a user whose market's Fox affiliate is WXXD resolves "FOXD2C" to "WXXD"). The configuration is permissive (requireResolution

@@ -552,6 +552,17 @@ export function isServiceTagEnabled(tag: string): boolean {
 }
 
 /**
+ * Checks whether a service tag has its automatic login on. Automatic login is off for every service by default, and the list is read from the running
+ * configuration at each call, so a change the configuration takes reaches the next caller.
+ * @param tag - The service tag to check.
+ * @returns True when the service is one whose automatic login is on.
+ */
+export function isAutomaticLoginEnabled(tag: string): boolean {
+
+  return CONFIG.channels.automaticLoginServices.includes(tag);
+}
+
+/**
  * Centralized availability check for the service list. A channel is available while it has a source a tune could try.
  * @param canonicalKey - The canonical channel key.
  * @returns True if the channel's effective order holds a source.

@@ -2,7 +2,7 @@
  *
  * blockedPage.ts: Blocked-page classification for empty channel discoveries in PrismCast.
  */
-import type { AuthWallIndicators, Nullable } from "../types/index.ts";
+import type { AskPage, AuthWallIndicators, Nullable, ServiceAsk } from "../types/index.ts";
 import { consentOverlayPresent, isAnySelectorRendered } from "./consent.ts";
 import { evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -19,10 +19,12 @@ import type { Page } from "puppeteer-core";
  * collector writes the check's shown test out as its own shown closure, and the row "writes out the same shown test the shown-marker check makes" in
  * blockedPage.test.ts holds the two equal.
  *
- * Decision order: (a) provider-declared indicators, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. Consent is checked before the
- * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs
- * its own consent-overlay poll (see consent.ts), which dismisses the banner proactively, so a consentOverlay classification here means that poll could not clear it
- * - the banner is the standing obstacle, and dismissing it manually is the actionable next step.
+ * Decision order: (a) provider-declared indicators - the pages that ask a person for something besides a login first, read from the landed URL alone, then the
+ * login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. An ask page classifies as the provider's
+ * wall carrying what the page asks for, so the needs-sign-in mark it raises says so. Consent is checked before the generic shape because a CMP banner can mask a
+ * wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs its own consent-overlay poll (see
+ * consent.ts), which dismisses the banner proactively, so a consentOverlay classification here means that poll could not clear it - the banner is the standing
+ * obstacle, and dismissing it manually is the actionable next step.
  *
  * classifyBlockedPage never throws: classification is best-effort advisory evidence, so any internal failure (the page closed or navigated mid-probe, an evaluate
  * error) degrades to the unknown classification rather than propagating into the discovery path.
@@ -69,11 +71,11 @@ const LOGIN_WATCH_HOLD_MS = 2000;
  * The classification of a page whose discovery walk answered short of the whole lineup.
  *
  * - "authWall": the provider is presenting an authentication wall; evidence is a short human-readable summary naming the landed page's host and path, and the
- *   requested page's when the page landed on another host.
+ *   requested page's when the page landed on another host. ask names what a declared ask page requests of a person besides a login, and is absent for a login.
  * - "consentOverlay": a consent or cookie prompt is present and may be masking the guide (or a wall behind it).
  * - "unknown": nothing recognizable - the shortfall is unexplained and no state should change on its account.
  */
-export type BlockedPageClassification = { evidence: string; kind: "authWall" } | { kind: "consentOverlay" } | { kind: "unknown" };
+export type BlockedPageClassification = { ask?: ServiceAsk; evidence: string; kind: "authWall" } | { kind: "consentOverlay" } | { kind: "unknown" };
 
 /**
  * Options for classifyBlockedPage().
@@ -138,6 +140,9 @@ export interface BlockedPageSignals {
 
   // The candidate sign-in containers collected from the page.
   readonly containers: readonly SignInContainerRecord[];
+
+  // What the provider-declared ask page the landed URL matched asks for, or null when it matched none.
+  readonly indicatorAsk: Nullable<ServiceAsk>;
 
   // Whether the landed URL's hostname matched a provider-declared auth wall host pattern.
   readonly indicatorHostMatched: boolean;
@@ -284,15 +289,48 @@ function displayUrlOf(url: string): string {
 }
 
 /**
+ * Reads where a page landed as its host and path, the form a classification's evidence names it in, for a line reporting a page the classifier could not explain.
+ * Puppeteer's url() asserts the page's main frame, which a closed page may have lost, so a page that cannot say where it is answers "an unknown address" rather than
+ * throwing into the line that names it.
+ * @param page - The page to read.
+ * @returns The landed page's host and path, or "an unknown address".
+ */
+export function landedPageOf(page: Page): string {
+
+  try {
+
+    return displayUrlOf(page.url());
+  } catch {
+
+    return "an unknown address";
+  }
+}
+
+/**
  * Matches a hostname against a provider-declared host pattern using cookie-domain semantics: an exact match, or any subdomain of the pattern.
  */
 const hostMatchesPattern = (hostname: string, pattern: string): boolean => (hostname === pattern) || hostname.endsWith("." + pattern);
 
 /**
- * The pure decision core: classifies a blocked page from its collected signals. Decision order is (a) provider indicators, (b) consent overlay, (c) the generic
- * container-scoped sign-in shape, (d) unknown - see the module comment for the (b)-before-(c) rationale. The landed-URL-differs signal strengthens authWall
- * evidence but never suffices alone: with no indicator, no consent overlay, and no qualifying container, a redirect classifies as unknown. Whichever arm reports
- * a login page, its evidence names the requested page whenever the page landed on another host.
+ * Answers what a provider-declared ask page requests when a landed URL is that page, or null when it is none of them. The landed URL is read in the form the pages
+ * are declared in, its host and path with no query, and one trailing slash on its path is ignored, so the page matches its declaration with or without the
+ * slash while any other path on the same host matches nothing.
+ * @param landedUrl - The URL the page landed on.
+ * @param askPages - The provider's declared ask pages.
+ * @returns What the page asks for, or null when the landed URL is none of them.
+ */
+export function askOf(landedUrl: string, askPages: readonly AskPage[]): Nullable<ServiceAsk> {
+
+  const landed = displayUrlOf(landedUrl).replace(/\/$/, "");
+
+  return askPages.find(({ page }) => page === landed)?.ask ?? null;
+}
+
+/**
+ * The pure decision core: classifies a blocked page from its collected signals. Decision order is (a) provider indicators, an ask page ahead of the login host and
+ * the marker, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown - see the module comment for the (b)-before-(c) rationale. The
+ * landed-URL-differs signal strengthens authWall evidence but never suffices alone: with no indicator, no consent overlay, and no qualifying container, a redirect
+ * classifies as unknown. Whichever arm reports a login page, its evidence names the requested page whenever the page landed on another host.
  * @param signals - The collected page signals.
  * @returns The classification.
  */
@@ -305,7 +343,15 @@ export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClass
   const redirectNote = (landedHost !== null) && (requestedHost !== null) && (landedHost !== requestedHost) ?
     " instead of the requested " + displayUrlOf(signals.requestedUrl) : "";
 
-  // (a) Provider-declared indicators are authoritative: the provider named its own wall, so no shape inference is needed.
+  // (a) Provider-declared indicators are authoritative: the provider named its own wall, so no shape inference is needed. A page asking a person for something
+  // besides a login answers first, and only its answer carries an ask, so a login's classification holds no ask key at all.
+  if(signals.indicatorAsk !== null) {
+
+    const evidence = "the landed URL matches a provider page that needs a person at " + displayUrlOf(signals.landedUrl) + redirectNote;
+
+    return { ask: signals.indicatorAsk, evidence, kind: "authWall" };
+  }
+
   if(signals.indicatorHostMatched || signals.indicatorSelectorMatched) {
 
     const detail = signals.indicatorHostMatched ? "the landed URL matches the provider's login page host" : "a provider login page selector matched";
@@ -368,17 +414,23 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
     try {
 
       const landedUrl = page.url();
-      const landedHost = hostnameOf(landedUrl);
-      const indicatorHostMatched = (landedHost !== null) && (options.indicators?.hosts ?? []).some((pattern) => hostMatchesPattern(landedHost, pattern));
 
-      // The marker read runs only when the host indicator has not already decided.
-      const indicatorSelectorMatched = !indicatorHostMatched && await isDeclaredMarkerRendered(page, options.indicators?.selectors ?? [], options.clock);
-      const indicatorMatched = indicatorHostMatched || indicatorSelectorMatched;
+      // An ask page is read from the landed URL alone, ahead of every other signal, and its match is an indicator match: it skips the host test and the marker
+      // read as a host match does, and the consent and container reads as any indicator match does.
+      const indicatorAsk = askOf(landedUrl, options.indicators?.askPages ?? []);
+      const landedHost = hostnameOf(landedUrl);
+      const indicatorHostMatched = (indicatorAsk === null) && (landedHost !== null) &&
+        (options.indicators?.hosts ?? []).some((pattern) => hostMatchesPattern(landedHost, pattern));
+
+      // The marker read runs only when neither an ask page nor the host indicator has already decided.
+      const indicatorSelectorMatched = (indicatorAsk === null) && !indicatorHostMatched &&
+        await isDeclaredMarkerRendered(page, options.indicators?.selectors ?? [], options.clock);
+      const indicatorMatched = (indicatorAsk !== null) || indicatorHostMatched || indicatorSelectorMatched;
       const consentPresent = indicatorMatched ? false : await consentOverlayPresent(page, options.clock);
       const containers = (indicatorMatched || consentPresent) ? [] :
         await evaluateWithAbort(page, collectSignInContainers, [{ maxDepth: CONTAINER_SEARCH_DEPTH, textLimit: CONTAINER_TEXT_LIMIT }], { clock: options.clock });
 
-      return decideBlockedPage({ consentOverlayPresent: consentPresent, containers, indicatorHostMatched, indicatorSelectorMatched, landedUrl,
+      return decideBlockedPage({ consentOverlayPresent: consentPresent, containers, indicatorAsk, indicatorHostMatched, indicatorSelectorMatched, landedUrl,
         requestedUrl: options.requestedUrl });
     } catch {
 
@@ -444,6 +496,6 @@ export async function watchForLoginPage(page: Page, options: WatchForLoginPageOp
     return null;
   }
 
-  return decideBlockedPage({ consentOverlayPresent: false, containers: [], indicatorHostMatched: false, indicatorSelectorMatched: true, landedUrl: page.url(),
-    requestedUrl });
+  return decideBlockedPage({ consentOverlayPresent: false, containers: [], indicatorAsk: null, indicatorHostMatched: false, indicatorSelectorMatched: true,
+    landedUrl: page.url(), requestedUrl });
 }

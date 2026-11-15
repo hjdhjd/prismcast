@@ -215,6 +215,7 @@ export interface DebugCategory {
  */
 export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
 
+  { category: "browser:automaticLogin", description: "Automatic login: arms, skips, attempt pages, fills, submits, stops and the login check it asks for." },
   { category: "browser:consent", description: "Automatic consent/overlay handling: cookie-banner rejects, embed-gate accepts, site modal dismissals, profile pickers." },
   { category: "browser:lifecycle", description: "Browser lifecycle: launch, close, stale page cleanup, restart, per-capture-page surface emulation and re-affirmation." },
   { category: "browser:pageWait", description: "Page waits: a stall or a ceiling that ended a wait, with what was awaited and the page's last activity." },

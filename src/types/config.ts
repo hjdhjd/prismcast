@@ -162,9 +162,13 @@ export interface HLSConfig {
 }
 
 /**
- * Channels configuration: channel table preferences, the service list, the setup flow's completion, and which predefined channels are disabled.
+ * Channels configuration: channel table preferences, the service list, the services that log in automatically, the setup flow's completion, and which
+ * predefined channels are disabled.
  */
 export interface ChannelsConfig {
+
+  // Service tags whose automatic login is on. Automatic login is off for every service by default, so an empty array means no service logs in automatically.
+  automaticLoginServices: string[];
 
   // Whether automatic ranking orders each channel's sources by how reliably they play and then by picture, the user's order breaking ties, for every channel
   // that follows the Services tab rather than choosing for itself.

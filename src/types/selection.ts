@@ -173,12 +173,41 @@ export interface GuideLineup {
 }
 
 /**
+ * What a provider's page can ask a person for besides a login, in its guide's or player's place or partway through its login, the one definition the ServiceAsk
+ * type and the health store's load test derive from. A needs-sign-in mark carries the ask of the page that raised it, and a mark carrying none asks for a login.
+ */
+export const SERVICE_ASKS = [ "oneTimeCode", "zipCode" ] as const;
+
+/**
+ * What a provider's page asks a person for besides a login, one of SERVICE_ASKS.
+ */
+export type ServiceAsk = typeof SERVICE_ASKS[number];
+
+/**
+ * A provider page that asks a person for something besides a login, declared by its address because its markup is never read.
+ */
+export interface AskPage {
+
+  // What the page asks for.
+  readonly ask: ServiceAsk;
+
+  // The page, written as its host and path with no scheme, such as "www.example.com/onboarding/zipcode". A landed URL matches it when its host and path are exactly
+  // these, whatever its query, with one trailing slash on the landed path ignored.
+  readonly page: string;
+}
+
+/**
  * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk answers short of the whole
- * lineup and when a tune fails, and the selectors by the guide read's login watch while a walk runs.
- * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an element the page renders. Any match classifies the page
- * as an auth wall ahead of the generic sign-in shape probe.
+ * lineup and when a tune fails, the selectors by the guide read's login watch while a walk runs, and the selectors and the ask pages by the automatic login.
+ * Ask pages match the landed URL's host and path exactly; host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an
+ * element the page renders. Any match classifies the page as an auth wall ahead of the generic sign-in shape probe, an ask page's carrying what the page asks for.
  */
 export interface AuthWallIndicators {
+
+  // Pages that ask a person for something besides a login in the guide's or the player's place, or partway through the login, read from the landed URL alone,
+  // ahead of the hosts and the selectors. A landed page among them classifies as the provider's wall carrying the page's ask, so the needs-sign-in mark it raises
+  // says what the page asked for, and an automatic login reaching one stops there as needing a person.
+  askPages?: readonly AskPage[];
 
   // Hostname patterns that identify the provider's authentication wall (e.g., "auth.example.com", or "example.com" to match any of its subdomains).
   hosts?: string[];
@@ -216,6 +245,13 @@ export interface StreamLimit {
 }
 
 /**
+ * How Chrome supplies a provider's saved login to an automatic login. With "chromeFill", Chrome fills the provider's login page with the login it saved for
+ * the site on its own. With "askChrome", PrismCast asks Chrome for the saved login through the page's credential request, which Chrome answers without a
+ * prompt only once its one-time approval of saved-login requests is in the profile, so a provider declaring it needs that approval seeded.
+ */
+export type AutomaticLoginRoute = "askChrome" | "chromeFill";
+
+/**
  * Unified provider contract that bundles identity metadata, tuning strategy, and channel discovery into a single registry entry. Each provider tuning file
  * exports one ProviderModule. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies (thumbnailRow,
  * tileClick) remain bare ChannelStrategyEntry objects - they are not providers.
@@ -227,6 +263,10 @@ export interface ProviderModule {
   // walk once one stays rendered, so every provider whose logged-out page shows a login element declares one, whether or not the generic probe would also
   // recognize that page; a provider whose logged-out page shows no login page declares none.
   authWallIndicators?: AuthWallIndicators;
+
+  // How Chrome supplies this provider's saved login to an automatic login. Its presence is the offer: a provider that declares a route can have its automatic
+  // login turned on, and a provider that omits it is never logged in automatically. See AutomaticLoginRoute for what each route needs from Chrome.
+  automaticLogin?: AutomaticLoginRoute;
 
   // Category resolution configuration. Present when this provider exposes selector values that represent a category of channels needing per-user resolution to a
   // concrete identifier (e.g., Fox's "FOXD2C", which resolves to a per-market call sign like "WXXD"). Omitted for providers whose selectors are always concrete
@@ -273,6 +313,15 @@ export interface ProviderModule {
 
   // Human-readable display name (e.g., "YouTube TV", "Hulu").
   label: string;
+
+  // The selector of the control a terms prompt on the provider's logged-out page offers for agreeing, for a prompt that can cover its sign-in. An automatic
+  // login clicks it before its entry marker. Omitted for every provider whose sign-in no such prompt covers.
+  loginAgreeSelector?: string;
+
+  // The selector of the box the provider's login form offers for staying signed in, one a person signing in may tick (e.g., Xfinity's). An automatic login
+  // ticks it before the submit when the read finds it unticked, and a box that does not take the tick leaves the submit to go on. Omitted for a provider whose
+  // login form offers no such box.
+  loginRememberSelector?: string;
 
   // When true, this provider does not benefit from cached direct-URL tuning optimization. Each tune requires a full page load of the provider's player SPA.
   // Used by the UI to exclude these providers from the "subsequent tunes skip guide navigation" description and to generate slow-initialization warnings.

@@ -1072,6 +1072,10 @@ export const directvProvider: ProviderModule = {
   // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at identity.directv.com, a page a signed-in
   // visitor never reaches.
   authWallIndicators: { selectors: ["input[type=\"email\"][autocomplete=\"username\"]"] },
+
+  // The sign-in at identity.directv.com asks for the email and the password on pages of their own, which Chrome does not fill, so PrismCast asks Chrome for
+  // the saved login on each.
+  automaticLogin: "askChrome",
   discoverChannels: discoverDirectvChannels,
   getCachedChannels: directvCache.cached,
   guideUrl: DIRECTV_GUIDE_URL,

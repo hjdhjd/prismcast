@@ -14,7 +14,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * another's module to do it. It also holds the in-page synthetic click, for a control a synthetic click reliably reaches.
  *
  * A click by selector resolves its element's point in the page, scrolling the element into view, settles, and hit-tests the point before it dispatches, so the
- * pointer chain never lands on whatever covers the element. A click at a point takes coordinates its caller already resolved and scrolled into view, and
+ * pointer chain never lands on whatever covers the element. A piercing click resolves and hit-tests through every open shadow root as well, for a control a site
+ * renders inside web components, and is otherwise the same click. A click at a point takes coordinates its caller already resolved and scrolled into view, and
  * settles before it dispatches. Every page call the module makes, each read and each dispatch, waits under the evaluate bound, so a click ends with its stream
  * and gives up on a page that stops answering. A caller can also hand a click a signal that ends it before its dispatch: a click whose signal ends during its
  * settle, or before any page call after it, sends nothing and rejects, so a click a wait made is never sent once that wait has answered. The suites' page doubles
@@ -45,6 +46,10 @@ export interface ClickSelectorOptions extends ClickOptions {
 
   // Whether a covered target is clicked in the page instead. False leaves a covered target unclicked, for a control that drops a synthetic click. Defaults to true.
   readonly inPageFallback?: boolean;
+
+  // Whether the target is located and hit-tested through every open shadow root as well as the document, for a control a site renders inside web components.
+  // The in-page fallback matches in the document alone. Defaults to false.
+  readonly piercing?: boolean;
 }
 
 /**
@@ -129,18 +134,19 @@ export function locateSelectorCoordinate(sel: string): { x: number; y: number } 
  * embed-gate accept button). A hit test after the settle decides which click dispatches: the pointer chain when the element is what paints at the resolved
  * coordinates, and the in-page synthetic click when another element covers it, so a control beneath a lifted page element is still reached. A caller whose control
  * drops a synthetic click turns that fallback off, and a covered target then answers false before any in-page click, left for a later attempt once nothing covers
- * it. Returns false when the element is absent, has zero layout size, or is covered and not clicked in the page, so callers can keep polling.
+ * it. Returns false when the element is absent, has zero layout size, or is covered and not clicked in the page, so callers can keep polling. A piercing click
+ * resolves and hit-tests through the piercing twins, so a control inside open shadow roots takes the same hit-tested pointer chain.
  * @param page - The Puppeteer page.
  * @param selector - The CSS selector for the element to click.
  * @param options - The clock the settle and each page call's bound run on, a poll's clock where a poll clicks and the system clock by default, so a caller
- *   outside a poll, such as a provider route clicking its own guide, passes nothing; whether a covered target is clicked in the page; and the signal that ends
- *   the click before its dispatch. See ClickSelectorOptions.
+ *   outside a poll, such as a provider route clicking its own guide, passes nothing; whether a covered target is clicked in the page; whether the target is
+ *   matched through open shadow roots; and the signal that ends the click before its dispatch. See ClickSelectorOptions.
  * @returns True if the element was found and clicked.
  */
 export async function clickSelectorByCoordinate(page: Page, selector: string, options: ClickSelectorOptions = {}): Promise<boolean> {
 
-  const { clock = systemClock, inPageFallback = true, signal } = options;
-  const target = await evaluateWithAbort(page, locateSelectorCoordinate, [selector], { clock });
+  const { clock = systemClock, inPageFallback = true, piercing = false, signal } = options;
+  const target = await evaluateWithAbort(page, piercing ? locatePiercingSelectorCoordinate : locateSelectorCoordinate, [selector], { clock });
 
   if(!target) {
 
@@ -160,7 +166,7 @@ export async function clickSelectorByCoordinate(page: Page, selector: string, op
    * the fallback and not the first choice because some SPA consent buttons drop a synthetic click - the reason this path dispatches a real pointer chain at all -
    * so the pointer chain stays first wherever it can land on the target.
    */
-  const onTop = await evaluateWithAbort(page, isSelectorAtPoint, [{ selector, x: target.x, y: target.y }], { clock });
+  const onTop = await evaluateWithAbort(page, piercing ? isPiercingSelectorAtPoint : isSelectorAtPoint, [{ selector, x: target.x, y: target.y }], { clock });
 
   if(!onTop) {
 
@@ -239,6 +245,118 @@ export function isSelectorAtPoint(input: { selector: string; x: number; y: numbe
   const top = document.elementFromPoint(input.x, input.y);
 
   return (top !== null) && ((top === el) || el.contains(top));
+}
+
+/**
+ * In-page coordinate resolver for a selector-identified element that may sit inside an open shadow root: the piercing twin of locateSelectorCoordinate. It
+ * matches the selector in the document first and then in each open shadow root in the order a walk from the document reaches them, so a control a site renders
+ * inside web components is located as one in the light DOM is, and resolves the first match as locateSelectorCoordinate does. Each root is queried on its own,
+ * so every element a selector names has to sit in the same root as its match.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
+ * global, with every input a parameter and zero outer-scope references, and it walks the roots itself rather than sharing a walk with its twin. Exported so unit
+ * tests can run it against a synthetic DOM.
+ * @param sel - The CSS selector for the element to locate.
+ * @returns The element's post-scroll viewport-center coordinates, or null when no root holds it or it has zero layout size.
+ */
+export function locatePiercingSelectorCoordinate(sel: string): { x: number; y: number } | null {
+
+  // The walk visits each root it appends, so every open shadow root at any depth joins the list after the root that hosts it.
+  const roots: (Document | ShadowRoot)[] = [document];
+
+  for(const root of roots) {
+
+    for(const element of Array.from(root.querySelectorAll("*"))) {
+
+      if(element.shadowRoot) {
+
+        roots.push(element.shadowRoot);
+      }
+    }
+  }
+
+  const el = roots.map((root) => root.querySelector(sel)).find((match) => match !== null);
+
+  if(!el) {
+
+    return null;
+  }
+
+  const rect = el.getBoundingClientRect();
+
+  // A present-but-unlaid-out element cannot be coordinate-clicked, as for locateSelectorCoordinate.
+  if((rect.width === 0) || (rect.height === 0)) {
+
+    return null;
+  }
+
+  // The scroll is instant for the reason locateSelectorCoordinate gives: the click lands where the element comes to rest.
+  el.scrollIntoView({ behavior: "instant", block: "center" });
+
+  const scrolled = el.getBoundingClientRect();
+
+  return { x: scrolled.x + (scrolled.width / 2), y: scrolled.y + (scrolled.height / 2) };
+}
+
+/**
+ * In-page hit test for a selector-identified element that may sit inside an open shadow root: the piercing twin of isSelectorAtPoint. It matches the selector as
+ * locatePiercingSelectorCoordinate does, and reads what paints at the point by descending from the document's hit through each shadow root's own hit, because
+ * the document answers only the outermost host over the point. The element passes when that innermost hit is the element or sits inside it, read across shadow
+ * boundaries, so a control whose own shadow tree paints its face still counts. A null hit answers false, so the caller never clicks blind.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
+ * global, with every input a parameter and zero outer-scope references. Exported so unit tests can run it against a synthetic DOM.
+ * @param input - The selector and the viewport point to test.
+ * @returns True when the element or something inside it paints at the point.
+ */
+export function isPiercingSelectorAtPoint(input: { selector: string; x: number; y: number }): boolean {
+
+  // The walk visits each root it appends, so every open shadow root at any depth joins the list after the root that hosts it.
+  const roots: (Document | ShadowRoot)[] = [document];
+
+  for(const root of roots) {
+
+    for(const element of Array.from(root.querySelectorAll("*"))) {
+
+      if(element.shadowRoot) {
+
+        roots.push(element.shadowRoot);
+      }
+    }
+  }
+
+  const el = roots.map((root) => root.querySelector(input.selector)).find((match) => match !== null);
+
+  if(!el) {
+
+    return false;
+  }
+
+  let top = document.elementFromPoint(input.x, input.y);
+
+  // A shadow root answers itself or nothing for a point its own tree does not paint over, which ends the descent at its host.
+  while(top?.shadowRoot) {
+
+    const inner = top.shadowRoot.elementFromPoint(input.x, input.y);
+
+    if(!inner || (inner === top)) {
+
+      break;
+    }
+
+    top = inner;
+  }
+
+  // The climb crosses each shadow root to its host, so a hit inside the element's own shadow tree, or inside a root the element hosts further down, reaches it.
+  for(let node: Node | null = top; node; node = node.parentNode ?? (node as Partial<ShadowRoot>).host ?? null) {
+
+    if(node === el) {
+
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**

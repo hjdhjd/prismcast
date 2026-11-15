@@ -5,8 +5,8 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getAllStreams, listStreamPages } from "../streaming/registry.ts";
-import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse, providerNeedsLogin, resolveProviderAuthDomain } from "./channelSelection.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse, isProviderStreaming, providerNeedsLogin,
+  resolveProviderAuthDomain } from "./channelSelection.ts";
 import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -15,6 +15,7 @@ import type { Page } from "puppeteer-core";
 import type { ProviderPageDeps } from "./precaching.ts";
 import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
+import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -399,9 +400,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
    * stream counts before its page exists. The gate is read again after the re-arm delay, so a pending stream that fails before its page loads holds the renewal
    * back no longer than that.
    */
-  const onProvider = (url: string): boolean => deps.getProvidersForDomain(extractDomain(url)).some((candidate) => candidate.slug === slug);
-
-  if(deps.getAllStreams().some((entry) => listStreamPages(entry).some(({ url }) => onProvider(url)))) {
+  if(isProviderStreaming(slug, deps)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: a stream on it holds its site open. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);

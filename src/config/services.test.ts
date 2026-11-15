@@ -1,10 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
- * getCanonicalKey, isServiceTagEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain, resolvePredefinedVariant,
- * findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and getServiceTagForChannel,
- * getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators (setServiceOrder,
- * setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the persisting mutator
+ * getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain,
+ * resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and
+ * getServiceTagForChannel, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache mutators
+ * (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the persisting mutator
  * mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation lives in
  * channelSort.test.ts.
  */
@@ -14,9 +14,9 @@ import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrder
   getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
   getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder,
   getServiceTagForChannel, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
-  isAutomaticRanking, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mutateServiceOrder, rankListedSources,
-  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
-  wouldBeCustomSource } from "./services.ts";
+  isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
+  mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder,
+  setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
@@ -176,6 +176,48 @@ describe("isServiceTagEnabled", () => {
     assert.equal(isServiceTagEnabled("hulu"), true);
     assert.equal(isServiceTagEnabled("yttv"), true);
     assert.equal(isServiceTagEnabled("sling"), false);
+  });
+});
+
+describe("isAutomaticLoginEnabled", () => {
+
+  afterEach(() => {
+
+    CONFIG.channels.automaticLoginServices = [];
+  });
+
+  test("answers false for every tag under the default list, so automatic login is off for every service", () => {
+
+    assert.deepEqual(CONFIG.channels.automaticLoginServices, [], "precondition: the default list is empty");
+    assert.equal(isAutomaticLoginEnabled("hulu"), false);
+    assert.equal(isAutomaticLoginEnabled("direct"), false, "no tag is on by default, the always-enabled list tag among them");
+  });
+
+  test("answers true for exactly the tags the running list names, read at each call", () => {
+
+    CONFIG.channels.automaticLoginServices = [ "cox", "hulu" ];
+
+    assert.equal(isAutomaticLoginEnabled("cox"), true);
+    assert.equal(isAutomaticLoginEnabled("hulu"), true);
+    assert.equal(isAutomaticLoginEnabled("sling"), false, "a tag the list does not name stays off");
+
+    CONFIG.channels.automaticLoginServices = ["sling"];
+
+    assert.equal(isAutomaticLoginEnabled("hulu"), false, "a list the configuration replaced reaches the next call");
+    assert.equal(isAutomaticLoginEnabled("sling"), true);
+  });
+
+  test("reads its own list and never the service list", () => {
+
+    setServiceOrder(["hulu"]);
+
+    try {
+
+      assert.equal(isAutomaticLoginEnabled("hulu"), false, "a listed service is not thereby logged in automatically");
+    } finally {
+
+      setServiceOrder([]);
+    }
   });
 });
 

@@ -228,6 +228,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     });
 
     assert.equal(getDomainAuthState("stub-a.test")?.status, "needsLogin", "the wall sighting marks the provider's domain needs-sign-in");
+    assert.ok(!("ask" in (getDomainAuthState("stub-a.test") ?? {})), "and the mark of a login page carries no ask key");
     assert.equal(classifyCalls.length, 1, "the classifier ran once");
     assert.equal(classifyCalls[0]?.indicators, indicators, "the provider's declared indicators are forwarded to the classifier");
 
@@ -238,6 +239,30 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
       "table."), "the WARN carries the remedy");
     assert.equal(warnLine.arguments[1], "Stub Provider", "the WARN names the provider label");
     assert.equal(warnLine.arguments[2], "a login form is present at stub-a.test/signin", "the WARN carries the evidence");
+  });
+
+  test("marks the domain carrying the ask when the wall is a provider page asking a person for something besides a login, and answers as for a login", async (t) => {
+
+    /* Traced path: the authWall provider arm with a classification carrying an ask. The mark keeps the ask, so the alert and the check read the page's request
+     * from the entry, while the tune's error and warning read the evidence exactly as a login wall's do.
+     */
+    t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+    const evidence = "the landed URL matches a provider page that needs a person at www.stub-ask.test/onboarding/zipcode";
+
+    mockDomainProviders = [{ authWallIndicators: { askPages: [{ ask: "zipCode", page: "www.stub-ask.test/onboarding/zipcode" }] },
+      guideUrl: "https://www.stub-ask.test/guide", label: "Stub Provider" } as unknown as ProviderModule];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ ask: "zipCode", evidence, kind: "authWall" });
+
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-ask.test/guide", deps);
+
+    assert.equal(answer?.message, "Tune failed: Stub Provider needs you to log in (" + evidence + "). Log in from the alert at the top of PrismCast's web page, " +
+      "or from this channel's login icon in the channel table.", "the error reads as a login wall's");
+
+    const entry = getDomainAuthState("stub-ask.test");
+
+    assert.equal(entry?.status, "needsLogin", "the provider's domain is marked needs-sign-in");
+    assert.equal(entry.ask, "zipCode", "carrying the page's ask");
   });
 
   test("reports a wall on an unregistered domain without marking and without the remedy sentence", async () => {

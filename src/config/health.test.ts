@@ -8,10 +8,11 @@
  * (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
+import { LOGIN_ATTEMPT_ENDS, clearDomainAuthRequirement, clearLoginAttempt, endLoginAttempt, flushHealthStateNow, getDomainAuthState, getDomainsNeedingLogin,
+  getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, isHealthStateLoaded, listDeliveredSizeSources, loadHealthState, markDomainAuth, markDomainAuthRequired,
+  markSourceFailed, markSourcePlayed, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize,
+  recordLoginAttempt, recordSourceDelivery, subscribeToHealth } from "./health.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearDomainAuthRequirement, flushHealthStateNow, getDomainAuthState, getDomainsNeedingLogin, getHealthSnapshot, getLearnedSize, listDeliveredSizeSources,
-  loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed, raiseDeliveredSize, readChannelTune, readSourceBand,
-  readSourceDelivery, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery, subscribeToHealth } from "./health.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { getDefinedSourceKeys, isPredefinedChannelDisabled } from "./userChannels.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
@@ -19,6 +20,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { CONFIG } from "./index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
+import { SERVICE_ASKS } from "../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildServiceGroups } from "./services.ts";
@@ -32,7 +34,7 @@ const BASE_TIME_MS = 1700000000000;
 const FLUSH_DELAY_MS = 2000;
 
 // The schema version health.ts writes, restated here because it is private to health.ts. A row writing a file at this version reads it with no migration run.
-const CURRENT_SCHEMA_VERSION = 5;
+const CURRENT_SCHEMA_VERSION = 6;
 
 // The source a row's tune reaches, unless the row names its own.
 const SOURCE = "first-source";
@@ -474,7 +476,7 @@ describe("a source's results", () => {
 
       deliveredSizes: {},
       domains: {},
-      schemaVersion: 5,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       sources: {
 
         kept: { binding: "kept-binding", domain: "kept.com", results: [ { at: aged, outcome: "failed" }, { at: BASE_TIME_MS, outcome: "played" } ] },
@@ -599,6 +601,91 @@ describe("markDomainAuthRequired", () => {
 
       unsubscribe();
     }
+  });
+});
+
+/* The ask a needs-sign-in entry carries when the page that raised it asks a person for something besides a login. An entry raised by a login page carries no ask
+ * key at all, so every row reads an entry whole, where a key planted with no value would show.
+ */
+describe("the needs-sign-in entry's ask", () => {
+
+  // The domain the replacement rows mark.
+  const DOMAIN = "ask-remarked.test";
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("a mark with each ask SERVICE_ASKS holds reads back with it, survives a flush and a reload, and lists as needing login", async () => {
+
+    const domains = SERVICE_ASKS.map((ask) => [ "ask-" + ask + ".test", ask ] as const);
+
+    for(const [ domain, ask ] of domains) {
+
+      markDomainAuthRequired(domain, ask);
+
+      assert.deepEqual(getDomainAuthState(domain), { ask, status: "needsLogin", timestamp: BASE_TIME_MS }, domain + " reads back with its ask");
+    }
+
+    await flushHealthStateNow();
+    await loadHealthState(null, clock);
+
+    for(const [ domain, ask ] of domains) {
+
+      assert.deepEqual(getDomainAuthState(domain), { ask, status: "needsLogin", timestamp: BASE_TIME_MS }, domain + " keeps its ask through the flush and the reload");
+      assert.ok(getDomainsNeedingLogin().includes(domain), domain + " lists as needing login");
+    }
+  });
+
+  test("a plain mark, a verified mark and a later plain mark each replace an entry carrying an ask with one carrying no ask key", () => {
+
+    markDomainAuthRequired(DOMAIN, "zipCode");
+    markDomainAuthRequired(DOMAIN);
+
+    assert.deepEqual(getDomainAuthState(DOMAIN), { status: "needsLogin", timestamp: BASE_TIME_MS }, "a plain mark replaces it");
+
+    markDomainAuthRequired(DOMAIN, "zipCode");
+    markDomainAuth(DOMAIN);
+
+    assert.deepEqual(getDomainAuthState(DOMAIN), { status: "verified", timestamp: BASE_TIME_MS }, "a verified mark replaces it");
+
+    markDomainAuthRequired(DOMAIN);
+
+    assert.deepEqual(getDomainAuthState(DOMAIN), { status: "needsLogin", timestamp: BASE_TIME_MS }, "and a later plain mark carries no ask");
+  });
+
+  test("an ask SERVICE_ASKS does not hold, and an ask on a verified entry, load with no ask key", async () => {
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      domains: {
+
+        "unheld-ask.test": { ask: "securityQuestion", status: "needsLogin", timestamp: BASE_TIME_MS },
+        "verified-ask.test": { ask: "zipCode", status: "verified", timestamp: BASE_TIME_MS }
+      },
+      loginAttempts: {},
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      sources: {}
+    }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getHealthSnapshot().domains, {
+
+      "unheld-ask.test": { status: "needsLogin", timestamp: BASE_TIME_MS },
+      "verified-ask.test": { status: "verified", timestamp: BASE_TIME_MS }
+    }, "each entry loads as the store would write it, with no ask key");
   });
 });
 
@@ -1081,6 +1168,30 @@ describe("the flush debounce", () => {
 
     assert.ok(written.sources["flush-now"], "the immediate flush carried the mark");
   });
+
+  test("an immediate flush the store refuses resolves false and warns in the shutdown line, and the next flush writes the mark it left", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // The first flush lands a write, so the version the refused write leaves standing is a landed one rather than none at all.
+    assert.equal(await flushHealthStateNow(), true, "precondition: a write landed");
+
+    await rm(getHealthFilePath(), { force: true });
+    await mkdir(getHealthFilePath());
+
+    markSourcePlayed("refused-flush", tuneOn("refused-flush.test", "refused-flush"), false);
+
+    assert.equal(await flushHealthStateNow(), false, "a write the store refuses resolves false rather than rejecting");
+    assert.ok(warn.mock.calls.some((call) => call.arguments[0] === "Failed to write health state during shutdown: %s."), "and warns in the shutdown line");
+
+    await rm(getHealthFilePath(), { force: true, recursive: true });
+
+    assert.equal(await flushHealthStateNow(), true, "the next flush writes once the file can be written");
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
+
+    assert.ok(written.sources["refused-flush"], "and carries the mark the refused write left");
+  });
 });
 
 /* The load decides whether the store may write at all: a read that failed or found no usable copy of the file answers defaults, which the first write once the
@@ -1157,6 +1268,30 @@ describe("the load's trust in health.json", () => {
     assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === UNREAD_LINE).length, 1, "the load warned once");
   });
 
+  test("the loaded reader answers true after a clean load and false after a load that could not read health.json, whichever way it could not", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The load's lines are not under test here. */ });
+
+    assert.equal(isHealthStateLoaded(), true, "the row's establishment read a data directory with no health.json cleanly");
+
+    await mkdir(getHealthFilePath());
+    await loadHealthState(null, clock);
+
+    assert.equal(isHealthStateLoaded(), false, "a load that met health.json as a directory could not read it");
+
+    await rm(getHealthFilePath(), { force: true, recursive: true });
+    await writeFile(getHealthFilePath(), VALID_FILE, "utf8");
+    await loadHealthState(null, clock);
+
+    assert.equal(isHealthStateLoaded(), true, "a load of a valid file read it cleanly");
+
+    // Nothing in this row writes health.json, so the store has rotated no backup a later read could recover from.
+    await writeFile(getHealthFilePath(), "this-is-not-valid-json", "utf8");
+    await loadHealthState(null, clock);
+
+    assert.equal(isHealthStateLoaded(), false, "and a load that met an unparseable file with no backup could not");
+  });
+
   test("a load drops a null or unknown-status domain value and a malformed source entry, keeps the well-formed ones, and resolves", async () => {
 
     await writeFile(getHealthFilePath(), JSON.stringify({
@@ -1208,6 +1343,318 @@ describe("the load's trust in health.json", () => {
     await assert.doesNotReject(loadHealthState(null, clock), "the current file loads");
     assert.deepEqual(getHealthSnapshot(), { domains: {}, sources: {} }, "with empty source and domain maps");
     assert.deepEqual(listDeliveredSizeSources(), [], "and an empty delivered-size map");
+  });
+});
+
+/* The automatic login attempt record: written at once before its verb answers true, standing through every mark, the dismissal, the TTL and the prune, ended
+ * by a stop only while it stands, and lifted only by its remover. The rows read it through the verb answering false while one stands, through the end reader,
+ * and through health.json, read after a write that copied the maps once the step under test had run.
+ */
+describe("the automatic login attempt record", () => {
+
+  // The auth domain each row records its attempt under.
+  const DOMAIN = "attempt.test";
+
+  // A week and a day, past the verified entry's TTL.
+  const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Reads the login attempt records health.json holds, as the file stands, with no flush of its own.
+   * @returns The written records, or undefined when the file holds no map of them.
+   */
+  async function writtenAttempts(): Promise<Record<string, unknown> | undefined> {
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { loginAttempts?: Record<string, unknown> };
+
+    return written.loginAttempts;
+  }
+
+  /**
+   * Marks an unrelated source played and flushes, so health.json holds a write that copied the maps after the step a row just ran, and answers the records it
+   * carried. The mark's own presence in the file is what shows the write came after the step, whichever write carried it: the flush's, or a debounce the row's
+   * clock fired.
+   * @returns The records health.json holds after the flush.
+   */
+  async function attemptsAfterWrite(): Promise<Record<string, unknown> | undefined> {
+
+    const sourceKey = "unrelated-" + String(Math.random());
+
+    markSourcePlayed(sourceKey, tuneOn("unrelated.test", sourceKey), false);
+
+    await flushHealthStateNow();
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { loginAttempts?: Record<string, unknown>; sources: Record<string, unknown> };
+
+    assert.ok(written.sources[sourceKey], "precondition: health.json holds a write that copied the maps after the step");
+
+    return written.loginAttempts;
+  }
+
+  test("answers true for a new record, false while it stands, and true again once it is lifted", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "a new record lands");
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "a standing record refuses another attempt");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "a lifted record allows the next one");
+  });
+
+  test("health.json holds the record the moment the verb answers true, with no flush between", async () => {
+
+    // The first flush puts the file in place, so a record the verb left to the debounce reads absent below rather than failing the read.
+    await flushHealthStateNow();
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "the record landed");
+    assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "unfinished" } }, "and the file holds it, unfinished, with nothing flushed after the answer");
+  });
+
+  test("two calls in one turn give one true", async () => {
+
+    assert.deepEqual(await Promise.all([ recordLoginAttempt(DOMAIN), recordLoginAttempt(DOMAIN) ]), [ true, false ]);
+  });
+
+  test("answers false when its record is lifted before its write copies the maps, and a record set in its place answers true", async () => {
+
+    // The lift runs in the same turn as the call, after the set and before the write the call awaits copies the maps, so that write carries no record.
+    const lifted = recordLoginAttempt(DOMAIN);
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await lifted, false, "a record lifted before its write answers false");
+    assert.deepEqual(await writtenAttempts(), {}, "and health.json holds no record");
+
+    const earlier = recordLoginAttempt(DOMAIN);
+
+    clearLoginAttempt(DOMAIN);
+
+    const later = recordLoginAttempt(DOMAIN);
+
+    assert.deepEqual(await Promise.all([ earlier, later ]), [ false, true ], "only the record standing at the answer answers true");
+    assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "unfinished" } }, "and health.json holds it, unfinished");
+  });
+
+  test("a source play, a verified mark, a needs-sign-in mark and a snapshot each leave the record standing", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+
+    markSourcePlayed("attempt-source", tuneOn(DOMAIN, "attempt-source"));
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "a source play, which marks the domain verified, leaves it");
+
+    markDomainAuth(DOMAIN);
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "a verified mark leaves it");
+
+    markDomainAuthRequired(DOMAIN);
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "a needs-sign-in mark leaves it");
+
+    getHealthSnapshot();
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "the snapshot's prune leaves it");
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "and the record still stands in memory");
+  });
+
+  test("the dismissal of the domain's needs-sign-in flag leaves the record standing", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+
+    markDomainAuthRequired(DOMAIN);
+    clearDomainAuthRequirement(DOMAIN);
+
+    assert.equal(getDomainAuthState(DOMAIN), null, "precondition: the dismissal removed the domain's entry");
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "the record still stands");
+
+    // The dismissal armed the debounce, so the flush writes the maps as the dismissal left them.
+    assert.equal(await flushHealthStateNow(), true, "precondition: the flush wrote the dismissal");
+    assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "unfinished" } }, "and the file still holds it");
+  });
+
+  test("a verified entry's expiry leaves the record standing through the single-key read, the snapshot and a flush", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+
+    markDomainAuth(DOMAIN);
+    clock.advance(PAST_TTL_MS);
+
+    assert.equal(getDomainAuthState(DOMAIN), null, "precondition: the single-key read expired the verified entry");
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "the record survives the read's deletion");
+
+    getHealthSnapshot();
+
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "and the snapshot's prune");
+    assert.deepEqual(await attemptsAfterWrite(), { [DOMAIN]: { end: "unfinished" } }, "and the write chokepoint's prune");
+  });
+
+  test("answers false after a load that met health.json as a directory, and after one that met an unparseable file with no backup", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The load's lines are not under test here. */ });
+
+    await mkdir(getHealthFilePath());
+    await loadHealthState(null, clock);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "a load that could not read the file allows no attempt");
+
+    await rm(getHealthFilePath(), { force: true, recursive: true });
+    await writeFile(getHealthFilePath(), "this-is-not-valid-json", "utf8");
+    await loadHealthState(null, clock);
+
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "and neither does a load that found no usable copy of it");
+  });
+
+  test("answers false when the write is refused, keeps the record in memory, and a later write carries it", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // The first flush lands a write, so the version a refused write leaves standing is a landed one rather than none at all.
+    assert.equal(await flushHealthStateNow(), true, "precondition: a write landed");
+
+    await rm(getHealthFilePath(), { force: true });
+    await mkdir(getHealthFilePath());
+
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "a write the store refuses answers false");
+    assert.ok(warn.mock.calls.some((call) => call.arguments[0] === "Failed to write health state: %s."), "and the refusal is reported in the write's own line");
+    assert.equal(await recordLoginAttempt(DOMAIN), false, "the record stands in memory, so the process makes no further attempt on the domain");
+
+    await rm(getHealthFilePath(), { force: true, recursive: true });
+
+    assert.equal(await flushHealthStateNow(), true, "the next write lands once the file can be written");
+    assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "unfinished" } }, "and carries the record");
+  });
+
+  test("a record beside an armed debounce lands at once and carries the change the debounce held", async () => {
+
+    // The first flush puts the file in place, so what the record's write carried reads apart from a write the debounce left.
+    await flushHealthStateNow();
+
+    markSourcePlayed("armed-beside", tuneOn("armed-beside.test", "armed-beside"), false);
+
+    assert.equal(clock.pending, 2, "precondition: the mark armed the debounce beside its source's lapse");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "the record landed");
+    assert.equal(clock.pending, 1, "the record's write retired the debounce, whose change it carried, leaving the lapse");
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { loginAttempts: Record<string, unknown>; sources: Record<string, unknown> };
+
+    assert.deepEqual(written.loginAttempts, { [DOMAIN]: { end: "unfinished" } }, "the file holds the record");
+    assert.ok(written.sources["armed-beside"], "and the mark the debounce held");
+  });
+
+  test("lifting a record arms the debounce, and the next flush writes the maps without it, while lifting none arms nothing", async () => {
+
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(clock.pending, 0, "precondition: nothing is armed");
+
+    clearLoginAttempt("never-recorded.test");
+
+    assert.equal(clock.pending, 0, "lifting a record that never stood arms nothing");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(clock.pending, 1, "lifting the record armed the debounce");
+    assert.equal(await flushHealthStateNow(), true, "the flush wrote the lift");
+    assert.deepEqual(await writtenAttempts(), {}, "and the file no longer holds the record");
+  });
+
+  test("each end LOGIN_ATTEMPT_ENDS holds loads as itself, and an end it does not hold or a value that is no record loads as unfinished and stands",
+    async () => {
+
+      const members = Object.fromEntries(LOGIN_ATTEMPT_ENDS.map((end) => [ "member-" + end + ".test", { end } ]));
+
+      await writeFile(getHealthFilePath(), JSON.stringify({
+
+        deliveredSizes: {},
+        domains: {},
+        loginAttempts: { ...members, "not-a-record.test": 7, "unknown-end.test": { end: "stoppedByTheOwner" } },
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        sources: {}
+      }), "utf8");
+
+      await loadHealthState(null, clock);
+
+      const domains = [ ...Object.keys(members), "not-a-record.test", "unknown-end.test" ];
+
+      assert.deepEqual(await Promise.all(domains.map(async (domain) => recordLoginAttempt(domain))), domains.map(() => false), "every record stands after the load");
+      assert.deepEqual(await attemptsAfterWrite(), { ...members, "not-a-record.test": { end: "unfinished" }, "unknown-end.test": { end: "unfinished" } },
+        "each member loads as itself, and the rest as unfinished");
+    });
+
+  test("the ends hold unfinished and each stop, in that order", () => {
+
+    assert.deepEqual(LOGIN_ATTEMPT_ENDS, [ "unfinished", "needsPerson", "unrecognized" ]);
+  });
+
+  test("an end on a standing record takes the stop in place of unfinished, arms the debounce, emits no health event and answers whether the end changed",
+    async () => {
+
+      const events: unknown[] = [];
+      const unsubscribe = subscribeToHealth((event) => {
+
+        events.push(event);
+      });
+
+      try {
+
+        assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+        assert.equal(clock.pending, 0, "precondition: nothing is armed");
+        assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), true, "the end changed the record");
+        assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "and the record ends in the stop");
+        assert.equal(clock.pending, 1, "the end armed the debounce");
+        assert.equal(await flushHealthStateNow(), true, "the flush wrote the end");
+        assert.deepEqual(await writtenAttempts(), { [DOMAIN]: { end: "needsPerson" } }, "and health.json holds the record with its stop");
+        assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), false, "the stop the record already holds changes nothing");
+        assert.equal(clock.pending, 0, "and arms nothing");
+        assert.equal(endLoginAttempt(DOMAIN, "unrecognized"), true, "another stop takes its place");
+        assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "as the record's end");
+        assert.deepEqual(events, [], "and no end emitted a health event");
+      } finally {
+
+        unsubscribe();
+      }
+
+      assert.equal(await recordLoginAttempt(DOMAIN), false, "the ended record still stands, so no other attempt records one");
+    });
+
+  test("an end with no record standing answers false, writes no record and arms nothing, before any record and after a lift alike", async () => {
+
+    assert.equal(endLoginAttempt(DOMAIN, "unrecognized"), false, "no record took the end");
+    assert.equal(getLoginAttemptEnd(DOMAIN), null, "and none was written");
+    assert.equal(clock.pending, 0, "and nothing was armed");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "so the next attempt records one");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(await flushHealthStateNow(), true, "precondition: the flush wrote the lift");
+    assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), false, "a lifted record takes no end");
+    assert.equal(clock.pending, 0, "and nothing was armed");
+    assert.deepEqual(await writtenAttempts(), {}, "health.json holds no record");
+  });
+
+  test("the end reader answers null with no record, unfinished for a new record, the stop that ended it, and null once the record is lifted", async () => {
+
+    assert.equal(getLoginAttemptEnd(DOMAIN), null, "no record stands");
+    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "a new record is unfinished");
+    assert.equal(endLoginAttempt(DOMAIN, "unrecognized"), true, "precondition: the end changed the record");
+    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "an ended record answers its stop");
+
+    clearLoginAttempt(DOMAIN);
+
+    assert.equal(getLoginAttemptEnd(DOMAIN), null, "and a lifted one answers null");
   });
 });
 
@@ -1266,7 +1713,7 @@ describe("delivered-size records", () => {
    */
   async function writeDeliveredSizes(deliveredSizes: Record<string, unknown>): Promise<void> {
 
-    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes, domains: {}, schemaVersion: 5, sources: {} }), "utf8");
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes, domains: {}, schemaVersion: CURRENT_SCHEMA_VERSION, sources: {} }), "utf8");
   }
 
   test("each source keeps its own records, so a fallback's record and read leave another source's standing", () => {
@@ -1845,7 +2292,7 @@ describe("a source's delivery", () => {
       neither: { binding: tuningOf(CHANNEL), delivery: { mode: "capture" }, domain: "neither.com", results: [] }
     };
 
-    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: 5, sources }), "utf8");
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: CURRENT_SCHEMA_VERSION, sources }), "utf8");
 
     await loadHealthState(null, clock);
 
@@ -2027,7 +2474,7 @@ describe("a source's band and its lapse", () => {
 
     const failedAt = BASE_TIME_MS - HALF_HOUR_MS;
 
-    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: 5,
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: CURRENT_SCHEMA_VERSION,
       sources: { [SOURCE]: { binding: tuningOf(CHANNEL), domain: READ.domain, results: [{ at: failedAt, outcome: "failed" }] } } }), "utf8");
 
     await loadHealthState(null, clock);
@@ -2131,7 +2578,8 @@ describe("schema steps over the channel records", () => {
       sources: Record<string, unknown>; };
   }
 
-  test("a v3 file's record that names no source is dropped, one naming its source becomes its result, and the first write stamps 5 with each step", async () => {
+  test("a v3 file's record that names no source is dropped, one naming its source becomes its result, and the first write stamps the current version with " +
+    "each step", async () => {
 
     await writeChannelRecords(3, {
 
@@ -2142,7 +2590,7 @@ describe("schema steps over the channel records", () => {
 
     const written = await writtenFile();
 
-    assert.equal(written.schemaVersion, 5, "the write stamps the current version");
+    assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "the write stamps the current version");
     assert.deepEqual(written.sources, { named: { domain: "named.com", results: [{ at: BASE_TIME_MS, outcome: "played" }] } },
       "and carries only the result of the record that names its source");
     assert.ok(written.migrationsApplied.includes("Drop channel records that name no source"), "with the schema 4 step's description in the audit trail");
@@ -2164,7 +2612,7 @@ describe("schema steps over the channel records", () => {
 
     const written = await writtenFile();
 
-    assert.equal(written.schemaVersion, 5, "the write stamps the current version");
+    assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "the write stamps the current version");
     assert.equal(written.channels, undefined, "and carries no channel record");
     assert.deepEqual(written.sources, {
 

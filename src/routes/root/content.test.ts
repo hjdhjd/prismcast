@@ -120,6 +120,30 @@ describe("generateOverviewContent", () => {
     assert.ok(html.includes(paragraph), "the section's first paragraph says where the alert shows and what its Log in opens");
   });
 
+  test("follows the Channel Login section's first paragraph with the one on saved logins and automatic login", () => {
+
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
+    const first = html.indexOf("Click its Log in button to open that service in PrismCast's Chrome window.</p>");
+    const next = html.indexOf("<p>", first);
+    const paragraph = html.slice(next, html.indexOf("</p>", next));
+
+    assert.ok(first > 0, "the section's first paragraph stands");
+    assert.ok(paragraph.startsWith("<p>PrismCast can also log a service back in on its own"), "the paragraph after it is the automatic login's");
+
+    for(const words of [ "Chrome's basic protection", "a backup or copy of that folder, a Docker volume", "off for every service",
+      "HBO Max, Cox, DirecTV, Hulu and Xfinity", "makes no other until a login is confirmed",
+      "automatic login ticks that box the way you do when you sign in", "leaves every other box on the form alone",
+      "When HBO Max asks you to agree to its terms before you sign in", "automatic login agrees the way you do",
+      "On Xfinity, automatic login also ticks Keep me signed in",
+      "third-party scripts included, can ask Chrome for that login without a prompt", "once nothing has streamed for five minutes",
+      "Chrome does not fill their login pages on its own", "at once when the running Chrome started with any of them on", "stops its attempts at once" ]) {
+
+      assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
+    }
+
+    assert.ok(!paragraph.includes("depends on PrismCast asking Chrome"), "the paragraph says what the prompt-free answers mean for the reader");
+  });
+
   test("interpolates the baseUrl into the playlist URL exactly once for the copy-target span", () => {
 
     // The Quick Start section uses #overview-playlist-url to mark the copy-to-clipboard target. The baseUrl appears literally in the rendered HTML.
@@ -211,6 +235,16 @@ describe("generateHelpContent", () => {
     assert.match(html, /Platform Notes/);
     assert.match(html, /Troubleshooting/);
     assert.match(html, /Known Limitations/);
+  });
+
+  test("names the automatic login records in Backup and Migration's health.json sentence, and that a new machine starts without them", () => {
+
+    const html = generateHelpContent();
+    const section = html.slice(html.indexOf("<h3>Backup and Migration</h3>"), html.indexOf("<h3>Display and Resolution</h3>"));
+    const sentence = section.slice(section.indexOf("The <code>health.json</code> file"), section.indexOf("</p>", section.indexOf("The <code>health.json</code> file")));
+
+    assert.ok(sentence.includes("the records of automatic login attempts"), "the sentence names the records");
+    assert.ok(sentence.includes("new machine starts without the automatic login records"), "and that a new machine starts without them");
   });
 
   test("includes a troubleshooting table with at least one row per documented problem", () => {

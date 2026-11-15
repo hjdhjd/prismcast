@@ -11,13 +11,19 @@
  * inserted among them makes the tests after it fail loudly on their byte comparison rather than pass while measuring nothing.
  */
 import { describe, test } from "node:test";
-import { flushHealthStateNow, loadHealthState, markSourcePlayed, readChannelTune } from "./health.ts";
+import { flushHealthStateNow, isHealthStateLoaded, loadHealthState, markSourcePlayed, readChannelTune } from "./health.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { withTempDir } from "../testing.helpers.ts";
 
 describe("health state persistence load gate", () => {
+
+  test("the loaded reader answers false before any load", () => {
+
+    // A record can land only once a load has read health.json cleanly, and this process has run none, so the reader an automatic login gates on answers false.
+    assert.equal(isHealthStateLoaded(), false);
+  });
 
   test("a flush that precedes the initial load leaves a populated health.json untouched", async () => {
 

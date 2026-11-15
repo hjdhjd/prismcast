@@ -10,7 +10,7 @@
 import type { AuthWallIndicators, Nullable } from "../types/index.ts";
 import type { BlockedPageClassification, BlockedPageSignals, SignInContainerRecord } from "./blockedPage.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { classifyBlockedPage, collectSignInContainers, decideBlockedPage, watchForLoginPage } from "./blockedPage.ts";
+import { classifyBlockedPage, collectSignInContainers, decideBlockedPage, landedPageOf, watchForLoginPage } from "./blockedPage.ts";
 import { describe, test } from "node:test";
 import { firstOf, requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
@@ -40,6 +40,7 @@ function makeSignals(overrides: Partial<BlockedPageSignals> = {}): BlockedPageSi
 
     consentOverlayPresent: false,
     containers: [],
+    indicatorAsk: null,
     indicatorHostMatched: false,
     indicatorSelectorMatched: false,
     landedUrl: "https://www.example.test/guide",
@@ -116,6 +117,18 @@ describe("decideBlockedPage", () => {
     const result = decideBlockedPage(makeSignals({ indicatorSelectorMatched: true }));
 
     assert.equal(result.kind, "authWall");
+  });
+
+  test("a declared ask page answers first, ahead of the login indicators and a consent overlay, carrying its ask and naming the page", () => {
+
+    /* Traced path: the (a) branch's ask arm, read before the host and selector disjuncts and before (b). With every signal set, an arm order that read the login
+     * indicators first would answer with no ask, and one that read consent first would answer consentOverlay.
+     */
+    const result = decideBlockedPage(makeSignals({ consentOverlayPresent: true, indicatorAsk: "zipCode", indicatorHostMatched: true, indicatorSelectorMatched: true,
+      landedUrl: "https://www.example.test/onboarding/zipcode?step=1" }));
+
+    assert.deepEqual(result, { ask: "zipCode", evidence: "the landed URL matches a provider page that needs a person at www.example.test/onboarding/zipcode",
+      kind: "authWall" });
   });
 
   test("indicators outrank a consent overlay (decision order a before b)", () => {
@@ -794,6 +807,74 @@ for(const { fixture, form, laidOut, landedUrl, provider, shown } of DECLARED_LOG
     }
   });
 }
+
+/* Fox One declares the page it shows in the guide's place after a TV provider link until a person enters a ZIP code. The page is matched by its host and path
+ * alone, so a landing there classifies with no page read at all, whatever its query or a trailing slash, while any other path on the same host classifies exactly as
+ * Fox's login indicators alone read it.
+ */
+describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
+
+  // A page the classification never reads, standing in for the ZIP code page's Confirm button.
+  const ZIP_PAGE = "<div class=\"zip-entry\"><button>Confirm</button></div>";
+
+  for(const landedUrl of [ "https://www.fox.com/onboarding/zipcode?x=1", "https://www.fox.com/onboarding/zipcode/" ]) {
+
+    test("a read landing on " + landedUrl + " classifies as Fox One's wall carrying the ZIP code ask, with no page read", async () => {
+
+      const { evaluateCalls, page } = makeDomBackedPage(ZIP_PAGE, landedUrl);
+      const result = await classifyBlockedPage(page, { clock, indicators: foxProvider.authWallIndicators, requestedUrl: foxProvider.guideUrl });
+
+      assert.deepEqual(result, { ask: "zipCode", evidence: "the landed URL matches a provider page that needs a person at " + new URL(landedUrl).host +
+        new URL(landedUrl).pathname, kind: "authWall" }, "the declared page decided, carrying its ask");
+      assert.equal(evaluateCalls.length, 0, "no page probe ran once the landed URL decided");
+    });
+  }
+
+  /* Each page is classified twice, once with Fox One's indicators and once with its login indicators alone, so the rows read exactly what the ask page adds: on
+   * another path of the same host, nothing. The guide classifies unknown, and a page showing the sign-in form's email field classifies as the login it is.
+   */
+  const OTHER_PAGES = [
+    [ "https://www.fox.com/live/channels", "<div class=\"guide\"><button>FOX</button></div>", [] ],
+    [ "https://www.fox.com/onboarding/other", "<form><input id=\"email-input\" type=\"email\"></form>", ["#email-input"] ]
+  ] as const;
+
+  for(const [ landedUrl, fixture, laidOut ] of OTHER_PAGES) {
+
+    test("a read landing on " + landedUrl + " classifies as Fox One's login indicators alone read it", async () => {
+
+      const loginOnly = { selectors: foxProvider.authWallIndicators?.selectors };
+      const declared = await classifyBlockedPage(makeDomBackedPage(fixture, landedUrl, laidOut).page, { clock, indicators: foxProvider.authWallIndicators,
+        requestedUrl: foxProvider.guideUrl });
+      const login = await classifyBlockedPage(makeDomBackedPage(fixture, landedUrl, laidOut).page, { clock, indicators: loginOnly, requestedUrl: foxProvider.guideUrl });
+
+      assert.deepEqual(declared, login, "the ask page changes nothing on another path of its host");
+      assert.ok(!("ask" in declared), "and the classification carries no ask key");
+    });
+  }
+});
+
+describe("landedPageOf", () => {
+
+  test("answers a page's host and path without its query", () => {
+
+    const page = { url: (): string => "https://www.example.test/onboarding/zipcode?token=abc123" } as unknown as Page;
+
+    assert.equal(landedPageOf(page), "www.example.test/onboarding/zipcode");
+  });
+
+  test("answers an unknown address for a page whose url() throws", () => {
+
+    const page = {
+
+      url: (): string => {
+
+        throw new Error("Requesting main frame too early!");
+      }
+    } as unknown as Page;
+
+    assert.equal(landedPageOf(page), "an unknown address");
+  });
+});
 
 describe("classifyBlockedPage - never throws", () => {
 

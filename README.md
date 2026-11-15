@@ -196,6 +196,25 @@ The video bitrate setting caps what the encoder may spend. In variable mode, whi
 
 Configuration is stored in `~/.prismcast/config.json` and your TV provider sessions are preserved in `~/.prismcast/chromedata/`. These paths can be customized via CLI flags (`--data-dir`, `--chrome-data-dir`, `--log-file`) or environment variables — run `prismcast --list-env` to see all available options.
 
+### Saved Logins and Automatic Login
+
+The logins Chrome saves for your TV providers live in PrismCast's Chrome profile folder (`~/.prismcast/chromedata/` by default), under
+Chrome's basic protection. A backup or copy of that folder, a Docker volume included, carries them.
+
+PrismCast can log a service back in on its own, with the password Chrome saved for it. Automatic login is off for every service, and it is offered for HBO Max,
+Cox, DirecTV, Hulu and Xfinity. To turn it on for a service, list the service's tag (`hbomax`, `cox`, `directv`, `hulu` or `xfinity`) in
+`channels.automaticLoginServices` in `config.json` while PrismCast is stopped, or import a settings file carrying it from the Configuration tab's Backup page.
+When the login of a service whose automatic login is on lapses, PrismCast makes one attempt in the background and makes no other until a login is confirmed. An
+attempt it cannot finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks
+that box the way you do when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in,
+automatic login agrees the way you do. On Xfinity, automatic login also ticks Keep me signed in.
+
+While automatic login is on for Hulu, DirecTV or Xfinity, any script on a page of a site whose login Chrome saved, third-party scripts included, can ask Chrome
+for that login without a prompt. That exposure comes with their automatic login, because Chrome does not fill their login pages on its own. Turning automatic
+login on for one of them takes effect at once when the running Chrome started with any of them on, and otherwise at Chrome's next quiet restart, which
+PrismCast runs once nothing has streamed for five minutes. Turning it off stops its attempts at once, while scripts keep their prompt-free answers until the
+quiet restart after it is off for all three. A change made in `config.json` while PrismCast is stopped takes effect when it starts.
+
 ## Platform Support
 
 **macOS** is the primary development and testing platform. PrismCast is thoroughly tested on macOS and should work reliably there.
