@@ -1731,8 +1731,8 @@ describe("findCurrentEabFromPrograms", () => {
   });
 });
 
-/* The guide-entry describe drives the module's one route into the live guide - load the home hub, click the header's Live link, wait for the route to land - which
- * is the one part of this file that observes Hulu's application rather than Hulu's DOM.
+/* The guide-entry describe drives the module's one route into the live guide - load the Live TV hub, click the header's Live link, wait for the route to land -
+ * which is the one part of this file that observes Hulu's application rather than Hulu's DOM.
  *
  * One instrument carries the rows: the ordered event log records every page call in issue order, so "the hub was loaded before the profile probe ran" is an
  * observation rather than two separate counts.
@@ -1740,7 +1740,7 @@ describe("findCurrentEabFromPrograms", () => {
 
 // The hub the module enters the guide through. It is declared here rather than imported because the module keeps it private: the rows observe which URL was
 // requested, which is the behavior, not which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/home";
+const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
 
 // The live guide's own URL, which is what a tune and a discovery walk both ask to be put on.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
@@ -1859,6 +1859,13 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
           break;
         }
       }
+    },
+
+    // A discovery walk installs the fetch interceptor before it enters the guide, and the install lands at once.
+    onEvaluateOnNewDocument: (call, index) => {
+
+      events.push("install");
+      call.resolve({ identifier: "entry-script-" + String(index) });
     },
     onGoto: (call) => {
 
@@ -2076,7 +2083,7 @@ describe("live guide entry", () => {
 
       assert.ok(error instanceof Error, "the failure is an Error");
       assert.ok(isPageWaitError(error.cause), "which carries the page wait's give-up as the cause");
-      assert.equal(error.message, "Hulu's home hub did not route to the live guide: " + error.cause.message,
+      assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: " + error.cause.message,
         "the route names what did not happen and states the page wait's give-up after it, which names the one limit that ended it");
       assert.ok(!(error instanceof TimeLimitError), "a plain failure rather than a time limit of PrismCast's own");
       assert.ok(!isCaptureInfrastructureError(error), "which the capture-fault classifier reads as the site's failure");
@@ -2105,7 +2112,7 @@ describe("live guide entry", () => {
       const giveUp = (error as Error).cause;
 
       assert.ok(isPageWaitError(giveUp), "carrying the page wait's give-up as its cause");
-      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide: " + giveUp.message,
+      assert.equal((error as Error).message, "Hulu's Live TV hub did not route to the live guide: " + giveUp.message,
         "worded as the route's, stating the link wait's give-up after it");
       assert.equal(giveUp.describe, "Hulu's Live link", "named for the link");
       assert.equal(giveUp.elapsedMs, CONFIG.streaming.navigationTimeout, "at the navigation timeout");
@@ -2158,7 +2165,7 @@ describe("live guide entry", () => {
     const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
 
     assert.equal(at, 10000, "the route gave up at its ceiling");
-    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 7.2 second limit; the page showed no " +
+    assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 7.2 second limit; the page showed no " +
       "activity.", "naming the window the hub's load left");
   });
 
@@ -2174,7 +2181,7 @@ describe("live guide entry", () => {
     const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
 
     assert.equal(at, 10000, "the route gave up at its ceiling, the pass inside it");
-    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 9.5 second limit; the page showed no " +
+    assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 9.5 second limit; the page showed no " +
       "activity.", "the restarted wait holding the 9.5 seconds the pass left");
   });
 
@@ -2193,7 +2200,7 @@ describe("live guide entry", () => {
     const { at, error } = await settleOnMockTimers(entered, { maxSteps: 2000, stepMs: 1, timers: t.mock.timers }) as { at: number; error: Error };
 
     assert.ok((at >= 1200) && (at < 1250), "the route gave up as the pass ended, once the profile drawn a second in was chosen, " + String(at) + "ms");
-    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 300ms limit; the page showed no " +
+    assert.equal(error.message, "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 300ms limit; the page showed no " +
       "activity.", "naming the budget it ran out of");
     assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling") && (error.cause.elapsedMs === 0), "its give-up a ceiling that spent no time waiting");
     assert.equal(hulu.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 1, "with no second wait on the link");
@@ -2266,13 +2273,33 @@ interface DetailsItem {
 }
 
 /**
+ * Builds the items of a guide details API response, one per channel.
+ * @param channels - The channels the items name, each with its identifier.
+ * @returns The items.
+ */
+function detailsItems(channels: readonly { id: string; name: string }[]): DetailsItem[] {
+
+  return channels.map((channel) => ({ "channel_info": channel }));
+}
+
+/**
+ * Builds the page's answer to a guide read's details read that names channels.
+ * @param channels - The channels the answer names, each with its identifier.
+ * @returns The answer.
+ */
+function detailsAnswer(channels: readonly { id: string; name: string }[]): { readonly items: DetailsItem[]; readonly outcome: "items" } {
+
+  return { items: detailsItems(channels), outcome: "items" };
+}
+
+/**
  * Builds a guide details API response as Puppeteer hands it to a response listener.
  * @param channels - The channels the response names, each with its identifier.
  * @returns The response double.
  */
 function detailsResponse(channels: readonly { id: string; name: string }[]): unknown {
 
-  const items: DetailsItem[] = channels.map((channel) => ({ "channel_info": channel }));
+  const items = detailsItems(channels);
 
   return {
 
@@ -2305,25 +2332,33 @@ interface WalkPage extends FakePage {
 
   // The read the page holds open, resolving as the walk issues it. It never resolves on a page that holds no read.
   readonly held: Promise<PendingPageCall<unknown>>;
+
+  // How many scripts the page had been handed for its new documents as each document load was asked for, in load order.
+  readonly installsAtLoads: readonly number[];
 }
 
 /**
  * Builds a page double for a whole discovery walk over the rows given. The entry's waits, loads, settles and clicks settle at once, the scan's grid read reports one
  * screenful of rows, and each scan read answers the rows.
  * @param rows - The guide rows the scan reads.
- * @param options - A selector whose waits reject on the page's first walk, which is the walk's fast exit; the page reads a row holds open to settle itself,
- *   the grid read or the row read; a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on
- *   its first profile clears or leaves standing; a document still loading; guide rows that never render, whose waits stay open, or that render that long after
- *   their wait starts on the runner's mock timers; a tab panel that stands empty until the rows render, which it holds otherwise; and a tab that reads
- *   selected that long after the wait for its selection starts, at once otherwise.
+ * @param options - How the read of every channel's details after the scan is answered, which answers nothing unless a row answers, rejects or holds it; a
+ *   selector whose waits reject on the page's first walk, which is the walk's fast exit; the page reads a row holds open to settle itself, the grid read or the
+ *   row read; a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on its first profile
+ *   clears or leaves standing; a document still loading; guide rows that never render, whose waits stay open, or that render that long after their wait starts
+ *   on the runner's mock timers; a tab panel that stands empty until the rows render, which it holds otherwise; and a tab that reads selected that long after
+ *   the wait for its selection starts, at once otherwise.
  * @returns The page double.
  */
-function makeWalkPage(rows: readonly RenderedRow[], options: { gridTotal?: number; hold?: "grid" | "rows"; loading?: boolean; panelEmpty?: boolean;
-  profileScreen?: { at: "hub" | "tab"; clears: boolean }; readOf?: (step: number) => Nullable<readonly RenderedRow[]>; rejectFirstWalkAt?: string; rowsAfterMs?: number;
-  rowsNeverRender?: boolean; selectedAfterMs?: number; statedTotal?: (read: number) => Nullable<number>; } = {}): WalkPage {
+function makeWalkPage(rows: readonly RenderedRow[], options: { detailsRead?: (call: PendingPageCall<unknown>) => void; gridTotal?: number; hold?: "grid" | "rows";
+  installFails?: boolean; loading?: boolean; panelEmpty?: boolean; profileScreen?: { at: "hub" | "tab"; clears: boolean };
+  readOf?: (step: number) => Nullable<readonly RenderedRow[]>;
+  rejectFirstWalkAt?: string; rowsAfterMs?: number; rowsNeverRender?: boolean; selectedAfterMs?: number;
+  statedTotal?: (read: number) => Nullable<number>; } = {}): WalkPage {
 
   const held = Promise.withResolvers<PendingPageCall<unknown>>();
+  const installsAtLoads: number[] = [];
 
+  let installs = 0;
   let located = "";
   let rowReads = 0;
   let totalReads = 0;
@@ -2415,13 +2450,40 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { gridTotal?: numbe
 
           call.resolve(options.readOf ? options.readOf(rowReads++) : rows);
         }
+      } else if(source.includes("__prismcastFetchFullDetails")) {
+
+        // The read of every channel's details after the scan, recognized by the interceptor endpoint it asks, which names no channel unless the row answers it,
+        // answering as a page whose guide made no listing request does.
+        if(options.detailsRead) {
+
+          options.detailsRead(call);
+        } else {
+
+          call.resolve({ outcome: "noListing" });
+        }
       } else {
 
         call.reject(new Error("The walk evaluated a page function these rows do not answer."));
       }
     },
-    onEvaluateOnNewDocument: (call, index) => { call.resolve({ identifier: "script-" + String(index) }); },
-    onGoto: (call) => { call.resolve(makeDocumentResponse(200)); },
+    onEvaluateOnNewDocument: (call, index) => {
+
+      // An install the page refuses, when the row asks for one, which leaves the page with no interceptor.
+      if(options.installFails === true) {
+
+        call.reject(new Error("The page refused the script."));
+
+        return;
+      }
+
+      installs = index + 1;
+      call.resolve({ identifier: "script-" + String(index) });
+    },
+    onGoto: (call) => {
+
+      installsAtLoads.push(installs);
+      call.resolve(makeDocumentResponse(200));
+    },
     onMouseClick: (call) => {
 
       // A press on the screen's first profile clears a screen that clears, and leaves one that stays.
@@ -2471,7 +2533,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { gridTotal?: numbe
     }
   });
 
-  return { ...fake, held: held.promise };
+  return { ...fake, held: held.promise, installsAtLoads };
 }
 
 /**
@@ -2600,7 +2662,9 @@ describe("Hulu's walk against the rows its guide counts", () => {
     const settle = mockPagePauses(t);
     const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
     const guide = guideOf(20);
-    const fake = makeWalkPage(guide, { readOf: (step) => ((step === 1) ? guide.slice(10, 15) : guide.slice(0, 10)), statedTotal: (read) => ((read === 0) ? 20 : 10) });
+    // The page answers the walk's details read, so the walk's one warning is the count's.
+    const fake = makeWalkPage(guide, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); },
+      readOf: (step) => ((step === 1) ? guide.slice(10, 15) : guide.slice(0, 10)), statedTotal: (read) => ((read === 0) ? 20 : 10) });
     const { complete } = await settle(huluProvider.discoverChannels(fake.page));
 
     assert.equal(complete, false, "the largest total the guide stated stands");
@@ -2611,7 +2675,9 @@ describe("Hulu's walk against the rows its guide counts", () => {
 
     const settle = mockPagePauses(t);
     const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
-    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guideOf(5), { statedTotal: () => null }).page));
+    // The page answers the walk's details read, so the walk's one warning is the count's.
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guideOf(5),
+      { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, statedTotal: () => null }).page));
 
     assert.equal(channels.length, 5, "the walk answers what it read");
     assert.equal(complete, false, "and no total read means no claim");
@@ -2690,9 +2756,10 @@ describe("Hulu channel discovery", () => {
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk that throws keeps the entries a tune filled, even with the details it read", async (t) => {
+  test("a walk that throws keeps the entries a tune filled, even with a details response its page drew", async (t) => {
 
-    // The tune's entries leave the live cache unmarked, which any read would replace, and the walk's details response lands before its grid read rejects.
+    // The tune's entries leave the live cache unmarked, which any read would replace, and a details response the walk's page draws lands before its grid read
+    // rejects.
     const settle = mockPagePauses(t);
     const tunePage = makeWalkPage([]);
 
@@ -2715,10 +2782,10 @@ describe("Hulu channel discovery", () => {
     assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
   });
 
-  test("a walk that finds no guide grid keeps the entries a tune filled, even with the details it read", async (t) => {
+  test("a walk that finds no guide grid keeps the entries a tune filled, even with a details response its page drew", async (t) => {
 
-    // The tune's entries leave the live cache unmarked, which any committed read would replace, and the walk's details response lands before its grid read
-    // finds no grid. The walk returns nothing, so its draft never commits, whatever its listeners filed in it.
+    // The tune's entries leave the live cache unmarked, which any committed read would replace, and a details response the walk's page draws lands before its
+    // grid read finds no grid. The walk returns nothing, so its draft never commits, whatever its listeners filed in it.
     const settle = mockPagePauses(t);
     const tunePage = makeWalkPage([]);
 
@@ -2744,15 +2811,11 @@ describe("Hulu channel discovery", () => {
   test("a walk files a local affiliate under its network's name and tags it, and the commit carries the alias and the tag to the live cache", async (t) => {
 
     // The walk's affiliate inference writes an alias and a tag on the affiliate's entry in its draft, which reach the live cache only through the commit.
-    // The details response gives the affiliate the identifier the direct-URL resolver answers from, so finding it by the network's name reads the alias.
+    // The details read gives the affiliate the identifier the direct-URL resolver answers from, so finding it by the network's name reads the alias.
     const settle = mockPagePauses(t);
-    const fake = makeWalkPage(AFFILIATE_GUIDE, { hold: "rows" });
+    const fake = makeWalkPage(AFFILIATE_GUIDE, { detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); }, hold: "rows" });
     const walk = huluProvider.discoverChannels(fake.page);
     const read = await heldRead(fake, settle);
-
-    fake.emit("response", detailsResponse([{ id: "uuid-wxxd", name: "WXXD" }]));
-
-    await flushMicrotasks();
 
     read.resolve(AFFILIATE_GUIDE);
 
@@ -2764,26 +2827,54 @@ describe("Hulu channel discovery", () => {
 
   test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
 
-    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk's listeners are gone with that walk, so the retry's details response
-    // has to reach the retry's own draft, which the identifier it carries shows.
+    // The incomplete-walk retry reruns discovery on the page the first walk used. The first walk ends before its scan, so the details read is the retry's, and
+    // its answer has to reach the retry's own draft, which the identifier it carries shows.
     const settle = mockPagePauses(t);
-    const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); }, hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
 
     assert.deepEqual((await settle(huluProvider.discoverChannels(fake.page))).channels, [], "the first walk on the page found nothing");
 
     const walk = huluProvider.discoverChannels(fake.page);
     const read = await heldRead(fake, settle);
 
-    fake.emit("response", detailsResponse([{ id: "uuid-alpha", name: "Alpha Network" }]));
-
-    await flushMicrotasks();
-
     read.resolve(FIRST_GUIDE);
 
     assert.deepEqual(lineupNames((await settle(walk)).channels), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
     assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "its draft committed");
-    assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "carrying the identifier the retry's own listener read");
+    assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "carrying the identifier the retry's own details read filed");
     assert.equal(fake.listeners.length, 0, "and neither walk left a listener on the page");
+  });
+
+  test("a walk's listener leaves a details response its page draws unread, since the walk's details read files every identifier", async (t) => {
+
+    // Reading a response's body pulls it across from the browser, and a guide read's own details read already carries every channel's identifier, so a
+    // details response the guide read's page draws, its own read's included, is never read in Node.
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, settle);
+
+    let bodyReads = 0;
+
+    fake.emit("response", {
+
+      json: async (): Promise<unknown> => {
+
+        bodyReads++;
+
+        return { items: detailsItems([{ id: "uuid-alpha", name: "Alpha Network" }]) };
+      },
+      status: (): number => 200,
+      url: (): string => "https://guide.hulu.com/guide/details"
+    });
+
+    await flushMicrotasks();
+
+    read.resolve(FIRST_GUIDE);
+    await settle(walk);
+
+    assert.equal(bodyReads, 0, "the response's body is never read");
+    assert.equal(await liveHoldsIdentifier("Alpha Network"), false, "and the channel it names carries no identifier from it");
   });
 
   test("a tune's details response lands in the live cache", async () => {
@@ -2863,6 +2954,250 @@ describe("Hulu channel discovery", () => {
     await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
       "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === GUIDE_ROW_SELECTOR), "before the walk waited for any row");
+  });
+});
+
+/* The identifier describe drives what a walk learns of each channel's identifier. A walk installs the fetch interceptor in the guide read's mode before it
+ * enters the guide, and after its scan reads every on-air channel's details from it once, filing each channel's identifier in its draft, so once the draft
+ * commits the direct-URL resolver answers the live guide's URL for a channel no tune opened. The walk page double answers that read as each row tells it to,
+ * and a read that learns nothing leaves the walk's channels and its completeness mark as its scan made them, which for the first guide is every channel it
+ * renders and a claim of the whole lineup.
+ */
+
+// What the page answers the details read with when a row has it answer: each channel of the first guide, with its identifier.
+const FIRST_GUIDE_DETAILS = detailsAnswer([ { id: "uuid-alpha", name: "Alpha Network" }, { id: "uuid-bravo", name: "Bravo Network" } ]);
+
+// The bound the provider holds a guide read's details read to, its DETAILS_READ_BOUND_MS, which the module keeps to itself, so a row reads the walk's span
+// against this value.
+const DETAILS_READ_BOUND_MS = 3000;
+
+/**
+ * Answers whether a page call is the guide read's details read, by the interceptor endpoint its page function asks.
+ * @param call - The evaluate call.
+ * @returns True when the call is the details read.
+ */
+function isDetailsRead(call: PendingPageCall<unknown>): boolean {
+
+  return String(call.args[0]).includes("__prismcastFetchFullDetails");
+}
+
+/**
+ * Counts the lines a details read that learned nothing logged during the row.
+ * @returns The count.
+ */
+function identifierMisses(): number {
+
+  return captured.filter((message) => message.includes("learned no channel identifiers")).length;
+}
+
+describe("Hulu's guide read of every channel's identifier", () => {
+
+  test("a walk installs the fetch interceptor before it enters the guide, in the guide read's mode", async (t) => {
+
+    // The interceptor has to stand in the hub's document before the route to the guide, so the guide's own requests reach it, and a guide read tunes nothing,
+    // so its interceptor is handed the mode that leaves the page's playlist requests alone.
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE);
+
+    await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.equal(fake.newDocumentScripts.length, 1, "the walk installs one interceptor");
+    assert.deepEqual(fake.installsAtLoads, [1], "before the hub's load, the walk's one document load");
+    assert.equal(fake.newDocumentScripts[0]?.args.at(-1), "guideRead", "in the guide read's mode");
+  });
+
+  test("a walk files every channel's identifier the page answers after its scan, so a channel no tune opened tunes directly", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
+
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "precondition: no tune has filed the channel's identifier");
+
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const reads = fake.evaluations.flatMap((call, index) => (isDetailsRead(call) ? [index] : []));
+    const lastRowRead = fake.evaluations.findLastIndex((call) => String(call.args[0]).includes("sr-only"));
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(reads.length, 1, "the walk read every channel's details once");
+    assert.ok((reads[0] ?? -1) > lastRowRead, "after its scan's last read");
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), true, "and the committed lineup resolves the channel's direct URL");
+    assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "as it does every channel the page named");
+  });
+
+  test("a walk whose details read learns nothing warns, since nothing else in the log tells a guide read that learned no identifier", async (t) => {
+
+    // A guide read that learns no identifier still reports its lineup, so the miss is a warning, which a log with no debug category on still carries.
+    const settle = mockPagePauses(t);
+    const levels: string[] = [];
+    const stop = subscribeToLogs((entry) => {
+
+      if(entry.message.includes("learned no channel identifiers")) {
+
+        levels.push(entry.level);
+      }
+    });
+
+    t.after(stop);
+
+    await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+
+    assert.deepEqual(levels, ["warn"], "one warning for the read that answered nothing");
+  });
+
+  // Each answer the page gives a details read that names no channel, with the reason the warning gives for it.
+  for(const { answer, reason } of [
+    { answer: { outcome: "noEab" }, reason: "because the guide's listing named no program on air." },
+    { answer: { outcome: "noInterceptor" }, reason: "because the page had no fetch interceptor installed." },
+    { answer: { outcome: "noItems" }, reason: "because Hulu's answer to its details read named no channel." },
+    { answer: { outcome: "noListing" }, reason: "because the guide made no listing request to model its details request on." },
+    { answer: { error: "Failed to fetch", outcome: "sendFailed" }, reason: "because the details request it sent to Hulu failed: Failed to fetch." },
+    { answer: { outcome: "status", status: 403 }, reason: "because Hulu answered its details read with HTTP status 403." }
+  ]) {
+
+    test("a details read the page answers with " + answer.outcome + " warns with that reason", async (t) => {
+
+      // The warning is the one line a log with no debug category on carries about the read, so it names which part of the read came up empty.
+      const settle = mockPagePauses(t);
+
+      await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(answer); } }).page));
+
+      assert.equal(identifierMisses(), 1, "one line for the read that learned nothing");
+      assert.ok(captured.some((message) => message.includes(reason)), "naming its reason");
+    });
+  }
+
+  test("a walk's details read gives a local affiliate its identifier, so the network's name tunes directly", async (t) => {
+
+    // The details name a local affiliate by its call sign, and the walk's inference files the network's name as an alias of that row. The lineup keeps the
+    // alias beside the rows the scan read, so a tune by the network's name finds the identifier the read filed.
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(AFFILIATE_GUIDE, { detailsRead: (call) => { call.resolve(detailsAnswer([{ id: "uuid-wxxd", name: "WXXD" }])); } });
+    const { channels } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(lineupNames(channels), [ "AAA Network", "Alpha Network", "WXXD" ], "the walk answers its scan");
+    assert.equal(await liveHoldsIdentifier("WXXD"), true, "the affiliate's row carries the identifier the read filed");
+    assert.equal(await liveHoldsIdentifier("ABC"), true, "and the network's name resolves through its alias");
+  });
+
+  test("a walk whose interceptor install fails still reads the lineup, and learns no identifier", async (t) => {
+
+    // The interceptor only adds the identifiers, so a page that refuses it costs the guide read those and nothing else: the scan's lineup stands.
+    const settle = mockPagePauses(t);
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE, { installFails: true }).page));
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "with no identifier filed");
+  });
+
+  test("a walk's lineup holds only the rows its scan read, whatever channels the details name", async (t) => {
+
+    // The details the page answers can name a channel the guide does not list, and a channel under a spelling its row does not carry. The commit replaces the
+    // lineup whole, so neither may enter it: the lineup the walk commits is the scan's own rows, and a channel the guide dropped is not carried on by its name.
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => {
+
+      call.resolve(detailsAnswer([ { id: "uuid-alpha", name: "Alpha Network" }, { id: "uuid-bravo", name: "Bravo Net" }, { id: "uuid-delta", name: "Delta Network" } ]));
+    } });
+
+    const { channels } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the lineup it commits is those rows alone");
+    assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "with the identifier of a row the details named as its row is named");
+    assert.equal(await liveHoldsIdentifier("Delta Network"), false, "and no entry for a channel its scan never read");
+  });
+
+  test("a tune installs the fetch interceptor in the tune's mode, with the channel's tokens and its name", async () => {
+
+    // The mode decides whether the interceptor holds and swaps the playlist request, so a tune's install is read by its arguments: the tokens the cache holds
+    // for the channel, the identifiers it holds for every channel, the target's name, whether the page sends its diagnostic lines, which this file's debug
+    // category turns on, and the tune's mode last.
+    const cold = makeWalkPage([]);
+
+    await huluProvider.strategy.resolveDirectUrl?.("Bravo Network", cold.page);
+
+    assert.deepEqual(cold.newDocumentScripts[0]?.args.slice(1), [ "", "", [], [], "bravo network", true, "tune" ], "a cold tune's install carries no token");
+
+    await fileIdentifier("Bravo Network", "uuid-bravo");
+
+    const identified = makeWalkPage([]);
+
+    await huluProvider.strategy.resolveDirectUrl?.("Bravo Network", identified.page);
+
+    assert.deepEqual(identified.newDocumentScripts[0]?.args.slice(1), [ "uuid-bravo", "", ["uuid-bravo"], [], "bravo network", true, "tune" ],
+      "and an identified channel's install carries its identifier");
+  });
+
+  test("an install with the tuning:hulu category off tells the page to send no diagnostic line", async (t) => {
+
+    // Every console message the page sends crosses to Node whether or not it is logged, so a page installed with the category off is told to stay silent.
+    initDebugFilter("");
+    t.after(() => { initDebugFilter("tuning:hulu"); });
+
+    const fake = makeWalkPage([]);
+
+    await huluProvider.strategy.resolveDirectUrl?.("Bravo Network", fake.page);
+
+    assert.equal(fake.newDocumentScripts[0]?.args.at(-2), false, "the install's diagnostics argument is off");
+  });
+
+  test("a details read that answers nothing leaves the walk's channels and its mark as its scan made them", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page));
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(identifierMisses(), 1, "logging the read that learned nothing once");
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), false, "which filed no identifier");
+  });
+
+  test("a details read that fails leaves the walk's channels and its mark as its scan made them", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.reject(new Error("Execution context was destroyed.")); } });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan rather than the read's failure");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(identifierMisses(), 1, "logging the read that learned nothing once");
+    assert.ok(captured.some((message) => message.includes("Execution context was destroyed")), "with the read's own failure");
+  });
+
+  test("a details read still out at its bound leaves the walk's channels and its mark as its scan made them, the walk ending at the bound", async (t) => {
+
+    // The page never answers the read, so its own bound ends it, at most a found row's wait for its channel: the walk pays the bound once and answers what its
+    // scan read.
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (): void => { /* The page never answers the read. */ } });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+    const read = fake.evaluations.find(isDetailsRead) ?? assert.fail("the walk read every channel's details");
+    const span = Date.now() - read.at;
+
+    assert.deepEqual(lineupNames(channels), [ "Alpha Network", "Bravo Network" ], "the walk answers its scan");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(identifierMisses(), 1, "logging the read that learned nothing once");
+    assert.ok((span >= DETAILS_READ_BOUND_MS) && (span < (DETAILS_READ_BOUND_MS + 100)), "the walk gave the read up at its bound, " + String(span) + "ms");
+  });
+
+  test("a walk after a tune keeps the direct tune for a channel the tune learned", async (t) => {
+
+    // The tune filed the channel's identifier in the live cache, which the walk's commit replaces whole. The walk's interceptor widens the guide's listing with
+    // every identifier the live cache holds, so the page's answer to the details read names the channel again, and the commit carries its identifier.
+    await fileIdentifier("Bravo Network", "uuid-bravo");
+
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), true, "precondition: the tune filed the channel's identifier");
+
+    const settle = mockPagePauses(t);
+    const fake = makeWalkPage(FIRST_GUIDE, { detailsRead: (call) => { call.resolve(FIRST_GUIDE_DETAILS); } });
+
+    await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.ok(fake.newDocumentScripts[0]?.args.some((arg) => Array.isArray(arg) && arg.includes("uuid-bravo")),
+      "the walk's interceptor widens the guide's listing with the identifier the tune filed");
+    assert.equal(await liveHoldsIdentifier("Bravo Network"), true, "and the committed lineup still resolves the channel's direct URL");
   });
 });
 

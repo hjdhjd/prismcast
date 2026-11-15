@@ -468,7 +468,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
       clock.advance(1);
       await waitUntil(() => outcome !== "pending", { description: "the tune to settle" });
 
-      assert.deepEqual(reloadWarnings(), ["Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its " +
+      assert.deepEqual(reloadWarnings(), ["Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its " +
         formatProseDuration(documentReloadCeilingMs(), { beforeNoun: true }) + " limit; the page showed no activity"],
       "where the route gave up and the reload warned once with its lapse, which names the one limit that ended it");
       assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "after the route's one hub load, selecting again on the hub as it stood");

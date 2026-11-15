@@ -50,7 +50,7 @@ const SURFACE: PixelSize = { height: 1080, width: 1920 };
 
 // The Hulu hub and its Live link, declared here because the module keeps them private: the route rows observe which URL was loaded and which element was waited
 // for rather than which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/home";
+const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
 const HULU_LIVE_LINK = "a[href=\"/live\"]";
 
 /* What the page answers for a row driving Hulu's route: every load and its settle, the Live link's wait, the pointer chain's reads and click, and the profile
@@ -539,7 +539,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
     const { fake, outcome, warnings } = startTune(t, { channelSelection: { strategy: "guideGrid" } }, ROUTED_PAGE);
-    const routeGiveUps = (): unknown[][] => warnings().filter((args) => String(args[3]).startsWith("Hulu's home hub did not route to the live guide"));
+    const routeGiveUps = (): unknown[][] => warnings().filter((args) => String(args[3]).startsWith("Hulu's Live TV hub did not route to the live guide"));
 
     await untilNavigations(fake, 1);
     await tick(t, 9999);
@@ -561,7 +561,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     assert.deepEqual(fake.navigations.map((call) => call.args), [ [ HULU_HUB_URL, { timeout: 23000 + NAVIGATION_RELEASE_MARGIN_MS } ],
       [ HULU_HUB_URL, { timeout: 12000 + NAVIGATION_RELEASE_MARGIN_MS } ] ], "each attempt loaded the route's hub, its timer past what was left of the deadline");
     assert.equal((nthOf(fake.networkIdleWaits, 0, "hub settle").args[0] as { timeout: number }).timeout, 10000, "and settled it within the deadline");
-    const routeGiveUp = "Hulu's home hub did not route to the live guide: The wait for Hulu's route to the live guide reached its 10 second limit; the page " +
+    const routeGiveUp = "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's route to the live guide reached its 10 second limit; the page " +
       "showed no activity";
 
     assert.equal(error.message, routeGiveUp + ".", "the step leaves with a lapse stating the route's alone");
@@ -599,7 +599,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     const routeLapse = error.cause as Error;
 
     assert.deepEqual(fake.navigations.map((call) => call.at), [ 0, 11000 ], "each attempt navigated to the hub, the second after the backoff");
-    const routeGiveUp = "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 10 second limit; the page showed no activity";
+    const routeGiveUp = "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 10 second limit; the page showed no activity";
 
     assert.equal(error.message, routeGiveUp + ".", "the step leaves with a lapse stating the route's alone");
     assert.equal(routeLapse.message, routeGiveUp + ".", "carrying the route's own lapse as its cause, which states the link wait's give-up");
@@ -811,7 +811,7 @@ describe("setupStream - the failure line of a tune whose navigate step gave up",
     await untilSettled(outcome);
 
     assert.deepEqual(fake.navigations.map((call) => call.at), [ 0, 11000, 23000, 36000 ], "every attempt loaded the hub, each after its backoff");
-    const line = "Stream setup failed for " + url + ": Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 10 second " +
+    const line = "Stream setup failed for " + url + ": Hulu's Live TV hub did not route to the live guide: The wait for Hulu's Live link reached its 10 second " +
       "limit; the page showed no activity.";
 
     assert.deepEqual(errors.mock.calls.map((call) => format(...call.arguments)), [line],

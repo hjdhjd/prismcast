@@ -35,7 +35,7 @@ import { makeProfile } from "../config/profiles.helpers.ts";
 import { thumbnailRowStrategy } from "./tuning/thumbnailRow.ts";
 
 // The Hulu hub, declared here because the module keeps it private: the rows observe which URL was requested rather than which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/home";
+const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
 
 // The guide URL a Hulu tune asks to be put on.
 const HULU_LIVE_URL = "https://www.hulu.com/live";

@@ -7,7 +7,8 @@ import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNew
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, assertNever, delay, evaluateWithAbort, formatError, getStreamSignal, isCategoryEnabled, pollUntil, withDisposingBound,
+  withEvaluateBound } from "../../utils/index.ts";
 import { PageWaitError, isPageWaitError } from "../../browser/pageWait.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
 import { clickAtPoint, clickSelectorByCoordinate } from "../../browser/pointerClick.ts";
@@ -65,9 +66,11 @@ const huluPagesWithListeners = new WeakSet<Page>();
 // grid's Channels tab click triggers full API expansion, and the interceptor captures UUID+EAB from those expanded responses.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
 
-// The home hub the live guide is entered from. Its header carries the Live link, which routes to the guide inside the page rather than requesting the guide's
-// URL, and that in-page route is the one the site itself takes: a direct request for the guide's URL is answered at Hulu's edge with an error.
-const HULU_HUB_URL = "https://www.hulu.com/hub/home";
+// The Live TV hub the live guide is entered from. Its header carries the Live link, which routes to the guide inside the page rather than requesting the guide's
+// URL, and that in-page route is the one the site itself takes: a direct request for the guide's URL is answered by Hulu's server with an error. The Live TV
+// hub carries the same header as the home hub at a fraction of its weight, about 90 KB against 1.35 MB, so its Live link is ready to click about a second
+// sooner (measured 2026-11-15).
+const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
 
 // The header's Live link. It carries no test id, so its route is what identifies it; the first match in document order is the header's.
 const HULU_LIVE_NAV_SELECTOR = "a[href=\"/live\"]";
@@ -133,6 +136,12 @@ const IDENTIFY_BOUND_MS = 3000;
 // its request within milliseconds (measured 2026-11-15), so a second is ample, and a click still unanswered at the bound is one Hulu swallowed.
 const CLICK_CONFIRM_BOUND_MS = 1000;
 
+// The bound on a guide read's one read of every on-air channel's details after its scan, in milliseconds. The read sends a details request for every EAB the
+// listing named, the request a tune's widened details request makes, and a guide read's whole walk with this read in it took as long as one
+// without it (measured 2026-11-15). The read takes the bound a found row's wait for the same response takes, and a read still out at the bound leaves the guide
+// read with what its scan found.
+const DETAILS_READ_BOUND_MS = IDENTIFY_BOUND_MS;
+
 // How every Hulu document load waits. The guide is a heavy single-page application whose documents never fire the load event, so a load ends at the main
 // frame's own DOMContentLoaded and then settles the network; the provider profile below declares the same preference from this one statement.
 const HULU_DOCUMENT_LOAD: DocumentLoadOptions = { readiness: "networkIdle" };
@@ -152,6 +161,15 @@ interface HuluDetailsResponse {
 
   items?: HuluDetailsItem[];
 }
+
+// What a guide read's details read answers: one item for each on-air channel, carrying its name and identifier alone, or why the read named none. The answer is
+// built in the page and crosses to Node by value, so a miss carries its detail as plain data: the HTTP status Hulu answered with, or the message of the send
+// that failed.
+type HuluDetailsRead =
+  { readonly items: HuluDetailsItem[]; readonly outcome: "items" } |
+  { readonly outcome: "noEab" | "noInterceptor" | "noItems" | "noListing" } |
+  { readonly error: string; readonly outcome: "sendFailed" } |
+  { readonly outcome: "status"; readonly status: number };
 
 // Partial type for a single program in Hulu's guide listing API response. Each program has an EAB ID and an airing window used to determine which program is
 // currently live on a given channel.
@@ -1149,7 +1167,7 @@ async function waitPastHuluProfiles(page: Page, wait: (signal: AbortSignal) => P
 }
 
 /**
- * Clicks the home hub's Live link at the link's own coordinates, and fails when the hub laid out no link to click. The visible wait has just passed, so a link
+ * Clicks the Live TV hub's Live link at the link's own coordinates, and fails when the hub laid out no link to click. The visible wait has just passed, so a link
  * that cannot be located is a layout race rather than a hub without a Live link. The failure is not a page wait's give-up, so the route's catch carries it back
  * as it stands instead of rewording it as a route that did not land.
  * @param page - The Puppeteer page object.
@@ -1160,12 +1178,12 @@ async function clickLiveLink(page: Page): Promise<void> {
 
   if(!clicked) {
 
-    throw new Error("Hulu's home hub laid out no Live link to click.");
+    throw new Error("Hulu's Live TV hub laid out no Live link to click.");
   }
 }
 
 /**
- * The one way into the live guide, used by discovery and by every tune, and it enters the way a viewer does: load the home hub, then click the Live link in its
+ * The one way into the live guide, used by discovery and by every tune, and it enters the way a viewer does: load the Live TV hub, then click the Live link in its
  * header and wait for the application to route to the guide. The link routes inside the single-page application rather than requesting the guide's URL, which
  * Hulu's edge answers with an error. The document the route renders is the guide's own, so the Channels tab wait and everything after it run on it unchanged.
  *
@@ -1237,7 +1255,7 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
 
     if(isPageWaitError(error)) {
 
-      throw new Error("Hulu's home hub did not route to the live guide: " + formatError(error) + ".", { cause: error });
+      throw new Error("Hulu's Live TV hub did not route to the live guide: " + formatError(error) + ".", { cause: error });
     }
 
     throw error;
@@ -1698,12 +1716,15 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
  * Builds the listeners that capture channel data from Hulu's guide APIs into the map they are built for. As the live page loads, Hulu fetches program details from
  * guide.hulu.com/guide/details in batches and program schedules from guide.hulu.com/guide/listing. The response listener reads both: listing data goes into the
  * staging map (UUID -> programs), which is session state shared by every read, and is propagated to the entries the target already holds, then details data
- * triggers populateHuluChannelCache, which joins name -> UUID with staged programs. The console listener bridges in-page console signals (HULU-DIAG, HULU-CACHE,
- * HULU-FAIL) to the Node.js LOG, filing a [HULU-CACHE] alias in the target.
+ * triggers populateHuluChannelCache, which joins name -> UUID with staged programs. A guide read's response listener leaves details responses unread, because
+ * the guide read's own details read after its scan files every channel's identifier, and reading a response's body here pulls it across from the browser a
+ * second time. The console listener bridges in-page console signals (HULU-DIAG, HULU-CACHE, HULU-FAIL) to the Node.js LOG, filing a [HULU-CACHE] alias in the
+ * target.
  * @param target - The map the channel data is filed in: the live cache's for a tune's listeners, the walk's draft's for a discovery walk's.
+ * @param reader - What the listeners serve: a tune, or a guide read.
  * @returns The console and response listeners.
  */
-function createHuluListeners(target: Map<string, HuluChannelEntry>): Required<GuideReadListeners> {
+function createHuluListeners(target: Map<string, HuluChannelEntry>, reader: HuluInterceptorMode["kind"]): Required<GuideReadListeners> {
 
   // Bridge in-page console.log("[HULU-DIAG]", ...) messages from the evaluateOnNewDocument interceptor to our LOG system. This is the only way to get
   // diagnostic output from code running in the browser context back to the Node.js process.
@@ -1771,8 +1792,14 @@ function createHuluListeners(target: Map<string, HuluChannelEntry>): Required<Gu
       return;
     }
 
-    // Details API: populate the target by joining name -> UUID from this response with programs from the listing staging map.
+    // Details API: populate the target by joining name -> UUID from this response with programs from the listing staging map. A guide read leaves the
+    // response unread, since its details read files every channel's identifier.
     if(url.includes("guide.hulu.com/guide/details")) {
+
+      if(reader === "guideRead") {
+
+        return;
+      }
 
       void response.json().then((data: HuluDetailsResponse) => {
 
@@ -1852,60 +1879,36 @@ function setupDetailsResponseInterception(page: Page): void {
 
   huluPagesWithListeners.add(page);
 
-  const listeners = createHuluListeners(huluCache.map);
+  const listeners = createHuluListeners(huluCache.map, "tune");
 
   page.on("console", listeners.console);
   page.on("response", listeners.response);
 }
 
+// What the fetch interceptor is installed for. A tune names its channel and the tokens the live cache holds for it, which the interceptor swaps into the page's
+// live playlist request, holding that request until it can. A guide read tunes nothing, so its interceptor leaves every playlist request to the page and does
+// everything else a tune's does.
+type HuluInterceptorMode = { readonly kind: "guideRead" } |
+  { readonly eab: Nullable<string>; readonly kind: "tune"; readonly targetName: string; readonly uuid: Nullable<string> };
+
 /**
- * Resolves a direct URL for Hulu channel tuning and installs a fetch interceptor that handles both warm and cold tunes. On warm cache (UUID and EAB known from
- * previous API responses), the interceptor has both values at install time and swaps the first playlist request immediately. On cold cache (no UUID), returns
- * null so the guide grid runs - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels, and the interceptor captures UUID+EAB
- * from those expanded responses to resolve the held playlist. Without the Channels tab click, the initial page load only provides data for ~10 visible channels.
- * On all tunes, the interceptor also expands listing and details API requests to populate the full cache for future warm tunes.
- * @param channelSelector - The channel selector string (e.g., "Fox", "CNN", "ESPN").
- * @param page - The Puppeteer page for evaluateOnNewDocument installation and response interception setup.
- * @returns The Hulu live URL for direct tuning, or null on cold cache (no UUID) or interceptor installation failure.
+ * Installs the in-page fetch interceptor on a page ahead of its next document, for a tune or for a guide read, and answers whether it went in. Every interceptor
+ * widens the guide's listing requests with every channel identifier the live cache holds and its details requests with every current EAB, so one page load
+ * reads the whole lineup's data, and exposes the read of every on-air channel's details that a guide read makes after its scan. A tune's interceptor also holds
+ * the page's live playlist request for the target channel, and a guide read's leaves the page's playlist requests alone, because a guide read tunes nothing.
+ * An install that fails is logged and answers false.
+ * @param page - The Puppeteer page the interceptor is installed on, before the navigation it serves.
+ * @param mode - What the interceptor is installed for: a tune, with its channel and the tokens known for it, or a guide read. See HuluInterceptorMode.
+ * @returns True when the interceptor was installed.
  */
-async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promise<Nullable<string>> {
+async function installHuluInterceptor(page: Page, mode: HuluInterceptorMode): Promise<boolean> {
 
-  const normalizedName = normalizeChannelName(channelSelector);
-  const cachedEntry = findHuluChannelEntry(normalizedName);
-  const cachedUuid = cachedEntry?.uuid ?? null;
-
-  // Set up server-side response listeners to populate the unified channel cache. Must be set up before navigation so we capture details and listing API responses
-  // during both the guide grid flow (cold cache) and the intercepted page load (warm cache).
-  setupDetailsResponseInterception(page);
-
-  // Look up the currently-airing EAB for the target channel (if UUID and programs are known). On warm cache (both UUID and EAB available), the interceptor has
-  // both at install time and swaps immediately. On cold cache (no UUID), we return null below so the guide grid runs - the Channels tab click triggers full API
-  // expansion.
-  const cachedEab = (cachedEntry?.programs) ? findCurrentEabFromPrograms(cachedEntry.programs, systemClock.now()) : null;
-  const isWarmCache = Boolean(cachedUuid && cachedEab);
-
-  if(isWarmCache) {
-
-    LOG.debug("tuning:hulu", "resolveHuluDirectUrl: warm cache for %s (uuid=%s, eab=%s).", channelSelector, cachedUuid, cachedEab);
-  } else if(!cachedUuid) {
-
-    // On cold cache, all channels fall through to the guide grid - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels.
-    // The affiliate/non-affiliate distinction is diagnostic only (both return null). Affiliates use position-based inference; non-affiliates use exact match.
-    // The details API returns an affiliate's call sign as its channel name, so a network name never matches a details entry.
-    if(BROADCAST_NETWORKS.has(normalizedName)) {
-
-      LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s (local affiliate). Falling through to guide grid.", channelSelector);
-    } else {
-
-      LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s. Falling through to guide grid for full API expansion.", channelSelector);
-    }
-  } else {
-
-    LOG.debug("tuning:hulu", "resolveHuluDirectUrl: UUID cached for %s but no current EAB. Attempting direct tune via API interception.", channelSelector);
-  }
+  // A guide read has no channel to match and no tokens to swap in, which the page function reads as a target it never finds.
+  const target = (mode.kind === "tune") ? mode : { eab: null, targetName: "", uuid: null };
 
   // Collect all unique UUIDs and current EABs from the unified cache for API request expansion. On warm tunes, this keeps EAB schedules fresh for all known
-  // channels. On cold tunes after the first, this expands requests beyond the mini-guide's ~10 channels. Empty on the very first cold tune.
+  // channels. On cold tunes after the first, and on guide reads once the cache holds channels, this expands requests beyond the mini-guide's ~10 channels. Empty
+  // on the very first cold tune.
   const seenEntries = new Set<HuluChannelEntry>();
   const allCachedUuids: string[] = [];
   const allCurrentEabs: string[] = [];
@@ -1931,11 +1934,12 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
     }
   }
 
-  /* Install the fetch interceptor before navigation on both warm and cold tunes. On warm tunes, it swaps channel_id and content_eab_id in playlist requests
-   * immediately. On cold tunes, the guide grid's Channels tab click triggers full API expansion, and the interceptor holds the playlist request until both
-   * UUID and EAB are captured from those responses. On all tunes, it captures listing API responses to build an in-page EAB map and expands subsequent
-   * details API requests, populating the UUID cache to ~123 channels on a single page load. The script runs via evaluateOnNewDocument - it executes before
-   * any page JavaScript, patching window.fetch so Hulu's module-scoped fetch reference captures the interceptor.
+  /* Install the fetch interceptor before navigation on warm and cold tunes alike and on guide reads. On warm tunes, it swaps channel_id and content_eab_id in
+   * playlist requests immediately. On cold tunes, the guide grid's Channels tab click triggers full API expansion, and the interceptor holds the playlist
+   * request until both UUID and EAB are captured from those responses. On every install, it captures listing API responses to build an in-page EAB map and
+   * expands subsequent details API requests, populating the UUID cache to ~123 channels on a single page load. The script runs via evaluateOnNewDocument - it
+   * executes before any page JavaScript, patching window.fetch so Hulu's module-scoped fetch reference captures the interceptor. The page sends its diagnostic
+   * lines to Node only when the tuning:hulu debug category is on at install, so with it off the page's console carries only the signals tuning acts on.
    *
    * The install goes through installOrReplaceOnNewDocument. Every tune resolves a direct URL first, so resolveHuluDirectUrl runs again on the same page when the
    * monitor re-tunes it for recovery - and the UUID/EAB cache that drives this script's arguments can warm from empty (cold first tune) to
@@ -1943,13 +1947,10 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
    * CURRENT tokens; installOrReplaceOnNewDocument removes the prior script before adding the fresh one, keeping exactly one live interceptor with up-to-date
    * arguments rather than an accumulating stack of competing window.fetch patches frozen at their respective install-time values. (Gating with installOncePerPage
    * instead would freeze the cold first-tune's empty tokens and stall the warm recovery re-tune - the page would hold the playlist on a fast-path that the stale
-   * cold-mode script cannot complete, time out, and fall back to a full guide re-tune.)
+   * cold-mode script cannot complete, time out, and fall back to a full guide re-tune.) A guide read's retry walks the page its first walk used, and its install
+   * replaces that walk's the same way.
    */
   try {
-
-    // Always hold the playlist request. On warm cache, the interceptor swaps immediately. On cold cache (including affiliates), the guide grid strategy will either
-    // inject UUID+EAB via the fast path (resolving the held playlist) or release the hold before falling through to the click path.
-    const attemptDirectTune = true;
 
     /* An install that lands after its bound gave up was never recorded for the next replace to remove, so its script is removed as it arrives, by the identifier
      * it carries. Removing on landing rather than recording means a newer install's recorded script is never the one removed.
@@ -1964,7 +1965,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
     await installOrReplaceOnNewDocument(page, "fetch-interceptor", async () => await withDisposingBound(() => page.evaluateOnNewDocument((
       initialUuid: string, initialEab: string, cachedUuids: string[], cachedEabs: string[],
-      targetName: string, holdPlaylist: boolean
+      targetName: string, diagnostics: boolean, mode: HuluInterceptorMode["kind"]
     ): void => {
 
       // evaluateOnNewDocument reaches the frames Puppeteer knows at attach as well as the main frame, ad iframes among them, and a cross-site frame attached later can
@@ -1991,9 +1992,11 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       let uuid = initialUuid;
       let eab = initialEab;
 
-      // Mutable copy of holdPlaylist. The guide grid strategy sets this to false via __prismcastReleasePlaylist when the fast-path injection fails, reverting to
-      // the click-based flow where the playlist should pass through immediately and capture the affiliate UUID via [HULU-CACHE].
-      let holdActive = holdPlaylist;
+      // Whether a tune's playlist request is held. It starts held: on warm cache the interceptor swaps immediately, and on cold cache (including affiliates)
+      // the guide grid strategy either injects UUID+EAB via the fast path (resolving the held playlist) or sets this to false via __prismcastReleasePlaylist
+      // before falling through to the click path, reverting to the click-based flow where the playlist should pass through immediately and capture the
+      // affiliate UUID via [HULU-CACHE]. A guide read's interceptor never reaches the playlist branch that reads it.
+      let holdActive = true;
 
       // The channel the page opened on: the channel_id of the first live playlist request the page makes, whenever it arrives. The page asks for that channel on
       // its own as it loads, and asks more than once, so a request carrying this id after the hold is released is still the page's own, and only a request
@@ -2003,8 +2006,22 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       // The channel_id of the last live playlist request sent on to Hulu, as it was sent: the target's after a swap, and the request's own on a pass-through.
       let sentChannelId: Nullable<string> = null;
 
-      // eslint-disable-next-line no-console
-      console.log("[HULU-DIAG] Fetch interceptor installed (" + ((uuid && eab) ? "warm" : "cold") + ")." + (uuid ? " uuid=" + uuid + " eab=" + (eab || "pending") : ""));
+      // Sends a diagnostic line to Node, which logs it under the tuning:hulu debug category. A page installed with that category off sends none, because every
+      // console message crosses to Node whether or not it is logged.
+      function logDiagnostic(message: string): void {
+
+        if(diagnostics) {
+
+          // eslint-disable-next-line no-console
+          console.log("[HULU-DIAG] " + message);
+        }
+      }
+
+      // The install line announces a tune's interceptor and its tokens. A guide read tunes nothing, so its install logs nothing.
+      if(mode === "tune") {
+
+        logDiagnostic("Fetch interceptor installed (" + ((uuid && eab) ? "warm" : "cold") + ")." + (uuid ? " uuid=" + uuid + " eab=" + (eab || "pending") : ""));
+      }
 
       // Promise that resolves when both UUID and EAB are available for the playlist swap. On warm cache, resolves immediately (both injected at install time).
       // On cold cache, resolves when the in-page listing and details API response parsers have captured both values. The playlist handler awaits this Promise
@@ -2101,6 +2118,11 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       // map is the sole source of expansion data for details API requests. Populated asynchronously when the first listing response arrives.
       const capturedCurrentEabs = new Map<string, string>();
 
+      // The address and options of the guide's last listing request, which the read of every channel's details models its own details request on. The page
+      // makes a listing request on every load, because the guide's rows need it, and the guide's details request differs from it only in its path, its lack of
+      // a query and its body. Null until the page makes one.
+      let listingRequest: Nullable<{ readonly options: RequestInit; readonly url: string }> = null;
+
       // Deferred Promise that resolves when captureListingData finishes parsing the first listing response. Details API requests await this Promise (with a 2s
       // timeout) before expanding, so even the very first details request gets expanded with listing-derived EABs. The listing response typically arrives
       // ~200-600ms after the request fires, adding minimal latency to the details response - and the details API is not on the critical path for the channel
@@ -2151,8 +2173,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
             if(captured > 0) {
 
-              // eslint-disable-next-line no-console
-              console.log("[HULU-DIAG] Listing response captured: " + String(captured) + " current EABs for details expansion.");
+              logDiagnostic("Listing response captured: " + String(captured) + " current EABs for details expansion.");
             }
 
             // If the target UUID is already known (from a details response that arrived first), look up its EAB in the freshly captured listing data. This
@@ -2215,8 +2236,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
                   uuid = info["id"];
 
-                  // eslint-disable-next-line no-console
-                  console.log("[HULU-DIAG] Details response: found UUID " + uuid + " for " + targetName + ".");
+                  logDiagnostic("Details response: found UUID " + uuid + " for " + targetName + ".");
 
                   // Look up the EAB for this UUID in already-captured listing data. If the listing response arrived before this details response, the EAB is
                   // already in capturedCurrentEabs and we can resolve directTunePromise immediately.
@@ -2257,6 +2277,37 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
         return null;
       }
 
+      // The kinds of guide API request whose shape this document has logged.
+      const shapesLogged = new Set<string>();
+
+      /* Logs the shape of the guide's listing or details request once per kind for each document: the method, the address without its query values, the query's
+       * names, the header names, the credentials mode and the body's top-level fields. No value is logged, because the query, the headers and the body can carry
+       * tokens. The shapes show whether the details request the read of every channel's details builds from the listing request still matches the guide's own.
+       */
+      function logRequestShape(kind: string, url: string, input: RequestInfo | URL, init: RequestInit | undefined, body: Record<string, unknown>): void {
+
+        if(!diagnostics || shapesLogged.has(kind)) {
+
+          return;
+        }
+
+        shapesLogged.add(kind);
+
+        const address = new URL(url, location.href);
+        const request = (input instanceof Request) ? input : null;
+        const headerNames: string[] = [];
+
+        // The page's type library gives Headers no iterator, so its names are read through the forEach it does declare.
+        new Headers(request ? request.headers : init?.headers).forEach((_value, name) => {
+
+          headerNames.push(name);
+        });
+
+        logDiagnostic("Guide " + kind + " request shape: " + (request?.method ?? init?.method ?? "GET") + " " + address.origin + address.pathname + " query=[" +
+          Array.from(address.searchParams.keys()).join(",") + "] headers=[" + headerNames.join(",") + "] credentials=" +
+          (request?.credentials ?? init?.credentials ?? "default") + " body=[" + Object.keys(body).join(",") + "].");
+      }
+
       // Reads the channel a live playlist request's body asks for, and answers null for any other request and for a body that does not parse.
       function readLiveChannelId(bodyText: Nullable<string>): Nullable<string> {
 
@@ -2291,6 +2342,65 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
         return await originalFetch(input, Object.assign({}, init ?? {}, { body }));
       }
 
+      /* Read endpoint for a guide read's one read of every on-air channel's details. It sends a details request of its own, asking for every EAB the page's
+       * listing has captured, because the guide makes no details request of its own on most guide reads. The request is the guide's listing request moved to the
+       * details path, with no query and with the EABs as its whole body, carrying the listing request's headers, credentials and mode, which is the shape of the
+       * details request the guide makes on a tune. Hulu's answer names a channel once for each of its programs, so the endpoint answers each channel once, its
+       * name with its identifier, leaving the program details in the page, because the guide read files nothing else and the answer crosses to Node by value.
+       * A read that names no channel answers why: the page made no listing request, its listing captured no EAB, the send failed, Hulu answered with an error
+       * status, or Hulu's answer named no channel. The send goes through the original fetch the interceptor saved, past its own handling of the guide's requests.
+       */
+      (window as unknown as Record<string, unknown>)["__prismcastFetchFullDetails"] = async (): Promise<HuluDetailsRead> => {
+
+        if(!listingRequest) {
+
+          return { outcome: "noListing" };
+        }
+
+        if(capturedCurrentEabs.size === 0) {
+
+          return { outcome: "noEab" };
+        }
+
+        let response: Response;
+
+        try {
+
+          response = await originalFetch(new URL("/guide/details", listingRequest.url).href,
+            { ...listingRequest.options, body: JSON.stringify({ eabs: Array.from(capturedCurrentEabs.values()) }), method: "POST" });
+        } catch(error) {
+
+          return { error: (error instanceof Error) ? error.message : String(error), outcome: "sendFailed" };
+        }
+
+        if(!response.ok) {
+
+          return { outcome: "status", status: response.status };
+        }
+
+        const channels = new Map<string, HuluDetailsItem>();
+
+        try {
+
+          const items = ((await response.json()) as Record<string, unknown>)["items"];
+
+          for(const item of (Array.isArray(items) ? items : []) as Nullable<HuluDetailsItem>[]) {
+
+            const info = item?.channel_info;
+
+            if((typeof info?.id === "string") && (typeof info.name === "string") && !channels.has(info.id)) {
+
+              channels.set(info.id, { "channel_info": { id: info.id, name: info.name } });
+            }
+          }
+        } catch {
+
+          // An answer that is not JSON names no channel, which the return below answers.
+        }
+
+        return (channels.size > 0) ? { items: Array.from(channels.values()), outcome: "items" } : { outcome: "noItems" };
+      };
+
       // The fetch replacement is async because it awaits the underlying fetch and request-body reads while rewriting matching requests.
       window.fetch = async function(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
 
@@ -2301,6 +2411,10 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
         // falling back to the guide grid. The full guide already sends all ~130 UUIDs, so the API handles larger arrays without issue.
         if(url.includes("guide.hulu.com") && url.includes("/guide/listing")) {
 
+          const listingSource = (input instanceof Request) ? input : init;
+
+          listingRequest = { options: { credentials: listingSource?.credentials, headers: listingSource?.headers, mode: listingSource?.mode }, url };
+
           const listingBody = await getBodyText(input, init);
 
           if(listingBody) {
@@ -2308,6 +2422,8 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
             try {
 
               const listingObj = JSON.parse(listingBody) as Record<string, unknown>;
+
+              logRequestShape("listing", url, input, init, listingObj);
 
               if(Array.isArray(listingObj["channels"])) {
 
@@ -2361,6 +2477,8 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
               const detailsObj = JSON.parse(detailsBody) as Record<string, unknown>;
 
+              logRequestShape("details", url, input, init, detailsObj);
+
               if(Array.isArray(detailsObj["eabs"])) {
 
                 const existing = new Set(detailsObj["eabs"] as string[]);
@@ -2399,8 +2517,10 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
         }
 
         // Intercept every live playlist request and swap channel_id and content_eab_id to the target channel. The 204 CORS preflight precedes the real POST,
-        // so we keep swapping rather than one-shot to ensure the real request gets the modified body. Each stream gets its own page, so persistence is safe.
-        if(url.includes("play.hulu.com") && url.includes("playlist")) {
+        // so we keep swapping rather than one-shot to ensure the real request gets the modified body. Each stream gets its own page, so persistence is safe. A
+        // guide read tunes nothing, so its interceptor sends every playlist request on as the page made it, with no hold, no record of its channel and no
+        // [HULU-CACHE] line.
+        if((mode === "tune") && url.includes("play.hulu.com") && url.includes("playlist")) {
 
           // Wait for UUID and EAB to be available. On warm cache, directTunePromise resolved immediately at creation time. On cold cache with holdActive
           // enabled, this holds the playlist request until either: (1) the guide grid strategy injects UUID+EAB via __prismcastResolveDirectTune (fast path), or
@@ -2421,7 +2541,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
           if(!uuid || !eab) {
 
-            // Affiliate guide grid click fallback: holdActive was set to false by __prismcastReleasePlaylist, or was never enabled. The guide grid handles channel
+            // Affiliate guide grid click fallback: holdActive was set to false by __prismcastReleasePlaylist. The guide grid handles channel
             // selection via clicking, and Hulu's app fires this playlist request with the affiliate's channel_id. Capture it and emit a console signal so the
             // server-side listener can cache it under the channelSelector key for warm direct tuning on subsequent tunes. A request for the channel the page opened
             // on is the page's own, released from the hold or repeated after it, and names no channel the click chose, so it is never cached under the target.
@@ -2464,8 +2584,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
                 bodyObj["content_eab_id"] = eab;
                 sentChannelId = uuid;
 
-                // eslint-disable-next-line no-console
-                console.log("[HULU-DIAG] Playlist swapped: channel_id " + originalChannelId + " -> " + uuid + ", eab -> " + eab);
+                logDiagnostic("Playlist swapped: channel_id " + originalChannelId + " -> " + uuid + ", eab -> " + eab);
 
                 return await fetchWithBody(input, init, JSON.stringify(bodyObj));
               }
@@ -2478,10 +2597,65 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
         return originalFetch(input, init);
       };
-    }, cachedUuid ?? "", cachedEab ?? "", allCachedUuids, allCurrentEabs, normalizedName, attemptDirectTune), removeLateInterceptor));
+    }, target.uuid ?? "", target.eab ?? "", allCachedUuids, allCurrentEabs, target.targetName, isCategoryEnabled("tuning:hulu"), mode.kind), removeLateInterceptor));
   } catch(error) {
 
     LOG.debug("tuning:hulu", "Failed to install Hulu fetch interceptor: %s.", formatError(error));
+
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Resolves a direct URL for Hulu channel tuning and installs a fetch interceptor that handles both warm and cold tunes. On warm cache (UUID and EAB known from
+ * previous API responses), the interceptor has both values at install time and swaps the first playlist request immediately. On cold cache (no UUID), returns
+ * null so the guide grid runs - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels, and the interceptor captures UUID+EAB
+ * from those expanded responses to resolve the held playlist. Without the Channels tab click, the initial page load only provides data for ~10 visible channels.
+ * On all tunes, the interceptor also expands listing and details API requests to populate the full cache for future warm tunes.
+ * @param channelSelector - The channel selector string (e.g., "Fox", "CNN", "ESPN").
+ * @param page - The Puppeteer page for evaluateOnNewDocument installation and response interception setup.
+ * @returns The Hulu live URL for direct tuning, or null on cold cache (no UUID) or interceptor installation failure.
+ */
+async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promise<Nullable<string>> {
+
+  const normalizedName = normalizeChannelName(channelSelector);
+  const cachedEntry = findHuluChannelEntry(normalizedName);
+  const cachedUuid = cachedEntry?.uuid ?? null;
+
+  // Set up server-side response listeners to populate the unified channel cache. Must be set up before navigation so we capture details and listing API responses
+  // during both the guide grid flow (cold cache) and the intercepted page load (warm cache).
+  setupDetailsResponseInterception(page);
+
+  // Look up the currently-airing EAB for the target channel (if UUID and programs are known). On warm cache (both UUID and EAB available), the interceptor has
+  // both at install time and swaps immediately. On cold cache (no UUID), we return null below so the guide grid runs - the Channels tab click triggers full API
+  // expansion.
+  const cachedEab = (cachedEntry?.programs) ? findCurrentEabFromPrograms(cachedEntry.programs, systemClock.now()) : null;
+  const isWarmCache = Boolean(cachedUuid && cachedEab);
+
+  if(isWarmCache) {
+
+    LOG.debug("tuning:hulu", "resolveHuluDirectUrl: warm cache for %s (uuid=%s, eab=%s).", channelSelector, cachedUuid, cachedEab);
+  } else if(!cachedUuid) {
+
+    // On cold cache, all channels fall through to the guide grid - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels.
+    // The affiliate/non-affiliate distinction is diagnostic only (both return null). Affiliates use position-based inference; non-affiliates use exact match.
+    // The details API returns an affiliate's call sign as its channel name, so a network name never matches a details entry.
+    if(BROADCAST_NETWORKS.has(normalizedName)) {
+
+      LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s (local affiliate). Falling through to guide grid.", channelSelector);
+    } else {
+
+      LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s. Falling through to guide grid for full API expansion.", channelSelector);
+    }
+  } else {
+
+    LOG.debug("tuning:hulu", "resolveHuluDirectUrl: UUID cached for %s but no current EAB. Attempting direct tune via API interception.", channelSelector);
+  }
+
+  // The tune's interceptor goes in before navigation and holds the page's playlist request, which the guide grid strategy resolves or releases on a cold cache.
+  if(!await installHuluInterceptor(page, { eab: cachedEab, kind: "tune", targetName: normalizedName, uuid: cachedUuid })) {
 
     return null;
   }
@@ -2526,17 +2700,108 @@ function invalidateHuluDirectUrl(channelSelector: string): void {
  */
 async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
 
-  /* The walk's listeners are registered BEFORE navigation so they capture the initial details and listing API responses during page load. These responses fill
-   * the draft with UUID, programs, and display names for all ~130 channels, which warms the tuning cache once the draft commits. The listeners come from the
-   * same createHuluListeners the tuning path registers, so every API response is processed by one code path.
+  /* The walk's listeners are registered BEFORE navigation so they capture the listing API responses the guide's own requests draw as it loads, which stage
+   * each channel's programs. The guide makes no details request on most guide reads, so what fills the draft with every on-air channel's UUID is the walk's own
+   * read of every channel's details after its scan, which warms the tuning cache once the draft commits, and the walk's listeners leave details responses
+   * unread. The listeners come from the same createHuluListeners the tuning path registers, so every API response the page draws is processed by one code path.
    */
   return walkIntoDraft({
 
     cache: huluCache,
-    listeners: (draft) => createHuluListeners(draft.map),
+    listeners: (draft) => createHuluListeners(draft.map, "guideRead"),
     page,
     walk: async (draft): Promise<DiscoveredChannel[]> => walkHuluGuide(page, draft)
   });
+}
+
+/**
+ * Names why a guide read's details read named no channel, as the clause its warning gives after "because".
+ * @param miss - The page's answer to a details read that named no channel.
+ * @returns The clause.
+ */
+function describeDetailsMiss(miss: Exclude<HuluDetailsRead, { outcome: "items" }>): string {
+
+  switch(miss.outcome) {
+
+    case "noEab": {
+
+      return "the guide's listing named no program on air";
+    }
+
+    case "noInterceptor": {
+
+      return "the page had no fetch interceptor installed";
+    }
+
+    case "noItems": {
+
+      return "Hulu's answer to its details read named no channel";
+    }
+
+    case "noListing": {
+
+      return "the guide made no listing request to model its details request on";
+    }
+
+    case "sendFailed": {
+
+      return "the details request it sent to Hulu failed: " + miss.error;
+    }
+
+    case "status": {
+
+      return "Hulu answered its details read with HTTP status " + String(miss.status);
+    }
+
+    default: {
+
+      return assertNever(miss);
+    }
+  }
+}
+
+/**
+ * Reads every on-air channel's details from the fetch interceptor a guide read installed, which sends a details request modeled on the guide's listing request
+ * for every EAB the page's listing captured. A details item names its channel with the channel's identifier, so this one read gives a guide read the identifier of every
+ * channel on air. The read waits under DETAILS_READ_BOUND_MS. A read that names no channel answers null and warns once with the reason the page gave, and a
+ * read that fails or passes its bound answers null and logs its failure once.
+ * @param page - The Puppeteer page object, on the live guide.
+ * @returns The details response's items, or null when the read learned nothing.
+ */
+async function readEveryChannelDetails(page: Page): Promise<Nullable<HuluDetailsItem[]>> {
+
+  try {
+
+    const read = await evaluateWithAbort(page, async (): Promise<HuluDetailsRead> => {
+
+      const reader = (window as unknown as Record<string, unknown>)["__prismcastFetchFullDetails"];
+
+      return (typeof reader === "function") ? (reader as () => Promise<HuluDetailsRead>)() : { outcome: "noInterceptor" };
+    }, undefined, { timeoutMs: DETAILS_READ_BOUND_MS });
+
+    if(read.outcome === "items") {
+
+      return read.items;
+    }
+
+    LOG.warn("Hulu's guide read learned no channel identifiers, because %s. Hulu tunes go through the guide until a tune learns them.", describeDetailsMiss(read));
+
+    return null;
+  } catch(error) {
+
+    // A read its own walk ended, by closing the page, says nothing of Hulu, so it stays a debug line. Any other failed read is one a healthy guide read never
+    // makes, and it leaves every Hulu tune on the guide's slower path with nothing else in the log to say so, which is why it warns.
+    if(page.isClosed()) {
+
+      LOG.debug("tuning:hulu", "Hulu's guide read learned no channel identifiers, because its page closed during its details read.");
+    } else {
+
+      LOG.warn("Hulu's guide read learned no channel identifiers, because its details read failed: %s. Hulu tunes go through the guide until a tune learns them.",
+        formatError(error));
+    }
+
+    return null;
+  }
 }
 
 /**
@@ -2544,11 +2809,19 @@ async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
  * inference logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their display name. Enriches the draft's entries
  * with affiliate metadata for the cache's projection, and marks the draft complete only when the walk read as many rows as the guide's own row text counts. The
  * walk reads that total at each step, keeping the largest, so a total stated after the guide opened is scanned; a walk that never reads one claims nothing.
+ *
+ * Before it enters the guide, the walk installs the fetch interceptor in the guide read's mode, which widens the guide's listing and details requests and
+ * leaves its playlist requests alone, and after its scan it reads every on-air channel's details once, filing each channel's identifier in the draft, so a
+ * channel no tune has opened tunes directly once the draft commits. A read that learns nothing leaves the walk's channels and its mark as its scan made them.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
  * @param draft - The draft the walk reads, writes and marks.
  * @returns Array of discovered channels with affiliate detection and selector mapping, built from the guide rows the walk read.
  */
 async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>): Promise<DiscoveredChannel[]> {
+
+  // The interceptor goes in ahead of the hub's document, so it sees the guide's own requests the route to the guide makes. An install that fails leaves the
+  // walk reading the guide without it, and the details read after the scan then answers nothing.
+  await installHuluInterceptor(page, { kind: "guideRead" });
 
   // A guide the walk cannot enter ends it with nothing found, which the incomplete-walk retry in withProviderGuidePage answers. A profile screen the pass could not
   // answer ends it on the pass's own error instead, because a retry would meet the same screen.
@@ -2638,6 +2911,15 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
     }
   }
 
+  // The scan's rows name every channel, and the one details read after it gives each its identifier, filed ahead of the affiliate inference below so an alias
+  // the inference writes shares the identified entry. A read that learns nothing files nothing.
+  const detailsItems = await readEveryChannelDetails(page);
+
+  if(detailsItems) {
+
+    populateHuluChannelCache(detailsItems, draft.map);
+  }
+
   // Reassign sequential domIndex values across the full accumulated list so that inferLocalAffiliate's position-based logic works correctly. The original
   // domIndex values are from individual scroll windows (0-12) and are not meaningful across the full channel list.
   const indexedChannels: RenderedChannel[] = allChannels.map((ch, i) => ({ ...ch, domIndex: i }));
@@ -2645,6 +2927,9 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
   // Build a callSign -> networkName map by reusing inferLocalAffiliate for each broadcast network. This is the same position-based inference the tuning strategy
   // uses during binary search - a call sign channel occupies the alphabetical position where its network name would sort.
   const affiliateMap = new Map<string, string>();
+
+  // The network names the inference files as aliases, which the lineup keeps beside the rows the scan read.
+  const aliases = new Set<string>();
 
   for(const network of BROADCAST_NETWORKS) {
 
@@ -2662,7 +2947,20 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
       if(affiliateEntry) {
 
         draft.map.set(network, affiliateEntry);
+        aliases.add(network);
       }
+    }
+  }
+
+  /* The draft's commit replaces the lineup whole, so the draft keeps only the rows this scan read and the aliases filed above. A details response, the read's or
+   * one the page drew while the walk ran, can name a channel under another spelling or one the guide does not list. An entry kept for it would be served as a
+   * channel of the lineup, and its identifier would be asked for again by every later read, so it would outlive the guide that dropped it.
+   */
+  for(const key of Array.from(draft.map.keys())) {
+
+    if(!seenNames.has(key) && !aliases.has(key)) {
+
+      draft.map.delete(key);
     }
   }
 

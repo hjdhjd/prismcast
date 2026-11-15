@@ -264,7 +264,7 @@ describe("isCaptureInfrastructureError", () => {
     // A failure whose words say it timed out, or that names the capture queue, is no time limit of PrismCast's unless it is one by type, and a page wait's
     // give-up is the site's failure, alone or carried by Hulu's route lapse.
     const giveUp = new PageWaitError({ describe: "Hulu's Live link", elapsedMs: 10000, kind: "ceiling", lastActivity: null, windowMs: 10000 });
-    const routeLapse = new Error("Hulu's home hub did not route to the live guide: " + giveUp.message, { cause: giveUp });
+    const routeLapse = new Error("Hulu's Live TV hub did not route to the live guide: " + giveUp.message, { cause: giveUp });
 
     assert.equal(isCaptureInfrastructureError(new Error("The upstream request timed out.")), false, "a foreign timed-out text is not a time limit");
     assert.equal(isCaptureInfrastructureError(new Error("Capture queue wait timed out.")), false, "nor is the turn wait's text without its type");
