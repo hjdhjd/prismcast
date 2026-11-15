@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * cdp.helpers.test.ts: Unit tests for the shared puppeteer CDP stubs. The fixtures themselves carry no production logic - their value rests on the contracts
- * we lock here: (1) FakeCdpSession records send/detach calls and the listener add/remove operations the observer issues, and answers each method its answer
- * map names with that answer and every other method with undefined, (2) FakeConnection's register/session roundtrip behaves like puppeteer's flatten-mode
+ * we lock here: (1) FakeCdpSession records send/detach calls and the listener add/remove operations the observer issues, answers each method its answer
+ * map or setAnswer() names with that answer and every other method with undefined, and answers id() with its constructor's id, (2) FakeConnection's
+ * register/session roundtrip behaves like puppeteer's flatten-mode
  * session lookup, (3) makeFakeCdpPage returns a Page whose createCDPSession and isClosed methods reflect the constructor arguments. Locking these contracts here
  * prevents drift surfacing as inscrutable failures inside the observer test files that consume the stubs.
  */
@@ -107,6 +108,28 @@ describe("FakeCdpSession", () => {
 
     assert.equal(await session.send("Network.enable"), undefined, "an unnamed method resolves with undefined");
     assert.deepEqual(await session.send("Browser.close"), {}, "while the named method answers as its answer decides");
+  });
+
+  test("setAnswer() gives a method an answer after construction, replacing the constructor's for every send whose answer has not yet run", async () => {
+
+    // Contract: a row that builds its sessions before it knows each answer, or changes one midway, sets it where it needs to. A send reads its answer after
+    // the microtask it yields, so a send made just before the replacement reads it too.
+    const session = new FakeCdpSession(null, { "Browser.close": async (): Promise<unknown> => "first" });
+    const earlier = session.send("Browser.close");
+
+    session.setAnswer("Browser.close", async (): Promise<unknown> => "second");
+    session.setAnswer("Network.enable", async (params: unknown): Promise<unknown> => ({ echoed: params }));
+
+    assert.equal(await earlier, "second", "a send whose answer had not yet run reads the replacement");
+    assert.equal(await session.send("Browser.close"), "second", "a later send reads the replacement");
+    assert.deepEqual(await session.send("Network.enable", { maxTotalBufferSize: 1 }), { echoed: { maxTotalBufferSize: 1 } }, "a method the map never named answers");
+  });
+
+  test("id() answers the id the session was constructed with, and an empty string when none was given", () => {
+
+    // Contract: id() mirrors puppeteer's CDPSession.id(), the id code under test names a session by when it detaches it through another session.
+    assert.equal(new FakeCdpSession(null, {}, "session-1").id(), "session-1", "the constructor's id");
+    assert.equal(new FakeCdpSession(null).id(), "", "an empty string with none given");
   });
 
   test("detach() increments detachCalls", async () => {

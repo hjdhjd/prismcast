@@ -3,8 +3,9 @@
  * cdp.helpers.ts: Shared structural stubs for puppeteer's CDP surface, used by the tests that drive CDP commands and events through a shared session double: those of
  * browser/tabNetworkObserver.ts and of the modules layered on top of it (browser/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake observe
  * factory instead of driving raw CDP events through these stubs), the shared tuning tests of the guide recovery's site-data clear, the Comcast Polymer tests
- * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option, and the tests of Chrome's
- * graceful close, which answer its cookie read and sets method by method. It also drives Puppeteer's own protocol timeout for the tests that classify one.
+ * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option, the tests of Chrome's
+ * graceful close, which answer its cookie read and sets method by method, and the debugging proxy's tests, which answer its attaches and detaches on the
+ * browser session and route the sessions it attaches by their ids. It also drives Puppeteer's own protocol timeout for the tests that classify one.
  */
 import type { CDPSession, Page } from "puppeteer-core";
 import { CallbackRegistry } from "puppeteer-core/internal/common/CallbackRegistry.js";
@@ -18,9 +19,10 @@ import { EventEmitter } from "node:events";
  * What's stubbed.
  *
  *   - FakeCdpSession extends EventEmitter and adds: a record of every send(method, params) call (sent), an optional per-method answer map the constructor
- *     takes, whose answer for a method send() returns once the call is recorded (undefined for a method the map does not name), a detach() call counter, a
- *     per-event listener-op spy (listenerOps) that records every on/off/removeAllListeners invocation the observer makes, a connection() method returning the
- *     constructor's connection (mirroring puppeteer's nullable Connection | undefined contract), and named emit helpers for each CDP event its consumers read
+ *     takes, whose answer for a method send() returns once the call is recorded (undefined for a method the map does not name), setAnswer() to set or replace
+ *     a method's answer after construction, a detach() call counter, a per-event listener-op spy (listenerOps) that records every on/off/removeAllListeners
+ *     invocation the observer makes, a connection() method returning the constructor's connection (mirroring puppeteer's nullable Connection | undefined
+ *     contract), an id() method returning the id the constructor was given, and named emit helpers for each CDP event its consumers read
  *     (Network.responseReceived, Target.attachedToTarget, Target.detachedFromTarget, Fetch.requestPaused).
  *   - FakeConnection holds a register/session map so tests can wire up child CDPSessions and have them resolved by sessionId in the way puppeteer's flatten
  *     mode does.
@@ -72,7 +74,8 @@ export type CdpAnswer = (params: unknown) => Promise<unknown>;
  *
  * The constructor's optional second argument answers commands method by method: a map from a CDP method to the answer its send() returns, given the call's
  * params, so a row decides for each method whether Chrome resolves the command, refuses it, or never answers it. A method the map does not name answers
- * undefined, and every send is recorded before its answer runs.
+ * undefined, every send is recorded before its answer runs, and setAnswer() sets or replaces one method's answer after construction, for a row that builds
+ * its sessions before it knows each answer. The optional third argument is the id id() answers, the id Chrome attached the session under.
  *
  * The class spies on on/off/removeAllListeners through a wrap-at-construction technique: it captures the EventEmitter's original methods bound to this and
  * replaces the public methods with wrappers that record the operation into listenerOps before delegating. This lets tests assert disposal removed every
@@ -91,19 +94,23 @@ export class FakeCdpSession extends EventEmitter {
   // Append-only record of every send() call. Tests inspect this to verify the observer issued the expected CDP commands.
   public readonly sent: CapturedCdpCommand[] = [];
 
-  // The answer for each method the constructor's map names. It is held as a Map rather than the object it was given, so a method name never reaches a member
-  // the object inherits.
-  readonly #answers: ReadonlyMap<string, CdpAnswer>;
+  // The answer for each method the constructor's map or setAnswer() names. It is held as a Map rather than the object it was given, so a method name never
+  // reaches a member the object inherits.
+  readonly #answers: Map<string, CdpAnswer>;
 
   // Private connection reference. Exposed via the connection() method below, matching puppeteer's instance-method shape rather than a public field.
   readonly #connection: FakeConnection | null;
 
-  public constructor(connection: FakeConnection | null, answers: Readonly<Record<string, CdpAnswer>> = {}) {
+  // The session's id, exposed via the id() method below as puppeteer's is.
+  readonly #id: string;
+
+  public constructor(connection: FakeConnection | null, answers: Readonly<Record<string, CdpAnswer>> = {}, id = "") {
 
     super();
 
     this.#answers = new Map(Object.entries(answers));
     this.#connection = connection;
+    this.#id = id;
 
     // Spy on add/remove operations so tests can assert that disposal removes every listener installed by the observer. The wrappers preserve the original
     // EventEmitter behavior - they just record the operation before delegating to the bound originals.
@@ -145,6 +152,13 @@ export class FakeCdpSession extends EventEmitter {
     return this.#answers.get(method)?.(params);
   }
 
+  // Sets the answer send() returns for one method, replacing any the constructor's map or an earlier call gave it. A send reads its answer after the microtask
+  // it yields, so the replacement reaches every send whose answer has not yet run.
+  public setAnswer(method: string, answer: CdpAnswer): void {
+
+    this.#answers.set(method, answer);
+  }
+
   // CDP detach() - records the call via detachCalls and resolves. The observer's dispose path treats detach failures as benign, so the stub never rejects.
   // Same async-with-microtask pattern as send() above for parity with puppeteer's real detach().
   public async detach(): Promise<void> {
@@ -159,6 +173,13 @@ export class FakeCdpSession extends EventEmitter {
   public connection(): FakeConnection | null {
 
     return this.#connection;
+  }
+
+  // CDP id() - returns the id passed at construction, an empty string when none was, matching puppeteer's CDPSession.id(): the id Chrome attached the session
+  // under, which a session attached through another one is detached by.
+  public id(): string {
+
+    return this.#id;
   }
 
   /* Named emit helpers - tests use these instead of raw emit() so the event payload shape is centralized here, not duplicated at every emit site. The payloads
@@ -193,8 +214,9 @@ export class FakeCdpSession extends EventEmitter {
 }
 
 /**
- * Structural stub of puppeteer's Connection. Provides the session(sessionId) lookup the observer uses to resolve a freshly-attached child target's sessionId
- * into a CDPSession. Tests register child sessions via register() before emitting the corresponding Target.attachedToTarget event so the lookup succeeds.
+ * Structural stub of puppeteer's Connection. Provides the session(sessionId) lookup the code under test uses to resolve a freshly-attached target's sessionId
+ * into a CDPSession. Tests register sessions via register() before emitting the corresponding Target.attachedToTarget event, or before answering the attach
+ * that names them, so the lookup succeeds.
  */
 export class FakeConnection {
 

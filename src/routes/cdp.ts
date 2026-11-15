@@ -14,16 +14,29 @@
  *   GET  /cdp/json/list            Alias of /cdp/json (matches the Chrome convention).
  *   WS   /cdp/devtools/browser/X   Browser-level CDP with flat multiplexing.
  *
- * Multiplexing model. Each WS connection owns one browser-level Puppeteer CDPSession (the attachment's session) and a Map<syntheticSessionId, CDPSession> for
- * per-target sub-sessions the client attaches. We synthesize the Target domain locally on top of Puppeteer's Browser/Connection API (intercepting
- * Target.setDiscoverTargets, Target.setAutoAttach, Target.attachToTarget, Target.detachFromTarget, Target.getTargets, Target.getTargetInfo) and pass every other
- * command through to the appropriate session. Events from each session are forwarded to the WS with the corresponding sessionId via an emit-monkey-patch
- * (capturing the dot-named CDP events without coupling to any private Puppeteer API). The synthetic sessionIds are opaque to clients - they use whatever we hand
- * back from Target.attachToTarget / Target.attachedToTarget.
+ * Multiplexing model. Each WS connection owns one browser-level Puppeteer CDPSession (the attachment's session) and routes every sub-session the client reaches
+ * through it by the id the client addresses it by. We synthesize the browser-level Target.setDiscoverTargets, Target.setAutoAttach, Target.attachToTarget and
+ * Target.detachFromTarget locally and pass every other command through to the session it names, Target.getTargets and Target.getTargetInfo included. A session
+ * the proxy mints is attached with Target.attachToTarget on the browser session and taken from the Connection under the id Chrome answers, so Chrome raises
+ * the attach on that session, where PrismCast's own Puppeteer never listens, and never at the root, where Puppeteer would read PrismCast's own attach of the
+ * same target as a manual one and leave it paused. The client addresses a minted session by a synthetic id, opaque to it, that the proxy announces in a
+ * Target.attachedToTarget ahead of a manual attach's answer, as Chrome does. A child session Chrome attaches under a session the client set to auto-attach, a
+ * page's cross-site frame or worker, is routed under its real id before the client hears its attach, and every session-addressed Target.setAutoAttach reaches
+ * Chrome with waitForDebuggerOnStart false, so a client's connection holds no frame of any page paused, PrismCast's tuned and streaming pages among them.
+ * Events from each session are forwarded to the WS with the id the client addresses it by via an emit-monkey-patch (capturing the dot-named CDP events without
+ * coupling to any private Puppeteer API).
  *
- * Lifecycle. WS close detaches every CDPSession we created and restores the patched emits. The CDP `Target.targetDestroyed` event observed on our browser session
- * emits a synthetic `Target.detachedFromTarget` to the client and removes the corresponding entry from the session map. Puppeteer's `disconnected` event closes
- * every active WS with code 1001 (going away) so external clients see a clean teardown when the browser crashes or is closed.
+ * Lifecycle. WS close detaches every session the proxy minted through the browser session, drops each child with the session it was attached through, and
+ * restores the patched emits. The CDP `Target.targetDestroyed` event observed on our browser session detaches every session on that target and removes its
+ * entries. Each detach reaches the client once: a minted session's as a synthetic browser-level `Target.detachedFromTarget`, and a child's on its parent's id,
+ * Chrome's own when Chrome dropped the child and the proxy's otherwise. Puppeteer's `disconnected` event closes every active WS with code 1001 (going away) so
+ * external clients see a clean teardown when the browser crashes or is closed.
+ *
+ * Known limits. The proxy mints a session on every target the browser-level auto-attach enumerates or discovery reports, whatever its type, so a service
+ * worker it attaches to is kept alive while the client stays connected. A Puppeteer client meets each page twice, as the session the proxy mints for it and as
+ * the child its tab's session auto-attaches. A session's child attaches are routed but withheld from a client that has not turned discovery on, as every
+ * Target.* event is, which a Puppeteer client does at connect. And a browser-level Target.attachToBrowserTarget or Target.autoAttachRelated passes through,
+ * its attach neither forwarded nor routed.
  */
 import type { Browser, CDPSession, Connection, Protocol } from "puppeteer-core";
 import type { Express, Request, Response } from "express";
@@ -176,25 +189,39 @@ async function sendCdp(session: CDPSession, method: string, params?: unknown): P
 }
 
 /**
- * Detaches a CDP session the proxy is releasing, resolving whether or not the detach succeeds. Every session the proxy releases goes through here.
- * @param session - The CDP session to release.
+ * Detaches a CDP session the proxy is releasing, resolving whether or not the detach succeeds. Every detach the proxy sends goes through here. A session id
+ * names a session attached through the given one, which is detached there with Target.detachFromTarget, as Puppeteer's own silent detach does, because
+ * CDPSession.detach() sends at the root rather than on the session the target was attached through. With no id, the given session detaches itself, which is
+ * how the browser session, attached at the root, is released.
+ * @param session - The session to detach, or the one the released session was attached through.
+ * @param sessionId - The id of the session attached through `session` to detach, or undefined to detach `session` itself.
  */
-async function detachBestEffort(session: CDPSession): Promise<void> {
+async function detachBestEffort(session: CDPSession, sessionId?: string): Promise<void> {
 
   try {
 
-    await session.detach();
+    await ((sessionId === undefined) ? session.detach() : sendCdp(session, "Target.detachFromTarget", { sessionId }));
   } catch {
 
-    // Detach is best-effort. A session whose target already closed will throw; the resulting state (session gone) is what we want anyway.
+    // Detach is best-effort. A session whose target already closed, or one whose connection closed with the browser, will throw; the resulting state (session
+    // gone) is what we want anyway.
   }
 }
 
+// The error each way a mint routes no session answers a client's Target.attachToTarget with.
+const MINT_REFUSAL_MESSAGES = { closed: "browser attachment closed", unrouted: "attached session not found" } as const;
+
+/* What a mint answers: the id the client addresses the new session by, or why the proxy routes none, the session Chrome attached having been released. A
+ * mint is closed when its answer arrives after cleanup() took the attachment, and unrouted when its answer names a session the Connection does not hold.
+ */
+type MintAnswer = { readonly sessionId: string } | { readonly refused: keyof typeof MINT_REFUSAL_MESSAGES };
+
 /* End of wire helpers. */
 
-/* The browser-level CDPSession a proxy connection speaks through and the Connection that minted it, held as one value because neither is usable without the
- * other: the session carries every browser-level command and event, and the Connection is what mints a session for a target the client attaches to. Every
- * Target.* listener registered on the session is held beside them, so cleanup() removes each by reference in the same step that releases the attachment.
+/* The browser-level CDPSession a proxy connection speaks through and the Connection behind it, held as one value because neither is usable without the other:
+ * the session carries every browser-level command and event and attaches every session the proxy mints, and the Connection is where the proxy finds the
+ * session Chrome attached under the id Chrome answers or announces. Every Target.* listener registered on the session is held beside them, so cleanup()
+ * removes each by reference in the same step that releases the attachment.
  */
 interface BrowserAttachment {
 
@@ -205,9 +232,9 @@ interface BrowserAttachment {
 }
 
 /**
- * Per-WebSocket CDP proxy state. One instance per attached client. Owns the browser-level CDPSession, the per-target sub-session map, and the lifecycle
- * subscriptions to the Browser. Cleans up on WS close, target destruction, or browser disconnect. Exported for unit testing - production callers receive
- * instances via the upgrade handler and do not construct them directly.
+ * Per-WebSocket CDP proxy state. One instance per attached client. Owns the browser-level CDPSession, the routing of every sub-session the proxy minted and
+ * every child Chrome attached under one, each child's parent, and the lifecycle subscriptions to the Browser. Cleans up on WS close, target destruction, or
+ * browser disconnect. Exported for unit testing - production callers receive instances via the upgrade handler and do not construct them directly.
  */
 export class CdpProxySession {
 
@@ -218,15 +245,24 @@ export class CdpProxySession {
    */
   private attachment: Nullable<BrowserAttachment> = null;
 
-  /* Maps synthetic sessionId values (opaque to the client; we hand them out via Target.attachToTarget responses and Target.attachedToTarget events) to the
-   * underlying Puppeteer CDPSession for that target. Subsequent client messages with a sessionId route through this map.
+  /* Maps each session id the client addresses to the underlying Puppeteer CDPSession: the synthetic id of a session the proxy minted (opaque to the client; we
+   * hand them out via Target.attachToTarget responses and Target.attachedToTarget events) and the real id of a child session Chrome attached under one. Every
+   * client message with a sessionId routes through this map, and routing reads nothing else.
    */
   private readonly sessions = new Map<string, CDPSession>();
 
-  /* Reverse-map sessionId -> CDP targetId, so the targetdestroyed lifecycle hook can emit Target.detachedFromTarget with the right targetId for the synthetic
-   * sub-session.
+  /* Reverse-map sessionId -> CDP targetId, so the targetdestroyed lifecycle hook finds every session on a destroyed target and a detach announces the right
+   * targetId.
    */
   private readonly sessionToTargetId = new Map<string, string>();
+
+  /* The parent of each child session the proxy routes, by the child's own session id: a session Chrome attached under one the client set to auto-attach,
+   * which the client addresses by its real id where a session the proxy minted carries a synthetic one. A sub-session's Target.attachedToTarget writes the
+   * entry before the client sees the event, while the attachment exists and the id is not routed already. Its parent's Target.detachedFromTarget for it, a
+   * detach of its parent, its target's destruction and cleanup() drop it, each dropping the child's own children first, so no session outlives the session
+   * it was attached through.
+   */
+  private readonly childParents = new Map<string, string>();
 
   /* Captured original emit functions so we can restore them on detach. Each entry is the EventEmitter prototype-bound original emit for the corresponding
    * CDPSession.
@@ -243,8 +279,8 @@ export class CdpProxySession {
    */
   private discoverTargets = false;
 
-  /* Whether the client has called Target.setAutoAttach({ autoAttach: true, flatten: true }). When true, every existing and future target is auto-attached, and
-   * Target.attachedToTarget events are emitted with the synthetic sessionId.
+  /* Whether the client has called Target.setAutoAttach({ autoAttach: true, flatten: true }) at browser level. When true, the proxy mints a session for every
+   * existing and future target, and Target.attachedToTarget events are emitted with the synthetic sessionId.
    */
   private autoAttach = false;
 
@@ -341,15 +377,20 @@ export class CdpProxySession {
      * targetId on these events matches what Chrome reports through Target.getTargets and is the same id clients send back via Target.attachToTarget. Using
      * Puppeteer's higher-level browser.on("targetcreated") instead would force us to map Puppeteer's opaque Target objects to CDP targetIds, which Puppeteer
      * doesn't expose. The listeners are registered before we enable discovery so no event slips past during the round-trip, and they are held in the attachment
-     * so cleanup() takes them down by reference before its first await. The created handler takes the Connection from this closure, and the mint it drives
-     * reads the field only once its session is created, to release a session that resolves after cleanup has begun.
+     * so cleanup() takes them down by reference before its first await. Each handler takes the attachment from this closure, and a mint the created handler
+     * drives reads the field again once Chrome answers, to release a session that resolves after cleanup has begun.
      */
-    const onTargetCreated = (event: Protocol.Target.TargetCreatedEvent): void => { void this.handleCdpTargetCreated(connection, event); };
-    const onTargetDestroyed = (event: Protocol.Target.TargetDestroyedEvent): void => { void this.handleCdpTargetDestroyed(event); };
+    const attachment: BrowserAttachment = {
 
-    session.on("Target.targetCreated", onTargetCreated);
-    session.on("Target.targetDestroyed", onTargetDestroyed);
-    this.attachment = { connection, onTargetCreated, onTargetDestroyed, session };
+      connection,
+      onTargetCreated: (event: Protocol.Target.TargetCreatedEvent): void => { void this.handleCdpTargetCreated(attachment, event); },
+      onTargetDestroyed: (event: Protocol.Target.TargetDestroyedEvent): void => { void this.handleCdpTargetDestroyed(attachment, event); },
+      session
+    };
+
+    session.on("Target.targetCreated", attachment.onTargetCreated);
+    session.on("Target.targetDestroyed", attachment.onTargetDestroyed);
+    this.attachment = attachment;
 
     // Capture every event the browser session emits and forward it to the client with no sessionId (it's a browser-level event).
     this.attachEventListener(session, null);
@@ -503,7 +544,7 @@ export class CdpProxySession {
 
       case "Target.detachFromTarget": {
 
-        await this.handleDetachFromTarget(msg);
+        await this.handleDetachFromTarget(msg, attachment);
 
         return;
       }
@@ -527,8 +568,11 @@ export class CdpProxySession {
   }
 
   /**
-   * Dispatches a message addressed to a specific sub-session. Looks up the CDPSession by synthetic sessionId and forwards. Unknown sessionId yields a CDP error
-   * response so the client sees a clean failure rather than silently dropping.
+   * Dispatches a message addressed to a specific sub-session. Looks up the CDPSession by the id the client addresses it by, a minted session's synthetic id or
+   * a child's real one, and forwards. Unknown sessionId yields a CDP error response so the client sees a clean failure rather than silently dropping. A
+   * Target.setAutoAttach, a minted session's and a child's alike, reaches Chrome with waitForDebuggerOnStart false and its other parameters as sent, so each
+   * child the session auto-attaches starts running rather than waiting on the client's resume: a client that resumes slowly, or never, would otherwise hold a
+   * frame of a page PrismCast tunes or streams, while the client still hears each child's attach and drives it.
    * @param msg - The parsed CDP request with a sessionId.
    */
   private async handleTargetMessage(msg: CdpRequest): Promise<void> {
@@ -545,6 +589,13 @@ export class CdpProxySession {
     if(!session) {
 
       this.sendResponse({ error: { code: -32602, message: "session not attached: " + sessionId }, id: msg.id, sessionId });
+
+      return;
+    }
+
+    if(msg.method === "Target.setAutoAttach") {
+
+      await this.passthrough({ ...msg, params: { ...((msg.params ?? {}) as Record<string, unknown>), waitForDebuggerOnStart: false } }, session);
 
       return;
     }
@@ -605,8 +656,8 @@ export class CdpProxySession {
   }
 
   /**
-   * Handles Target.setAutoAttach. When enabled, creates a per-target CDPSession for every existing target, generates a synthetic sessionId, and emits
-   * Target.attachedToTarget for each. Subsequent new targets attach via the targetcreated lifecycle hook.
+   * Handles Target.setAutoAttach at browser level. When enabled, mints a session for every existing target through attachToTargetInfo, which generates a
+   * synthetic sessionId and emits Target.attachedToTarget for each. Subsequent new targets attach via the targetcreated lifecycle hook.
    * @param msg - The parsed CDP request.
    * @param attachment - The browser attachment the target enumeration and each attach run on.
    */
@@ -633,11 +684,11 @@ export class CdpProxySession {
       for(const targetInfo of info.targetInfos) {
 
         // eslint-disable-next-line no-await-in-loop
-        const sessionId = await this.attachToTargetInfo(attachment.connection, targetInfo);
+        const answer = await this.attachToTargetInfo(attachment, targetInfo);
 
-        // No session id means cleanup released the attachment before this mint's session resolved, and every later mint would be released at once, so the
-        // enumeration ends here.
-        if(sessionId === null) {
+        // A closed mint means cleanup released the attachment before Chrome answered it, and every later mint would be released at once, so the enumeration
+        // ends here. A target whose session went unrouted is passed over.
+        if(("refused" in answer) && (answer.refused === "closed")) {
 
           break;
         }
@@ -649,8 +700,10 @@ export class CdpProxySession {
   }
 
   /**
-   * Handles Target.attachToTarget. Looks up the target's info via the browser session, creates a Puppeteer CDPSession via Connection.createSession (the public
-   * API for attaching to a target by id), generates a synthetic sessionId, and returns it. The client uses that sessionId for subsequent messages.
+   * Handles Target.attachToTarget at browser level. Looks up the target's info via the browser session, mints a session for it through attachToTargetInfo,
+   * which announces the attach in a Target.attachedToTarget, and then answers with the synthetic sessionId, so the announcement precedes the answer as
+   * Chrome's own does: a Puppeteer client's createCDPSession() finds its session only when the attach event arrived first. The client uses that sessionId for
+   * subsequent messages, and a mint the proxy refuses is answered with an error naming why.
    * @param msg - The parsed CDP request.
    * @param attachment - The browser attachment the target lookup and the attach run on.
    */
@@ -668,17 +721,17 @@ export class CdpProxySession {
     try {
 
       const info = await sendCdp(attachment.session, "Target.getTargetInfo", { targetId: params.targetId }) as Protocol.Target.GetTargetInfoResponse;
-      const sessionId = await this.attachToTargetInfo(attachment.connection, info.targetInfo, { emitEvent: false });
+      const answer = await this.attachToTargetInfo(attachment, info.targetInfo);
 
-      // A session that resolved after cleanup began was released at once, so the client is told the attach failed rather than handed an id nothing routes.
-      if(sessionId === null) {
+      // A refused mint released the session Chrome attached, so the client is told the attach failed rather than handed an id nothing routes.
+      if("refused" in answer) {
 
-        this.sendResponse({ error: { code: -32603, message: "browser attachment closed" }, id: msg.id });
+        this.sendResponse({ error: { code: -32603, message: MINT_REFUSAL_MESSAGES[answer.refused] }, id: msg.id });
 
         return;
       }
 
-      this.sendResponse({ id: msg.id, result: { sessionId } });
+      this.sendResponse({ id: msg.id, result: { sessionId: answer.sessionId } });
     } catch(error) {
 
       this.sendResponse({ error: { code: -32603, message: formatError(error) }, id: msg.id });
@@ -686,28 +739,43 @@ export class CdpProxySession {
   }
 
   /**
-   * Attaches to a target given its TargetInfo: creates a Puppeteer CDPSession via Connection.createSession, generates a synthetic sessionId, wires event
-   * forwarding, and optionally emits Target.attachedToTarget for the client. Returns the sessionId so callers (manual attach via Target.attachToTarget) can
-   * include it in their response.
-   * @param connection - The Puppeteer Connection that mints the session.
+   * Mints a session for a target given its TargetInfo: attaches with Target.attachToTarget on the browser session, takes the session the Connection holds under
+   * the id Chrome answers, generates a synthetic sessionId, wires event forwarding, and emits Target.attachedToTarget for the client, a manual attach's and an
+   * auto-attach's alike. Returns the sessionId so callers (manual attach via Target.attachToTarget) can include it in their response. Chrome raises the attach
+   * on the browser session, where PrismCast's own TargetManager never listens, and the Connection's root attach, which marks a target manually attached while
+   * its answer is out, is never used, so PrismCast's own auto-attach of the same target is never read as a manual one and left paused.
+   * @param attachment - The browser attachment the attach runs on and the session is taken from.
    * @param targetInfo - The CDP TargetInfo identifying the target.
-   * @param options - emitEvent: whether to emit Target.attachedToTarget after attach (defaults to true; manual attach sets false and returns the sessionId via
-   *                  the original response).
-   * @returns The synthetic sessionId for the newly-attached session, or null when cleanup released the attachment before the session resolved.
+   * @returns The synthetic sessionId for the newly-attached session, or why none is routed once the session Chrome attached has been released.
    */
-  private async attachToTargetInfo(connection: Connection, targetInfo: Protocol.Target.TargetInfo, options: { emitEvent?: boolean } = {}): Promise<Nullable<string>> {
+  private async attachToTargetInfo(attachment: BrowserAttachment, targetInfo: Protocol.Target.TargetInfo): Promise<MintAnswer> {
 
-    const session = await connection.createSession(targetInfo);
+    const attached = await sendCdp(attachment.session, "Target.attachToTarget", { flatten: true, targetId: targetInfo.targetId }) as
+      Protocol.Target.AttachToTargetResponse;
 
-    /* A sub-session is kept only while the attachment exists. cleanup() takes the attachment out of the field before its first await, so a creation that was
+    /* A sub-session is kept only while the attachment exists. cleanup() takes the attachment out of the field before its first await, so an answer that was
      * already in flight resolves into a proxy whose detach loop has passed or is running over a snapshot of the map, and a session put into the map at this
-     * point would never be detached. It is released here instead, before it is mapped, wired or announced.
+     * point would never be detached. It is released here instead, through the browser session this mint took, before it is mapped, wired or announced.
      */
     if(!this.attachment) {
 
-      await detachBestEffort(session);
+      await detachBestEffort(attachment.session, attached.sessionId);
 
-      return null;
+      return { refused: "closed" };
+    }
+
+    const session = attachment.connection.session(attached.sessionId);
+
+    /* Puppeteer's Connection holds a session from the moment Chrome's Target.attachedToTarget arrives, and Chrome sends that event ahead of its answer at the
+     * root, which Puppeteer's own attach relies on. An answer that arrived first on the browser session would leave nothing to route, so the session Chrome
+     * attached is released and the mint refused rather than an id handed out that nothing routes.
+     */
+    if(!session) {
+
+      LOG.warn("CDP proxy could not route the session Chrome attached to target %s, so it released the session.", targetInfo.targetId);
+      await detachBestEffort(attachment.session, attached.sessionId);
+
+      return { refused: "unrouted" };
     }
 
     const sessionId = "cdp-proxy-" + String(this.nextSessionSerial++);
@@ -715,24 +783,22 @@ export class CdpProxySession {
     this.sessions.set(sessionId, session);
     this.sessionToTargetId.set(sessionId, targetInfo.targetId);
     this.attachEventListener(session, sessionId);
+    this.sendEvent({
 
-    if(options.emitEvent !== false) {
+      method: "Target.attachedToTarget",
+      params: { sessionId, targetInfo, waitingForDebugger: false }
+    });
 
-      this.sendEvent({
-
-        method: "Target.attachedToTarget",
-        params: { sessionId, targetInfo, waitingForDebugger: false }
-      });
-    }
-
-    return sessionId;
+    return { sessionId };
   }
 
   /**
-   * Handles Target.detachFromTarget. Looks up the session by sessionId, detaches it, emits Target.detachedFromTarget, and removes from the map.
+   * Handles Target.detachFromTarget at browser level. Detaches the session the sessionId names through detachSessionById, which announces the detach, and
+   * answers once it has.
    * @param msg - The parsed CDP request.
+   * @param attachment - The browser attachment a minted session detaches through.
    */
-  private async handleDetachFromTarget(msg: CdpRequest): Promise<void> {
+  private async handleDetachFromTarget(msg: CdpRequest, attachment: BrowserAttachment): Promise<void> {
 
     const params = (msg.params ?? {}) as { sessionId?: string };
 
@@ -743,44 +809,106 @@ export class CdpProxySession {
       return;
     }
 
-    await this.detachSessionById(params.sessionId);
+    await this.detachSessionById(params.sessionId, attachment);
     this.sendResponse({ id: msg.id, result: {} });
   }
 
   /**
-   * Detaches a sub-session by its synthetic sessionId, restoring the patched emit, releasing the session through detachBestEffort(), and emitting
-   * Target.detachedFromTarget so the client's view is consistent.
-   * @param sessionId - The synthetic sessionId.
+   * Detaches a routed session by the id the client addresses it by. Its children are dropped first with no detach of their own, then its emit is restored and
+   * its entries removed, so no command or event reaches it while its release is out. It is released through detachBestEffort() on the session it was attached
+   * through, the browser session for a session the proxy minted and its parent's for a child, and its detach is announced once. An id the proxy does not route
+   * is left alone.
+   * @param sessionId - The id the client addresses the session by.
+   * @param attachment - The browser attachment the caller took, whose session a minted session detaches through.
    */
-  private async detachSessionById(sessionId: string): Promise<void> {
+  private async detachSessionById(sessionId: string, attachment: BrowserAttachment): Promise<void> {
 
     const session = this.sessions.get(sessionId);
+
+    if(!session) {
+
+      return;
+    }
+
     const targetId = this.sessionToTargetId.get(sessionId);
+    const parentId = this.childParents.get(sessionId);
+    const through = (parentId === undefined) ? attachment.session : this.sessions.get(parentId);
+
+    this.forgetSession(sessionId);
+
+    if(through) {
+
+      await detachBestEffort(through, session.id());
+    }
+
+    this.announceDetach({ parentId, sessionId, targetId });
+  }
+
+  /**
+   * Forgets a routed session and sends it no detach. Its children are forgotten first, each the same way, so the deepest goes first, and each is announced on
+   * its parent's id ahead of the parent's own announcement; then its emit is restored and its entries removed. A child is attached through its parent, so it is
+   * dropped with the parent rather than detached on its own, and the caller that releases the session itself sends that one detach.
+   * @param sessionId - The id the client addresses the session by.
+   */
+  private forgetSession(sessionId: string): void {
+
+    for(const [childId] of Array.from(this.childParents).filter(([ , parentId ]) => parentId === sessionId)) {
+
+      const targetId = this.sessionToTargetId.get(childId);
+
+      this.forgetSession(childId);
+      this.announceDetach({ parentId: sessionId, sessionId: childId, targetId });
+    }
+
+    const session = this.sessions.get(sessionId);
 
     if(session) {
 
       this.detachEventListener(session);
-      await detachBestEffort(session);
     }
 
     this.sessions.delete(sessionId);
     this.sessionToTargetId.delete(sessionId);
+    this.childParents.delete(sessionId);
+  }
 
-    if(targetId) {
+  /**
+   * Announces the proxy's own detach of a session to the client: a session the proxy minted at browser level, as its attach was announced, and a child on its
+   * parent's id, where Chrome's own detach event for it would arrive, under the gate every forwarded Target.* event takes.
+   * @param detach - What was detached.
+   * @param detach.parentId - The id of the session a child was attached through, or undefined for a session the proxy minted.
+   * @param detach.sessionId - The id the client addresses the session by.
+   * @param detach.targetId - The session's target, or undefined for a session the proxy did not route, which announces nothing.
+   */
+  private announceDetach({ parentId, sessionId, targetId }: { parentId: string | undefined; sessionId: string; targetId: string | undefined }): void {
+
+    if(targetId === undefined) {
+
+      return;
+    }
+
+    if(parentId === undefined) {
 
       this.sendEvent({ method: "Target.detachedFromTarget", params: { sessionId, targetId } });
+
+      return;
+    }
+
+    if(this.discoverTargets) {
+
+      this.sendEvent({ method: "Target.detachedFromTarget", params: { sessionId, targetId }, sessionId: parentId });
     }
   }
 
   /**
-   * Handles the CDP `Target.targetCreated` event emitted by the browser session. When autoAttach is on, mints a Puppeteer CDPSession for the new target and emits
-   * a synthetic Target.attachedToTarget to the client. A session that resolves after cleanup began is released instead and nothing is announced, because the mint
-   * reads the attachment only once the creation settles. Whether the client also sees the Target.targetCreated event is decided by the wildcard forwarder
-   * (which gates Target.* events on this.discoverTargets).
-   * @param connection - The Puppeteer Connection that mints the sub-session for the new target.
+   * Handles the CDP `Target.targetCreated` event emitted by the browser session. When autoAttach is on, mints a session for the new target through
+   * attachToTargetInfo, which emits a synthetic Target.attachedToTarget to the client. A session that resolves after cleanup began is released instead and nothing
+   * is announced, because the mint reads the attachment field again once Chrome answers. Whether the client also sees the Target.targetCreated event is decided
+   * by the wildcard forwarder (which gates Target.* events on this.discoverTargets).
+   * @param attachment - The browser attachment the mint runs on.
    * @param event - The CDP event payload.
    */
-  private async handleCdpTargetCreated(connection: Connection, event: Protocol.Target.TargetCreatedEvent): Promise<void> {
+  private async handleCdpTargetCreated(attachment: BrowserAttachment, event: Protocol.Target.TargetCreatedEvent): Promise<void> {
 
     if(!this.autoAttach) {
 
@@ -789,7 +917,7 @@ export class CdpProxySession {
 
     try {
 
-      await this.attachToTargetInfo(connection, event.targetInfo);
+      await this.attachToTargetInfo(attachment, event.targetInfo);
     } catch(error) {
 
       LOG.warn("CDP proxy auto-attach failed: %s.", formatError(error));
@@ -797,12 +925,13 @@ export class CdpProxySession {
   }
 
   /**
-   * Handles the CDP `Target.targetDestroyed` event emitted by the browser session. Detaches every sub-session attached to this targetId and emits the
-   * corresponding Target.detachedFromTarget events. The targetId on the CDP event matches exactly what we stored in sessionToTargetId at attach time, so there is
-   * no fuzzy matching - this is the lookup the Puppeteer-level targetdestroyed event could not give us.
+   * Handles the CDP `Target.targetDestroyed` event emitted by the browser session. Detaches every routed session attached to this targetId, a minted session's
+   * and a child's alike, a crashed child's included, and announces each detach once. The targetId on the CDP event matches exactly what we stored in
+   * sessionToTargetId at attach time, so there is no fuzzy matching - this is the lookup the Puppeteer-level targetdestroyed event could not give us.
+   * @param attachment - The browser attachment a minted session detaches through.
    * @param event - The CDP event payload.
    */
-  private async handleCdpTargetDestroyed(event: Protocol.Target.TargetDestroyedEvent): Promise<void> {
+  private async handleCdpTargetDestroyed(attachment: BrowserAttachment, event: Protocol.Target.TargetDestroyedEvent): Promise<void> {
 
     const matching: string[] = [];
 
@@ -814,28 +943,30 @@ export class CdpProxySession {
       }
     }
 
-    // Sequential detach so the synthesized Target.detachedFromTarget events emit in deterministic order to the client.
+    // Sequential detach so the synthesized Target.detachedFromTarget events emit in deterministic order to the client. A session an earlier detach in the loop
+    // dropped as its child is unrouted by its turn, and is left alone.
     for(const sessionId of matching) {
 
       // eslint-disable-next-line no-await-in-loop
-      await this.detachSessionById(sessionId);
+      await this.detachSessionById(sessionId, attachment);
     }
   }
 
   /**
    * Attaches a wildcard event listener to a CDPSession. Each CDP-domain event (matched by the "Domain.event" naming pattern - uppercase first letter, dot,
-   * lowercase next letter) is forwarded to the WS client after the session's own listeners have been invoked. Only the synchronous part of each listener has
-   * run by then: async cleanup, such as the session detach Target.targetDestroyed drives, finishes after the client has seen the event. Target.* events are
-   * gated on this.discoverTargets so a client that has not subscribed to the Target domain does not receive its events even though our internal subscription
-   * stays on.
+   * lowercase next letter) is forwarded to the WS client after the session's own listeners have been invoked and routeChildEvent() has applied the event to the
+   * routing of child sessions. Only the synchronous part of each listener has run by then: async cleanup, such as the session detach Target.targetDestroyed
+   * drives, finishes after the client has seen the event. Target.* events are gated on this.discoverTargets so a client that has not subscribed to the Target
+   * domain does not receive its events even though our internal subscription stays on.
    *
    * Implementation note. CDPSession exposes no public "subscribe to every event" hook, so we monkey-patch the EventEmitter.emit method. The patch saves the
    * original so detachEventListener can restore it cleanly. Order of operations inside the patch is: dispatch through original first (specific listeners fire,
-   * including the internal Target.* handlers we registered), then forward to the client. This ordering settles any synchronous state change before the client
-   * receives the event; it does not wait on a listener's async work.
+   * including the internal Target.* handlers we registered), then route a child's attach or detach, then forward to the client. This ordering settles any
+   * synchronous state change before the client receives the event, so a child is routable by the time the client hears it attached; it does not wait on a
+   * listener's async work.
    *
    * @param session - The CDP session to monitor.
-   * @param sessionId - The synthetic sessionId to include in the forwarded events (null for browser-level events).
+   * @param sessionId - The id the client addresses the session by, included in the forwarded events (null for browser-level events).
    */
   private attachEventListener(session: CDPSession, sessionId: Nullable<string>): void {
 
@@ -856,9 +987,9 @@ export class CdpProxySession {
       if((typeof event === "string") && (/^[A-Z][a-zA-Z0-9]+\.[a-z]/).test(event)) {
 
         // Target.* events are gated: clients only see them when they have opted in via Target.setDiscoverTargets. Our internal subscription stays on regardless
-        // so we can drive session cleanup.
+        // so we can drive session cleanup, and a child's attach is routed whether or not the client hears it.
         const isTargetEvent = event.startsWith("Target.");
-        const shouldForward = !isTargetEvent || proxy.discoverTargets;
+        const shouldForward = proxy.routeChildEvent(event, args[0], sessionId) && (!isTargetEvent || proxy.discoverTargets);
 
         if(shouldForward) {
 
@@ -870,6 +1001,73 @@ export class CdpProxySession {
     };
 
     (session as unknown as { emit: typeof patched }).emit = patched;
+  }
+
+  /**
+   * Applies a session's Target.attachedToTarget or Target.detachedFromTarget to the routing of child sessions, and answers whether the client hears the event.
+   * Every other event is heard. On the browser session, these events are Chrome's for the sessions the proxy mints, which the proxy announces itself under
+   * their synthetic ids, so neither is heard. On a sub-session, a child's attach routes the child under its real id, in sessions and sessionToTargetId with its
+   * emit patched and its parent in childParents, while the attachment exists and the id is not routed already, so a repeated attach never patches an emit
+   * twice, and the attach is heard whether or not it routes the child. A child's detach forgets the child this session routes, its own children first, and
+   * Chrome's event is the child's one announcement, so a detach naming a child this session does not route, one the proxy dropped and announced first among
+   * them, is not heard.
+   * @param event - The CDP event name.
+   * @param params - The event's payload.
+   * @param sessionId - The id the client addresses the emitting session by, or null for the browser session.
+   * @returns True when the client hears the event, subject to the gate on Target.* events.
+   */
+  private routeChildEvent(event: string, params: unknown, sessionId: Nullable<string>): boolean {
+
+    switch(event) {
+
+      case "Target.attachedToTarget": {
+
+        if(sessionId === null) {
+
+          return false;
+        }
+
+        const { sessionId: childId, targetInfo } = params as Protocol.Target.AttachedToTargetEvent;
+        const attachment = this.attachment;
+
+        // Puppeteer's Connection creates the child's session before it hands the parent this event, so the lookup finds it; the null check answers the type.
+        const child = (attachment && !this.sessions.has(childId)) ? attachment.connection.session(childId) : null;
+
+        if(child) {
+
+          this.sessions.set(childId, child);
+          this.sessionToTargetId.set(childId, targetInfo.targetId);
+          this.childParents.set(childId, sessionId);
+          this.attachEventListener(child, childId);
+        }
+
+        return true;
+      }
+
+      case "Target.detachedFromTarget": {
+
+        if(sessionId === null) {
+
+          return false;
+        }
+
+        const childId = (params as Protocol.Target.DetachedFromTargetEvent).sessionId;
+
+        if(this.childParents.get(childId) !== sessionId) {
+
+          return false;
+        }
+
+        this.forgetSession(childId);
+
+        return true;
+      }
+
+      default: {
+
+        return true;
+      }
+    }
   }
 
   /**
@@ -927,10 +1125,11 @@ export class CdpProxySession {
   }
 
   /**
-   * Unsubscribes from the browser-disconnect event, releases the attachment and takes its target listeners down, then detaches every sub-session and the
-   * browser session and restores patched emits. Safe to call multiple times: the disconnect-listener and attachment fields are cleared before the first await,
-   * so a repeat call releases nothing the first has not already taken, and detach of an already-detached CDPSession is a no-op. Triggered by WS close, WS
-   * error, or closeWith().
+   * Unsubscribes from the browser-disconnect event, releases the attachment and takes its target listeners down, then detaches every session the proxy minted
+   * through the browser session, dropping each child with the session it was attached through, detaches the browser session last and restores patched emits,
+   * leaving every routing map empty. Safe to call multiple times: the disconnect-listener and attachment fields are cleared before the first await, so a repeat
+   * call releases nothing the first has not already taken, and detach of an already-detached CDPSession is a no-op. Triggered by WS close, WS error, or
+   * closeWith(), the browser's disconnect reaching it through closeWith().
    */
   async cleanup(): Promise<void> {
 
@@ -943,8 +1142,9 @@ export class CdpProxySession {
     }
 
     /* Release the attachment and take its target listeners down in the same synchronous run as the unsubscribe above, before the first await. A
-     * Target.targetCreated arriving during the detaches below then mints nothing, and a mint already awaiting its session finds the field empty when it
-     * resolves and releases that session itself, so no sub-session can enter the map behind the loop. The detaches read the local copy.
+     * Target.targetCreated arriving during the detaches below then mints nothing, a mint already awaiting Chrome's answer finds the field empty when it resolves
+     * and releases that session itself, and a child attach arriving on a session not yet detached routes nothing, so no sub-session can enter the map behind
+     * the loop. The detaches read the local copy. The routing maps hold entries only while an attachment exists, so a call that finds none has nothing to detach.
      */
     const attachment = this.attachment;
 
@@ -954,16 +1154,14 @@ export class CdpProxySession {
 
       attachment.session.off("Target.targetCreated", attachment.onTargetCreated);
       attachment.session.off("Target.targetDestroyed", attachment.onTargetDestroyed);
-    }
 
-    // Sequential detach to keep the final wave of Target.detachedFromTarget events ordered.
-    for(const sessionId of Array.from(this.sessions.keys())) {
+      // Sequential detach to keep the final wave of Target.detachedFromTarget events ordered. Each child is dropped with its parent, which is routed ahead of
+      // it, so the loop leaves a child's own turn nothing to detach.
+      for(const sessionId of Array.from(this.sessions.keys())) {
 
-      // eslint-disable-next-line no-await-in-loop
-      await this.detachSessionById(sessionId);
-    }
-
-    if(attachment) {
+        // eslint-disable-next-line no-await-in-loop
+        await this.detachSessionById(sessionId, attachment);
+      }
 
       this.detachEventListener(attachment.session);
       await detachBestEffort(attachment.session);
