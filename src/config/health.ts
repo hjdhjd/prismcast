@@ -68,9 +68,10 @@ import { tuningOf } from "./channelIdentity.ts";
  *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
  *    streams learn them again.
  *
- * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired results and domain
- * auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the write chokepoint
- * (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single key they touch.
+ * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired and malformed
+ * results and domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the
+ * write chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single key they touch.
+ * Nothing is written after a load that could not read health.json, so a file the process could not read is never replaced by the defaults that load answered.
  */
 
 // Types.
@@ -317,12 +318,38 @@ const isHealthExpired = (timestamp: number, now: number): boolean => (now - time
  */
 const isDomainAuthExpired = (entry: DomainAuthEntry, now: number): boolean => (entry.status === "verified") && isHealthExpired(entry.timestamp, now);
 
-/* Converts a persisted domain auth value to the entry shape. Bare numbers are the legacy timestamp form, whose presence meant verified. The v1 to v2 schema migration
- * converts whole files through this function, and the load path applies it per-value as well: an older binary performing a forward-compatible read of a v2 file
- * writes bare numbers back into it without downgrading the schema version, so the migration never re-runs for that file and tolerance has to live at the load
- * boundary too. One converter, two call sites, one definition of the legacy form.
+// Returns true when a value is a finite number, the only timestamp a domain auth entry can carry.
+const isTimestamp = (value: unknown): value is number => Number.isFinite(value);
+
+/* Adopts a persisted domain auth value at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed. Bare numbers are the
+ * legacy timestamp form, whose presence meant verified. An object whose status is needsLogin or verified and whose timestamp is a finite number is copied to exactly
+ * those fields, and anything else - a null, or a status the store never writes - is null. The v1 to v2 schema migration converts whole files through this function,
+ * leaving out a value it answers null for, and the load path applies it per-value as well, skipping such a value: an older binary performing a forward-compatible read
+ * of a v2 file writes bare numbers back into it without downgrading the schema version, so the migration never re-runs for that file and tolerance has to live at
+ * the load boundary too. One converter, two call sites, one definition of the legacy form.
  */
-const adoptDomainAuthValue = (value: number | DomainAuthEntry): DomainAuthEntry => (typeof value === "number") ? { status: "verified", timestamp: value } : value;
+const adoptDomainAuthValue = (value: unknown): Nullable<DomainAuthEntry> => {
+
+  if(typeof value === "number") {
+
+    return { status: "verified", timestamp: value };
+  }
+
+  if(!isPlainObject(value)) {
+
+    return null;
+  }
+
+  const status = value["status"];
+  const timestamp = value["timestamp"];
+
+  if(((status !== "needsLogin") && (status !== "verified")) || !isTimestamp(timestamp)) {
+
+    return null;
+  }
+
+  return { status, timestamp };
+};
 
 // Returns true when a value is a whole number of pixels above zero, the only dimension a delivered size can have.
 const isPixelDimension = (value: unknown): value is number => Number.isInteger(value) && ((value as number) > 0);
@@ -492,8 +519,9 @@ let healthClock: Clock = systemClock;
 // which is what a mark made before the load needs; loadHealthState replaces it with one built on the caller's clock.
 let healthTimers = new TimerRegistry();
 
-/* Whether the initial load has hydrated the maps above. Every map starts empty, so they describe real state only once loadHealthState has read health.json into
- * them...writeHealthState consults this so a shutdown signal arriving before the load completes cannot overwrite a populated health.json with the empty maps.
+/* Whether the latest load read health.json cleanly. The maps describe health.json only once a load has read it cleanly: every map starts empty, and after a read that
+ * failed or found no usable copy of the file they hold defaults, so the first write once the file came back would replace it with them. writeHealthState consults
+ * this, so neither a shutdown signal arriving before the load completes nor any write after a load that could not read the file puts those maps over health.json.
  */
 let healthStateLoaded = false;
 
@@ -586,15 +614,23 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
 
     apply: (data: HealthState): void => {
 
-      /* Cast to the pre-migration shape: v1 files store bare-number timestamps that the parser passes through unmodified so this migration can transform them.
-       * Values already in the entry shape pass through the converter untouched, so the migration is safe to run more than once over partially-converted content.
+      /* v1 files store bare-number timestamps that the parser passes through unmodified so this migration can transform them, and the converter reads every
+       * value as unknown whatever the map is typed as. The converted map is built afresh: values already in the entry shape pass through the converter as copies,
+       * so the migration is safe to run more than once over partially-converted content, and a value the converter cannot adopt is left out of it.
        */
-      const domains = data.domains as Record<string, number | DomainAuthEntry>;
+      const domains: Record<string, DomainAuthEntry> = {};
 
-      for(const [ domain, value ] of Object.entries(domains)) {
+      for(const [ domain, value ] of Object.entries(data.domains)) {
 
-        domains[domain] = adoptDomainAuthValue(value);
+        const entry = adoptDomainAuthValue(value);
+
+        if(entry) {
+
+          domains[domain] = entry;
+        }
       }
+
+      data.domains = domains;
     },
     description: "Convert bare-number domain auth timestamps to status-bearing entries"
   },
@@ -651,10 +687,16 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
   }
 };
 
+/* Reads one top-level map of a parsed health.json, answering an empty map when the file holds anything but a plain object there, so the migrations and the load
+ * walk a map whatever a hand edit or a damaged file left in its place. The values pass through as read, because the migrations and the load adopt each one.
+ */
+const mapOrEmpty = <T>(value: Record<string, T> | undefined): Record<string, T> => isPlainObject(value) ? value : {};
+
 /* Transactional store for health.json. The parser tolerates the absence of any top-level data field so older files (and partial writes from prior versions
- * predating those keys) load cleanly. Legacy bare-number domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2
- * migration is what transforms them - and so does a file's per-channel record map, which the schema steps read. The beforeWrite hook emits framework metadata
- * alongside the data; data fields are emitted unconditionally since the runtime always populates them on every flush.
+ * predating those keys) load cleanly, and reads a map that is not a plain object as an empty one, so no migration or load step throws on it. Legacy bare-number
+ * domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2 migration is what transforms them - and so does a
+ * file's per-channel record map, which the schema steps read. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted
+ * unconditionally since the runtime always populates them on every flush.
  */
 const healthStore = createFileStore<HealthState>({
 
@@ -702,11 +744,11 @@ const healthStore = createFileStore<HealthState>({
 
     const state: LegacyHealthState = {
 
-      deliveredSizes: parsed.deliveredSizes ?? {},
-      domains: (parsed.domains ?? {}) as Record<string, DomainAuthEntry>,
+      deliveredSizes: mapOrEmpty(parsed.deliveredSizes),
+      domains: mapOrEmpty(parsed.domains) as Record<string, DomainAuthEntry>,
       migrationsApplied,
       schemaVersion,
-      sources: parsed.sources ?? {}
+      sources: mapOrEmpty(parsed.sources)
     };
 
     // A file older than schema 5 keys its records by channel, and the schema steps read them, so the map is handed through for them alone.
@@ -726,9 +768,10 @@ const healthStore = createFileStore<HealthState>({
 });
 
 /**
- * Loads the health state from health.json into memory. Expired results and domain auth entries are pruned during loading, and so are the entries and the
- * delivered-size records of every source the defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence -
- * writeHealthState serializes the in-memory maps only once this function has hydrated them from disk.
+ * Loads the health state from health.json into memory. Expired and malformed results and domain auth entries are dropped during loading, and so are the entries
+ * and the delivered-size records of every source the defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence -
+ * writeHealthState serializes the in-memory maps only once this function has read health.json cleanly. A load whose read failed or found no usable copy of the
+ * file leaves the maps empty and persistence off until a load reads the file cleanly, which in production is the next start, and warns of that once.
  * @param definedSourceKeys - A caller passes every source key the defined channels list, disabled channels and their service variants included, to evict the
  *   entries and the delivered-size records of removed channels and sources at load, and an explicit null to keep every entry. The parameter takes no default, so
  *   a caller that omits the sweep is a type error.
@@ -757,6 +800,19 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   deliveredSizes.clear();
   domainAuth.clear();
 
+  /* A read that failed, or found no usable copy of the file, leaves the maps empty and the write chokepoint shut, for the reason healthStateLoaded states. A mark
+   * made from here on lives in memory alone, and the file is left as it is for a person, after the store's own line about the read. A later load that reads the
+   * file cleanly opens the chokepoint again.
+   */
+  healthStateLoaded = !result.parseError && !result.readError;
+
+  if(!healthStateLoaded) {
+
+    LOG.warn("The health state could not be read, so changes to it stay in memory until PrismCast restarts and health.json is left as it is.");
+
+    return;
+  }
+
   for(const [ key, value ] of Object.entries(result.data.sources)) {
 
     const entry = isDefined(key) ? adoptSourceHealthEntry(value, now) : null;
@@ -770,10 +826,10 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   for(const [ key, value ] of Object.entries(result.data.domains)) {
 
     // Adopt each value at the load boundary. Post-migration data is already entry-shaped; the conversion covers bare numbers an older binary writes into a file
-    // already stamped past the domain auth migration, which the migration runner never applies to that file again.
+    // already stamped past the domain auth migration, which the migration runner never applies to that file again, and drops a value it cannot adopt.
     const entry = adoptDomainAuthValue(value);
 
-    if(!isDomainAuthExpired(entry, now)) {
+    if(entry && !isDomainAuthExpired(entry, now)) {
 
       domainAuth.set(key, entry);
     }
@@ -795,10 +851,9 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     armSourceLapse(key);
   }
 
-  /* The maps hold what health.json describes from here on, so the write chokepoint may persist them. They hold it in the form the load derives, with expired,
-   * malformed and removed-channel entries dropped and any migration applied, so the load counts as a change and the first flush after it writes that form.
+  /* The maps hold what health.json describes from here on, in the form the load derives, with expired, malformed and removed-channel entries dropped and any
+   * migration applied, so the load counts as a change and the first flush after it writes that form.
    */
-  healthStateLoaded = true;
   healthVersion++;
 
   const sourceCount = sourceHealth.size;
@@ -813,16 +868,19 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 /**
  * Writes the current in-memory health maps to health.json via the transactional file store. Health writes always emit the full state - there is no per-key delta
  * semantic. Shared by the debounced flushHealthState (on the timer) and the immediate flushHealthStateNow (on shutdown), so both go through one write definition.
- * The write is gated on the initial load, so neither path can persist the empty startup state over a populated file. A landed write records the change version
- * its mutate callback read as the persisted version, which is what the shutdown flush compares to tell whether anything changed since.
- * @returns A promise that resolves to true once the store has committed the write, and to false when the load gate skipped it.
+ * The write is gated on a clean load, so neither path can persist the empty startup state, or the defaults a load that could not read the file left, over the
+ * file. A landed write records the change version its mutate callback read as the persisted version, which is what the shutdown flush compares to tell whether
+ * anything changed since.
+ * @returns A promise that resolves to true once the store has committed the write, and to false when the load gate skipped it, before a load or after one that
+ *   could not read the file.
  */
 async function writeHealthState(): Promise<boolean> {
 
-  /* Until the initial load has run, the in-memory maps are empty rather than authoritative, and serializing them would replace a populated health.json with
-   * nothing. A shutdown signal arriving between the signal handlers being installed and the load completing takes exactly that path. The skip is silent because
-   * there is genuinely nothing to persist yet. The gate governs this function's serialization of the in-memory maps and nothing else - the file store framework's
-   * schema-migration persist is a separate, disk-derived write that must proceed regardless of whether this module has loaded.
+  /* Until a load has read health.json cleanly, the in-memory maps are empty or defaults rather than authoritative, and serializing them would replace the file with
+   * nothing. A shutdown signal arriving between the signal handlers being installed and the load completing takes exactly that path, and so does every write
+   * after a load whose read failed or found no usable copy of the file. The skip is silent: before the load there is genuinely nothing to persist yet, and after a
+   * failed read the load has already warned once. The gate governs this function's serialization of the in-memory maps and nothing else - the file store
+   * framework's schema-migration persist is a separate, disk-derived write that must proceed regardless of whether this module has loaded.
    */
   if(!healthStateLoaded) {
 
@@ -880,7 +938,7 @@ function flushHealthState(): void {
  * write recorded. An exit that follows a debounced write by moments rewrites nothing, while a change made inside the FLUSH_DELAY window, or one a failed write
  * left unpersisted, is written before the process exits.
  * @returns A promise that resolves to true when this flush wrote the state, and to false when nothing changed since the last landed write, when the load gate
- * skipped the write, or when the write failed.
+ * skipped the write, before a load or after one that could not read the file, or when the write failed.
  */
 export async function flushHealthStateNow(): Promise<boolean> {
 

@@ -15,8 +15,9 @@ import { clearDomainAuthRequirement, flushHealthStateNow, getDomainAuthState, ge
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { getDefinedSourceKeys, isPredefinedChannelDisabled } from "./userChannels.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { CONFIG } from "./index.ts";
+import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
@@ -29,6 +30,9 @@ const BASE_TIME_MS = 1700000000000;
 
 // The module's write debounce, restated here because it is private to health.ts. The rows that drive a flush advance by exactly this window.
 const FLUSH_DELAY_MS = 2000;
+
+// The schema version health.ts writes, restated here because it is private to health.ts. A row writing a file at this version reads it with no migration run.
+const CURRENT_SCHEMA_VERSION = 5;
 
 // The source a row's tune reaches, unless the row names its own.
 const SOURCE = "first-source";
@@ -1076,6 +1080,134 @@ describe("the flush debounce", () => {
     const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
 
     assert.ok(written.sources["flush-now"], "the immediate flush carried the mark");
+  });
+});
+
+/* The load decides whether the store may write at all: a read that failed or found no usable copy of the file answers defaults, which the first write once the
+ * file came back would put in its place. Every row runs after the clean load each row's establishment makes, so an unclean load here has to close a chokepoint the
+ * earlier load opened. The adopter rows read what a load keeps from a file holding malformed entries and maps, which a load must survive rather than end startup on.
+ */
+describe("the load's trust in health.json", () => {
+
+  // The line the load warns once when its read was not clean, read off the warn mock by its text.
+  const UNREAD_LINE = "The health state could not be read, so changes to it stay in memory until PrismCast restarts and health.json is left as it is.";
+
+  // The valid file a row puts in place of the one the load could not read, so the store's own guards would let a write through.
+  const VALID_FILE = JSON.stringify({ deliveredSizes: {}, domains: {}, schemaVersion: CURRENT_SCHEMA_VERSION, sources: {} });
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Replaces whatever stands at health.json's path with the valid file, marks a source, and answers whether the flush that follows wrote.
+   * @returns What the immediate flush answered.
+   */
+  async function markOverValidFile(): Promise<boolean> {
+
+    await rm(getHealthFilePath(), { force: true, recursive: true });
+    await writeFile(getHealthFilePath(), VALID_FILE, "utf8");
+
+    markSourcePlayed("after-unclean-load", tuneOn("after-unclean-load.test", "after-unclean-load"));
+
+    return flushHealthStateNow();
+  }
+
+  test("a load that meets health.json as a directory writes nothing once a valid file takes its place, until a clean load, and warns once", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    await mkdir(getHealthFilePath());
+    await loadHealthState(null, clock);
+
+    assert.equal(await markOverValidFile(), false, "the flush after the unclean load wrote nothing");
+    assert.equal(await readFile(getHealthFilePath(), "utf8"), VALID_FILE, "and left the file that came back byte-identical");
+
+    await loadHealthState(null, clock);
+
+    markSourcePlayed("after-clean-load", tuneOn("after-clean-load.test", "after-clean-load"));
+
+    assert.equal(await flushHealthStateNow(), true, "a clean load afterward opens the chokepoint again");
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sources: Record<string, unknown> };
+
+    assert.ok(written.sources["after-clean-load"], "and its flush carried the mark made after it");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === UNREAD_LINE).length, 1, "the unclean load warned once, and the clean one not at all");
+  });
+
+  test("a load that meets an unparseable health.json with no backup writes nothing once a valid file takes its place, and warns once", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    await writeFile(getHealthFilePath(), "this-is-not-valid-json", "utf8");
+    await loadHealthState(null, clock);
+
+    assert.equal(await markOverValidFile(), false, "the flush after the unclean load wrote nothing");
+    assert.equal(await readFile(getHealthFilePath(), "utf8"), VALID_FILE, "and left the file that came back byte-identical");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === UNREAD_LINE).length, 1, "the load warned once");
+  });
+
+  test("a load drops a null or unknown-status domain value and a malformed source entry, keeps the well-formed ones, and resolves", async () => {
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      domains: {
+
+        "domain-bogus.test": { status: "pending", timestamp: BASE_TIME_MS },
+        "domain-good.test": { status: "needsLogin", timestamp: BASE_TIME_MS },
+        "domain-null.test": null
+      },
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      sources: {
+
+        bogusOutcome: { domain: "source-bogus.test", results: [{ at: BASE_TIME_MS, outcome: "pending" }] },
+        nullEntry: null,
+        numericDomain: { domain: 7, results: [{ at: BASE_TIME_MS, outcome: "played" }] },
+        wellFormed: { domain: "source-good.test", results: [{ at: BASE_TIME_MS, outcome: "played" }] }
+      }
+    }), "utf8");
+
+    await assert.doesNotReject(loadHealthState(null, clock), "the load resolves over the malformed entries");
+
+    // The snapshot is read rather than the single-key readers, because a source read on any domain string answers null for an entry whose domain is a number.
+    assert.deepEqual(getHealthSnapshot(), {
+
+      domains: { "domain-good.test": { status: "needsLogin", timestamp: BASE_TIME_MS } },
+      sources: { wellFormed: { at: BASE_TIME_MS, domain: "source-good.test", outcome: "played" } }
+    }, "only the well-formed entries load");
+  });
+
+  test("a version 1 file whose domains is a string, and a current file whose maps are an array and a string, load as empty maps", async () => {
+
+    // A version 1 file runs every domain auth conversion over its domains, so a map the parser handed through as a string would throw inside that migration.
+    await writeFile(getHealthFilePath(), JSON.stringify({ channels: {}, domains: "not-a-map", schemaVersion: 1 }), "utf8");
+
+    await assert.doesNotReject(loadHealthState(null, clock), "the version 1 file loads");
+    assert.deepEqual(getHealthSnapshot(), { domains: {}, sources: {} }, "with empty maps");
+
+    // A current file runs no migration, so the parser alone stands between these maps and the load's walk over them.
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: [{ domain: "array.test", sizes: [{ height: 720, width: 1280 }] }],
+      domains: "verified",
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      sources: [{ domain: "array.test", results: [{ at: BASE_TIME_MS, outcome: "played" }] }]
+    }), "utf8");
+
+    await assert.doesNotReject(loadHealthState(null, clock), "the current file loads");
+    assert.deepEqual(getHealthSnapshot(), { domains: {}, sources: {} }, "with empty source and domain maps");
+    assert.deepEqual(listDeliveredSizeSources(), [], "and an empty delivered-size map");
   });
 });
 
