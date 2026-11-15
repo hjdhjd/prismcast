@@ -1324,8 +1324,8 @@ function makeWindowWorld(): WindowWorld {
         return { active: properties.active, id, windowId: properties.windowId };
       },
       query: async (query: { windowId?: number }): Promise<{ id: number; title: string; windowId: number }[]> => Array.from(world.tabs)
-        .filter(([ , tab ]) => (query.windowId === undefined) || (tab.windowId === query.windowId)).map(([ id, tab ]) => ({ id, title: tab.stub.title,
-          windowId: tab.windowId }))
+        .filter(([ , tab ]) => (query.windowId === undefined) || (tab.windowId === query.windowId))
+        .map(([ id, tab ]) => ({ id, title: tab.stub.title, windowId: tab.windowId }))
     },
     windows: {
 
