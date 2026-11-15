@@ -7,7 +7,7 @@ import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNew
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { PageWaitError, isPageWaitError } from "../../browser/pageWait.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../../browser/profilePicker.ts";
 import { clickAtPoint, clickSelectorByCoordinate } from "../../browser/pointerClick.ts";
@@ -118,8 +118,20 @@ const GUIDE_TAB_RECLICK_MS = 1000;
 const PLAY_FRAME_BOUND_MS = 100;
 
 // How often the guide rows wait reads whether the interceptor resolved the tune and whether the tab's panel is still empty, in milliseconds. The reads run for as
-// long as the rows wait does, so they take the slower cadence the profile screen's watch reads at.
+// long as the rows wait does, so they take the slower cadence the profile screen's watch reads at. A found row's wait for its channel and the click path's
+// confirmation read the interceptor at the same cadence.
 const RESOLUTION_CADENCE_MS = 250;
+
+// The bound on a found row's wait for its channel to be identified, in milliseconds, read at the cadence above. The guide's full details response is what names
+// every channel, and it arrived 0.4 to 0.6 seconds after the full listing that renders the rows (measured 2026-11-15), so a row is usually found before its
+// channel is known. Releasing the held playlist at that moment sends the page's own request for the channel it opened on, and that channel plays unless the
+// clicks that follow land. The bound holds several times the measured gap. The interceptor's own hold on the playlist request runs from the page's request,
+// which comes before the guide opens, so a row found late can see that hold lapse inside this wait, and the click path then tunes it.
+const IDENTIFY_BOUND_MS = 3000;
+
+// The bound on the wait after the click path's clicks for the playlist request they draw, in milliseconds, read at the cadence above. A click that landed drew
+// its request within milliseconds (measured 2026-11-15), so a second is ample, and a click still unanswered at the bound is one Hulu swallowed.
+const CLICK_CONFIRM_BOUND_MS = 1000;
 
 // How every Hulu document load waits. The guide is a heavy single-page application whose documents never fire the load event, so a load ends at the main
 // frame's own DOMContentLoaded and then settles the network; the provider profile below declares the same preference from this one statement.
@@ -790,8 +802,8 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
 /**
  * Clicks the on-now program cell and waits for the play button, retrying on failure. Handles two distinct failure modes: (1) the on-now cell click doesn't
  * register because React hasn't fully hydrated event handlers - the play button never appears; (2) the play button appears and is clicked but the click is
- * silently swallowed - playback doesn't start. Both failures are detected by waitForPlayButton and trigger a retry of the full on-now cell and play button
- * sequence after a brief delay.
+ * silently swallowed - Hulu requests no playlist for the row's channel, and the channel its page opened on plays on. waitForPlayButton detects the first and
+ * confirmClickedChannel the second, and either triggers a retry of the full on-now cell and play button sequence after a brief delay.
  * @param page - The Puppeteer page object.
  * @param clickTarget - The normalized channel name to locate in the guide grid.
  * @param playSelector - The CSS selector for the play button, or undefined if no play button is needed.
@@ -813,6 +825,14 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
   // Track the last click coordinates for diagnostic logging on failure.
   let lastClickCoords: Nullable<ClickTarget> = null;
 
+  // Whether the last attempt's clicks went through and Hulu still requested no playlist for the row's channel, which the failure names apart from a play button
+  // that never appeared.
+  let swallowed = false;
+
+  // The row's own channel id as the guide's data filed it, read before any click. A click's request can refile the row's name under the channel it asked for,
+  // through the [HULU-CACHE] alias, so an id read after a click could be the clicked channel's own and confirm a click on the wrong row.
+  const expectedChannelId = huluCache.map.get(clickTarget)?.uuid ?? null;
+
   for(let attempt = 0; attempt < MAX_CLICK_ATTEMPTS; attempt++) {
 
     // eslint-disable-next-line no-await-in-loop
@@ -832,7 +852,14 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
     const playTimeout = (attempt < MAX_CLICK_ATTEMPTS - 1) ? RETRY_PLAY_TIMEOUT : undefined;
 
     // eslint-disable-next-line no-await-in-loop
-    const result = await waitForPlayButton(page, playSelector, playTimeout);
+    const clicked = await waitForPlayButton(page, playSelector, playTimeout);
+
+    // Clicks that landed drew a playlist request for the row's channel. Clicks Hulu swallowed drew none, and the channel its page opened on plays on under the
+    // tune's name, so they count as a missed attempt.
+    // eslint-disable-next-line no-await-in-loop
+    swallowed = clicked.success && !await confirmClickedChannel(page, expectedChannelId);
+
+    const result: ChannelSelectorResult = swallowed ? { reason: "Hulu requested no playlist for " + channelName + " after the click.", success: false } : clicked;
 
     if(result.success) {
 
@@ -888,13 +915,14 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
     }
   }
 
-  return { reason: "Play button did not appear after " + String(MAX_CLICK_ATTEMPTS) + " on-now cell click attempts for " + channelName + ".", success: false };
+  return { reason: swallowed ? ("Hulu did not switch to " + channelName + " after " + String(MAX_CLICK_ATTEMPTS) + " on-now cell click attempts.") :
+    ("Play button did not appear after " + String(MAX_CLICK_ATTEMPTS) + " on-now cell click attempts for " + channelName + "."), success: false };
 }
 
 /**
  * Reads whether the in-page fetch interceptor has resolved the tune, through the flag its query endpoint answers. This is the one reader of that flag: a tune's
- * guide rows wait asks it while the rows render, and the fast path asks it once the wait answers and again after the search. A page the interceptor was never
- * installed on answers false.
+ * guide rows wait asks it while the rows render, and the fast path asks it once the wait answers and then, for a found row, at the resolution cadence until
+ * it tunes or its bound passes. A page the interceptor was never installed on answers false.
  * @param page - The Puppeteer page object.
  * @returns True when the interceptor resolved the tune.
  */
@@ -913,6 +941,57 @@ async function readDirectTuneResolved(page: Page): Promise<boolean> {
   });
 }
 
+// What the in-page fetch interceptor saw of the page's live playlist requests: the channel the page opened on, and the channel the last request sent on to Hulu
+// carried, each null until a request has shown it.
+interface PlaylistChannels {
+
+  readonly opening: Nullable<string>;
+  readonly sent: Nullable<string>;
+}
+
+/**
+ * Confirms that the click path's clicks drew a playlist request for the row's own channel, from the interceptor's record of what it sent on to Hulu. The page
+ * asks for the channel it opened on as it loads, and the release that precedes the clicks sends that request on unmodified, so a click Hulu swallowed leaves
+ * that channel playing under the tune's name. A row whose channel the guide's data identified is confirmed by its id, which also holds when the row is the
+ * channel the page opened on and the click drew no request of its own. A row it never identified is confirmed by a request for any channel other than the one
+ * the page opened on, so an unidentified row that is itself the channel the page opened on cannot be confirmed and its tune fails: nothing here tells that
+ * row's playing channel from clicks Hulu swallowed. A page with no interceptor has no record to read, so its click is accepted unread. A read that fails
+ * answers nothing, and the confirmation asks again.
+ * @param page - The Puppeteer page object.
+ * @param expected - The row's own channel id as the guide's data filed it before the clicks, or null for a row it never identified.
+ * @returns True when the last playlist request sent on carries the row's channel, or when the page holds no interceptor to ask.
+ */
+async function confirmClickedChannel(page: Page, expected: Nullable<string>): Promise<boolean> {
+
+  const streamSignal = getStreamSignal();
+  const confirmed = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: CLICK_CONFIRM_BOUND_MS, read: async (): Promise<boolean> => {
+
+    const channels = await evaluateWithAbort(page, (): Nullable<PlaylistChannels> => {
+
+      const reader = (window as unknown as Record<string, unknown>)["__prismcastPlaylistChannels"];
+
+      return (typeof reader === "function") ? (reader as () => PlaylistChannels)() : null;
+    }).catch((): undefined => undefined);
+
+    if(channels === undefined) {
+
+      return false;
+    }
+
+    if(!channels) {
+
+      return true;
+    }
+
+    return (channels.sent !== null) && (expected ? (channels.sent === expected) : (channels.sent !== channels.opening));
+  }, signal: streamSignal, until: (answer: boolean): boolean => answer });
+
+  // A wait the tune's stream ended leaves on the stream's reason, so no further click follows a stopped stream.
+  streamSignal?.throwIfAborted();
+
+  return confirmed.status === "satisfied";
+}
+
 /**
  * Attempts a fast-path tune by either injecting UUID+EAB from the unified cache into the in-page interceptor, or detecting that the interceptor has already
  * self-resolved from in-page API data. Two resolution mechanisms handle different channel types:
@@ -922,7 +1001,7 @@ async function readDirectTuneResolved(page: Page): Promise<boolean> {
  *    self-resolve by name for these, so external injection is the only path.
  * 2. Self-resolution detection: queries __prismcastIsDirectTuneResolved to check if the interceptor already captured UUID+EAB from the expanded
  *    Details+Listing API responses and resolved the playlist autonomously. Primary mechanism for non-affiliate channels on cold cache, where the interceptor's
- *    in-page name matching succeeds before the guide grid completes binary search.
+ *    in-page name matching succeeds once the expanded details response arrives, which a found row waits for.
  *
  * On success, dismisses the guide overlay and waits in the page for it to stop covering the player, so the video player is visible for capture.
  * @param page - The Puppeteer page object.
@@ -1038,9 +1117,9 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
 }
 
 /**
- * Releases the held playlist request in the in-page fetch interceptor, reverting to the click-based flow. Called when tryFastPathTune returns false (neither
- * server-side injection nor interceptor self-resolution succeeded). Sets holdActive to false in the interceptor so subsequent playlist requests from the play
- * button click follow the affiliate capture path ([HULU-CACHE]).
+ * Releases the held playlist request in the in-page fetch interceptor, reverting to the click-based flow. Called once a found row's wait for its channel has
+ * passed its bound with neither server-side injection nor interceptor self-resolution succeeding. Sets holdActive to false in the interceptor so subsequent
+ * playlist requests from the play button click follow the affiliate capture path ([HULU-CACHE]).
  * @param page - The Puppeteer page object.
  */
 async function releaseHeldPlaylist(page: Page): Promise<void> {
@@ -1355,8 +1434,9 @@ async function waitForGuideRows(page: Page, options: GuideRowsWaitOptions = {}):
  * 3. Check the unified cache for a row number direct-scroll shortcut, a row found there going straight on to step 6
  * 4. Binary search: scroll to the midpoint row, read rendered channels (caching row numbers), check for exact match or infer local affiliate
  * 5. If binary search fails, linear scan from top to bottom as a universal fallback
- * 6. Attempt a fast-path direct tune via tryFastPathTune once more, with the cache entry the guide's data and any search have filled; on success, return
- *    immediately, skipping steps 7 and 8, and otherwise release the held playlist, which the shortcut's row and the search's alike meet before the click
+ * 6. Attempt a fast-path direct tune via tryFastPathTune again, with the cache entry the guide's data and any search have filled, asking until it tunes or
+ *    IDENTIFY_BOUND_MS passes; on success, return immediately, skipping steps 7 and 8, and otherwise release the held playlist, which the shortcut's row and
+ *    the search's alike meet before the click
  * 7. Click the on-now program cell (`.LiveGuideProgram--first`) in the target channel's row to open the playback overlay
  * 8. If playSelector is provided, wait for and click the play button to start live playback
  * @param page - The Puppeteer page object.
@@ -1406,22 +1486,32 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   /* Every row the tune finds, through the cached-row shortcut or the search, ends here, so a found row meets the fast path and the playlist release alike. Fast
    * path: attempt a direct tune via unified cache injection or interceptor self-resolution detection. The Channels tab click (before the search) triggers full
-   * Details+Listing API responses. For non-affiliates, the in-page interceptor may have self-resolved from those responses since the rows wait read it
-   * (capturing UUID+EAB and swapping the playlist autonomously). For channels where the interceptor hasn't self-resolved, the unified cache provides UUID+EAB
-   * for injection. Either path avoids the redundant on-now cell click. Note: for affiliates, the inference block below may have already called
+   * Details+Listing API responses. For non-affiliates, the in-page interceptor self-resolves from those responses (capturing UUID+EAB and swapping the playlist
+   * autonomously). For channels where the interceptor cannot self-resolve, the unified cache provides UUID+EAB for injection. Either path avoids the on-now
+   * cell click. A row is usually found before those responses arrive, so the fast path is asked again at the resolution cadence until it tunes or
+   * IDENTIFY_BOUND_MS passes...giving up at the first miss would release the page's request for the channel it opened on and leave the tune to the clicks
+   * alone. Each miss returns without side effects, so asking again costs a read. Note: for affiliates, the inference block below may have already called
    * tryFastPathTune with the same entry - that call is redundant here but harmless (~10ms), and avoiding it with a flag would create a fragile coupling to the
    * inference block.
    */
   const tuneFoundRow = async (rowName: string): Promise<ChannelSelectorResult> => {
 
-    if(await tryFastPathTune(page, findHuluChannelEntry(normalizedName), channelName)) {
+    const streamSignal = getStreamSignal();
+    const identified = await pollUntil({ cadenceMs: RESOLUTION_CADENCE_MS, ceilingMs: IDENTIFY_BOUND_MS,
+      read: async (): Promise<boolean> => tryFastPathTune(page, findHuluChannelEntry(normalizedName), channelName), signal: streamSignal,
+      until: (tuned: boolean): boolean => tuned });
+
+    // A wait the tune's stream ended leaves on the stream's reason, so no release and no click follow a stopped stream.
+    streamSignal?.throwIfAborted();
+
+    if(identified.status === "satisfied") {
 
       return { success: true };
     }
 
-    // Release the held playlist before falling through to the click path. Neither tryFastPathTune nor the inference block calls releaseHeldPlaylist - they
-    // either inject successfully (resolving the held playlist directly) or return false without side effects. The release is a no-op if the hold was already
-    // resolved.
+    // Release the held playlist before falling through to the click path, for a channel the guide's data never identified. Neither tryFastPathTune nor the
+    // inference block calls releaseHeldPlaylist - they either inject successfully (resolving the held playlist directly) or return false without side effects.
+    // The release is a no-op if the hold was already resolved.
     await releaseHeldPlaylist(page);
 
     // Click the on-now program cell and wait for the play button, with click retries to handle React hydration timing.
@@ -1905,10 +1995,13 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       // the click-based flow where the playlist should pass through immediately and capture the affiliate UUID via [HULU-CACHE].
       let holdActive = holdPlaylist;
 
-      // Tracks whether the initial page-load playlist request has been seen. When holdActive is false (cold affiliate guide grid click fallback), the first live
-      // playlist request carries the previously-playing channel's UUID - not the target's. We skip that one and only capture from subsequent requests, which
-      // are triggered by the guide grid's play button click and carry the correct affiliate UUID.
-      let initialPlaylistSeen = false;
+      // The channel the page opened on: the channel_id of the first live playlist request the page makes, whenever it arrives. The page asks for that channel on
+      // its own as it loads, and asks more than once, so a request carrying this id after the hold is released is still the page's own, and only a request
+      // carrying another id is the one the guide grid's play button click drew.
+      let openingChannelId: Nullable<string> = null;
+
+      // The channel_id of the last live playlist request sent on to Hulu, as it was sent: the target's after a swap, and the request's own on a pass-through.
+      let sentChannelId: Nullable<string> = null;
 
       // eslint-disable-next-line no-console
       console.log("[HULU-DIAG] Fetch interceptor installed (" + ((uuid && eab) ? "warm" : "cold") + ")." + (uuid ? " uuid=" + uuid + " eab=" + (eab || "pending") : ""));
@@ -1999,6 +2092,10 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       // again once the wait answers and after it finds the target channel - if the interceptor already handled the tune, the search and the on-now cell click
       // are redundant and can be skipped.
       (window as unknown as Record<string, unknown>)["__prismcastIsDirectTuneResolved"] = (): boolean => directTuneResolved;
+
+      // Query endpoint for the click path's confirmation: the channel the page opened on and the channel the last playlist request sent on carried, which
+      // together say whether the clicks drew a request of their own.
+      (window as unknown as Record<string, unknown>)["__prismcastPlaylistChannels"] = (): PlaylistChannels => ({ opening: openingChannelId, sent: sentChannelId });
 
       // In-page EAB map built dynamically from listing API responses. On the first cold tune, cachedEabs is empty (no pre-computed data from Node.js), so this
       // map is the sole source of expansion data for details API requests. Populated asynchronously when the first listing response arrives.
@@ -2160,6 +2257,20 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
         return null;
       }
 
+      // Reads the channel a live playlist request's body asks for, and answers null for any other request and for a body that does not parse.
+      function readLiveChannelId(bodyText: Nullable<string>): Nullable<string> {
+
+        try {
+
+          const body = JSON.parse(bodyText ?? "") as Record<string, unknown>;
+
+          return ((body["play_intent"] === "live") && (typeof body["channel_id"] === "string")) ? body["channel_id"] : null;
+        } catch {
+
+          return null;
+        }
+      }
+
       // Sends a fetch request with a modified body, reconstructing the request from a URL string when the input is a Request object. Using input.url as a
       // string sidesteps the Fetch spec's body-lock check - getBodyText() locked the ReadableStream via input.clone().text(), and the spec checks lock status
       // on the first argument BEFORE applying init overrides, causing a TypeError even though we provide a replacement body.
@@ -2295,7 +2406,14 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
           // enabled, this holds the playlist request until either: (1) the guide grid strategy injects UUID+EAB via __prismcastResolveDirectTune (fast path), or
           // (2) the in-page listing/details parsers capture both values from the guide grid's Channels tab expansion, or (3) the 8-second timeout expires and the
           // interceptor returns a 503 (safety net). When holdActive is false (set by __prismcastReleasePlaylist after fast-path failure), the playlist passes
-          // through with affiliate UUID capture for the click fallback.
+          // through with affiliate UUID capture for the click fallback. The request's body is read once as it arrives, ahead of the hold, so the page's own
+          // request is known by its channel however long it is then held, and every path below works from that one read. A body that cannot be read is no
+          // body, which every path below already answers.
+          const playlistBody = await getBodyText(input, init).catch((): null => null);
+          const arrivingChannelId = readLiveChannelId(playlistBody);
+
+          openingChannelId ??= arrivingChannelId;
+
           if(holdActive) {
 
             await Promise.race([ directTunePromise, inPageTimeout(8000) ]);
@@ -2305,34 +2423,22 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
             // Affiliate guide grid click fallback: holdActive was set to false by __prismcastReleasePlaylist, or was never enabled. The guide grid handles channel
             // selection via clicking, and Hulu's app fires this playlist request with the affiliate's channel_id. Capture it and emit a console signal so the
-            // server-side listener can cache it under the channelSelector key for warm direct tuning on subsequent tunes.
+            // server-side listener can cache it under the channelSelector key for warm direct tuning on subsequent tunes. A request for the channel the page opened
+            // on is the page's own, released from the hold or repeated after it, and names no channel the click chose, so it is never cached under the target.
             if(!holdActive) {
 
-              const affiliateBody = await getBodyText(input, init);
+              if(arrivingChannelId && (arrivingChannelId !== openingChannelId)) {
 
-              if(affiliateBody) {
+                // eslint-disable-next-line no-console
+                console.log("[HULU-CACHE] " + targetName + "=" + arrivingChannelId);
+              }
 
-                try {
+              sentChannelId = arrivingChannelId ?? sentChannelId;
 
-                  const bodyObj = JSON.parse(affiliateBody) as Record<string, unknown>;
-
-                  if((bodyObj["play_intent"] === "live") && (typeof bodyObj["channel_id"] === "string")) {
-
-                    if(initialPlaylistSeen) {
-
-                      // eslint-disable-next-line no-console
-                      console.log("[HULU-CACHE] " + targetName + "=" + bodyObj["channel_id"]);
-                    }
-
-                    initialPlaylistSeen = true;
-                  }
-                } catch {
-
-                  // Body parse error - skip capture.
-                }
+              if(playlistBody) {
 
                 // Must use fetchWithBody - getBodyText may have locked the Request's ReadableStream via clone().
-                return fetchWithBody(input, init, affiliateBody);
+                return fetchWithBody(input, init, playlistBody);
               }
 
               return originalFetch(input, init);
@@ -2344,13 +2450,11 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
             return new Response("", { status: 503 });
           }
 
-          const bodyText = await getBodyText(input, init);
-
-          if(bodyText) {
+          if(playlistBody) {
 
             try {
 
-              const bodyObj = JSON.parse(bodyText) as Record<string, unknown>;
+              const bodyObj = JSON.parse(playlistBody) as Record<string, unknown>;
 
               if(bodyObj["play_intent"] === "live") {
 
@@ -2358,6 +2462,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
                 bodyObj["channel_id"] = uuid;
                 bodyObj["content_eab_id"] = eab;
+                sentChannelId = uuid;
 
                 // eslint-disable-next-line no-console
                 console.log("[HULU-DIAG] Playlist swapped: channel_id " + originalChannelId + " -> " + uuid + ", eab -> " + eab);

@@ -130,6 +130,9 @@ interface GuidePageOptions {
 
   readonly panelEmpty?: boolean;
   readonly playNeverShows?: boolean;
+
+  // What the interceptor saw of the page's playlist requests, which the click path's confirmation reads. Without it the page answers as one with no interceptor.
+  readonly playlistChannels?: { readonly opening: Nullable<string>; readonly sent: Nullable<string> };
   readonly profileScreen?: "clears" | "stays";
   readonly rejectFirstWaits?: readonly string[];
   readonly resolveReadFailures?: number;
@@ -334,6 +337,13 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
       sequence.push("release");
 
       return undefined;
+    }
+
+    // The click path's confirmation, recognized by the interceptor's record it asks for: the channels the stub was told the interceptor saw, or nothing, which
+    // is a page with no interceptor to ask.
+    if(source.includes("__prismcastPlaylistChannels")) {
+
+      return options.playlistChannels ?? null;
     }
 
     // The frame wait before the play click, recognized by the frame request it makes, which answers at once.
@@ -670,6 +680,66 @@ describe("warm guide cache shortcut", () => {
     assert.ok(captured.some((message) => message.includes("onNowCell=present") && message.includes("reactHydrated=yes")), "the warning reports what that read found");
   });
 
+  test("fails a tune whose clicks drew no playlist request for the row's channel, after every click attempt", async (t) => {
+
+    /* The release that precedes the clicks sends the page's own request for the channel it opened on, so clicks Hulu swallows leave that channel playing under
+     * the tune's name. The interceptor's record still names the opening channel as the last one sent, so each attempt counts as a miss and the tune ends on a
+     * failure that names it, where a tune that trusted the click would report the wrong channel as a success.
+     */
+    mockPagePauses(t);
+
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "opening-channel" } });
+
+    // The identification wait and each attempt's confirmation run to their bounds here, which together pass the span the settle steps through on its own.
+    const result = await settleOnMockTimers(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)),
+      { maxSteps: 120, timers: t.mock.timers });
+
+    assert.equal(result.success, false, "the tune ends on the channel Hulu never switched to");
+    assert.match(String(result.reason), /did not switch to zulu/, "and its reason names the switch that never came");
+    assert.deepEqual(guide.locates, [ "zulu", "zulu", "zulu", "zulu" ], "each click attempt reads the cell, and the diagnostics read it once more");
+  });
+
+  test("accepts clicks that drew a playlist request for a channel other than the one the page opened on", async (t) => {
+
+    // The row's channel was never identified, so the request the clicks drew is known only as one the page did not make on its own.
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "clicked-channel" } });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+
+    assert.equal(result.success, true, "the tune ends on the click's own request");
+    assert.deepEqual(guide.locates, ["zulu"], "after a single click attempt");
+  });
+
+  test("accepts an identified row that is the channel the page opened on, by the row's own identifier", async (t) => {
+
+    // The guide's data named the row's channel, and the page opened on that same channel, so the click draws no request of its own and the request the release
+    // sent on already carries the row's identifier. Read against the opening channel alone, this tune would be refused while its channel plays.
+    await fileIdentifier("Zulu", "uuid-zulu");
+
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "uuid-zulu", sent: "uuid-zulu" } });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+
+    assert.equal(result.success, true, "the tune ends on the request that carries the row's identifier");
+    assert.deepEqual(guide.locates, ["zulu"], "after a single click attempt");
+  });
+
+  test("fails a tune whose clicks drew a request for a channel other than the identified row's", async (t) => {
+
+    // The guide's data named the row's channel, and the request the clicks drew carries another channel that is not the one the page opened on, which is a
+    // click that landed on the wrong row. Read against the opening channel alone, that channel would play under the tune's name.
+    await fileIdentifier("Zulu", "uuid-zulu");
+
+    mockPagePauses(t);
+
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { playlistChannels: { opening: "opening-channel", sent: "uuid-other" } });
+    const result = await settleOnMockTimers(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)),
+      { maxSteps: 120, timers: t.mock.timers });
+
+    assert.equal(result.success, false, "the tune ends on the channel its row never got");
+    assert.match(String(result.reason), /did not switch to zulu/, "and its reason names the switch that never came");
+  });
+
   test("releases the held playlist before the remembered row's click", async (t) => {
 
     // A tune that finds its channel at its remembered position ends as a searched tune does: the fast path first, then the held playlist released, then the
@@ -709,6 +779,93 @@ describe("cold tune fast path", () => {
     assert.equal(guide.releases(), 0, "a resolved playlist is never released back to the click flow");
     assert.deepEqual(guide.locates, [], "no on-now cell is looked up once the tune is resolved");
     assert.deepEqual(guide.clicks, [TAB_CENTER], "the tab that opened the guide is the only click; no second tab click and no cell click follow the resolution");
+  });
+
+  test("waits for the interceptor to identify a found row's channel, skipping the release and the click", async (t) => {
+
+    /* The rows render from the guide's listing before the details response that names each channel arrives, so a row is found while the interceptor still holds
+     * the page's request for the channel it opened on. A release at that moment plays that channel unless the clicks land, so the tune asks the fast path again
+     * until the interceptor has swapped the request. Here the interceptor resolves only once a read of it has missed after the search's scroll, wherever on
+     * the mocked clock that falls, so the tune that ends resolved asked again after a miss, and the release and the click are asserted by their absence.
+     */
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+
+    let readsAtScroll: number | undefined;
+
+    const resolveAfterMiss = (): void => {
+
+      if(guide.scrolls.length > 0) {
+
+        readsAtScroll ??= guide.resolveChecks();
+
+        if(guide.resolveChecks() > readsAtScroll) {
+
+          guide.setSelfResolved(true);
+
+          return;
+        }
+      }
+
+      setTimeout(resolveAfterMiss, 1);
+    };
+
+    resolveAfterMiss();
+
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+
+    assert.equal(result.success, true, "the tune ends on the interceptor's resolution");
+    assert.ok(guide.scrolls.length > 0, "the search found the row before the interceptor resolved");
+    assert.equal(guide.releases(), 0, "the held playlist is never released while its channel can still be identified");
+    assert.deepEqual(guide.locates, [], "and no on-now cell is looked up for a tune the interceptor resolved");
+  });
+
+  test("releases the held playlist and clicks once a found row's channel stays unidentified to the bound", async (t) => {
+
+    // A channel the guide's data never names is still tuned by its row's click, after the wait for its identification has run its full bound.
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+    const foundAt = guide.scrollReads.at(-1)?.at ?? assert.fail("the search read the guide");
+
+    assert.equal(result.success, true, "the tune ends on the row's click");
+    assert.equal(guide.releases(), 1, "the held playlist is released once");
+    assert.ok((guide.clickTimes.at(-1) ?? assert.fail("the tune clicked")) - foundAt >= 3000, "and the click follows the row's finding by the whole bound");
+  });
+
+  test("ends a found row's wait at once with the tune's stream, with no release and no click after it", async (t) => {
+
+    // The wait for a found row's channel runs on the stream's page, so it ends with the tune's stream, and a stopped tune releases nothing and clicks nothing.
+    mockPagePauses(t);
+
+    const stream = new AbortController();
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+
+    registerAbortController("hulu-identify-stream", stream);
+    t.after(() => { unregisterAbortController("hulu-identify-stream"); });
+
+    const tuned = runWithStreamContext({ streamId: "hulu-identify-stream" }, async () => huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+
+    // The clock steps until the search has scrolled to the row, and then half a second into the wait that follows it.
+    for(let step = 0; (step < 50) && (guide.scrolls.length === 0); step++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each step has to settle before the scrolls are read again.
+      await flushMicrotasks();
+
+      t.mock.timers.tick(100);
+    }
+
+    assert.ok(guide.scrolls.length > 0, "precondition: the search found the row");
+
+    await flushMicrotasks();
+    t.mock.timers.tick(500);
+    await flushMicrotasks();
+    stream.abort();
+
+    await assert.rejects(settleOnMockTimers(tuned, { maxSteps: 5, timers: t.mock.timers }), (error: unknown) => error === stream.signal.reason,
+      "the tune left on the stream's reason at once");
+    assert.equal(guide.releases(), 0, "the held playlist is not released for a stopped tune");
+    assert.deepEqual(guide.locates, [], "and no on-now cell is looked up");
   });
 
   test("hands the page the guide and its bound after the Escape that dismisses it, and ends the tune with no pause of its own", async (t) => {
@@ -2337,6 +2494,22 @@ async function heldRead(walkPage: WalkPage, settle: PauseSettle): Promise<Pendin
 async function liveHoldsIdentifier(name: string): Promise<boolean> {
 
   return (await huluProvider.strategy.resolveDirectUrl?.(name, makeWalkPage([]).page)) === HULU_LIVE_URL;
+}
+
+/**
+ * Files a channel's identifier in the live cache the way a tune's page does: through the details response the tune's own listener reads.
+ * @param name - The channel's name as the guide's details name it.
+ * @param id - The channel's identifier.
+ */
+async function fileIdentifier(name: string, id: string): Promise<void> {
+
+  const tunePage = makeWalkPage([]);
+
+  await huluProvider.strategy.resolveDirectUrl?.(name, tunePage.page);
+
+  tunePage.emit("response", detailsResponse([{ id, name }]));
+
+  await flushMicrotasks();
 }
 
 /**
