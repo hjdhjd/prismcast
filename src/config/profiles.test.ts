@@ -156,6 +156,13 @@ describe("getDomainConfig", () => {
 
     assert.equal(getDomainConfig(""), undefined);
   });
+
+  test("answers no entry for a host named after a member every object inherits, so the login opens that URL itself", () => {
+
+    // constructor is the host and the concise domain alike, and every object inherits a member of that name, which a table read by index would answer.
+    assert.equal(getDomainConfig("http://constructor/live"), undefined, "no table answers an inherited member as its entry");
+    assert.equal(resolveLoginPage("http://constructor/live"), "http://constructor/live", "and the login page is the URL itself");
+  });
 });
 
 describe("resolveLoginPage", () => {

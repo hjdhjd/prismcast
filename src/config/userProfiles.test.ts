@@ -354,6 +354,14 @@ describe("validateDomain", () => {
     assert.equal(errors.length, 0, "a subdomain of a builtin root is accepted: " + errors.join(" "));
   });
 
+  test("reports a mapping keyed constructor by its hostname format alone, since no builtin entry is a member every object inherits", () => {
+
+    // The collision check reads the builtin table's own entries, so the constructor every object inherits is no builtin domain for the mapping to collide with.
+    const errors = validateDomain("constructor", {}, noKnownProfiles);
+
+    assert.deepEqual(errors, ["Domain 'constructor': The domain must be a hostname, such as example.com."], "the format line alone, with no collision line");
+  });
+
   test("rejects a profile reference the caller's predicate does not recognize", () => {
 
     const errors = validateDomain("custom-site.example", { profile: "missing-profile" }, (name) => name === "other-profile");

@@ -657,7 +657,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
    * getDomainConfig resolves first by design: a user full-hostname entry wins over a builtin full hostname, which wins over either side's concise domain, so
    * the subdomain mapping applies to the subdomain and the builtin keeps every other host under its root.
    */
-  const collidesWithBuiltin = DOMAIN_CONFIG[domain];
+  const collidesWithBuiltin = ownEntry(DOMAIN_CONFIG, domain);
 
   if(collidesWithBuiltin) {
 

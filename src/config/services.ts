@@ -973,7 +973,7 @@ function readBuiltinDomainField<K extends keyof BuiltinDomainConfig>(url: string
 
   try {
 
-    return DOMAIN_CONFIG[new URL(url).hostname]?.[field] ?? DOMAIN_CONFIG[extractDomain(url)]?.[field];
+    return ownEntry(DOMAIN_CONFIG, new URL(url).hostname)?.[field] ?? ownEntry(DOMAIN_CONFIG, extractDomain(url))?.[field];
   } catch {
 
     return undefined;

@@ -4,7 +4,7 @@
  */
 import { DEFAULT_SITE_PROFILE, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles } from "./sites.ts";
 import type { DomainConfig, ProfileCategory, ProfileResolutionResult, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
-import { LOG, extractDomain } from "../utils/index.ts";
+import { LOG, extractDomain, ownEntry } from "../utils/index.ts";
 import { getUserDomains, getUserProfile, getUserProfiles, isKnownProfile, validateDomain, validateProfile } from "./userProfiles.ts";
 import { CHANNELS } from "../channels/index.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
@@ -130,8 +130,9 @@ function mergeDomainProperties(profile: ResolvedSiteProfile, config: DomainConfi
  * Answers every domain configuration entry a URL matches, first match first, and is the one statement of the lookup order: the user mapping on the URL's full
  * hostname, the builtin row on that hostname, the user mapping on its concise domain as extractDomain reads it, then the builtin row on that domain. A user
  * mapping takes precedence over the builtin row on the same key, and a full-hostname entry like "tv.youtube.com" over the base "youtube.com" entry, so a user
- * can override a subdomain's mapping or a base domain's independently. A URL that does not parse skips the hostname pair. Each call reads every table, one URL
- * parse more than a lookup that stops at its first match, so every reader takes the entries in this one order.
+ * can override a subdomain's mapping or a base domain's independently. A URL that does not parse skips the hostname pair. Each table is read by its own
+ * entries alone, through ownEntry, so a hostname or a domain named after a member every object inherits, such as constructor, matches no entry. Each call
+ * reads every table, one URL parse more than a lookup that stops at its first match, so every reader takes the entries in this one order.
  * @param url - The URL to match.
  * @returns The matching entries in lookup order, empty when none matches.
  */
@@ -140,9 +141,9 @@ function matchDomainConfigs(url: string): DomainConfig[] {
   const userDomains = getUserDomains();
   const hostname = URL.parse(url)?.hostname;
   const conciseDomain = extractDomain(url);
-  const hostnameEntries = (hostname === undefined) ? [] : [ userDomains[hostname], DOMAIN_CONFIG[hostname] ];
+  const hostnameEntries = (hostname === undefined) ? [] : [ ownEntry(userDomains, hostname), ownEntry(DOMAIN_CONFIG, hostname) ];
 
-  return [ ...hostnameEntries, userDomains[conciseDomain], DOMAIN_CONFIG[conciseDomain] ].filter((entry) => entry !== undefined);
+  return [ ...hostnameEntries, ownEntry(userDomains, conciseDomain), ownEntry(DOMAIN_CONFIG, conciseDomain) ].filter((entry) => entry !== undefined);
 }
 
 /**
@@ -253,7 +254,7 @@ export function getProfileForChannel(channel: {
   // embeddedVolumeLock) which provides generic player handling for direct URLs on the same service.
   if((profile.channelSelection.strategy !== "none") && !channel.channelSelector && channel.url) {
 
-    const conciseConfig = DOMAIN_CONFIG[extractDomain(channel.url)];
+    const conciseConfig = ownEntry(DOMAIN_CONFIG, extractDomain(channel.url));
 
     if(conciseConfig?.profile && (conciseConfig.profile !== profileName)) {
 
