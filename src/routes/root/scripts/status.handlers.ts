@@ -34,6 +34,7 @@ import { BITRATE_MODE_LABELS, BITS_PER_MEGABIT, RESOLUTION_LABELS, formatCapture
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
 import type { LoginAlertView, LoginCheckView } from "../loginAlert.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
+import { MAIN_TAB_GROUP } from "../tabGroups.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
 
@@ -252,6 +253,7 @@ export const HANDLER_CONSTANTS: readonly { readonly name: string; readonly value
   { name: "BITS_PER_MEGABIT", value: BITS_PER_MEGABIT },
   { name: "HARDWARE_ACCELERATION_GLYPH", value: HARDWARE_ACCELERATION_GLYPH },
   { name: "HARDWARE_ACCELERATION_TITLE", value: HARDWARE_ACCELERATION_TITLE },
+  { name: "MAIN_TAB_GROUP", value: MAIN_TAB_GROUP },
   { name: "captureSurfaceReasonLabels", value: captureSurfaceReasonLabels },
   { name: "clientTypeLabels", value: clientTypeLabels },
   { name: "healthColorVars", value: healthColorVars },
@@ -1305,11 +1307,11 @@ function handleVisibilityChange(ctx: HandlerContext, reconnect: () => void): voi
     ctx.state.hiddenSince = 0;
     reconnect();
 
-    const activeTab = ctx.document.querySelector(".tab-btn.active");
+    const activeTab = ctx.document.documentElement.getAttribute(MAIN_TAB_GROUP.attribute);
 
     if(activeTab) {
 
-      ctx.document.dispatchEvent(new CustomEvent("tabactivated", { detail: { category: activeTab.getAttribute("data-category") } }));
+      ctx.document.dispatchEvent(new CustomEvent("tabactivated", { detail: { category: activeTab } }));
     }
   } else {
 

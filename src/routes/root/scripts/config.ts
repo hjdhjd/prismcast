@@ -5,6 +5,7 @@
 import { PENDING_PATH_ATTRIBUTE, RESTART_SETTINGS_SENTENCE, SAVE_SETTINGS_LABEL } from "../../config/vocabulary.ts";
 import { generatePlaceAnchoredDeclaration, generateRankingDetailDeclaration, generateSourcesViewWordsDeclaration } from "../../config/channels/editor.ts";
 import { ACTIONS } from "../../clientActions.ts";
+import { CONFIG_SUBTAB_GROUP } from "../tabGroups.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../../config/presets.ts";
 import { generateLeaveNoticeLabelDeclaration } from "../../config/channels/servicesPanel.ts";
 
@@ -765,18 +766,13 @@ export function generateConfigSubtabScript(): string {
     "    return isValid;",
     "  }",
 
-    // Subtab switching via the shared factory. The onSwitch callback handles the config-specific behavior of hiding settings buttons on the backup subtab.
+    // Subtab switching via the shared factory. The stylesheet hides the settings buttons on the backup subtab from the same root attribute.
     "  const switchSubtab = createSubtabSwitcher({",
+    "    attribute: '" + CONFIG_SUBTAB_GROUP.attribute + "',",
     "    btnSelector: '.subtab-btn',",
     "    dataAttr: 'data-subtab',",
     "    hashFn: (s) => '#config/' + s,",
-    "    onSwitch: (subtab) => {",
-    "      const settingsButtons = document.getElementById('settings-buttons');",
-    "      if(settingsButtons) settingsButtons.style.display = (subtab === 'backup') ? 'none' : 'flex';",
-    "    },",
-    "    panelPrefix: 'subtab-',",
-    "    panelSelector: '.subtab-panel',",
-    "    storageKey: 'prismcast-config-subtab'",
+    "    storageKey: '" + CONFIG_SUBTAB_GROUP.storageKey + "'",
     "  });",
     "  window.switchConfigSubtab = switchSubtab;",
 
@@ -2734,15 +2730,6 @@ export function generateConfigSubtabScript(): string {
     "    hidden.value = JSON.stringify(values);",
     "    updateModifiedIndicator(hidden);",
     "  };",
-
-    // Initialize subtab on load: hash > localStorage > default.
-    "  initSubtab({",
-    "    btnSelector: '.subtab-btn',",
-    "    dataAttr: 'data-subtab',",
-    "    hashVar: window.initialHashSubtab,",
-    "    storageKey: 'prismcast-config-subtab',",
-    "    switchFn: switchSubtab",
-    "  });",
 
     /* Action registrations. Each binds an ACTIONS name to a window-exposed handler defined above; the project-wide dispatcher in shared.ts looks up the handler
      * by name when a click / change / keydown / submit event lands on a matching [data-<event>-action] element. The event mechanics a trigger always needs

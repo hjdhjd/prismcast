@@ -2,14 +2,15 @@
  *
  * content.ts: Tab content HTML generators for the PrismCast landing page.
  */
+import { CHANNELS_SUBTABS, CONFIG_SUBTABS } from "./tabGroups.ts";
 import { REACTIVITY_BADGES, RESTART_TIMING, SAVE_SETTINGS_LABEL } from "../config/vocabulary.ts";
 import { collectPendingSettings, generateAdvancedTabContent, generateChannelsPanel, generateCustomProfilesPanel, generateProfileWizardModal,
   generateServicesPanel, generateSettingsFormFooter, generateSettingsTabContent } from "../config/index.ts";
-import { getEnvOverrides, getUITabs } from "../../config/userConfig.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
 import { escapeHtml } from "../../utils/index.ts";
+import { getEnvOverrides } from "../../config/userConfig.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
 // A sentence naming several services lists them as English does, "A and B" or "A, B, and C", so every such note joins its names through this one formatter.
@@ -954,15 +955,15 @@ export function generateChannelsTabContent(): string {
 
   return [
 
-    // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs.
+    // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs. Each button renders unselected, because the root element
+    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected.
     "<div class=\"channels-subtab-bar\" role=\"tablist\">",
-    "<button type=\"button\" class=\"channels-subtab-btn active\" data-channels-subtab=\"channels\" role=\"tab\" aria-selected=\"true\">Channels</button>",
-    "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"services\" role=\"tab\" aria-selected=\"false\">Services</button>",
-    "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"custom-profiles\" role=\"tab\" aria-selected=\"false\">Custom Profiles</button>",
+    ...CHANNELS_SUBTABS.map((tab) => "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"" + tab.id +
+      "\" role=\"tab\" aria-selected=\"false\">" + tab.label + "</button>"),
     "</div>",
 
-    // Channels subtab panel (default active).
-    "<div id=\"channels-subtab-channels\" class=\"channels-subtab-panel active\">",
+    // Channels subtab panel.
+    "<div id=\"channels-subtab-channels\" class=\"channels-subtab-panel\">",
     "<div class=\"section\">",
     generateChannelsPanel(),
     "</div>",
@@ -1188,8 +1189,6 @@ export function generateLogsContent(): string {
  */
 export function generateConfigContent(): string {
 
-  const tabs = getUITabs();
-
   /* The environment overrides and the pending view are each resolved once here and handed to every generator below in one context. The generators render a
    * disabled field and a badge for each setting the environment owns, and a marker for each saved setting the running process has not taken, so resolving
    * either per generator - or per advanced section, as the pass-through would do - would walk CONFIG_METADATA, process.env and the configuration gap once per
@@ -1208,29 +1207,23 @@ export function generateConfigContent(): string {
     lines.push("</div>");
   }
 
-  // Subtab bar: Settings tabs plus Backup.
+  // Subtab bar: Settings tabs plus Backup. Each button renders unselected, because the root element carries the selection, the stylesheet marks the selected
+  // button from it, and the subtab switcher sets aria-selected.
   lines.push("<div class=\"subtab-bar\" role=\"tablist\">");
 
-  let isFirst = true;
+  for(const tab of CONFIG_SUBTABS) {
 
-  for(const tab of tabs) {
-
-    const activeClass = isFirst ? " active" : "";
-    const ariaSelected = isFirst ? "true" : "false";
-
-    lines.push("<button type=\"button\" class=\"subtab-btn" + activeClass + "\" data-subtab=\"" + escapeHtml(tab.id) + "\" role=\"tab\" aria-selected=\"" +
-      ariaSelected + "\">" + escapeHtml(tab.displayName) + "</button>");
-    isFirst = false;
+    lines.push("<button type=\"button\" class=\"subtab-btn\" data-subtab=\"" + escapeHtml(tab.id) + "\" role=\"tab\" aria-selected=\"false\">" +
+      escapeHtml(tab.label) + "</button>");
   }
 
-  lines.push("<button type=\"button\" class=\"subtab-btn\" data-subtab=\"backup\" role=\"tab\" aria-selected=\"false\">Backup</button>");
   lines.push("</div>");
 
   // Start the settings form (wraps the settings and advanced subtabs, not backup).
   lines.push("<form id=\"settings-form\" data-submit-action=\"" + ACTIONS.submitSettingsForm + "\" data-submit-prevent-default>");
 
-  // Settings subtab panel with non-collapsible section headers (default active subtab).
-  lines.push("<div id=\"subtab-settings\" class=\"subtab-panel active\" role=\"tabpanel\">");
+  // Settings subtab panel with non-collapsible section headers.
+  lines.push("<div id=\"subtab-settings\" class=\"subtab-panel\" role=\"tabpanel\">");
   lines.push(generateSettingsTabContent(context));
   lines.push("</div>");
 
@@ -1239,8 +1232,9 @@ export function generateConfigContent(): string {
   lines.push(generateAdvancedTabContent(context));
   lines.push("</div>");
 
-  // Settings buttons (hidden on Backup subtab). The Save label is the same in every mode, because each field's badge carries when a save of it takes effect.
-  lines.push("<div id=\"settings-buttons\" class=\"button-row\" style=\"display: flex;\">");
+  // Settings buttons, which the stylesheet hides on the Backup subtab. The Save label is the same in every mode, because each field's badge carries when a save
+  // of it takes effect.
+  lines.push("<div id=\"settings-buttons\" class=\"button-row\">");
   lines.push("<button type=\"submit\" class=\"btn btn-primary\" id=\"save-btn\">" + escapeHtml(SAVE_SETTINGS_LABEL) + "</button>");
   lines.push("<button type=\"button\" class=\"btn btn-danger\" data-click-action=\"" + ACTIONS.resetAllToDefaults + "\">Reset All to Defaults</button>");
   lines.push("</div>");

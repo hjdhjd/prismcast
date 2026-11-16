@@ -11,8 +11,8 @@
  * Fox/FoxOne-class bugs (variant resolution, service-order interaction, identity-vs-binding edits) would surface first.
  *
  * The harness loads the full landing page through the production bootApp listener, then selectively executes both shared.ts (because channels.ts depends on its
- * window.* utilities like createWizardController, channelTable, processServiceDisplays, initSubtab, showToast) and channels.ts itself. status.ts is NOT executed
- * because happy-dom does not implement EventSource; config.ts is also skipped to keep the namespace under test focused on channels.ts.
+ * window.* utilities like createWizardController, channelTable, processServiceDisplays, createSubtabSwitcher, showToast) and channels.ts itself. status.ts is NOT
+ * executed because happy-dom does not implement EventSource; config.ts is also skipped to keep the namespace under test focused on channels.ts.
  *
  * Pattern guidance for adding tests:
  *
@@ -142,13 +142,13 @@ function getDisplay(ctx: DisposableDomTestContext, id: string): string {
 }
 
 /**
- * Shows the Channels tab's panel, which the served page leaves hidden behind the Overview, so a modal inside it reads as rendered. The tab script does not run in this
- * suite, so the row moves the classes switchTab moves.
+ * Shows the Channels tab's panel, which a fresh visit leaves hidden behind the Overview, so a modal inside it reads as rendered. The tab script does not run in this
+ * suite, so the row sets the root attribute switchTab sets.
  * @param ctx - The DOM test context.
  */
 function showChannelsPanel(ctx: DisposableDomTestContext): void {
 
-  ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+  ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
 }
 
 /**
@@ -2229,10 +2229,8 @@ describe("channels.ts: the modals on the page's modal stack", () => {
 
     await using ctx = await setupChannelsRuntime();
 
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active');");
-    ctx.evaluate("document.getElementById('panel-channels').classList.add('active');");
-    ctx.evaluate("document.getElementById('channels-subtab-channels').classList.remove('active');");
-    ctx.evaluate("document.getElementById('channels-subtab-custom-profiles').classList.add('active');");
+    showChannelsPanel(ctx);
+    ctx.evaluate("document.documentElement.setAttribute('data-active-channels-subtab', 'custom-profiles');");
     ctx.evaluate("window.modalDialog.open(document.getElementById('test-modal'));");
 
     pressKey(ctx, "Escape");

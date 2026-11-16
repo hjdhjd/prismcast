@@ -3,14 +3,17 @@
  * index.ts: Landing page route for PrismCast.
  */
 import type { Express, Request, Response } from "express";
+import { MAIN_TABS, MAIN_TAB_GROUP, TAB_GROUPS } from "./tabGroups.ts";
 import { checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
 import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabStyles } from "../ui.ts";
+import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript,
+  generateTabStyles } from "../ui.ts";
 import { generateChannelsSubtabScript, generateConfigSubtabScript, generateSharedUtilitiesScript, generateStatusScript } from "./scripts/index.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
+import type { MainTabId } from "./tabGroups.ts";
 import type { VersionInfo } from "../../utils/index.ts";
 import { formatNewStreamsWarning } from "./loginVocabulary.ts";
 import { generateLandingPageStyles } from "./styles.ts";
@@ -197,34 +200,19 @@ export function setupRootEndpoint(app: Express): void {
     const loginAlert = renderLoginAlert(collectLoginAlerts());
 
     // Generate content for each tab.
-    const overviewContent = generateOverviewContent(baseUrl, loginAlert);
-    const channelsContent = generateChannelsTabContent();
-    const logsContent = generateLogsContent();
-    const configContent = generateConfigContent();
-    const apiContent = generateApiReferenceContent();
-    const helpContent = generateHelpContent();
+    const tabContent: Record<MainTabId, string> = {
 
-    // Build the tab bar.
-    const tabBar = [
-      "<div class=\"tab-bar\" role=\"tablist\">",
-      generateTabButton("overview", "Overview", true),
-      generateTabButton("channels", "Channels", false),
-      generateTabButton("logs", "Logs", false),
-      generateTabButton("config", "Configuration", false),
-      generateTabButton("api", "API Reference", false),
-      generateTabButton("help", "Help", false),
-      "</div>"
-    ].join("\n");
+      api: generateApiReferenceContent(),
+      channels: generateChannelsTabContent(),
+      config: generateConfigContent(),
+      help: generateHelpContent(),
+      logs: generateLogsContent(),
+      overview: generateOverviewContent(baseUrl, loginAlert)
+    };
 
-    // Build the tab panels.
-    const tabPanels = [
-      generateTabPanel("overview", overviewContent, true),
-      generateTabPanel("channels", channelsContent, false),
-      generateTabPanel("logs", logsContent, false),
-      generateTabPanel("config", configContent, false),
-      generateTabPanel("api", apiContent, false),
-      generateTabPanel("help", helpContent, false)
-    ].join("\n");
+    // Build the tab bar and the tab panels.
+    const tabBar = [ "<div class=\"tab-bar\" role=\"tablist\">", ...MAIN_TABS.map((tab) => generateTabButton(tab.id, tab.label)), "</div>" ].join("\n");
+    const tabPanels = MAIN_TABS.map((tab) => generateTabPanel(tab.id, tabContent[tab.id])).join("\n");
 
     // Build the page header with logo, title, version, links, and status bar.
     const header = [
@@ -244,7 +232,7 @@ export function setupRootEndpoint(app: Express): void {
     ].join("\n");
 
     // Combine all styles.
-    const styles = [ generateBaseStyles(), generateTabStyles(), generateLandingPageStyles() ].join("\n");
+    const styles = [ generateBaseStyles(), generateTabStyles(MAIN_TAB_GROUP), generateLandingPageStyles() ].join("\n");
 
     // Restart dialog modal HTML. This is rendered hidden and shown via JavaScript when a restart is deferred due to active streams.
     const restartModal = [
@@ -280,16 +268,18 @@ export function setupRootEndpoint(app: Express): void {
       "</div>"
     ].join("\n");
 
-    // Build the body content. The shared utilities script is emitted first so the action dispatcher (and other window.* primitives like showToast,
-    // extractErrorMessage, dropdowns, safe storage, etc.) is installed before any inline script in the body content parses - this is what lets the
-    // log-viewer's inline registerAction calls in content.ts work correctly. All other tab-specific scripts are emitted in the trailing scripts block.
+    /* Build the body content. The tab selection script comes first, so the root element carries every group's selected tab before anything in the body can draw
+     * and the first paint shows the selected tabs. The shared utilities script follows so the action dispatcher (and other window.* primitives like showToast,
+     * extractErrorMessage, dropdowns, safe storage, etc.) is installed before any inline script in the body content parses - this is what lets the
+     * log-viewer's inline registerAction calls in content.ts work correctly. All other tab-specific scripts are emitted in the trailing scripts block.
+     */
     const changelogModal = generateChangelogModal();
-    const bodyContent = [ generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal, generateUpgradePromptModal(), changelogModal,
-      "<div id=\"toast-container\" class=\"toast-container\"></div>" ].join("\n");
+    const bodyContent = [ generateTabSelectionScript(TAB_GROUPS), generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal,
+      generateUpgradePromptModal(), changelogModal, "<div id=\"toast-container\" class=\"toast-container\"></div>" ].join("\n");
 
     // Generate scripts: tab switching, channels and config subtab handling, then status SSE for header updates.
     const scripts = [
-      generateTabScript({ localStorageKey: "prismcast-home-tab" }),
+      generateTabScript({ group: MAIN_TAB_GROUP }),
       generateChannelsSubtabScript(),
       generateConfigSubtabScript(),
       generateStatusScript()

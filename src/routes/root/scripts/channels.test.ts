@@ -33,11 +33,11 @@ describe("generateChannelsSubtabScript", () => {
 
   test("wires the channels subtab switcher with createSubtabSwitcher", () => {
 
-    // The channels subtab uses the createSubtabSwitcher factory from shared.ts. The subtab key is 'prismcast-channels-subtab' and the panels live under the
-    // 'channels-subtab-' prefix.
+    // The channels subtab uses the createSubtabSwitcher factory from shared.ts, with the channels subtab group's root attribute and storage key.
     const script = generateChannelsSubtabScript();
 
     assert.match(script, /createSubtabSwitcher\(\{/);
+    assert.match(script, /attribute:\s*['"]data-active-channels-subtab['"]/);
     assert.match(script, /storageKey:\s*['"]prismcast-channels-subtab['"]/);
     assert.match(script, /window\.switchChannelsSubtab\s*=/);
   });
@@ -184,13 +184,11 @@ describe("generateChannelsSubtabScript", () => {
     assert.match(script, /openSetupWizard\(\)/);
   });
 
-  test("calls initSubtab at the bottom of the IIFE for subtab persistence", () => {
+  test("never resolves the subtab itself, because the selection script chose it before the page drew", () => {
 
-    // initSubtab wires the hash > localStorage > default subtab logic. Same factory used in config.ts but with the channels-specific keys.
     const script = generateChannelsSubtabScript();
 
-    assert.match(script, /initSubtab\(\{/);
-    assert.match(script, /storageKey:\s*['"]prismcast-channels-subtab['"]/);
+    assert.doesNotMatch(script, /initSubtab|initialChannelsHashSubtab/);
   });
 
   test("returns identical output across calls (pure derivation)", () => {

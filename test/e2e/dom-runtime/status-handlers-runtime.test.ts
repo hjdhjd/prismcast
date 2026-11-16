@@ -341,8 +341,8 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
      */
     const names = handlers.HANDLER_CONSTANTS.map((c) => c.name);
 
-    assert.deepEqual(names, [ "BITRATE_MODE_LABELS", "BITS_PER_MEGABIT", "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "captureSurfaceReasonLabels",
-      "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
+    assert.deepEqual(names, [ "BITRATE_MODE_LABELS", "BITS_PER_MEGABIT", "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "MAIN_TAB_GROUP",
+      "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
   });
 
   test("captureSurfaceReasonLabels carries a label for every reason a capture surface can have", () => {
@@ -3055,7 +3055,6 @@ describe("status.handlers: handleVisibilityChange (lifecycle helper)", () => {
      */
     let reconnectCalls = 0;
     const dispatchedEvents: { type: string; detail?: unknown }[] = [];
-    const activeTab = { getAttribute: (n: string): string => (n === "data-category") ? "channels" : "" };
     const fakeDoc = {
 
       dispatchEvent: (event: { detail?: unknown; type: string }): boolean => {
@@ -3064,8 +3063,8 @@ describe("status.handlers: handleVisibilityChange (lifecycle helper)", () => {
 
         return true;
       },
-      hidden: false,
-      querySelector: (sel: string): typeof activeTab | null => (sel === ".tab-btn.active") ? activeTab : null
+      documentElement: { getAttribute: (name: string): string | null => (name === "data-active-tab") ? "channels" : null },
+      hidden: false
     } as unknown as Document;
 
     const harness = makeHandlerContext(fakeDoc, { state: { hiddenSince: Date.now() - 31000 } });
@@ -3076,6 +3075,7 @@ describe("status.handlers: handleVisibilityChange (lifecycle helper)", () => {
     assert.equal(harness.ctx.state.hiddenSince, 0, "hiddenSince must be reset");
     assert.equal(dispatchedEvents.length, 1);
     assert.equal(dispatchedEvents[0]?.type, "tabactivated");
+    assert.deepEqual(dispatchedEvents[0].detail, { category: "channels" }, "the event names the tab the root element selects");
   });
 
   test("returns to visible after <30s hidden: just clears hiddenSince, no reconnect", () => {

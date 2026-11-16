@@ -198,14 +198,14 @@ describe("generateConfigSubtabScript", () => {
     assert.match(script, /Reload the playlist in Channels DVR/);
   });
 
-  test("calls initSubtab at the bottom of the IIFE for subtab persistence", () => {
+  test("wires the config subtab switcher with the config group's root attribute and storage key, and never resolves the subtab itself", () => {
 
-    // initSubtab is called near the end of the setup phase, immediately before the action-registration block, to wire the hash > localStorage > default subtab logic.
-    // The presence of this call indicates the lifecycle is set up.
+    // The selection script chose the subtab before the page drew, so the script hands the switcher the group and leaves the choice where it stands.
     const script = generateConfigSubtabScript();
 
-    assert.match(script, /initSubtab\(\{/);
+    assert.match(script, /attribute:\s*['"]data-active-config-subtab['"]/);
     assert.match(script, /storageKey:\s*['"]prismcast-config-subtab['"]/);
+    assert.doesNotMatch(script, /initSubtab|initialHashSubtab/);
   });
 
   test("returns identical output across calls (pure derivation)", () => {

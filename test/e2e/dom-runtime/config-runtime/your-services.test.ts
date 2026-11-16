@@ -319,7 +319,7 @@ async function giveOwnOrder(ctx: DisposableDomTestContext): Promise<void> {
  */
 async function pickPack(ctx: DisposableDomTestContext, pack: string): Promise<void> {
 
-  ctx.evaluate("document.getElementById('panel-channels').classList.add('active'); window.switchChannelsSubtab('custom-profiles', false);");
+  ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); window.switchChannelsSubtab('custom-profiles', false);");
   ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
     "if(name === 'input') window.harnessInput = element; return element; }; window.startServiceImport(); document.createElement = create; })();");
   ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: [ new File([" + JSON.stringify(pack) + "], 'pack.json', " +
@@ -1090,7 +1090,7 @@ describe("the list control", () => {
       draws: false,
       end: (ctx: DisposableDomTestContext): void => {
 
-        ctx.evaluate("document.getElementById('channels-subtab-services').classList.remove('active'); window.harnessRunFrame();");
+        ctx.evaluate("document.getElementById('channels-subtab-services').style.display = 'none'; window.harnessRunFrame();");
       },
       name: "a subtab hiding"
     },
@@ -1866,11 +1866,16 @@ describe("the record and the save", () => {
 
   test("a wizard's landed save places the Services tab's panel as well, and the hash reaches the tab", async () => {
 
-    await using ctx = await setupPageScripts({ beforeScripts: (page) => { page.evaluate("window.initialChannelsHashSubtab = 'services';"); } });
+    // The selection script reads #channels/services as the Channels tab's Services subtab, and the row records that choice on the root element as the script would.
+    await using ctx = await setupPageScripts({ beforeScripts: (page) => {
+
+      page.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); " +
+        "document.documentElement.setAttribute('data-active-channels-subtab', 'services');");
+    } });
 
     try {
 
-      assert.equal(ctx.evaluate("document.getElementById('channels-subtab-services').classList.contains('active')"), true, "the hash activates the Services panel");
+      assert.equal(ctx.evaluate("window.getComputedStyle(document.getElementById('channels-subtab-services')).display"), "block", "the hash shows the Services panel");
       assert.equal(ctx.evaluate("document.querySelector('[data-channels-subtab=\"services\"]').getAttribute('aria-selected')"), "true", "its button reads selected");
 
       ctx.evaluate("window.openSetupWizard();");

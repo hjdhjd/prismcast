@@ -1004,7 +1004,7 @@ describe("config.ts: window.login", () => {
 
     ctx.evaluate("window.setInterval = () => 0;");
     installFetchSpy(ctx);
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("window.modalDialog.open(document.getElementById('browse-modal'));");
     ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"la-card\" type=\"button\">Log in</button>';");
     ctx.evaluate("window.login.startForService('fios', document.getElementById('la-card'));");

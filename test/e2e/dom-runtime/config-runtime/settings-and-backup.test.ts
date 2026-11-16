@@ -44,19 +44,24 @@ describe("config.ts: subtab initialization", () => {
 
   test("hides #settings-buttons when switching to the backup subtab; shows it on every other subtab", async () => {
 
-    /* The onSwitch callback is the config-specific behavior layered onto the shared switcher: backup subtab is purely informational (no Save button), so the
-     * sticky button row must hide. Every other subtab restores it. Assert both directions so a regression in either branch surfaces here.
+    /* The stylesheet hides the row from the config subtab's root attribute: backup subtab is purely informational (no Save button), so the sticky button row
+     * must hide. Every other subtab restores it. Assert both directions so a regression in either branch surfaces here.
      */
     await using ctx = await setupConfigRuntime();
 
-    // Pre-condition: settings-buttons is rendered with display: flex inline.
-    assert.equal(getDisplay(ctx, "settings-buttons"), "flex", "settings-buttons should start visible (server-rendered display:flex)");
+    // happy-dom keeps an element's computed style until the element or its parent changes, where a browser restyles the page on a change to the root element, so
+    // each read flips an attribute on the row first.
+    const display = (): string => ctx.evaluate("(() => { const row = document.getElementById('settings-buttons'); row.toggleAttribute('data-harness-restyle'); " +
+      "return window.getComputedStyle(row).display; })()") as string;
+
+    // Pre-condition: a fresh visit selects the settings subtab, where the row shows as the flex row its class makes it.
+    assert.equal(display(), "flex", "settings-buttons should start visible");
 
     ctx.evaluate("window.switchConfigSubtab('backup', false)");
-    assert.equal(getDisplay(ctx, "settings-buttons"), "none", "backup subtab must hide the settings-buttons row");
+    assert.equal(display(), "none", "backup subtab must hide the settings-buttons row");
 
     ctx.evaluate("window.switchConfigSubtab('settings', false)");
-    assert.equal(getDisplay(ctx, "settings-buttons"), "flex", "non-backup subtab must restore the settings-buttons row");
+    assert.equal(display(), "flex", "non-backup subtab must restore the settings-buttons row");
   });
 });
 

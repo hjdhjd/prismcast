@@ -87,14 +87,15 @@ describe("generateSharedUtilitiesScript", () => {
     assert.match(script, /method:\s*['"]POST['"]/);
   });
 
-  test("exposes the subtab switcher and initSubtab factories", () => {
+  test("exposes the subtab switcher factory, which records the selection on the root element", () => {
 
-    // createSubtabSwitcher returns a parameterized switch function used by both Config and Channels subtab systems. initSubtab reads hash/localStorage and
-    // delegates to that switch function.
+    // createSubtabSwitcher returns a parameterized switch function used by both Config and Channels subtab systems. The selection script resolves each subtab
+    // before the page draws, so no second resolver exists.
     const script = generateSharedUtilitiesScript();
 
     assert.match(script, /window\.createSubtabSwitcher\s*=/);
-    assert.match(script, /window\.initSubtab\s*=/);
+    assert.match(script, /document\.documentElement\.setAttribute\(config\.attribute, subtab\);/);
+    assert.doesNotMatch(script, /window\.initSubtab\s*=/);
   });
 
   test("exposes window.copyToClipboard with a Clipboard API + execCommand fallback", () => {

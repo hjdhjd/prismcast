@@ -1,23 +1,21 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * hash-navigation.test.ts: Integration coverage for the server side of the URL-hash navigation contract. The server produces stable, URL-independent HTML with
- * source-fixed default-active markers; all hash and tab activation is client-side.
+ * hash-navigation.test.ts: Integration coverage for the server side of the URL-hash navigation contract. The server produces stable, URL-independent HTML that
+ * carries no tab selection; all hash and tab selection is client-side.
  *
- * The server's role in tab/hash activation is structurally NIL. The landing page handler at src/routes/root/index.ts:144
- * builds the tab bar with overview always marked active (the generateTabButton("overview", ..., true) call at src/routes/root/index.ts:159) and emits every tab
- * panel and subtab in source-fixed default-active
- * state. No req.query consultation, no hash hint via header, no server-side variation by URL. Tab and subtab activation is wholly client-side - generateTabScript
- * (in routes/ui.ts) and createSubtabSwitcher (in routes/root/scripts/shared.ts) read window.location.hash on the client and toggle classes accordingly.
+ * The server's role in tab/hash selection is structurally NIL. The landing page handler renders every tab button, subtab button and panel unselected, and emits
+ * the tab selection script (generateTabSelectionScript in routes/ui.ts) as the first thing in the body. That script reads window.location.hash and the saved
+ * choices and records each tab group's selection on the root element before the page draws, and the stylesheet shows the selected panels from there. No
+ * req.query consultation, no hash hint via header, no server-side variation by URL.
  *
- * Therefore the server-side contract is narrow: GET / produces stable, URL-independent HTML carrying the default-active markers; deep-link reload behavior is
- * the client controller's responsibility (out of integration-tier scope; reserved for browser-e2e coverage if/when that tier exists). The tests below assert
- * exactly that:
+ * Therefore the server-side contract is narrow: GET / produces stable, URL-independent HTML with the selection script ahead of every tab; the script's own
+ * choices are unit-tested in src/routes/ui.test.ts. The tests below assert exactly that:
  *
- *   1. Default-active state on GET / - overview tab marked active, all other tabs inactive. Asserts the deterministic baseline.
+ *   1. No tab carries a selection on GET /, and the selection script opens the body ahead of the tab bar. Asserts the deterministic baseline and the ordering
+ *      that lets the first paint show the selected tab.
  *   2. URL query parameters do not influence the response - GET /?tab=channels and GET /?something=else produce HTML byte-identical to GET /. Asserts the guarantee
  *      that the server never interprets hash or query state.
- *   3. Subtab default-active state inside the rendered tabs - channels tab has the "channels" subtab active, config tab has the "settings" subtab active.
- *      Asserts the per-tab subtab convention so a regression that defaulted to a different subtab would surface here, not on a deep-link reload bug report.
+ *   3. No subtab carries a selection inside the rendered tabs - every channels and config subtab button and panel renders unselected.
  *   4. Every tab content generator renders successfully against an empty seed state. Defensive coverage: a content generator that throws on empty data
  *      becomes a 500 on the landing page.
  *
@@ -26,20 +24,20 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import { TAB_GROUPS } from "../../../src/routes/root/tabGroups.ts";
 import assert from "node:assert/strict";
+import { generateTabSelectionScript } from "../../../src/routes/ui.ts";
 
-// The top-level tabs in source order. Overview is the default active. Drives the parameterized "every other tab is inactive" assertion in test 1.
+// The top-level tabs in source order. Drives the parameterized per-tab assertions in tests 1 and 4.
 const TAB_CATEGORIES = [ "overview", "channels", "logs", "config", "api", "help" ] as const;
-const DEFAULT_ACTIVE_TAB = "overview";
 
 describe("GET / - server-side hash/tab navigation contract", () => {
 
-  test("default active state: overview tab carries class active and aria-selected=true; every other tab does not", async () => {
+  test("no tab carries a selection in the served HTML, and the tab selection script opens the body ahead of the tab bar", async () => {
 
-    /* The deterministic baseline. The landing page handler builds the tab bar by calling generateTabButton(category, label, isActive). Only overview is invoked
-     * with isActive=true. Test asserts that contract structurally: for each of the 6 tabs, locate its <button> via data-category and assert its class and
-     * aria-selected reflect the correct default-active state. A regression that defaulted to a different tab (or marked multiple tabs active) would surface
-     * here as the unexpected tab carrying the active marker.
+    /* The deterministic baseline. The landing page renders every tab button unselected, because the selection lives on the root element, which the tab
+     * selection script sets from the address and the saved choice. That script must be the first thing in the body, so the root element carries the selection
+     * before any tab content can draw...a script placed after the tab bar or the panels would let a page that loads slowly show the Overview first.
      */
     await using ctx = await createIntegrationContext();
 
@@ -61,11 +59,15 @@ describe("GET / - server-side hash/tab navigation contract", () => {
       assert.ok(buttonMatch, "tab button for " + category + " must be present");
 
       const tag = buttonMatch[0];
-      const expectedActive = (category === DEFAULT_ACTIVE_TAB);
 
-      assert.equal(tag.includes("class=\"tab-btn active"), expectedActive, category + " tab carries class \"active\" iff it is the default-active tab");
-      assert.equal(tag.includes("aria-selected=\"true\""), expectedActive, category + " tab carries aria-selected=\"true\" iff it is the default-active tab");
+      assert.ok(tag.includes("class=\"tab-btn\""), category + " tab carries no active class");
+      assert.ok(tag.includes("aria-selected=\"false\""), category + " tab renders unselected");
     }
+
+    const selection = html.indexOf("<body>\n" + generateTabSelectionScript(TAB_GROUPS));
+
+    assert.notEqual(selection, -1, "the tab selection script is the first thing in the body");
+    assert.ok(selection < html.indexOf("<div class=\"tab-bar\""), "and it runs before the tab bar parses");
   });
 
   test("server ignores URL query parameters for tab activation: GET /?tab=channels emits HTML byte-identical to GET /", async () => {
@@ -101,11 +103,10 @@ describe("GET / - server-side hash/tab navigation contract", () => {
     assert.equal(bodies[0], bodies[2], "GET / with arbitrary query parameters emits the same HTML as GET / (server query is structurally ignored)");
   });
 
-  test("subtab default-active state: channels tab activates the channels subtab; config tab activates the settings subtab", async () => {
+  test("no subtab carries a selection in the served HTML: every channels and config subtab button and panel renders unselected", async () => {
 
-    /* Each of the multi-subtab top-level tabs (channels, config) emits its subtab buttons with exactly one active. The channels tab has subtabs "channels" and
-     * "custom-profiles" with "channels" active by default. The config tab has settings + advanced + backup with "settings" active by default. We assert the
-     * default-active markers (class active + aria-selected=true) on the expected subtabs and the default-inactive state on the others.
+    /* Each of the multi-subtab top-level tabs (channels, config) renders its subtab buttons and panels with no selection of their own, because the tab selection
+     * script records each subtab group's choice on the root element and the stylesheet shows the panel and marks the button from there.
      */
     await using ctx = await createIntegrationContext();
 
@@ -116,35 +117,27 @@ describe("GET / - server-side hash/tab navigation contract", () => {
     const response = await fetch(urlFor("/"));
     const html = await response.text();
 
-    // Channels subtabs.
-    const channelsActiveMatch = /<button [^>]*data-channels-subtab="channels"[^>]*>/.exec(html);
-    const customProfilesMatch = /<button [^>]*data-channels-subtab="custom-profiles"[^>]*>/.exec(html);
+    for(const [ attribute, ids, buttonClass ] of [ [ "data-channels-subtab", [ "channels", "services", "custom-profiles" ], "channels-subtab-btn" ],
+      [ "data-subtab", [ "settings", "advanced", "backup" ], "subtab-btn" ] ] as const) {
 
-    assert.ok(channelsActiveMatch, "channels-subtab=channels button must be present");
-    assert.ok(customProfilesMatch, "channels-subtab=custom-profiles button must be present");
-    assert.match(channelsActiveMatch[0], /class="channels-subtab-btn active"/, "channels subtab is default active");
-    assert.match(channelsActiveMatch[0], /aria-selected="true"/, "channels subtab carries aria-selected=true");
-    assert.doesNotMatch(customProfilesMatch[0], /class="channels-subtab-btn active"/, "custom-profiles subtab is NOT default active");
-    assert.match(customProfilesMatch[0], /aria-selected="false"/, "custom-profiles subtab carries aria-selected=false");
+      for(const id of ids) {
 
-    // Config subtabs. The settings subtab is default active; advanced and backup are inactive.
-    const settingsMatch = /<button [^>]*data-subtab="settings"[^>]*>/.exec(html);
-    const advancedMatch = /<button [^>]*data-subtab="advanced"[^>]*>/.exec(html);
-    const backupMatch = /<button [^>]*data-subtab="backup"[^>]*>/.exec(html);
+        const [button] = new RegExp("<button [^>]*" + attribute + "=\"" + id + "\"[^>]*>").exec(html) ?? [];
 
-    assert.ok(settingsMatch, "settings subtab button must be present");
-    assert.ok(advancedMatch, "advanced subtab button must be present");
-    assert.ok(backupMatch, "backup subtab button must be present");
-    assert.match(settingsMatch[0], /class="subtab-btn active"/, "settings subtab is default active in config tab");
-    assert.doesNotMatch(advancedMatch[0], /class="subtab-btn active"/, "advanced subtab is NOT default active");
-    assert.doesNotMatch(backupMatch[0], /class="subtab-btn active"/, "backup subtab is NOT default active");
+        assert.ok(button, attribute + "=" + id + " button must be present");
+        assert.ok(button.includes("class=\"" + buttonClass + "\""), id + " subtab carries no active class");
+        assert.ok(button.includes("aria-selected=\"false\""), id + " subtab renders unselected");
+      }
+    }
+
+    assert.doesNotMatch(html, /class="(?:channels-)?subtab-panel active"/, "no subtab panel carries an active class");
   });
 
   test("the Services subtab sits between Channels and Custom Profiles, inactive, with the panel its hash reaches", async () => {
 
-    /* The hash #channels/services reaches the subtab through the handler every subtab shares, which matches a subtab's name against its button's attribute and activates
-     * the panel with that name under the channels prefix, so a server render holding the button and the panel keeps the hash working. The DOM row in
-     * your-services.test.ts drives it.
+    /* The hash #channels/services reaches the subtab through the selection script and the handler every subtab shares, which record the subtab's name on the root
+     * element, where the stylesheet shows the panel with that name under the channels prefix, so a server render holding the button and the panel keeps the hash
+     * working. The DOM row in your-services.test.ts drives it.
      */
     await using ctx = await createIntegrationContext();
 

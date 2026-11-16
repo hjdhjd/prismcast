@@ -2,8 +2,10 @@
  *
  * styles.ts: Landing page CSS generator for PrismCast.
  */
+import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP } from "./tabGroups.ts";
 import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
+import { selectedTabSelector } from "../ui.ts";
 
 /**
  * Generates additional CSS styles specific to the landing page. Uses CSS custom properties for theme support.
@@ -95,24 +97,27 @@ export function generateLandingPageStyles(): string {
       ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } " +
       "#login-alert-lines .login-alert-row { flex-wrap: wrap; } }",
 
-    // Subtab styles for Configuration tab.
+    // Subtab styles for Configuration tab. The selected subtab's button and panel follow the group's root attribute, and the settings buttons, which belong to
+    // the settings form, step aside on Backup.
     ".subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",
     ".subtab-btn { padding: 8px 16px; border: none; background: var(--subtab-bg); cursor: pointer; font-size: 13px; font-weight: 500; ",
     "color: var(--tab-text); border-radius: var(--radius-md) var(--radius-md) 0 0; transition: all 0.2s; }",
     ".subtab-btn:hover { background: var(--subtab-bg-hover); color: var(--tab-text-hover); }",
-    ".subtab-btn.active { background: var(--subtab-bg-active); color: var(--subtab-text-active); border-bottom: 2px solid var(--subtab-border-active); }",
+    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => ".subtab-btn[data-subtab=\"" + id + "\"]") + " { background: var(--subtab-bg-active); " +
+      "color: var(--subtab-text-active); border-bottom: 2px solid var(--subtab-border-active); }",
     ".subtab-panel { display: none; }",
-    ".subtab-panel.active { display: block; }",
+    selectedTabSelector(CONFIG_SUBTAB_GROUP, (id) => "#subtab-" + id) + " { display: block; }",
+    ":root[" + CONFIG_SUBTAB_GROUP.attribute + "=\"backup\"] #settings-buttons { display: none; }",
 
     // Channels tab subtab styles. Scoped to avoid collision with Configuration tab subtabs.
     ".channels-subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",
     ".channels-subtab-btn { padding: 8px 16px; border: none; background: var(--subtab-bg); cursor: pointer; font-size: 13px; font-weight: 500; ",
     "color: var(--tab-text); border-radius: var(--radius-md) var(--radius-md) 0 0; transition: all 0.2s; }",
     ".channels-subtab-btn:hover { background: var(--subtab-bg-hover); color: var(--tab-text-hover); }",
-    ".channels-subtab-btn.active { background: var(--subtab-bg-active); color: var(--subtab-text-active); ",
-    "border-bottom: 2px solid var(--subtab-border-active); }",
+    selectedTabSelector(CHANNELS_SUBTAB_GROUP, (id) => ".channels-subtab-btn[data-channels-subtab=\"" + id + "\"]") + " { background: var(--subtab-bg-active); " +
+      "color: var(--subtab-text-active); border-bottom: 2px solid var(--subtab-border-active); }",
     ".channels-subtab-panel { display: none; }",
-    ".channels-subtab-panel.active { display: block; }",
+    selectedTabSelector(CHANNELS_SUBTAB_GROUP, (id) => "#channels-subtab-" + id) + " { display: block; }",
 
     // Empty state styling for panels with nothing to list (Custom Profiles, tag manager).
     ".empty-state { text-align: center; padding: 40px 20px; color: var(--text-secondary); }",

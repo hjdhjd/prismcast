@@ -3,6 +3,7 @@
  * shared.ts: Shared client-side utilities for all tabs. This script runs before any tab-specific script so that cross-tab functions (toast notifications,
  * dropdown menus, channel display rendering) are available during both initialization and event handling.
  */
+import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../tabGroups.ts";
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS, generateRowLandingDeclaration } from "./rowLanding.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { generateClientEscapeAssignment } from "./clientEscape.ts";
@@ -221,27 +222,24 @@ export function generateSharedUtilitiesScript(): string {
     "    }",
     "  };",
 
-    /* Subtab switching factory. Creates a reusable switch function parameterized by CSS selectors, storage key, and hash format, and attaches click event
-     * handlers to all matching buttons so consumers need not wire the click-to-switch binding separately. The returned function handles button active states,
-     * panel visibility, localStorage persistence (via safeStorageSet), and URL hash updates. An optional onSwitch callback lets the caller inject per-tab-category
-     * logic (e.g., hiding settings buttons on the backup subtab in config). Used by both the Config and Channels tab subtab systems.
+    /* Subtab switching factory. Creates a reusable switch function parameterized by the group's root attribute, CSS selectors, storage key, and hash format, and
+     * attaches click event handlers to all matching buttons so consumers need not wire the click-to-switch binding separately. The root attribute is the
+     * selection, which the stylesheet reads to show the panel and mark the button. The returned function writes it, sets each button's aria-selected, persists the
+     * choice (via safeStorageSet), and updates the URL hash. Used by both the Config and Channels tab subtab systems.
+     *
+     * The selection script chose each group's subtab before the page drew, so the factory only marks that subtab's button for assistive technology, and never
+     * resolves the selection a second time.
      */
     "  window.createSubtabSwitcher = (config) => {",
-    "    const switchFn = (subtab, updateUrl) => {",
+    "    const markButtons = (subtab) => {",
     "      for(const btn of document.querySelectorAll(config.btnSelector)) {",
-    "        btn.classList.remove('active');",
-    "        btn.setAttribute('aria-selected', 'false');",
-    "        if(btn.getAttribute(config.dataAttr) === subtab) {",
-    "          btn.classList.add('active');",
-    "          btn.setAttribute('aria-selected', 'true');",
-    "        }",
+    "        btn.setAttribute('aria-selected', (btn.getAttribute(config.dataAttr) === subtab) ? 'true' : 'false');",
     "      }",
-    "      for(const panel of document.querySelectorAll(config.panelSelector)) {",
-    "        panel.classList.remove('active');",
-    "        if(panel.id === (config.panelPrefix + subtab)) panel.classList.add('active');",
-    "      }",
+    "    };",
+    "    const switchFn = (subtab, updateUrl) => {",
+    "      document.documentElement.setAttribute(config.attribute, subtab);",
+    "      markButtons(subtab);",
     "      window.modalDialog.refresh();",
-    "      if(config.onSwitch) config.onSwitch(subtab);",
     "      safeStorageSet(config.storageKey, subtab);",
     "      if(updateUrl !== false) {",
     "        const newHash = config.hashFn(subtab);",
@@ -251,17 +249,8 @@ export function generateSharedUtilitiesScript(): string {
     "    for(const btn of document.querySelectorAll(config.btnSelector)) {",
     "      btn.addEventListener('click', function() { switchFn(this.getAttribute(config.dataAttr)); });",
     "    }",
+    "    markButtons(document.documentElement.getAttribute(config.attribute));",
     "    return switchFn;",
-    "  };",
-
-    /* Initialize a subtab system on page load. Reads the initial subtab from the hash (set by the main tab script) or localStorage, validates the button
-     * exists in the DOM, and calls the switch function to activate it. Called once per subtab system at the end of the IIFE.
-     */
-    "  window.initSubtab = (config) => {",
-    "    const initial = config.hashVar ?? safeStorageGet(config.storageKey);",
-    "    if(initial && document.querySelector(config.btnSelector + '[' + config.dataAttr + '=\"' + initial + '\"]')) {",
-    "      config.switchFn(initial, false);",
-    "    }",
     "  };",
 
     // Copy text to the clipboard and show a toast. Uses the modern Clipboard API when available (secure contexts), falling back to execCommand for plain HTTP
@@ -428,7 +417,9 @@ export function generateSharedUtilitiesScript(): string {
     "    _served: null,",
 
     "    _rendered(modal) {",
-    "      return (modal.style.display !== 'none') && !modal.closest('.tab-panel:not(.active), .channels-subtab-panel:not(.active)');",
+    "      const tab = document.documentElement.getAttribute('" + MAIN_TAB_GROUP.attribute + "');",
+    "      const subtab = document.documentElement.getAttribute('" + CHANNELS_SUBTAB_GROUP.attribute + "');",
+    "      return (modal.style.display !== 'none') && !modal.closest('.tab-panel:not(#panel-' + tab + '), .channels-subtab-panel:not(#channels-subtab-' + subtab + ')');",
     "    },",
 
     // The controls Tab reaches inside a modal, in document order: enabled, not taken out of the tab order, and shown, which a stylesheet can decide as well as the

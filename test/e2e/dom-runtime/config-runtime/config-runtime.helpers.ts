@@ -219,7 +219,7 @@ export function rowHdhrRendered(ctx: DisposableDomTestContext, key: string): boo
  */
 export function showChannelsTab(ctx: DisposableDomTestContext): void {
 
-  ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active'); " +
+  ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels'); " +
     "window.modalDialog.refresh();");
 }
 
@@ -627,7 +627,7 @@ export async function resetAllWithService(service: string | undefined): Promise<
 export function installHoldRig(ctx: DisposableDomTestContext): void {
 
   ctx.evaluate("(() => { const frames = new Map(); let nextFrame = 1;" +
-    " for(const panel of document.querySelectorAll('.tab-panel, .channels-subtab-panel')) panel.classList.add('active');" +
+    " document.head.insertAdjacentHTML('beforeend', '<style>.tab-panel, .channels-subtab-panel { display: block; }</style>');" +
     " window.requestAnimationFrame = (callback) => { frames.set(nextFrame, callback); return nextFrame++; };" +
     " window.cancelAnimationFrame = (id) => { frames.delete(id); };" +
     " window.harnessPendingFrames = () => frames.size;" +

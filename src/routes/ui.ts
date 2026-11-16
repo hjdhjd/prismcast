@@ -15,12 +15,33 @@ export { generateBadge, generateButton, generatePanelHeader, generateSection, ge
 export type { BadgeOptions, BadgeVariant, ButtonOptions, ButtonSize, ButtonVariant, SelectOption, SelectOptions, TextInputOptions } from "./components.ts";
 
 /**
+ * A set of tabs that show one at a time: the main tabs, or one tab's subtabs. The page records the group's selected tab as an attribute on its root element, which
+ * the selection script sets before the body draws and the group's switcher sets after, and the group's style rules read that attribute to show the selected panel
+ * and mark the selected button. The attribute is the one record of the selection.
+ */
+export interface TabGroup {
+
+  // The root element attribute that records the selected tab.
+  readonly attribute: string;
+
+  // The tab ids in the order the tab bar shows them. The first is the default, selected when neither the address nor the saved choice names one of them.
+  readonly ids: readonly string[];
+
+  // The main tab a subtab group belongs to. The address names a subtab in its second segment, and only while its first segment names this tab ("#config/backup").
+  // A group without one is the main group, which the address names in its first segment.
+  readonly parent?: string;
+
+  // The localStorage key that keeps the selection for the next visit.
+  readonly storageKey: string;
+}
+
+/**
  * Options for configuring the tab script behavior.
  */
 export interface TabScriptOptions {
 
-  // localStorage key for persisting tab selection.
-  localStorageKey?: string;
+  // The tab group the script switches, whose root attribute it writes and whose storage key keeps the selection.
+  group: TabGroup;
 
   // Whether to hide an element when on a specific tab.
   hideElementOnTab?: {
@@ -215,10 +236,51 @@ export function generateBaseStyles(): string {
 }
 
 /**
- * Generates the CSS styles for the tabbed interface. These styles provide the tab bar, tab buttons, and panel containers.
+ * Builds the selector list that matches the element a selector names for whichever tab is the group's selection. A selector cannot compare the root attribute with
+ * an attribute of the element it matches, so the list holds one entry per tab, and a style rule for the selected panel or button keys off the list.
+ * @param group - The tab group.
+ * @param selectorFor - Returns the selector for one tab's element.
+ * @returns The selector list.
+ */
+export function selectedTabSelector(group: TabGroup, selectorFor: (id: string) => string): string {
+
+  return group.ids.map((id) => ":root[" + group.attribute + "=\"" + id + "\"] " + selectorFor(id)).join(", ");
+}
+
+/**
+ * Generates the script that selects each group's tab before the page draws. Emitted ahead of the body's content, it takes each group's tab from the address, then
+ * the saved choice, then the group's first tab, and records it on the root element, so the first paint already shows the selected tabs rather than switching to
+ * them once the rest of a large page has parsed. The switchers read the selection from there and never resolve it again.
+ * @param groups - Every tab group on the page.
+ * @returns HTML script block.
+ */
+export function generateTabSelectionScript(groups: readonly TabGroup[]): string {
+
+  return [
+    "<script>",
+    "(function() {",
+    "  const parts = window.location.hash.slice(1).split('/');",
+    "  for(const group of " + JSON.stringify(groups) + ") {",
+
+    // A storage read that throws (private browsing, disabled storage) leaves the address and the default to select the tab.
+    "    let saved = null;",
+    "    try { saved = localStorage.getItem(group.storageKey); } catch(e) {}",
+    "    const named = group.parent ? ((parts[0] === group.parent) ? parts[1] : null) : parts[0];",
+    "    const id = [ named, saved ].find((candidate) => group.ids.includes(candidate)) ?? group.ids[0];",
+    "    document.documentElement.setAttribute(group.attribute, id);",
+    "  }",
+    "})();",
+    "</script>"
+  ].join("\n");
+}
+
+/**
+ * Generates the CSS styles for the tabbed interface. These styles provide the tab bar, tab buttons, and panel containers, and show the panel and mark the button
+ * of the tab the group's root attribute selects.
+ * @param group - The tab group the styles show.
  * @returns CSS styles as a string.
  */
-export function generateTabStyles(): string {
+export function generateTabStyles(group: TabGroup): string {
 
   return [
 
@@ -229,15 +291,15 @@ export function generateTabStyles(): string {
     ".tab-btn { padding: 12px 20px; border: none; background: var(--tab-bg); cursor: pointer; font-size: 14px; font-weight: 500; color: var(--tab-text); ",
     "border-radius: var(--radius-lg) var(--radius-lg) 0 0; transition: all 0.2s; position: relative; top: 2px; }",
     ".tab-btn:hover { background: var(--tab-bg-hover); color: var(--tab-text-hover); }",
-    ".tab-btn.active { background: var(--tab-bg-active); color: var(--tab-text-active); border: 2px solid var(--tab-border); ",
-    "border-bottom: 2px solid var(--tab-bg-active); }",
+    selectedTabSelector(group, (id) => ".tab-btn[data-category=\"" + id + "\"]") + " { background: var(--tab-bg-active); color: var(--tab-text-active); " +
+      "border: 2px solid var(--tab-border); border-bottom: 2px solid var(--tab-bg-active); }",
     ".tab-btn.has-error { color: var(--tab-error); }",
-    ".tab-btn.has-error.active { color: var(--tab-error); }",
+    selectedTabSelector(group, (id) => ".tab-btn.has-error[data-category=\"" + id + "\"]") + " { color: var(--tab-error); }",
 
     // Tab panels.
     ".tab-panel { display: none; padding: 25px; border: 2px solid var(--tab-border); border-top: none; border-radius: 0 0 var(--radius-lg) var(--radius-lg); ",
     "background: var(--surface-page); }",
-    ".tab-panel.active { display: block; }"
+    selectedTabSelector(group, (id) => "#panel-" + id) + " { display: block; }"
   ].join("\n");
 }
 
@@ -248,9 +310,9 @@ export function generateTabStyles(): string {
  * @param options - Configuration options for the tab script.
  * @returns JavaScript code as a string wrapped in script tags.
  */
-export function generateTabScript(options: TabScriptOptions = {}): string {
+export function generateTabScript(options: TabScriptOptions): string {
 
-  const { hideElementOnTab, localStorageKey = "prismcast-tab" } = options;
+  const { group, hideElementOnTab } = options;
 
   const hideLogic = hideElementOnTab ?
     "    if(hideElement) {\n      hideElement.style.display = (category === '" + hideElementOnTab.tabName + "') ? 'none' : 'flex';\n    }" :
@@ -283,32 +345,22 @@ export function generateTabScript(options: TabScriptOptions = {}): string {
     "    setTimeout(function() { updatingHash = false; }, 0);",
     "  }",
 
-    // Tab switching function.
+    // Tab switching function. The root attribute is the selection, which the stylesheet reads to show the panel and mark the button, and the button attributes
+    // carry it to assistive technology and keyboard focus.
     "  function switchTab(category, updateUrl) {",
+    "    document.documentElement.setAttribute('" + group.attribute + "', category);",
     "    var tabs = document.querySelectorAll('.tab-btn');",
-    "    var panels = document.querySelectorAll('.tab-panel');",
     hideElementSelector,
     "    for(var i = 0; i < tabs.length; i++) {",
-    "      tabs[i].classList.remove('active');",
-    "      tabs[i].setAttribute('aria-selected', 'false');",
-    "      tabs[i].setAttribute('tabindex', '-1');",
-    "      if(tabs[i].getAttribute('data-category') === category) {",
-    "        tabs[i].classList.add('active');",
-    "        tabs[i].setAttribute('aria-selected', 'true');",
-    "        tabs[i].setAttribute('tabindex', '0');",
-    "      }",
-    "    }",
-    "    for(var j = 0; j < panels.length; j++) {",
-    "      panels[j].classList.remove('active');",
-    "      if(panels[j].id === 'panel-' + category) {",
-    "        panels[j].classList.add('active');",
-    "      }",
+    "      var selected = tabs[i].getAttribute('data-category') === category;",
+    "      tabs[i].setAttribute('aria-selected', selected ? 'true' : 'false');",
+    "      tabs[i].setAttribute('tabindex', selected ? '0' : '-1');",
     "    }",
     hideLogic,
 
     // Persist the selected tab to localStorage for restoration on the next visit. A failure here (private browsing, disabled storage, quota errors)
-    // is non-fatal because tab selection still resolves via the hash or the default active tab on the next load.
-    "    try { localStorage.setItem('" + localStorageKey + "', category); } catch(e) {}",
+    // is non-fatal because tab selection still resolves via the hash or the default tab on the next load.
+    "    try { localStorage.setItem('" + group.storageKey + "', category); } catch(e) {}",
     "    if(updateUrl !== false) {",
     "      var parsed = parseHash();",
 
@@ -342,8 +394,8 @@ export function generateTabScript(options: TabScriptOptions = {}): string {
     "    tabBar.addEventListener('keydown', function(e) {",
     "      if(e.key === 'ArrowRight' || e.key === 'ArrowLeft') {",
     "        var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));",
-    "        var current = document.querySelector('.tab-btn.active');",
-    "        var idx = tabs.indexOf(current);",
+    "        var categories = tabs.map(function(tab) { return tab.getAttribute('data-category'); });",
+    "        var idx = categories.indexOf(document.documentElement.getAttribute('" + group.attribute + "'));",
     "        if(e.key === 'ArrowRight') { idx = (idx + 1) % tabs.length; }",
     "        else { idx = (idx - 1 + tabs.length) % tabs.length; }",
     "        tabs[idx].focus();",
@@ -367,31 +419,9 @@ export function generateTabScript(options: TabScriptOptions = {}): string {
     "    }",
     "  });",
 
-    // Determine initial tab: hash > localStorage > default.
-    "  var parsed = parseHash();",
-    "  var initialTab = parsed.tab;",
-    "  if(!initialTab) {",
-
-    // A failure reading localStorage (private browsing, disabled storage, quota errors) is non-fatal here: initialTab simply stays undefined and
-    // falls through to the default-active-tab branch below.
-    "    try { initialTab = localStorage.getItem('" + localStorageKey + "'); } catch(e) {}",
-    "  }",
-    "  if(initialTab && document.querySelector('.tab-btn[data-category=\"' + initialTab + '\"]')) {",
-    "    switchTab(initialTab, !parsed.tab);",
-    "  } else {",
-    "    var activeTab = document.querySelector('.tab-btn.active');",
-    "    if(activeTab) {",
-    "      var category = activeTab.getAttribute('data-category');",
-    "      if(!parsed.tab) updateHash(category, null);",
-
-    // Dispatch the same tabactivated signal as switchTab above, so subtab controllers initialize consistently on this default-tab, first-load path.
-    "      document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: category } }));",
-    "    }",
-    "  }",
-
-    // Store parsed hash for subtab scripts to use. Config and Channels tabs each read their own variable.
-    "  window.initialHashSubtab = (parsed.tab === 'config') ? parsed.subtab : null;",
-    "  window.initialChannelsHashSubtab = (parsed.tab === 'channels') ? parsed.subtab : null;",
+    // The selection script chose the tab before the page drew. Switching to it here marks its button, writes the address when the address named no tab, and
+    // signals the tab's activation, as a click on it would.
+    "  switchTab(document.documentElement.getAttribute('" + group.attribute + "'), !parseHash().tab);",
 
     "})();",
     "</script>"
@@ -399,36 +429,31 @@ export function generateTabScript(options: TabScriptOptions = {}): string {
 }
 
 /**
- * Generates a tab button HTML element. The category and label are inserted as raw markup without escaping, so both must be server-controlled constants.
+ * Generates a tab button HTML element. The category and label are inserted as raw markup without escaping, so both must be server-controlled constants. The button
+ * renders unselected, because the selection lives on the root element: the stylesheet marks the selected button from there, and the tab script sets its
+ * aria-selected and tabindex.
  * @param category - The category identifier for the tab.
  * @param label - The display label for the tab.
- * @param isActive - Whether this tab is initially active.
  * @param hasError - Whether to show an error indicator on the tab.
  * @returns HTML string for the tab button.
  */
-export function generateTabButton(category: string, label: string, isActive: boolean, hasError = false): string {
+export function generateTabButton(category: string, label: string, hasError = false): string {
 
-  const activeClass = isActive ? " active" : "";
   const errorClass = hasError ? " has-error" : "";
-  const ariaSelected = isActive ? "true" : "false";
-  const tabIndex = isActive ? "0" : "-1";
 
-  return "<button type=\"button\" class=\"tab-btn" + activeClass + errorClass + "\" data-category=\"" + category +
-    "\" role=\"tab\" aria-selected=\"" + ariaSelected + "\" aria-controls=\"panel-" + category + "\" tabindex=\"" + tabIndex + "\">" + label + "</button>";
+  return "<button type=\"button\" class=\"tab-btn" + errorClass + "\" data-category=\"" + category +
+    "\" role=\"tab\" aria-selected=\"false\" aria-controls=\"panel-" + category + "\" tabindex=\"-1\">" + label + "</button>";
 }
 
 /**
- * Generates a tab panel container HTML element.
+ * Generates a tab panel container HTML element. The stylesheet shows the panel while the root element selects its tab.
  * @param category - The category identifier for the panel.
  * @param content - The HTML content of the panel.
- * @param isActive - Whether this panel is initially visible.
  * @returns HTML string for the tab panel.
  */
-export function generateTabPanel(category: string, content: string, isActive: boolean): string {
+export function generateTabPanel(category: string, content: string): string {
 
-  const activeClass = isActive ? " active" : "";
-
-  return "<div id=\"panel-" + category + "\" class=\"tab-panel" + activeClass + "\" role=\"tabpanel\">" + content + "</div>";
+  return "<div id=\"panel-" + category + "\" class=\"tab-panel\" role=\"tabpanel\">" + content + "</div>";
 }
 
 /**

@@ -4,6 +4,7 @@
  */
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../services.ts";
 import { ACTIONS } from "../../clientActions.ts";
+import { CHANNELS_SUBTAB_GROUP } from "../tabGroups.ts";
 import { formatNewStreamsWarning } from "../loginVocabulary.ts";
 import { generateBadge } from "../../components.ts";
 import { normalizeChannelName } from "../../../utils/channelName.ts";
@@ -34,12 +35,11 @@ export function generateChannelsSubtabScript(): string {
 
     // Channels subtab switching via the shared factory.
     "  const switchChannelsSubtab = createSubtabSwitcher({",
+    "    attribute: '" + CHANNELS_SUBTAB_GROUP.attribute + "',",
     "    btnSelector: '.channels-subtab-btn',",
     "    dataAttr: 'data-channels-subtab',",
     "    hashFn: (s) => (s === 'channels') ? '#channels' : '#channels/' + s,",
-    "    panelPrefix: 'channels-subtab-',",
-    "    panelSelector: '.channels-subtab-panel',",
-    "    storageKey: 'prismcast-channels-subtab'",
+    "    storageKey: '" + CHANNELS_SUBTAB_GROUP.storageKey + "'",
     "  });",
     "  window.switchChannelsSubtab = switchChannelsSubtab;",
 
@@ -1577,15 +1577,6 @@ export function generateChannelsSubtabScript(): string {
     // dynamically added elements get the same icon rendering as the initial server-rendered content.
     "  channelTable.processLogos();",
     "  processServiceDisplays();",
-
-    // Initialize channels subtab on load: hash > localStorage > default.
-    "  initSubtab({",
-    "    btnSelector: '.channels-subtab-btn',",
-    "    dataAttr: 'data-channels-subtab',",
-    "    hashVar: window.initialChannelsHashSubtab,",
-    "    storageKey: 'prismcast-channels-subtab',",
-    "    switchFn: switchChannelsSubtab",
-    "  });",
 
     /* Action registrations. Each binds an ACTIONS name to a window-exposed handler defined above; the project-wide dispatcher in shared.ts looks up the handler
      * by name when a click / change / keydown / submit event lands on a matching [data-<event>-action] element. Handlers express only the action's intent -

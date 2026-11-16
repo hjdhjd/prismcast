@@ -17,7 +17,9 @@
  *      extracts the inline bodies into an array indexed in document order.
  *   6. Tests opt in to which scripts to run via runScripts(predicate) or evaluate(code). This is deliberate: the emitted scripts have side-effecting init
  *      code (status.ts opens an EventSource, channels.ts kicks off DOM scans) and EventSource is one happy-dom web standard not implemented. Default-
- *      executing every script would crash before the test body runs. Tests pick the surface they want to exercise.
+ *      executing every script would crash before the test body runs. Tests pick the surface they want to exercise. The one script the harness runs itself
+ *      is the tab selection script, which a browser runs before the page draws: it records each tab group's selection on the root element, the state every
+ *      other script and the stylesheet start from.
  *
  * Why happy-dom and not jsdom: shared.ts's DOM usage is narrow and standard (querySelector, classList, addEventListener, getBoundingClientRect, localStorage,
  * fetch). happy-dom resolves these ~3-5x faster than jsdom and has no Custom Elements or Shadow DOM dependencies that would require jsdom's wider coverage.
@@ -32,10 +34,12 @@
 import type { BootedApp, DisposableIntegrationContext } from "./integration.helpers.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { Document } from "happy-dom";
+import { TAB_GROUPS } from "../../src/routes/root/tabGroups.ts";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
 import { existsSync } from "node:fs";
+import { generateTabSelectionScript } from "../../src/routes/ui.ts";
 
 /**
  * The EventSource stub a page test evaluates on the Window before it runs status.ts. The status IIFE calls new EventSource('/streams/status') inside
@@ -287,6 +291,15 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
     }
 
     scripts.push({ content: el.textContent, index: extractIndex++ });
+  }
+
+  // The page's tab selection script runs as it does in a browser, before anything else, so the page starts from the tabs a fresh visit selects. A page without
+  // tabs carries no such script.
+  const selectionScript = scripts.find((script) => generateTabSelectionScript(TAB_GROUPS).includes(script.content));
+
+  if(selectionScript) {
+
+    window.eval(selectionScript.content);
   }
 
   const owned = stack.move();

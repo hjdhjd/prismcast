@@ -1,13 +1,52 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * ui.test.ts: Unit tests for the shared UI building blocks in ui.ts. The exports include pure CSS/HTML/JS string generators (generateBaseStyles,
- * generateTabStyles, generateTabScript, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of components.ts. The tests verify
- * structural guarantees (key class names, balanced braces, hash navigation hooks) and the conditional fork inside generateTabScript that wires the optional
- * hideElementOnTab feature.
+ * generateTabStyles, generateTabSelectionScript, generateTabScript, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of
+ * components.ts. The tests verify structural guarantees (key class names, balanced braces, hash navigation hooks), the selection script's choice of each group's
+ * tab, and the conditional fork inside generateTabScript that wires the optional hideElementOnTab feature.
  */
 import { describe, test } from "node:test";
-import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabStyles } from "./ui.ts";
+import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript, generateTabStyles,
+  selectedTabSelector } from "./ui.ts";
+import type { TabGroup } from "./ui.ts";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
+
+// A main group and a subtab group under its config tab, shaped as the landing page's groups are.
+const MAIN_GROUP: TabGroup = { attribute: "data-active-tab", ids: [ "overview", "channels", "config" ], storageKey: "test-tab" };
+const SUBTAB_GROUP: TabGroup = { attribute: "data-active-config-subtab", ids: [ "settings", "advanced", "backup" ], parent: "config", storageKey: "test-subtab" };
+
+/**
+ * Runs the selection script against an address and saved choices and returns the root attributes it set.
+ * @param options - The address hash, and the saved choices by storage key, or null for storage that throws on every read.
+ * @returns The root element's attributes after the script ran.
+ */
+function runSelection(options: { hash: string; saved: Record<string, string> | null }): Record<string, string> {
+
+  const attributes: Record<string, string> = {};
+  const script = generateTabSelectionScript([ MAIN_GROUP, SUBTAB_GROUP ]).replace(/^<script>/, "").replace(/<\/script>$/, "");
+  const localStorage = {
+
+    getItem: (key: string): string | null => {
+
+      if(!options.saved) {
+
+        throw new Error("Storage is disabled.");
+      }
+
+      return options.saved[key] ?? null;
+    }
+  };
+
+  runInNewContext(script, {
+
+    document: { documentElement: { setAttribute: (name: string, value: string): void => { attributes[name] = value; } } },
+    localStorage,
+    window: { location: { hash: options.hash } }
+  });
+
+  return attributes;
+}
 
 describe("generateBaseStyles", () => {
 
@@ -121,29 +160,69 @@ describe("generateBaseStyles", () => {
   });
 });
 
+describe("selectedTabSelector", () => {
+
+  test("lists one entry per tab, each matching the tab's element while the root attribute selects that tab", () => {
+
+    assert.equal(selectedTabSelector(SUBTAB_GROUP, (id) => "#subtab-" + id), ":root[data-active-config-subtab=\"settings\"] #subtab-settings, " +
+      ":root[data-active-config-subtab=\"advanced\"] #subtab-advanced, :root[data-active-config-subtab=\"backup\"] #subtab-backup");
+  });
+});
+
+describe("generateTabSelectionScript", () => {
+
+  test("takes each group's tab from the address first, a subtab only while the address names its parent tab", () => {
+
+    assert.deepEqual(runSelection({ hash: "#config/backup", saved: { "test-subtab": "advanced", "test-tab": "channels" } }),
+      { "data-active-config-subtab": "backup", "data-active-tab": "config" });
+  });
+
+  test("falls back to the saved choice when the address names no tab of the group, or one the group does not have", () => {
+
+    assert.deepEqual(runSelection({ hash: "#channels/services", saved: { "test-subtab": "advanced", "test-tab": "overview" } }),
+      { "data-active-config-subtab": "advanced", "data-active-tab": "channels" }, "the subtab of another tab leaves the saved subtab");
+    assert.deepEqual(runSelection({ hash: "#missing", saved: { "test-subtab": "advanced", "test-tab": "channels" } }),
+      { "data-active-config-subtab": "advanced", "data-active-tab": "channels" }, "an unknown tab leaves the saved tab");
+  });
+
+  test("falls back to the group's first tab when neither the address nor the saved choice names one of its tabs", () => {
+
+    assert.deepEqual(runSelection({ hash: "", saved: { "test-subtab": "retired", "test-tab": "retired" } }),
+      { "data-active-config-subtab": "settings", "data-active-tab": "overview" });
+  });
+
+  test("selects from the address and the defaults when storage throws on every read", () => {
+
+    assert.deepEqual(runSelection({ hash: "#channels", saved: null }), { "data-active-config-subtab": "settings", "data-active-tab": "channels" });
+  });
+});
+
 describe("generateTabStyles", () => {
 
   test("declares the tab-bar, tab-btn, and tab-panel classes", () => {
 
-    const css = generateTabStyles();
+    const css = generateTabStyles(MAIN_GROUP);
 
     assert.match(css, /\.tab-bar \{/);
     assert.match(css, /\.tab-btn \{/);
     assert.match(css, /\.tab-panel \{/);
   });
 
-  test("declares the active and has-error tab states", () => {
+  test("shows the panel and marks the button of the tab the root attribute selects, has-error included", () => {
 
-    const css = generateTabStyles();
+    const css = generateTabStyles(MAIN_GROUP);
 
-    assert.match(css, /\.tab-btn\.active/);
-    assert.match(css, /\.tab-btn\.has-error/);
-    assert.match(css, /\.tab-panel\.active/);
+    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => "#panel-" + id) + " { display: block; }"), "the selected panel shows");
+    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => ".tab-btn[data-category=\"" + id + "\"]") + " { background: var(--tab-bg-active);"),
+      "the selected button is marked");
+    assert.ok(css.includes(selectedTabSelector(MAIN_GROUP, (id) => ".tab-btn.has-error[data-category=\"" + id + "\"]") + " { color: var(--tab-error); }"),
+      "a selected button with an error keeps the error color");
+    assert.doesNotMatch(css, /\.active\b/, "no rule reads an active class");
   });
 
   test("contains balanced braces", () => {
 
-    const css = generateTabStyles();
+    const css = generateTabStyles(MAIN_GROUP);
     const opens = (css.match(/\{/g) ?? []).length;
     const closes = (css.match(/\}/g) ?? []).length;
 
@@ -155,32 +234,33 @@ describe("generateTabScript", () => {
 
   test("wraps the script in <script> tags", () => {
 
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.match(js, /^<script>/);
     assert.match(js, /<\/script>$/);
   });
 
-  test("uses the default localStorage key when none is provided", () => {
+  test("writes the group's root attribute and persists the selection under the group's storage key", () => {
 
-    // Boundary: omitting localStorageKey defaults to "prismcast-tab".
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
-    assert.match(js, /'prismcast-tab'/, "should reference the default localStorage key");
+    assert.match(js, /document\.documentElement\.setAttribute\('data-active-tab', category\);/);
+    assert.match(js, /localStorage\.setItem\('test-tab', category\);/);
+    assert.doesNotMatch(js, /classList/, "the selection lives on the root attribute, never in a class");
   });
 
-  test("uses the custom localStorage key when provided", () => {
+  test("starts from the tab the selection script recorded on the root element", () => {
 
-    const js = generateTabScript({ localStorageKey: "my-key" });
+    const js = generateTabScript({ group: MAIN_GROUP });
 
-    assert.match(js, /'my-key'/);
-    assert.doesNotMatch(js, /'prismcast-tab'/);
+    assert.match(js, /switchTab\(document\.documentElement\.getAttribute\('data-active-tab'\), !parseHash\(\)\.tab\);/);
+    assert.doesNotMatch(js, /localStorage\.getItem/, "the script never resolves the selection a second time");
   });
 
   test("includes hash parsing and tab switching logic", () => {
 
     // The script must wire hash navigation, click handlers, and keyboard navigation. We sample identifiers from each section.
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.match(js, /function parseHash/);
     assert.match(js, /function switchTab/);
@@ -195,7 +275,7 @@ describe("generateTabScript", () => {
     // A subtab id in a parsed hash belongs to the tab it was parsed from, so a cross-tab switch must drop it rather than graft it onto the destination. The
     // hash a tab switch writes takes its subtab from the carry expression, so asserting the same-tab expression and rejecting the tab-enumerating one
     // covers both polarities.
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.match(js, /var subtab = \(category === parsed\.tab\) \? parsed\.subtab : null;/, "same-tab switches carry the parsed subtab");
     assert.doesNotMatch(js, /\(category === 'config'\) \|\| \(category === 'channels'\)/, "no tab-enumerating carry that grafts a subtab onto another tab");
@@ -204,14 +284,14 @@ describe("generateTabScript", () => {
   test("omits hide-element logic by default", () => {
 
     // Negative test: when hideElementOnTab is unset, the resulting script must not reference hideElement (which would otherwise produce undefined references).
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.doesNotMatch(js, /var hideElement = document\.getElementById/);
   });
 
   test("includes hide-element logic when hideElementOnTab is provided", () => {
 
-    const js = generateTabScript({ hideElementOnTab: { elementId: "logo", tabName: "config" } });
+    const js = generateTabScript({ group: MAIN_GROUP, hideElementOnTab: { elementId: "logo", tabName: "config" } });
 
     assert.match(js, /var hideElement = document\.getElementById\('logo'\)/);
     // The conditional must check against the configured tab name.
@@ -221,14 +301,14 @@ describe("generateTabScript", () => {
   test("dispatches the tabactivated custom event for subtab scripts to listen to", () => {
 
     // The activated event is the documented integration point for subtabs (config and channels) - they listen for it to render their content.
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.match(js, /CustomEvent\('tabactivated'/);
   });
 
   test("handles arrow key navigation between tabs", () => {
 
-    const js = generateTabScript();
+    const js = generateTabScript({ group: MAIN_GROUP });
 
     assert.match(js, /e\.key === 'ArrowRight'/);
     assert.match(js, /e\.key === 'ArrowLeft'/);
@@ -237,39 +317,29 @@ describe("generateTabScript", () => {
 
 describe("generateTabButton", () => {
 
-  test("emits a button with category, label, role, and active class when active", () => {
+  test("emits an unselected button with category, label, and role, the root element carrying the selection", () => {
 
-    const html = generateTabButton("config", "Config", true);
-
-    assert.match(html, /class="tab-btn active"/);
-    assert.match(html, /data-category="config"/);
-    assert.match(html, /role="tab"/);
-    assert.match(html, /aria-selected="true"/);
-    assert.match(html, /aria-controls="panel-config"/);
-    assert.match(html, /tabindex="0"/);
-    assert.match(html, />Config</);
-  });
-
-  test("omits the active class when not active and sets tabindex=-1", () => {
-
-    const html = generateTabButton("status", "Status", false);
+    const html = generateTabButton("config", "Config");
 
     assert.match(html, /class="tab-btn"/);
-    assert.doesNotMatch(html, /class="tab-btn active"/);
+    assert.match(html, /data-category="config"/);
+    assert.match(html, /role="tab"/);
     assert.match(html, /aria-selected="false"/);
+    assert.match(html, /aria-controls="panel-config"/);
     assert.match(html, /tabindex="-1"/);
+    assert.match(html, />Config</);
   });
 
   test("includes has-error when hasError=true", () => {
 
-    const html = generateTabButton("config", "Config", true, true);
+    const html = generateTabButton("config", "Config", true);
 
-    assert.match(html, /class="tab-btn active has-error"/);
+    assert.match(html, /class="tab-btn has-error"/);
   });
 
   test("does not include has-error by default", () => {
 
-    const html = generateTabButton("config", "Config", true);
+    const html = generateTabButton("config", "Config");
 
     assert.doesNotMatch(html, /has-error/);
   });
@@ -277,7 +347,7 @@ describe("generateTabButton", () => {
   test("does not escape the label (label is server-controlled, not user input)", () => {
 
     // The label is always a hard-coded constant; the function does not escape it, allowing simple HTML in tab labels if ever needed. Locking the contract.
-    const html = generateTabButton("c", "Bold <b>Text</b>", false);
+    const html = generateTabButton("c", "Bold <b>Text</b>");
 
     assert.match(html, />Bold <b>Text<\/b></);
   });
@@ -285,21 +355,13 @@ describe("generateTabButton", () => {
 
 describe("generateTabPanel", () => {
 
-  test("wraps the content in a tab-panel div with the correct id", () => {
+  test("wraps the content in a tab-panel div with the correct id and no selection of its own", () => {
 
-    const html = generateTabPanel("config", "<p>body</p>", true);
+    const html = generateTabPanel("config", "<p>body</p>");
 
-    assert.match(html, /<div id="panel-config" class="tab-panel active" role="tabpanel">/);
+    assert.match(html, /<div id="panel-config" class="tab-panel" role="tabpanel">/);
     assert.match(html, /<p>body<\/p>/);
     assert.match(html, /<\/div>$/);
-  });
-
-  test("omits the active class when not active", () => {
-
-    const html = generateTabPanel("config", "x", false);
-
-    assert.match(html, /class="tab-panel"/);
-    assert.doesNotMatch(html, /class="tab-panel active"/);
   });
 });
 

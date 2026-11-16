@@ -451,25 +451,22 @@ describe("shared.ts: persistDisplayPrefs", () => {
 
 describe("shared.ts: createSubtabSwitcher", () => {
 
-  test("returned switchFn updates active classes on buttons and panels", async () => {
+  test("returned switchFn records the subtab on the root element and moves aria-selected to its button", async () => {
 
-    /* The factory returns a parameterized switch function. Calling it with a subtab name should: (a) add active to the matching button and remove from others;
-     * (b) add active to the matching panel and remove from others; (c) update aria-selected.
+    /* The factory returns a parameterized switch function. Calling it with a subtab name writes the group's root attribute, which the stylesheet reads to show
+     * the panel and mark the button, and sets aria-selected on the matching button alone. No class carries the selection.
      */
     await using ctx = await setupSharedRuntime();
 
-    // Seed two buttons and two panels matching the harness-test config.
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<button class=\"htb\" data-htsubtab=\"alpha\" aria-selected=\"true\">A</button>' + " +
-      "'<button class=\"htb\" data-htsubtab=\"beta\" aria-selected=\"false\">B</button>' + " +
-      "'<div class=\"htp\" id=\"htpanel-alpha\" class=\"active\"></div>' + " +
-      "'<div class=\"htp\" id=\"htpanel-beta\"></div>');"
+      "'<button class=\"htb\" data-htsubtab=\"alpha\" aria-selected=\"false\">A</button>' + " +
+      "'<button class=\"htb\" data-htsubtab=\"beta\" aria-selected=\"false\">B</button>');"
     );
 
     ctx.evaluate(
       "window.harnessSwitchFn = window.createSubtabSwitcher({ " +
-      "  btnSelector: '.htb', dataAttr: 'data-htsubtab', panelSelector: '.htp', panelPrefix: 'htpanel-', storageKey: 'htkey', hashFn: (s) => '#h-' + s " +
+      "  attribute: 'data-ht-subtab', btnSelector: '.htb', dataAttr: 'data-htsubtab', hashFn: (s) => '#h-' + s, storageKey: 'htkey' " +
       "});"
     );
 
@@ -480,14 +477,10 @@ describe("shared.ts: createSubtabSwitcher", () => {
 
     assert.ok(alphaBtn, "alpha button fixture should exist");
     assert.ok(betaBtn, "beta button fixture should exist");
-    assert.equal(alphaBtn.classList.contains("active"), false, "alpha button should lose active class");
-    assert.equal(betaBtn.classList.contains("active"), true, "beta button should gain active class");
+    assert.equal(ctx.document.documentElement.getAttribute("data-ht-subtab"), "beta", "the root element records the subtab");
     assert.equal(alphaBtn.getAttribute("aria-selected"), "false");
     assert.equal(betaBtn.getAttribute("aria-selected"), "true");
-
-    const betaPanel = ctx.document.getElementById("htpanel-beta");
-
-    assert.equal(betaPanel?.classList.contains("active"), true, "beta panel should be active");
+    assert.equal(betaBtn.classList.contains("active"), false, "no class carries the selection");
   });
 
   test("switchFn persists the selection to localStorage via the supplied storageKey", async () => {
@@ -497,13 +490,11 @@ describe("shared.ts: createSubtabSwitcher", () => {
      */
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button class=\"st-btn\" data-st-tab=\"target\"></button><div class=\"st-panel\" id=\"st-panel-target\"></div>');"
-    );
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button class=\"st-btn\" data-st-tab=\"target\"></button>');");
 
     ctx.evaluate(
-      "const fn = window.createSubtabSwitcher({ btnSelector: '.st-btn', dataAttr: 'data-st-tab', panelSelector: '.st-panel', panelPrefix: 'st-panel-', " +
-      "storageKey: 'harness-storage-key', hashFn: (s) => '#' + s }); fn('target', false);"
+      "const fn = window.createSubtabSwitcher({ attribute: 'data-st-subtab', btnSelector: '.st-btn', dataAttr: 'data-st-tab', hashFn: (s) => '#' + s, " +
+      "storageKey: 'harness-storage-key' }); fn('target', false);"
     );
 
     assert.equal(ctx.evaluate("localStorage.getItem('harness-storage-key')"), "target");
@@ -512,100 +503,41 @@ describe("shared.ts: createSubtabSwitcher", () => {
   test("clicking a subtab button invokes switchFn with that button's data-attr", async () => {
 
     /* The factory attaches a click handler to every matching button. A click on a button should switch to that subtab. We seed two buttons, click one
-     * synthetically, and verify the panel state reflects the click target.
+     * synthetically, and verify the root element records the click target.
      */
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button class=\"clk-btn\" data-clk=\"x\"></button><button class=\"clk-btn\" data-clk=\"y\"></button>" +
-      "<div class=\"clk-panel active\" id=\"clk-x\"></div><div class=\"clk-panel\" id=\"clk-y\"></div>');"
-    );
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', " +
+      "'<button class=\"clk-btn\" data-clk=\"x\"></button><button class=\"clk-btn\" data-clk=\"y\"></button>');");
 
     ctx.evaluate(
-      "window.createSubtabSwitcher({ btnSelector: '.clk-btn', dataAttr: 'data-clk', panelSelector: '.clk-panel', panelPrefix: 'clk-', " +
-      "storageKey: 'clk-key', hashFn: (s) => '#' + s });"
+      "window.createSubtabSwitcher({ attribute: 'data-clk-subtab', btnSelector: '.clk-btn', dataAttr: 'data-clk', hashFn: (s) => '#' + s, storageKey: 'clk-key' });"
     );
 
     // Click the second button. The factory's click handler should fire switchFn('y').
     ctx.evaluate("document.querySelector('.clk-btn[data-clk=\"y\"]').click()");
 
-    assert.equal(ctx.document.getElementById("clk-y")?.classList.contains("active"), true, "clicking the y button should activate the y panel");
-    assert.equal(ctx.document.getElementById("clk-x")?.classList.contains("active"), false, "x panel should lose active");
+    assert.equal(ctx.document.documentElement.getAttribute("data-clk-subtab"), "y", "clicking the y button should select the y subtab");
   });
 
-  test("onSwitch callback fires before localStorage persistence", async () => {
+  test("the factory marks the button of the subtab the selection script chose, and resolves nothing itself", async () => {
 
-    /* The optional onSwitch callback lets the caller inject per-tab logic. Order matters: the callback observes the new subtab BEFORE storage is written so it
-     * can synchronously cancel-by-throw if needed (no current consumer does this, but the contract permits it). We don't test the throw path; we just confirm
-     * the callback receives the subtab argument.
+    /* The selection script records each group's subtab on the root element before the page draws, so a switcher created later only carries that choice to its
+     * button's aria-selected. It writes neither the root attribute, the saved choice, nor the address.
      */
     await using ctx = await setupSharedRuntime();
 
     ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button class=\"oc-btn\" data-oc=\"only\"></button><div class=\"oc-panel\" id=\"oc-only\"></div>');"
+      "document.documentElement.setAttribute('data-mk-subtab', 'second'); localStorage.setItem('mk-key', 'first');" +
+      "document.body.insertAdjacentHTML('beforeend', '<button class=\"mk-btn\" data-mk=\"first\"></button><button class=\"mk-btn\" data-mk=\"second\"></button>');" +
+      "window.createSubtabSwitcher({ attribute: 'data-mk-subtab', btnSelector: '.mk-btn', dataAttr: 'data-mk', hashFn: (s) => '#mk-' + s, storageKey: 'mk-key' });"
     );
 
-    ctx.evaluate(
-      "window.harnessOnSwitchArg = null; window.createSubtabSwitcher({ btnSelector: '.oc-btn', dataAttr: 'data-oc', panelSelector: '.oc-panel', " +
-      "panelPrefix: 'oc-', storageKey: 'oc-key', hashFn: (s) => '#' + s, onSwitch: (s) => { window.harnessOnSwitchArg = s; } })('only', false);"
-    );
-
-    assert.equal(ctx.evaluate("window.harnessOnSwitchArg"), "only");
-  });
-});
-
-describe("shared.ts: initSubtab", () => {
-
-  test("uses config.hashVar when provided and the matching button exists", async () => {
-
-    /* initSubtab's hashVar branch: when the caller passes a non-null hashVar (typically read from window.location.hash by the calling tab script), initSubtab
-     * delegates to config.switchFn(hashVar, false) instead of reading localStorage. We seed a fake switchFn that records its argument and confirm hashVar wins.
-     */
-    await using ctx = await setupSharedRuntime();
-
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', '<button class=\"is-btn\" data-istab=\"target\"></button>');" +
-      "window.harnessSwitchArgs = null;" +
-      "window.initSubtab({ btnSelector: '.is-btn', dataAttr: 'data-istab', hashVar: 'target', storageKey: 'is-storage'," +
-      "  switchFn: (s, updateUrl) => { window.harnessSwitchArgs = { s, updateUrl }; } });"
-    );
-
-    assert.deepEqual(ctx.evaluateJson("window.harnessSwitchArgs"), { s: "target", updateUrl: false });
-  });
-
-  test("falls back to safeStorageGet(storageKey) when hashVar is absent", async () => {
-
-    /* initSubtab's localStorage branch: when hashVar is null/undefined, the function calls safeStorageGet against config.storageKey. We seed localStorage and
-     * confirm initSubtab reads from it.
-     */
-    await using ctx = await setupSharedRuntime();
-
-    ctx.evaluate(
-      "localStorage.setItem('is-fallback-key', 'persisted-tab');" +
-      "document.body.insertAdjacentHTML('beforeend', '<button class=\"is2-btn\" data-istab2=\"persisted-tab\"></button>');" +
-      "window.harnessSwitchArgs = null;" +
-      "window.initSubtab({ btnSelector: '.is2-btn', dataAttr: 'data-istab2', hashVar: null, storageKey: 'is-fallback-key'," +
-      "  switchFn: (s, updateUrl) => { window.harnessSwitchArgs = { s, updateUrl }; } });"
-    );
-
-    assert.deepEqual(ctx.evaluateJson("window.harnessSwitchArgs"), { s: "persisted-tab", updateUrl: false });
-  });
-
-  test("does NOT call switchFn when no matching button exists in the DOM (defensive guard)", async () => {
-
-    /* The button-existence check protects against stale localStorage values pointing at subtabs that have been removed. Without this guard, switchFn would fire
-     * against a non-existent panel and silently no-op the visible UI. We persist a value but do NOT seed the matching button - switchFn must not fire.
-     */
-    await using ctx = await setupSharedRuntime();
-
-    ctx.evaluate(
-      "localStorage.setItem('is-stale-key', 'no-such-tab');" +
-      "window.harnessSwitchCalled = false;" +
-      "window.initSubtab({ btnSelector: '.is3-btn', dataAttr: 'data-istab3', hashVar: null, storageKey: 'is-stale-key'," +
-      "  switchFn: () => { window.harnessSwitchCalled = true; } });"
-    );
-
-    assert.equal(ctx.evaluate("window.harnessSwitchCalled"), false, "switchFn must not fire for a stale stored subtab");
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.mk-btn'), (btn) => btn.getAttribute('aria-selected'))"), [ "false", "true" ],
+      "the chosen subtab's button alone is selected");
+    assert.equal(ctx.document.documentElement.getAttribute("data-mk-subtab"), "second", "the root element keeps the selection script's choice");
+    assert.equal(ctx.evaluate("localStorage.getItem('mk-key')"), "first", "the saved choice is untouched");
+    assert.equal(ctx.evaluate("window.location.hash"), "", "the address is untouched");
   });
 });
 
@@ -1144,7 +1076,7 @@ describe("shared.ts: window.modalDialog", () => {
     assert.equal(ctx.evaluate("window.harnessX"), 0, "so the hidden X is not clicked");
     assert.equal(press(ctx, "key: 'Tab'"), false, "Tab is not held inside the hidden modal");
 
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'channels' } }));");
 
     assert.equal(scrollLock(ctx), "hidden", "the shown modal takes the lock");
@@ -1152,7 +1084,7 @@ describe("shared.ts: window.modalDialog", () => {
     assert.equal(press(ctx, "key: 'Escape'"), true, "and the keys");
     assert.equal(ctx.evaluate("window.harnessX"), 1);
 
-    ctx.evaluate("document.getElementById('panel-channels').classList.remove('active'); document.getElementById('panel-overview').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'overview');");
     ctx.evaluate("document.dispatchEvent(new CustomEvent('tabactivated', { detail: { category: 'overview' } }));");
 
     assert.equal(scrollLock(ctx), "", "a browser Back that hides the tab releases the lock");
@@ -1164,13 +1096,13 @@ describe("shared.ts: window.modalDialog", () => {
 
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("window.modalDialog.open(document.getElementById('setup-modal'));");
 
     assert.equal(scrollLock(ctx), "hidden", "precondition: the Channels subtab shows the wizard");
 
     ctx.evaluate("window.harnessSwitch = window.createSubtabSwitcher({ btnSelector: '.channels-subtab-btn', dataAttr: 'data-channels-subtab', " +
-      "hashFn: (s) => '#channels/' + s, panelPrefix: 'channels-subtab-', panelSelector: '.channels-subtab-panel', storageKey: 'harness-subtab' });");
+      "hashFn: (s) => '#channels/' + s, storageKey: 'harness-subtab', attribute: 'data-active-channels-subtab' });");
     ctx.evaluate("window.harnessSwitch('custom-profiles', false);");
 
     assert.equal(scrollLock(ctx), "", "a hidden subtab's modal lets go of the lock");
@@ -1184,7 +1116,7 @@ describe("shared.ts: window.modalDialog", () => {
 
     await using ctx = await setupSharedRuntime();
 
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     ctx.evaluate("document.getElementById('browse-content').innerHTML = '<button id=\"card-login\" type=\"button\">Log in</button>';");
     ctx.evaluate("window.harnessX = 0; document.querySelector('#browse-modal .wizard-close').addEventListener('click', () => { window.harnessX++; });");
     ctx.evaluate("window.modalDialog.open(document.getElementById('browse-modal'));");
@@ -2477,7 +2409,7 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
     await using ctx = await setupSharedRuntime();
 
     // The dialog's tab shows, so the stack serves it, and the scroll lock tells an open dialog from a closed one.
-    ctx.evaluate("document.getElementById('panel-overview').classList.remove('active'); document.getElementById('panel-channels').classList.add('active');");
+    ctx.evaluate("document.documentElement.setAttribute('data-active-tab', 'channels');");
     await openEditForm(ctx, "abc");
 
     assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "the placed form should open the dialog, which takes the scroll lock");
