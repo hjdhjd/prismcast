@@ -165,6 +165,32 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
       assert.equal(rowHdhrRendered(ctx, "abc"), true, "the row's render should include the channel");
     });
   }
+
+  test("a save's answer the server rendered before a status patch for its row, landing after that patch, leaves the status patch's row", async () => {
+
+    /* The box's save is held, so the booted server renders its answer at request time and only its delivery waits. A later write moves the row's station ID, the
+     * builder's own patch of the row after that write is applied as the status script applies an event's patch, and then the save's answer lands.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    const station = (): string => ctx.evaluate("document.querySelector('#display-row-abc .col-stationid').getAttribute('data-value')") as string;
+
+    holdRequests(ctx, [hdhrSave]);
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, hdhrSave), 1, "precondition: the save's answer is held");
+
+    await patchJson(ctx, "/config/channels/abc", { stationId: "77777" });
+    ctx.evaluate("window.channelTable.applyPatch(" + JSON.stringify(buildChannelTablePatch(["abc"])) + ");");
+
+    assert.equal(station(), "77777", "precondition: the status patch draws the row after the later write");
+
+    await releaseHeld(ctx, hdhrSave);
+
+    assert.equal(station(), "77777", "the answer rendered before the status patch should leave its row");
+    assert.equal(rowHdhrRendered(ctx, "abc"), false, "a row that carries the save the answer was for");
+  });
 });
 
 describe("config.ts: window.startInlineEdit (channel number / station ID)", () => {
@@ -723,7 +749,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no modal should hold the keys");
     assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')"), true,
       "the focus should go back to Edit");
   });
@@ -739,7 +765,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no modal should hold the keys");
+    assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no modal should hold the keys");
   });
 
   test("the question closes with the editor when the editor is hidden under it, and the focus goes back to what opened the editor", async () => {

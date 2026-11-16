@@ -37,6 +37,9 @@ const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channel
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
 const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { patchJson } = await import("../../helpers/integration.helpers.ts");
+const { buildChannelTablePatch } = await import("../../../src/routes/config/channels/table.ts");
+const { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } = await import("../../../src/config/userChannels.ts");
+const { CONFIG } = await import("../../../src/config/index.ts");
 
 /**
  * Shared bootstrap for the suite. Boots a DOM context, executes only the shared utilities script (identified by the window.channelTable namespace, the SSOT
@@ -1991,6 +1994,371 @@ describe("shared.ts: channelTable holds a row's update while its editor holds th
     closeEditForm(ctx, "abc");
 
     assert.equal(renderedStationId(ctx, "abc"), "12121", "the entry should still apply once the editor closes");
+  });
+});
+
+describe("shared.ts: channelTable applies each patch in the order the server rendered it", () => {
+
+  /* Every patch here is the booted server's own render, an inline edit's answer or the builder's patch of the state a row writes, applied through
+   * channelTable.applyPatch in an order the row chooses, as an answer and a status event can arrive. A row that stages a restart gives a real patch another
+   * run's identifier, because a suite runs in one process and the server names its run once. Each element's presence is read as a boolean, for the reason the
+   * suite above gives.
+   */
+
+  // A channel of the user's own, which a write can take away and bring back, unlike a builtin channel.
+  const OWN_CHANNEL = "zed";
+
+  /**
+   * Writes the user's own channel into the channel list, or takes it out.
+   * @param name - The channel's name, or null to take it out.
+   */
+  const writeOwnChannel = async (name: string | null): Promise<void> => {
+
+    await mutateChannels((data) => {
+
+      if(name === null) {
+
+        Reflect.deleteProperty(data.channels, OWN_CHANNEL);
+
+        return;
+      }
+
+      data.channels[OWN_CHANNEL] = { name, url: "https://zed.example.test/live" };
+    });
+  };
+
+  /**
+   * Gives a real patch the run of a process started after this one, as a restart's would carry.
+   * @param patch - The patch.
+   * @param order - The patch's order in that run, its own by default, or one of the low orders a run that has just started counts.
+   * @returns The patch under the other run.
+   */
+  const fromLaterRun = (patch: ChannelTablePatch, order = patch.render.order): ChannelTablePatch => ({ ...patch, render: { order, run: "a-run-after-a-restart" } });
+
+  /**
+   * Reads every count the page shows: each summary count, the HDHR, scope and tag counts with their boxes, and the own-order card and note.
+   * @param ctx - The DOM test context.
+   * @returns The counts as the page shows them.
+   */
+  const readCounts = (ctx: DisposableDomTestContext): unknown => ctx.evaluateJson("(() => { const text = (selector) => Array.from(document.querySelectorAll(selector), " +
+    "(el) => [ el.textContent, el.hidden ]); const boxes = (selector) => Array.from(document.querySelectorAll(selector), (el) => [ el.checked, el.indeterminate ]); " +
+    "return { boxes: boxes('.scope-toggle, #hdhr-bulk-toggle, .tag-bulk-toggle'), text: text('#disabled-count, #enabled-count, #predefined-count, #total-count, " +
+    "#user-count, #hdhr-bulk-count, .quick-action-count, [data-tag-count], #own-order-card, #own-order-count, #own-order-note') }; })()");
+
+  /**
+   * Reads whether the table holds a channel's display row.
+   * @param ctx - The DOM test context.
+   * @param key - The channel key.
+   * @returns Whether the row is on the page.
+   */
+  const hasRow = (ctx: DisposableDomTestContext, key: string): boolean => ctx.document.getElementById("display-row-" + key) !== null;
+
+  /**
+   * Runs a row with the builder's patch of no rows built before a write that moves every count the page shows, and the same patch built after it: the user's own
+   * channel written, tagged and kept out of HDHR, and a builtin channel disabled, with the tags column showing so each patch carries its tag counts. The builtin
+   * channel and the column are put back once the row ends.
+   * @param ctx - The DOM test context, whose booted server takes the channel's edit.
+   * @param body - The row, given the patch built before the write and the one built after it.
+   */
+  const withEveryCountMoved = async (ctx: DisposableDomTestContext, body: (before: ChannelTablePatch, after: ChannelTablePatch) => void): Promise<void> => {
+
+    const visibleColumns = CONFIG.channels.visibleColumns;
+
+    CONFIG.channels.visibleColumns = [ ...visibleColumns, "tags" ];
+
+    try {
+
+      const before = buildChannelTablePatch([]);
+
+      await writeOwnChannel("Zed");
+      await patchJson(ctx, "/config/channels/" + OWN_CHANNEL, { hdhrEnabled: false });
+      await patchJson(ctx, "/config/channels/" + OWN_CHANNEL, { tags: ["News"] });
+      await disablePredefinedChannels(["nbc"]);
+
+      const after = buildChannelTablePatch([]);
+
+      assert.notEqual(before.counts.total, after.counts.total, "precondition: the summary counts differ");
+      assert.notDeepEqual(before.scopeCounts, after.scopeCounts, "precondition: the scope counts differ");
+      assert.notDeepEqual(before.hdhrCounts, after.hdhrCounts, "precondition: the HDHR counts differ");
+      assert.notDeepEqual(before.tagCounts, after.tagCounts, "precondition: the tag counts differ");
+
+      body(before, after);
+    } finally {
+
+      await enablePredefinedChannels(["nbc"]);
+      CONFIG.channels.visibleColumns = visibleColumns;
+    }
+  };
+
+  test("an older update arriving after a newer one leaves the row the newer one drew", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "11111" });
+    const newer = await fetchChannelPatch(ctx, "abc", { stationId: "22222" });
+
+    applyPatch(ctx, newer);
+    applyPatch(ctx, older);
+
+    assert.equal(renderedStationId(ctx, "abc"), "22222", "the older update should change nothing");
+  });
+
+  test("an older update arriving after a removal adds nothing, and a newer one adds the row", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    await writeOwnChannel("Zed");
+
+    const older = buildChannelTablePatch([OWN_CHANNEL]);
+
+    await writeOwnChannel(null);
+
+    const removal = buildChannelTablePatch([OWN_CHANNEL]);
+
+    await writeOwnChannel("Zed Again");
+
+    const newer = buildChannelTablePatch([OWN_CHANNEL]);
+
+    assert.deepEqual(removal.rows, [{ action: "remove", key: OWN_CHANNEL }], "precondition: the removal is the builder's");
+
+    applyPatch(ctx, removal);
+    applyPatch(ctx, older);
+
+    assert.equal(hasRow(ctx, OWN_CHANNEL), false, "the update rendered before the removal should not put the row back");
+
+    applyPatch(ctx, newer);
+
+    assert.equal(hasRow(ctx, OWN_CHANNEL), true, "the update rendered after the removal should add the row");
+  });
+
+  test("older counts arriving after newer ones leave every count", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    await withEveryCountMoved(ctx, (older, newer) => {
+
+      applyPatch(ctx, newer);
+
+      const shown = readCounts(ctx);
+
+      applyPatch(ctx, older);
+
+      assert.equal(ctx.document.getElementById("total-count")?.textContent, String(newer.counts.total), "the newer total should stand");
+      assert.deepEqual(readCounts(ctx), shown, "the older counts should change none of the counts the newer ones drew");
+    });
+  });
+
+  test("older counts arriving after newer ones and a logos patch leave every count, because a patch with no render moves no record", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    await withEveryCountMoved(ctx, (older, newer) => {
+
+      applyPatch(ctx, newer);
+
+      const shown = readCounts(ctx);
+
+      applyPatch(ctx, { logos: { abc: "https://logo.test/abc.png" } });
+      applyPatch(ctx, older);
+
+      assert.deepEqual(readCounts(ctx), shown, "the older counts should change none of the counts the newer ones drew");
+    });
+  });
+
+  test("with an entry held, an older update arriving once the editor reads untouched applies the held entry in its place", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "33333" });
+
+    await openEditForm(ctx, "abc");
+
+    const openName = valueOf(ctx, "edit-name-abc");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "44444" }));
+    ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(openName) + ";");
+
+    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
+
+    applyPatch(ctx, older);
+
+    assert.equal(renderedStationId(ctx, "abc"), "44444", "the held entry should apply in the older update's place");
+    assert.deepEqual(ctx.evaluateJson("window.harnessReloads"), [["abc"]], "and have showEditForm load the untouched form again on it");
+  });
+
+  test("with an entry held, an older update arriving while the editor holds the user's changes leaves the held entry, which the release applies", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "45454" });
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "46464" }));
+    applyPatch(ctx, older);
+    closeEditForm(ctx, "abc");
+
+    assert.equal(renderedStationId(ctx, "abc"), "46464", "the release should apply the newer render");
+  });
+
+  test("with an entry held, an older removal leaves the row and its editor", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    await writeOwnChannel("Zed");
+    applyPatch(ctx, buildChannelTablePatch([OWN_CHANNEL]));
+    await writeOwnChannel(null);
+
+    const removal = buildChannelTablePatch([OWN_CHANNEL]);
+
+    await writeOwnChannel("Zed Again");
+    await openEditForm(ctx, OWN_CHANNEL);
+    ctx.evaluate("document.getElementById('edit-name-" + OWN_CHANNEL + "').value = 'Typed Name';");
+    applyPatch(ctx, buildChannelTablePatch([OWN_CHANNEL]));
+    applyPatch(ctx, removal);
+
+    assert.equal(hasRow(ctx, OWN_CHANNEL), true, "the removal rendered before the held update should leave the row");
+    assert.equal(ctx.document.getElementById("edit-channel-form-" + OWN_CHANNEL) !== null, true, "and the editor holding the user's changes");
+    assert.equal(valueOf(ctx, "edit-name-" + OWN_CHANNEL), "Typed Name", "with the typed value intact");
+  });
+
+  test("after a release, an older patch for the key changes nothing", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "55555" });
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "66666" }));
+    closeEditForm(ctx, "abc");
+
+    assert.equal(renderedStationId(ctx, "abc"), "66666", "precondition: the release applied the held entry");
+
+    applyPatch(ctx, older);
+
+    assert.equal(renderedStationId(ctx, "abc"), "66666", "the release should record its render, so the older patch changes nothing");
+  });
+
+  test("after a new run's patch, a patch of the earlier run changes nothing the new run has written, a held entry of the earlier run included", async () => {
+
+    // The new run's patches are real patches given another run's identifier, as a restart would name them.
+    await using ctx = await setupSharedRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "10001" }));
+
+    const earlier = await fetchChannelPatch(ctx, "ae", { stationId: "10002" });
+    const laterOlder = fromLaterRun(await fetchChannelPatch(ctx, "ae", { stationId: "20001" }));
+    const laterNewer = fromLaterRun(await fetchChannelPatch(ctx, "ae", { stationId: "20002" }));
+
+    applyPatch(ctx, laterNewer);
+    applyPatch(ctx, earlier);
+
+    assert.equal(renderedStationId(ctx, "ae"), "20002", "the earlier run's patch should change nothing the new run wrote");
+
+    closeEditForm(ctx, "abc");
+
+    assert.equal(renderedStationId(ctx, "abc"), "10001", "the earlier run's held entry applies to a row the new run has not written");
+
+    applyPatch(ctx, laterOlder);
+
+    assert.equal(renderedStationId(ctx, "ae"), "20002", "the release should leave the new run's record, so the new run's older patch changes nothing");
+  });
+
+  test("after a new run's patches of low orders, the earlier run's patches of higher orders change no row or count the new run wrote, and the new run's update " +
+    "replaces a held entry of the earlier run", async () => {
+
+    // The new run's patches are real patches given another run's identifier and the low orders a run that has just started counts, so only the run places them
+    // above the earlier run's patches, whose orders are higher.
+    await using ctx = await setupSharedRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "30001" }));
+
+    const newAbc = fromLaterRun(await fetchChannelPatch(ctx, "abc", { stationId: "30002" }), 1);
+    const newAe = fromLaterRun(await fetchChannelPatch(ctx, "ae", { stationId: "30003" }), 2);
+    const lateAe = await fetchChannelPatch(ctx, "ae", { stationId: "30004" });
+    const lateAbc = await fetchChannelPatch(ctx, "abc", { stationId: "30005" });
+
+    await withEveryCountMoved(ctx, (before, after) => {
+
+      applyPatch(ctx, newAbc);
+      applyPatch(ctx, newAe);
+      applyPatch(ctx, fromLaterRun(before, 3));
+
+      const shown = readCounts(ctx);
+
+      applyPatch(ctx, lateAe);
+      applyPatch(ctx, after);
+
+      assert.equal(renderedStationId(ctx, "ae"), "30003", "the earlier run's patch of a higher order should leave the row the new run wrote");
+      assert.deepEqual(readCounts(ctx), shown, "and its counts should change none of the counts the new run drew");
+
+      closeEditForm(ctx, "abc");
+
+      assert.equal(renderedStationId(ctx, "abc"), "30002", "the new run's update should replace the earlier run's held entry, and the release apply it");
+
+      applyPatch(ctx, lateAbc);
+
+      assert.equal(renderedStationId(ctx, "abc"), "30002", "the release should record the new run's render, so the earlier run's later patch changes nothing");
+    });
+  });
+
+  test("a late patch of a run the page has left, older than what that run last wrote for a row the new run has not written, leaves that row", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "40001" });
+    const newer = await fetchChannelPatch(ctx, "abc", { stationId: "40002" });
+
+    applyPatch(ctx, newer);
+    applyPatch(ctx, fromLaterRun(await fetchChannelPatch(ctx, "ae", { stationId: "40003" }), 1));
+    applyPatch(ctx, older);
+
+    assert.equal(renderedStationId(ctx, "abc"), "40002", "the left run's older patch should leave the row its newer patch drew");
+  });
+
+  test("a patch with no render applies as it arrives, whatever the page has applied before it (a parity row, passing at base)", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "77771" });
+    const newer = await fetchChannelPatch(ctx, "abc", { stationId: "77772" });
+    const { render: _render, ...unordered } = older;
+
+    applyPatch(ctx, newer);
+    applyPatch(ctx, unordered);
+
+    assert.equal(renderedStationId(ctx, "abc"), "77771", "a patch carrying no render should apply on arrival");
+  });
+
+  test("a newer render arriving after an older held one replaces it, and the release applies the newer (a parity row, passing at base)", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "89891" }));
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "89892" }));
+    closeEditForm(ctx, "abc");
+
+    assert.equal(renderedStationId(ctx, "abc"), "89892", "the release should apply the newer render in place of the older held one");
+  });
+
+  test("the first patch of a new run applies whatever its order (a parity row, passing at base)", async () => {
+
+    // The new run's patch is a real patch given another run's identifier and the first order a run counts, as a restart would name it.
+    await using ctx = await setupSharedRuntime();
+
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "88881" }));
+
+    applyPatch(ctx, fromLaterRun(await fetchChannelPatch(ctx, "abc", { stationId: "88882" }), 1));
+
+    assert.equal(renderedStationId(ctx, "abc"), "88882", "the new run's first patch should apply");
   });
 });
 

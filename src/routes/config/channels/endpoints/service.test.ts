@@ -263,7 +263,7 @@ describe("POST /config/service-order", () => {
     const patch = body["patch"] as Record<string, unknown>;
 
     assert.ok(patch, "the list's success response should include a patch object");
-    assert.deepEqual(patch["rows"], [], "counts-only patch (rows empty)");
+    assert.deepEqual(patch["rows"], [], "the builder's patch moves no row");
   });
 
   test("saves the channel websites alone as the running list and in the configuration file", async () => {

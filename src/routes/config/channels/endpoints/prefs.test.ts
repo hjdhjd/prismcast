@@ -8,9 +8,11 @@ import type { Express, RequestHandler } from "express";
 import { UNKNOWN_COLUMN_MESSAGE, registerPrefsRoutes } from "./prefs.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import type { ChannelTablePatch } from "../table.ts";
 import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
+import { buildChannelTablePatch } from "../table.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
@@ -213,7 +215,7 @@ describe("POST /config/channels/setup-completed", () => {
     await rm(dir, { force: true, recursive: true });
   });
 
-  test("returns a counts-only patch on success", async () => {
+  test("returns the builder's patch of no rows on success", async () => {
 
     const { json, req, res } = makeReqRes({});
 
@@ -223,12 +225,14 @@ describe("POST /config/channels/setup-completed", () => {
 
     assert.equal(body["success"], true);
 
-    const patch = body["patch"] as Record<string, unknown>;
+    const patch = body["patch"] as ChannelTablePatch | undefined;
 
+    // The answer is the builder's patch of no rows, so it carries every count the builder renders and the render the page orders it by.
     assert.ok(patch, "patch should be present");
-    assert.ok(patch["counts"], "counts must be present");
-    assert.deepEqual(patch["rows"], [], "rows must be empty (counts-only)");
-    assert.ok(patch["scopeCounts"], "scopeCounts must be present");
+    assert.deepEqual(patch.rows, [], "the patch carries no row");
+    assert.deepEqual(Object.keys(patch).toSorted(), Object.keys(buildChannelTablePatch([])).toSorted(), "the patch carries every count and field the builder's does");
+    assert.deepEqual(patch.counts, buildChannelTablePatch([]).counts, "its counts are the table's");
+    assert.ok(patch.render.run.length > 0, "the patch carries the builder's render");
     assert.equal(body["persistenceWarning"], undefined, "a write the file took carries no unsaved-change warning");
   });
 

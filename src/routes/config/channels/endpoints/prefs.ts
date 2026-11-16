@@ -8,7 +8,7 @@
 import type { Express, Request, Response } from "express";
 import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField } from "../../../../config/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { VALID_OPTIONAL_COLUMNS, buildChannelTableState } from "../table.ts";
+import { VALID_OPTIONAL_COLUMNS, buildChannelTablePatch } from "../table.ts";
 import { closeServicesPrompt, markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
 import { route } from "../http/handler.ts";
 
@@ -91,16 +91,14 @@ export function registerPrefsRoutes(app: Express): void {
     sendSuccess(res, { persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
-  // POST /config/channels/setup-completed - Mark the Service Setup flow as completed. Called when the wizard finishes or the user explicitly skips. Returns a
-  // counts-only patch so the client can refresh summary counters after the wizard's service step changed the service list (a service it adds
-  // may reveal channels that were off the list).
+  // POST /config/channels/setup-completed - Mark the Service Setup flow as completed. Called when the wizard finishes or the user explicitly skips. Returns the
+  // builder's patch of no rows, which carries every count, so the client can refresh its counters after the wizard's service step changed the service list (a
+  // service it adds may reveal channels that were off the list).
   app.post("/config/channels/setup-completed", route("save setup state", async (_req: Request, res: Response) => {
 
     const { persisted } = await markSetupCompleted();
 
-    const { counts, scopeCounts } = buildChannelTableState();
-
-    sendSuccess(res, { patch: { counts, rows: [], scopeCounts }, persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+    sendSuccess(res, { patch: buildChannelTablePatch([]), persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 
   // POST /config/channels/services-prompt-closed - Close the upgrade's prompt, keeping the setup as it is. The page moves nothing on the answer, so it carries no patch.

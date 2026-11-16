@@ -14,8 +14,10 @@ import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing,
 import { flushHealthStateNow, loadHealthState, markDomainAuth, markSourceFailed, markSourcePlayed, subscribeToHealth } from "../../../config/health.ts";
 import { getAuthDomainForChannel, getResolvedChannel, mutateServiceOrder, readTuneWalk, setChannelSources, setServiceOrder } from "../../../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { ChannelTablePatch } from "./table.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { buildChannelTablePatch } from "./table.ts";
 import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
@@ -231,6 +233,31 @@ describe("installHealthBridge", () => {
       assert.ok(patch, "patch payload present");
       assert.ok(patch.rows.length >= 1, "patch carries at least the row for the channelKey");
       assert.ok(patch.rows.some((r) => r.key === "nbc"), "patch includes the channelKey row");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
+
+  test("the emitted patch carries the builder's render, standing above a patch built before the event", () => {
+
+    // The page orders a status event's patch against a route's answer by this render, so the bridge's patch carries the one the builder gives every patch.
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      const before = buildChannelTablePatch([]).render;
+
+      markSourcePlayed("nbc", tuneOfSource("nbc"));
+
+      const patch = captured.find((e) => e.event === "channelUpdate")?.data as ChannelTablePatch | undefined;
+
+      assert.ok(patch, "precondition: the event emitted a patch");
+      assert.equal(patch.render.run, before.run, "the patch names the process's run");
+      assert.ok(patch.render.order > before.order, "and stands above the patch built before the event");
     } finally {
 
       unsubscribeBridge();
@@ -492,6 +519,16 @@ describe("buildSnapshotChannelPatch", () => {
     assert.ok(patch, "patch returned");
     assert.ok(Array.isArray(patch.rows), "rows is an array");
     assert.deepEqual(patch.rows, [], "no rows when no health state");
+  });
+
+  test("the snapshot patch carries the builder's render, standing above a patch built before it", () => {
+
+    // A page that connects orders the snapshot's patch against the answers it receives by this render, the empty patch of a fresh install included.
+    const before = buildChannelTablePatch([]).render;
+    const { render } = buildSnapshotChannelPatch();
+
+    assert.equal(render.run, before.run, "the snapshot names the process's run");
+    assert.ok(render.order > before.order, "and stands above the patch built before it");
   });
 
   test("returns a patch covering every channel touched by the in-memory health state (the channels of sources holding results + domain siblings)", () => {

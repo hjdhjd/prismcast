@@ -15,25 +15,16 @@
  * A route whose store write finds the record it names gone throws this module's not-found refusal from inside the write, which writes nothing and answers 404
  * through sendErrorResponse.
  */
-import type { ChannelTableCounts, ChannelTablePatch } from "../channels/table.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOG, formatError, isPlainObject } from "../../../utils/index.ts";
 import type { NextFunction, Request, Response } from "express";
 import { buildChannelTablePatch, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
 import { getActiveTagVocabulary, getTagRegistry } from "../../../config/userChannels.ts";
+import type { ChannelTablePatch } from "../channels/table.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { FileStoreRefusalError } from "../../../config/persistence.ts";
 import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
-
-// Shape of a counts-only patch returned when a mutation affects summary counts but not specific rows. Used by setup-completed, where only the header counters
-// need server-side values.
-export interface ChannelTableCountsOnlyPatch {
-
-  counts: ChannelTableCounts;
-  rows: readonly never[];
-  scopeCounts: ChannelTablePatch["scopeCounts"];
-}
 
 // The sentence a route answers beside a success when a process write it made applies to the running configuration but the file refused it.
 export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the configuration file could not be saved, so it will revert when PrismCast restarts.";
@@ -47,7 +38,7 @@ export const UNSAVED_CHANGE_WARNING = "This change is in effect, but the configu
 export interface SuccessPayload {
 
   // Channel keys affected by this mutation. When present and non-empty, sendSuccess calls buildChannelTablePatch and attaches the result under `patch`. Use `patch`
-  // directly when the caller already has a patch in hand or needs a counts-only variant.
+  // directly when the caller already has a patch in hand or needs one whatever its keys.
   affectedKeys?: readonly string[];
 
   // Additional endpoint-specific fields merged into the response body before the reserved envelope fields. Reserved fields (success, message, patch, active,
@@ -57,8 +48,9 @@ export interface SuccessPayload {
   // User-facing success message. Appended with PLAYLIST_HINT when `playlistHint` is true.
   message?: string;
 
-  // Pre-built patch. Use this when affectedKeys isn't the right input (e.g., a counts-only patch, or a patch the caller built directly).
-  patch?: ChannelTablePatch | ChannelTableCountsOnlyPatch;
+  // Pre-built patch, from buildChannelTablePatch like every patch. Use this when affectedKeys isn't the right input: a patch of no rows that carries the counts, or
+  // one an answer carrying the Services panel or link needs however many rows moved, so the counts beside that HTML are never older than it.
+  patch?: ChannelTablePatch;
 
   // The unsaved-change sentence, UNSAVED_CHANGE_WARNING, which a route sets when the file refused a process write it made. The client shows it as a warning
   // toast after its own success handling.

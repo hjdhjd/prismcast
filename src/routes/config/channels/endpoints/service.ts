@@ -200,8 +200,10 @@ export function registerServiceRoutes(app: Express): void {
 
     LOG.info("The own orders of %d channels were reset.", before.size);
 
-    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(),
-      previous }, message: followingMessage(before.size), playlistHint: availabilityMoved(before) });
+    // The answer carries the builder's patch even when no channel held an order of its own, so the page's counts are never older than the Services panel and
+    // link beside them.
+    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel(), previous },
+      message: followingMessage(before.size), patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
   }));
 
   /* POST /config/channels/restore-sources - Put back the orders a reset answered with, each merged over what the channel holds, an anchor equal to its service's
@@ -249,8 +251,9 @@ export function registerServiceRoutes(app: Express): void {
 
     LOG.info("The own orders of %d channels were restored.", before.size);
 
-    sendSuccess(res, { affectedKeys: Array.from(before.keys()), data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() },
-      message: ownOrderMessage(before.size), playlistHint: availabilityMoved(before) });
+    // The answer carries the builder's patch even when nothing was restored, as the reset's does.
+    sendSuccess(res, { data: { count: before.size, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, message: ownOrderMessage(before.size),
+      patch: buildChannelTablePatch(Array.from(before.keys())), playlistHint: availabilityMoved(before) });
   }));
 
   // POST /config/service-order - Save the ranked service list. An empty array is the list a user has not chosen (all services visible).

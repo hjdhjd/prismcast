@@ -12,6 +12,7 @@ import { FileStoreParseError, FileStoreReadError } from "../../../config/persist
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, recordEmptyRequestBody, sendConflictError, sendError,
   sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
 import { describe, mock, test } from "node:test";
+import type { ChannelTablePatch } from "../channels/table.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { LOG } from "../../../utils/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
@@ -114,11 +115,12 @@ describe("sendSuccess", () => {
 
   test("uses an explicit patch when provided rather than computing from affectedKeys", () => {
 
-    // When the caller supplies a pre-built patch (e.g., counts-only patch from setup-completed), the envelope must pass it through verbatim and skip the
+    // When the caller supplies a pre-built patch (e.g., the patch of no rows setup-completed answers), the envelope must pass it through verbatim and skip the
     // buildChannelTablePatch derivation path. We mark it with a distinguishable shape so the test can verify pass-through.
     const { json, res } = makeReqRes();
-    const patch = { counts: { disabled: 0, enabled: 1, ownOrders: 0, predefined: 0, total: 1, user: 1 }, rows: [], scopeCounts: { all: { enabled: 1, total: 1 },
-      east: { enabled: 0, total: 0 }, pacific: { enabled: 0, total: 0 } } };
+    const patch: ChannelTablePatch = { counts: { disabled: 0, enabled: 1, ownOrders: 0, predefined: 0, total: 1, user: 1 }, hdhrCounts: { enabled: 0, total: 1 },
+      render: { order: 1, run: "explicit-patch" }, rows: [], scopeCounts: { all: { enabled: 1, total: 1 }, east: { enabled: 0, total: 0 },
+        pacific: { enabled: 0, total: 0 } } };
 
     sendSuccess(res, { patch });
 

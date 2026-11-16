@@ -23,6 +23,7 @@ import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
+import { randomUUID } from "node:crypto";
 import { readChannelTune } from "../../../config/health.ts";
 
 // Optional column definitions for the channels table. These columns can be shown or hidden by the user via the column picker. The order here determines the
@@ -1253,6 +1254,10 @@ export interface ChannelTablePatch {
   // Channel logos keyed by channel key. Present when logos were resolved during the mutation.
   logos?: Record<string, string>;
 
+  // Where this patch stands among the server's renders: the run of the process that built it, and its order among that run's patches, counted from one. The page
+  // applies a row, a removal or the counts only from a patch that stands above the last it holds for them.
+  render: { order: number; run: string };
+
   // Affected rows: an update carries the channel's display row HTML, and a remove carries only its key. A patch carries no edit form, because a broadcast
   // reaches every open page alike, and the server builds a channel's form on request when the user opens Edit.
   rows: ({ action: "remove"; key: string } | { action: "update"; displayRow: string; key: string })[];
@@ -1402,10 +1407,20 @@ function getTagCounts(listing: ChannelListingEntry[]): Record<string, { count: n
   return result;
 }
 
+/* The place each patch takes among the server's renders. This builder is synchronous and the one function that renders a patch, so one counter beside it orders
+ * every render this process makes, and a render later in that order reads the stores and caches at least as new as an earlier one did. An answer and a status
+ * event travel separate connections and can reach the page in any order, so the page compares each patch's place with the last it holds for a row or for the
+ * counts rather than going by arrival. The counter starts again in every process, so the run, an identifier made once as this module loads, names the process
+ * that rendered a patch, and the page reads a run it has left as older than every patch of its newest. The identifier is random rather than read from the
+ * clock, because processes can start within one tick of each other and a clock can move backward.
+ */
+const RENDER_RUN = randomUUID();
+let renderOrder = 0;
+
 /**
  * Builds a complete channel table patch for the given set of affected channel keys. Generates the display row HTML for keys that exist in the listing (update
- * action) and remove actions for keys that no longer exist. Includes the current summary counts and scope toggle counts. This is the single function mutation
- * endpoints call to construct their patch response.
+ * action) and remove actions for keys that no longer exist. Includes the current summary counts and scope toggle counts, and the patch's place among the
+ * server's renders. This is the single function that renders a patch, for a route's answer and for a status event alike.
  * @param affectedKeys - The channel keys that were added, modified, or removed by the mutation.
  * @returns A complete ChannelTablePatch ready for client-side application.
  */
@@ -1434,7 +1449,7 @@ export function buildChannelTablePatch(affectedKeys: readonly string[]): Channel
 
   const { counts, scopeCounts } = buildChannelTableState(listing);
 
-  return { counts, hdhrCounts: getHdhrCounts(listing), rows, scopeCounts, tagCounts: getTagCounts(listing) };
+  return { counts, hdhrCounts: getHdhrCounts(listing), render: { order: ++renderOrder, run: RENDER_RUN }, rows, scopeCounts, tagCounts: getTagCounts(listing) };
 }
 
 /**

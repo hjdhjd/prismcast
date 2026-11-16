@@ -162,7 +162,7 @@ describe("generateSharedUtilitiesScript", () => {
     // external callers can invoke channelTable.<method>().
     const script = generateSharedUtilitiesScript();
     const methods = [ "applyPatch", "insertRow", "removeRow", "placeEditForm", "removeEditForm", "editorKey", "editorState", "releaseRow", "recordEditForm", "refilter",
-      "applyTagColumnFilter", "sort", "processLogos" ];
+      "applyTagColumnFilter", "sort", "processLogos", "drawOwnOrders" ];
 
     assert.match(script, /window\.channelTable\s*=\s*\{/);
 

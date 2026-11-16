@@ -1775,6 +1775,9 @@ export function generateConfigSubtabScript(): string {
      * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held, a list is settling, or a save is out or
      * waiting, the html only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the save
      * queue places the accepted one as it drains, or the hold's end does.
+     *
+     * A panel carries the own-order count of its own render, which a panel a hold kept, or one put back after a failed save, can carry behind a count the page has
+     * applied since, so the channel table writes the newest count over it as it lands.
      */
     "  function placeServicesPanel(html) {",
     "    acceptedServicesPanel = html;",
@@ -1786,6 +1789,7 @@ export function generateConfigSubtabScript(): string {
     "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    servicesSection.innerHTML = html;",
+    "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
     "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
     "    if(active) {",
@@ -1806,12 +1810,13 @@ export function generateConfigSubtabScript(): string {
     /* Show an answer a list write landed with: the list it wrote becomes the record, its panel and link take their places, and the rows follow from the patch, which
      * holds every row whose walk the write moved, so the page holds no pass of its own over them. The icon pass runs last, over whatever the answer placed. This is the
      * one function a landed list write goes through: this script's save calls it, and so does the Setup Wizard's service step, which saves the list itself. An answer
-     * about channels' own orders carries no list and leaves the record as it is.
+     * about channels' own orders carries no list and leaves the record as it is. The link carries the own-order count of its render, which can be older than a
+     * count the page has applied from another save, so the channel table writes the newest count over it, as it does over a placed panel.
      */
     "  window.applySavedServiceOrder = (answer) => {",
     "    if(answer.services) { savedServiceOrder = answer.services; }",
     "    if(answer.panelHtml) { placeServicesPanel(answer.panelHtml); }",
-    "    if(answer.linkHtml) { document.getElementById('services-link-row').innerHTML = answer.linkHtml; }",
+    "    if(answer.linkHtml) { document.getElementById('services-link-row').innerHTML = answer.linkHtml; channelTable.drawOwnOrders(); }",
     "    if(answer.patch) { channelTable.applyPatch(answer.patch); }",
     "    processServiceDisplays();",
     "  };",

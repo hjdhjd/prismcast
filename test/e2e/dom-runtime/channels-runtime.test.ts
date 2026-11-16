@@ -1343,7 +1343,7 @@ describe("channels.ts: the browse view's login card", () => {
     await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "FREE1", name: "Free One" }], { "X-PrismCast-Login": "needed" });
 
     assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"FREE1\"]"), "the channel list renders the channels the read answered");
-    assert.equal(ctx.document.querySelector("#browse-content .wizard-empty-title"), null, "and no login card shows beside it");
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-empty-title") !== null, false, "and no login card shows beside it");
   });
 
   test("Check again reads the guide again with refresh=true and renders what that read answers", async () => {
@@ -1376,7 +1376,7 @@ describe("channels.ts: the browse view's login card", () => {
 
     assert.ok(content.includes("No channels found."), "the empty-list text is shown");
     assert.ok(!content.includes("needs a login."), "and no login card");
-    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]"), null, "with no Check again button");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]") !== null, false, "with no Check again button");
   });
 
   test("a Checking view for the card's service replaces the card with the check's text, with no Log in or Check again button", async () => {
@@ -1388,14 +1388,14 @@ describe("channels.ts: the browse view's login card", () => {
     sendLoginCheck(ctx, checking);
 
     assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-spinner').textContent"), checking.message, "the spinner holds the check's text");
-    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.startServiceLogin + "\"]"), null, "with no Log in button");
-    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]"), null, "and no Check again button");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.startServiceLogin + "\"]") !== null, false, "with no Log in button");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]") !== null, false, "and no Check again button");
 
     sendLoginCheck(ctx, { ...checking, message: "<b>Checking</b> & waiting" });
 
     assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-spinner').textContent"), "<b>Checking</b> & waiting",
       "a message carrying markup shows as its text");
-    assert.equal(ctx.document.querySelector("#browse-content .wizard-spinner b"), null, "and draws no element");
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-spinner b") !== null, false, "and draws no element");
   });
 
   test("a confirmed view for the card's service reads the channels without refresh=true and renders the list", async () => {
@@ -1666,7 +1666,7 @@ describe("channels.ts: the browse view's service switch", () => {
     assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), [ "/services/" + encodeURIComponent(first) + "/channels?lineup=true",
       "/services/" + encodeURIComponent(second) + "/channels?lineup=true" ], "each pick asked for its own service's channels");
     assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + second + "\"]"), "the view still shows the second service's channels");
-    assert.equal(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + first + "\"]"), null, "and the first service's late answer is dropped");
+    assert.equal(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + first + "\"]") !== null, false, "and the first service's late answer is dropped");
   });
 });
 
@@ -2679,7 +2679,7 @@ describe("channels.ts: setup wizard handlers", () => {
     assert.equal(onServiceStep(ctx), true, "the list shows");
     assert.ok(ctx.document.querySelector("#setup-service-list .service-list-ranked .service-row[data-tag=\"direct\"]"), "Channel Website is on it");
     assert.equal(ctx.document.querySelector("#setup-service-list .service-list-ranked .service-grip")?.tagName, "BUTTON", "a ranked row holds a grip");
-    assert.equal(ctx.document.querySelector("#setup-service-list .service-arrow"), null, "and no arrow");
+    assert.equal(ctx.document.querySelector("#setup-service-list .service-arrow") !== null, false, "and no arrow");
     assert.equal(ctx.document.getElementById("setup-services-data")?.textContent.includes("enabled"), false, "the list says which services are on");
   });
 
@@ -2799,9 +2799,9 @@ describe("channels.ts: setup wizard handlers", () => {
 
   test("finishSetup POSTs /config/channels/setup-completed, closes the wizard, and applies the returned patch via channelTable", async () => {
 
-    /* The finish path: POST setup-completed, close the wizard, then apply the returned counts-only patch via channelTable.applyPatch. The total-count element
-     * already exists on the page (it's part of the channel-table summary). We override fetch to return a patch with a known total and witness the application
-     * via the rendered count text.
+    /* The finish path: POST setup-completed, close the wizard, then apply the returned patch via channelTable.applyPatch. The total-count element already exists
+     * on the page (it's part of the channel-table summary). We override fetch to return a patch with a known total and witness the application via the rendered
+     * count text. The stub's patch carries no render, so it holds no place in the order and applies as it arrives.
      */
     await using ctx = await setupChannelsRuntime();
 

@@ -1010,7 +1010,8 @@ export function generateSharedUtilitiesScript(): string {
      * the channel number or station ID cell editor is open, applyPatch keeps the server's newest entry for the row whole, and releaseRow applies it when the
      * editor closes. An open edit form that matches the values it opened with takes its row's update at once, the new display row behind the dialog, and
      * showEditForm loads the form again on the new render, so a save from a form the user never edited sends the newest render's values rather than writing back
-     * one that changed elsewhere. A remove, every other row and every count a patch carries apply on arrival.
+     * one that changed elsewhere. A remove, every other row and every count a patch carries apply as they arrive, unless the patch stands below the last render
+     * the page holds for them, which applyPatch's order reads.
      */
     "  window.channelTable = {",
 
@@ -1022,10 +1023,34 @@ export function generateSharedUtilitiesScript(): string {
     "    _colIndexCache: null,",
 
     /* The entries held for rows whose editor holds the user's changes, keyed by channel key. Each record carries the server's newest entry for the row whole, its
-     * display row, because the client never composes row markup, beside the newest logo URL stamped while it waited, null when none was. releaseRow applies a
-     * record once the row's editors have closed, and any entry that applies for the key, a remove among them, drops it.
+     * display row, because the client never composes row markup, beside the newest logo URL stamped while it waited, null when none was, and the render of the
+     * patch the entry came in, so the entry stands in the order as an applied one does and only a newer render replaces it. releaseRow applies a record once
+     * the row's editors have closed, under the same order, and any entry that applies for the key, a remove among them, drops it.
      */
     "    _heldRows: new Map(),",
+
+    /* The page's record of the server's renders, which applyPatch reads each patch's place against. The runs are the processes whose patches the page has seen,
+     * in the order it first saw each, the last being the newest, so a run's place in the list is its age. The row renders hold, by channel key, the render of
+     * the last update or remove applied for the key, and the counts render is that of the last patch whose counts applied. The page keeps one record across
+     * runs, so a run it has never seen joins the list as the newest and clears nothing: the comparison reads the run before the order, so that run's patches
+     * stand above every render kept from a run the page has left, and a late patch of a left run meets, for a row the newest run has not written, the render
+     * its own run last applied there, so it never draws a row older than the one the page shows.
+     */
+    "    _runs: [],",
+    "    _rowRenders: new Map(),",
+    "    _countsRender: null,",
+
+    // The own-order count of the newest counts the page has applied, which drawOwnOrders writes, null until any apply, so the count the served HTML carries stands.
+    "    _ownOrders: null,",
+
+    // Whether a render stands above another, the one comparison the order makes: every render of a run the page saw later stands above every render of a run it saw
+    // earlier, and within one run the higher order stands above. Any render stands above none, an empty record or an entry held from a patch that carried none.
+    "    _standsAbove(render, other) {",
+    "      if(!other) return true;",
+    "      const run = this._runs.indexOf(render.run);",
+    "      const otherRun = this._runs.indexOf(other.run);",
+    "      return (run > otherRun) || ((run === otherRun) && (render.order > other.order));",
+    "    },",
 
     // The channel whose form the editor shell holds, null when it holds none. One shell serves every channel, so every read of an open editor compares this key. It is
     // public because the config script's load and close compare it too.
@@ -1078,35 +1103,43 @@ export function generateSharedUtilitiesScript(): string {
     "    },",
 
     /* Apply a channel table patch from a mutation response or SSE event. Handles whichever fields are present: rows (insert/remove), counts (summary header),
-     * scopeCounts (Quick Actions toggles), hdhrCounts, tagCounts, logos. This is the single entry point for all channel table updates, so it is where an update
-     * for a row whose editor holds the user's changes waits: the row's entry is held, the newest replacing an older one, until releaseRow applies it as the
-     * editor closes. An update for a row whose edit form is open and untouched applies its display row behind the open form and has showEditForm load the form
-     * again on the new render, the open form staying in place, its advanced section and its focus as the user leaves them, until the new one lands. A remove
-     * applies at once, taking any open editor with the row and dropping a held entry, because a save from an editor left open would write the removed channel
-     * back. The other fields apply on arrival, each a snapshot of the whole table rather than of one row.
+     * scopeCounts (Quick Actions toggles), hdhrCounts, tagCounts, logos. This is the single entry point for all channel table updates, so it is where the order
+     * of the server's renders is kept and where an update for a row whose editor holds the user's changes waits.
+     *
+     * An answer and a status event travel separate connections, so a patch the server rendered earlier can arrive after one it rendered later, and each patch's
+     * render names its place: a patch of the page's newest run stands at its order, a patch of a run the page has never seen makes that run the newest and
+     * clears nothing, and a patch of a run the page has left stands below every patch of the newest, because a process that has ended renders nothing more, and
+     * at its order against that run's own renders, so a late one never draws a row older than the one its run last wrote. An update or a remove for a row
+     * applies only when it stands above the last update or remove applied for the row and above the entry held for it, and a remove is recorded as an update
+     * is, so an older update never puts a removed row back while a newer one adds it. An arrival standing below the held entry is dropped, and where the row's
+     * editor reads untouched or closed the held entry applies in its place. The counts, scope counts, HDHR counts and tag counts apply together, only from a
+     * patch standing above the last whose counts applied, each a snapshot of the whole table rather than of one row. A patch with no render, the logos patch the
+     * server sends among them, applies as it arrives and moves no record.
+     *
+     * An update for a row whose editor holds the user's changes is held, a newer render replacing an older one, until releaseRow applies it as the editor
+     * closes. An update for a row whose edit form is open and untouched applies its display row behind the open form and has showEditForm load the form again
+     * on the new render, the open form staying in place, its advanced section and its focus as the user leaves them, until the new one lands. A remove that
+     * applies takes any open editor with the row and drops a held entry, because a save from an editor left open would write the removed channel back.
      */
     "    applyPatch(patch) {",
     "      if(!patch) return;",
-
-    // Apply row updates (insert, replace, or remove), holding an update for a row whose editor holds the user's changes.
-    "      if(patch.rows) {",
-    "        for(const row of patch.rows) {",
-    "          if(row.action === 'remove') {",
-    "            this._heldRows.delete(row.key);",
-    "            this.removeRow(row.key);",
-    "          } else if((row.action === 'update') && row.displayRow) {",
-    "            const state = this.editorState(row.key);",
-    "            if(state === 'changed') { this._heldRows.set(row.key, { logo: null, row }); continue; }",
-    "            this._heldRows.delete(row.key);",
-    "            this.insertRow(row.displayRow, row.key);",
-    "            if(state === 'untouched') void showEditForm(row.key);",
-    "          }",
-    "        }",
+    "      const render = patch.render;",
+    "      if(render && !this._runs.includes(render.run)) {",
+    "        this._runs.push(render.run);",
     "      }",
+
+    // Apply row updates (insert, replace, or remove), each under the order and holding an update for a row whose editor holds the user's changes.
+    "      if(patch.rows) {",
+    "        for(const row of patch.rows) this._applyRow(row, render);",
+    "      }",
+
+    // The counts apply together, only from a patch standing above the last whose counts applied, and a patch with no render applies whichever it carries.
+    "      const countsApply = !render || (Boolean(patch.counts) && this._standsAbove(render, this._countsRender));",
+    "      if(countsApply && render) this._countsRender = render;",
 
     // Apply summary counts directly from server-computed values. The entries array drives a single loop rather than repeating the getElementById + null-check
     // pattern for each counter. Alphabetized by element ID.
-    "      if(patch.counts) {",
+    "      if(countsApply && patch.counts) {",
     "        const c = patch.counts;",
     "        for(const [ id, val ] of [",
     "          [ 'disabled-count', String(c.disabled) ],",
@@ -1116,23 +1149,14 @@ export function generateSharedUtilitiesScript(): string {
     "          [ 'user-count', (c.user > 0) ? ', ' + String(c.user) + ' user' : '' ]",
     "        ]) { const el = document.getElementById(id); if(el) el.textContent = val; }",
 
-    // The Services tab's count card and the link's note follow the same count, each gone at zero, since any write can change how many channels hold an order of their
-    // own.
-    "        const ownOrderCard = document.getElementById('own-order-card');",
-    "        if(ownOrderCard) {",
-    "          ownOrderCard.hidden = (c.ownOrders === 0);",
-    "          document.getElementById('own-order-count').textContent = ownOrderLabel(c.ownOrders).sentence;",
-    "        }",
-    "        const ownOrderNote = document.getElementById('own-order-note');",
-    "        if(ownOrderNote) {",
-    "          ownOrderNote.hidden = (c.ownOrders === 0);",
-    "          ownOrderNote.textContent = ownOrderLabel(c.ownOrders).note;",
-    "        }",
+    // The Services tab's count card and the link's note follow the same count, the newest the page has applied.
+    "        this._ownOrders = c.ownOrders;",
+    "        this.drawOwnOrders();",
     "      }",
 
     // Apply scope toggle counts from server-computed values. Iterates the server payload directly so this block stays symmetric with the tagCounts and logos
     // blocks below, and so the client does not hardcode the set of scope names.
-    "      if(patch.scopeCounts) {",
+    "      if(countsApply && patch.scopeCounts) {",
     "        for(const [ s, sc ] of Object.entries(patch.scopeCounts)) {",
     "          const cb = document.querySelector('.scope-toggle[data-scope=\"' + s + '\"]');",
     "          const span = document.querySelector('.quick-action-count[data-scope=\"' + s + '\"]');",
@@ -1146,7 +1170,7 @@ export function generateSharedUtilitiesScript(): string {
     "      }",
 
     // Apply HDHR bulk toggle counts from server-computed values.
-    "      if(patch.hdhrCounts) {",
+    "      if(countsApply && patch.hdhrCounts) {",
     "        const hc = patch.hdhrCounts;",
     "        const htoggle = document.getElementById('hdhr-bulk-toggle');",
     "        const hcount = document.getElementById('hdhr-bulk-count');",
@@ -1158,7 +1182,7 @@ export function generateSharedUtilitiesScript(): string {
     "      }",
 
     // Apply tag bulk toggle counts from server-computed values.
-    "      if(patch.tagCounts) {",
+    "      if(countsApply && patch.tagCounts) {",
     "        for(const [ tagName, tc ] of Object.entries(patch.tagCounts)) {",
     "          const ttoggle = document.querySelector('.tag-bulk-toggle[data-tag=\"' + tagName + '\"]');",
     "          const tcount = document.querySelector('[data-tag-count=\"' + tagName + '\"]');",
@@ -1187,6 +1211,60 @@ export function generateSharedUtilitiesScript(): string {
     "      if(patch.rows && (patch.rows.length > 0)) this.refilter();",
     "      if(patch.rows && (patch.rows.length > 0)) processServiceDisplays();",
     "      if(patch.logos || (patch.rows && (patch.rows.length > 0))) this.processLogos();",
+    "    },",
+
+    // Apply one row entry of a patch under the order applyPatch states, the render being its patch's, or undefined for a patch that carries none.
+    "    _applyRow(row, render) {",
+    "      const held = this._heldRows.get(row.key);",
+    "      if(render) {",
+    "        const belowHeld = Boolean(held) && !this._standsAbove(render, held.render);",
+    "        if(belowHeld || !this._standsAbove(render, this._rowRenders.get(row.key))) {",
+    "          if(belowHeld && (this.editorState(row.key) !== 'changed')) this._applyHeld(row.key);",
+    "          return;",
+    "        }",
+    "      }",
+    "      if(row.action === 'remove') {",
+    "        this._heldRows.delete(row.key);",
+    "        if(render) this._rowRenders.set(row.key, render);",
+    "        this.removeRow(row.key);",
+    "        return;",
+    "      }",
+    "      if((row.action !== 'update') || !row.displayRow) return;",
+    "      const state = this.editorState(row.key);",
+    "      if(state === 'changed') { this._heldRows.set(row.key, { logo: null, render, row }); return; }",
+    "      this._heldRows.delete(row.key);",
+    "      if(render) this._rowRenders.set(row.key, render);",
+    "      this.insertRow(row.displayRow, row.key);",
+    "      if(state === 'untouched') void showEditForm(row.key);",
+    "    },",
+
+    // Apply the entry held for a row, with the logo stamped while it waited, under the same order as an arrival, so the row's record moves to the entry's render.
+    // The logo applies as a logos patch does, whatever the row does. The release calls this once the row's editors have closed, and so does an older arrival while
+    // the row's editor reads untouched or closed.
+    "    _applyHeld(key) {",
+    "      const held = this._heldRows.get(key);",
+    "      this._heldRows.delete(key);",
+    "      this.applyPatch({ ...((held.logo === null) ? {} : { logos: { [key]: held.logo } }), render: held.render, rows: [held.row] });",
+    "    },",
+
+    /* Write the Services tab's count card and the link's note from the newest counts the page has applied, each gone at zero, since any write can change how many
+     * channels hold an order of their own. The apply calls this as its counts land, and the config script calls it after it places a Services panel or a link,
+     * because that HTML carries the count of its own render, which can be older than the counts the page has applied. With no counts applied yet the HTML's
+     * own count stands.
+     */
+    "    drawOwnOrders() {",
+    "      const count = this._ownOrders;",
+    "      if(count === null) return;",
+    "      const card = document.getElementById('own-order-card');",
+    "      if(card) {",
+    "        card.hidden = (count === 0);",
+    "        document.getElementById('own-order-count').textContent = ownOrderLabel(count).sentence;",
+    "      }",
+    "      const note = document.getElementById('own-order-note');",
+    "      if(note) {",
+    "        note.hidden = (count === 0);",
+    "        note.textContent = ownOrderLabel(count).note;",
+    "      }",
     "    },",
 
     // Insert or replace a channel's display row in the table, removing the existing display row with the same key first (handles edits and overrides of builtin
@@ -1279,10 +1357,8 @@ export function generateSharedUtilitiesScript(): string {
     // Apply the entry held for a row once its editors have closed, with the logo stamped while it waited. Each editor's close calls this, and while any editor
     // of the row is still open it changes nothing, so the entry waits for the last of them to close.
     "    releaseRow(key) {",
-    "      const held = this._heldRows.get(key);",
-    "      if(!held || (this.editorState(key) !== 'none')) return;",
-    "      this._heldRows.delete(key);",
-    "      this.applyPatch((held.logo === null) ? { rows: [held.row] } : { logos: { [key]: held.logo }, rows: [held.row] });",
+    "      if(!this._heldRows.has(key) || (this.editorState(key) !== 'none')) return;",
+    "      this._applyHeld(key);",
     "    },",
 
     // Re-apply the tag column filter, the one filter the page holds, after the server renders a row. The server never renders its class, so a rebuilt row it hides would

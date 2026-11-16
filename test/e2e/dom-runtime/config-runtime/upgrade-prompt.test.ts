@@ -96,7 +96,7 @@ describe("the prompt's render", () => {
 
     await using ctx = await setupConfigRuntime();
 
-    assert.equal(ctx.document.getElementById(PROMPT), null);
+    assert.equal(ctx.document.getElementById(PROMPT) !== null, false);
   });
 
   test("with a list saved it names the services the user had selected, and keeping the setup keeps them", async () => {

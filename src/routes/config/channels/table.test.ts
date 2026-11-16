@@ -178,6 +178,41 @@ describe("buildChannelTablePatch", () => {
     assert.ok(patch.scopeCounts, "channel-table patch should carry a scopeCounts object");
   });
 
+  test("a patch of no rows carries every count, the tag counts among them while the tags column shows", () => {
+
+    // The setup route answers this patch, so the page's counts, scope counts, HDHR counts and tag counts all move together from it.
+    const visibleColumns = CONFIG.channels.visibleColumns;
+
+    CONFIG.channels.visibleColumns = ["tags"];
+
+    try {
+
+      const patch = buildChannelTablePatch([]);
+
+      assert.deepEqual(patch.rows, [], "precondition: the patch carries no row");
+      assert.deepEqual(patch.counts, buildChannelTableState().counts, "the summary counts are the table's");
+      assert.deepEqual(patch.scopeCounts, buildChannelTableState().scopeCounts, "and so are the scope counts");
+      assert.equal(typeof patch.hdhrCounts.total, "number", "the HDHR counts are present");
+      assert.ok(patch.tagCounts && (Object.keys(patch.tagCounts).length > 0), "the tag counts are present while the tags column shows");
+    } finally {
+
+      CONFIG.channels.visibleColumns = visibleColumns;
+    }
+  });
+
+  test("each patch carries its render: one run for every patch the process builds, and an order that rises by one with each build", () => {
+
+    // The page applies a row or the counts only from a patch whose render stands above the last it holds, so every patch carries one, a patch of no rows and a
+    // patch of a removal included, and each later build stands above the one before it.
+    const patches = [ buildChannelTablePatch([]), buildChannelTablePatch(["abc"]), buildChannelTablePatch(["definitely-not-a-real-key"]) ];
+    const first = firstOf(patches, "the first patch");
+
+    assert.ok(first.render.run.length > 0, "the run is named");
+    assert.ok(Number.isInteger(first.render.order) && (first.render.order >= 1), "the order is a whole number from one");
+    assert.deepEqual(patches.map(({ render }) => render.run), patches.map(() => first.render.run), "every patch of the process names the one run");
+    assert.deepEqual(patches.map(({ render }) => render.order - first.render.order), [ 0, 1, 2 ], "the order rises by one with each patch built");
+  });
+
   test("emits a 'remove' row entry for a key that does not exist in the listing", () => {
 
     const patch = buildChannelTablePatch(["definitely-not-a-real-key"]);

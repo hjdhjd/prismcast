@@ -170,9 +170,10 @@ export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "s
 
 /**
  * Typed event map for status notifications. Ensures event names and argument types are checked at compile time. The channelUpdate payload is intentionally
- * opaque - statusEmitter is a transport, and the patch shape is ChannelTablePatch in routes/config/channels/table.ts, built by its senders (the health bridge
- * and the logo population) and applied by channelTable.applyPatch. The loginAlert and loginCheck payloads are opaque for the same reason: their shapes are
- * LoginAlertView and LoginCheckView in routes/root/loginAlert.ts, which renders each and decides when the alert changed.
+ * opaque - statusEmitter is a transport for what its senders send, the health bridge's channel-table patch, a ChannelTablePatch in routes/config/channels/table.ts,
+ * and the logo population's logos, a patch carrying the logos map alone, each applied by channelTable.applyPatch. The loginAlert and loginCheck payloads are
+ * opaque for the same reason: their shapes are LoginAlertView and LoginCheckView in routes/root/loginAlert.ts, which renders each and decides when the alert
+ * changed.
  */
 interface StatusEmitterEventMap {
 

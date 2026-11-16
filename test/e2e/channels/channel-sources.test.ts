@@ -22,6 +22,7 @@ interface OrdersAnswer {
   count: number;
   error?: string;
   message?: string;
+  panelHtml?: string;
   patch?: { counts: { ownOrders: number }; rows: { key: string }[] };
   previous?: Record<string, ChannelSourceChoice>;
   success: boolean;
@@ -580,7 +581,7 @@ describe("POST /config/channels/reset-sources", () => {
     }
   });
 
-  test("one channel reads as a sentence about one channel, and a reset of none answers no patch", async () => {
+  test("one channel reads as a sentence about one channel, and a reset of none answers a patch of no rows beside its panel and link", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -598,7 +599,9 @@ describe("POST /config/channels/reset-sources", () => {
 
     assert.equal(none.body.count, 0);
     assert.deepEqual(none.body.previous, {});
-    assert.equal(none.body.patch, undefined);
+    assert.equal(typeof none.body.panelHtml, "string", "the answer carries the Services panel");
+    assert.deepEqual(none.body.patch?.rows, [], "and beside it the builder's patch, with no row moved");
+    assert.equal(none.body.patch.counts.ownOrders, 0, "whose counts read none left");
   });
 
   test("a reset bringing a channel back into the playlist adds the hint, and one leaving availability alone does not", async () => {
@@ -795,6 +798,21 @@ describe("POST /config/channels/restore-sources", () => {
 
       await mutateServiceOrder([]);
     }
+  });
+
+  test("a restore that gives no channel an order of its own answers a patch of no rows beside its panel and link", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+    const { body } = await postOrders(app, "/config/channels/restore-sources", { channelSources: { "no-such-channel": { first: ["no-such-channel"] } } });
+
+    assert.equal(body.count, 0, "precondition: the restore gives no channel an order of its own");
+    assert.equal(typeof body.panelHtml, "string", "the answer carries the Services panel");
+    assert.deepEqual(body.patch?.rows, [], "and beside it the builder's patch, with no row moved");
+    assert.equal(body.patch.counts.ownOrders, 0, "whose counts read none");
   });
 
   test("a body with no channelSources answers 400 and writes nothing", async () => {

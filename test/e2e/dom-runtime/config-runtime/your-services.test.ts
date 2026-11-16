@@ -14,8 +14,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, pointerEvent, readGlides, releaseHeld, routeFetch,
-  rowTop, runSettle, settleTimers, settled, setupConfigRuntime, setupPageScripts } = await import("./config-runtime.helpers.ts");
+const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, openEditForm, pointerEvent, readGlides, releaseHeld,
+  routeFetch, rowTop, runSettle, settleTimers, settled, setupConfigRuntime, setupPageScripts } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/scripts/rowLanding.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
@@ -25,6 +25,7 @@ const { getProviderBySlug } = await import("../../../../src/browser/channelSelec
 const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
 const { markDomainAuth, markDomainAuthRequired } = await import("../../../../src/config/health.ts");
 const configModule = await import("../../../../src/config/index.ts");
+const { ownOrderLabel } = await import("../../../../src/routes/root/scripts/ownOrderLabel.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
 
@@ -408,8 +409,8 @@ describe("the Services tab as the server serves it", () => {
       assert.ok(!others.includes(first) && !others.includes(second) && !others.includes("direct"), "a ranked service is not also in Other Services");
       assert.deepEqual(names, names.toSorted((left, right) => left.localeCompare(right)), "Other Services reads by name");
       assert.equal(ctx.evaluate(one(".service-list-other .service-box") + ".checked"), false, "an other row's box is unchecked");
-      assert.equal(ctx.evaluate(one(".services-save")), null, "with a list saved there is no Save My Order");
-      assert.equal(ctx.evaluate(one(".service-leave-notice")), null, "with a list saved the tab shows no leave notice");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), false, "with a list saved there is no Save My Order");
+      assert.equal(ctx.evaluate(one(".service-leave-notice") + " !== null"), false, "with a list saved the tab shows no leave notice");
     });
   });
 
@@ -1744,7 +1745,7 @@ describe("the record and the save", () => {
       press(ctx, second, "up");
       await ctx.flushAsync();
 
-      assert.equal(ctx.evaluate("document.querySelector('[data-harness-old]')"), null, "the panel is the answer's");
+      assert.equal(ctx.evaluate("document.querySelector('[data-harness-old]') !== null"), false, "the panel is the answer's");
       assert.equal(focused(ctx, second, "grip"), true, "the focus is on the same grip of the same row");
       assert.deepEqual((ctx.evaluateJson(all(".provider-display", "el.getAttribute('data-processed')")) as string[]).filter((mark) => mark !== "1"), [],
         "every span in the placed panel takes the icon pass");
@@ -1768,7 +1769,7 @@ describe("the record and the save", () => {
       ctx.evaluate("(() => { const save = " + one(".services-save") + "; save.focus(); save.click(); })();");
       await ctx.flushAsync();
 
-      assert.equal(ctx.evaluate(one(".services-save")), null, "precondition: the answer's panel has no Save My Order");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), false, "precondition: the answer's panel has no Save My Order");
       assert.equal(ctx.evaluate(one("") + ".contains(document.activeElement)"), true, "the focus stays in the panel");
     } finally {
 
@@ -1834,7 +1835,7 @@ describe("the record and the save", () => {
 
       assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", tag ], "the tab shows the list the wizard saved");
       assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", tag ], "the record holds it");
-      assert.equal(ctx.evaluate(one(".services-save")), null, "the tab's panel is past its first save");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), false, "the tab's panel is past its first save");
     } finally {
 
       await postJson(ctx, "/config/service-order", { services: [] });
@@ -2359,7 +2360,7 @@ describe("the automatic-ranking switch", () => {
         setSwitch(ctx, true);
         await ctx.flushAsync();
 
-        assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the answer's column takes the place of the one the page held");
+        assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the answer's column takes the place of the one the page held");
         assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the answer's switch reads on");
         assert.equal(ctx.evaluate("document.activeElement === " + SWITCH), true, "the focus stays on the switch");
         assert.equal(configModule.CONFIG.channels.automaticRanking, true, "the server holds the switch");
@@ -2486,7 +2487,7 @@ describe("the automatic-ranking switch", () => {
 
         await failHeld(ctx, RANKING);
 
-        assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the failure places the column the first landing held");
+        assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure places the column the first landing held");
         assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "and the switch reads on, as the server holds it");
         assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save automatic ranking: The request failed.", type: "error" }]);
       } finally {
@@ -2510,8 +2511,8 @@ describe("the service anchors", () => {
 
     await using unsaved = await setupConfigRuntime();
 
-    assert.equal(unsaved.evaluate(one(".anchor-toggle")), null, "a tab with no list saved carries no anchor");
-    assert.equal(unsaved.evaluate("document.querySelector('#setup-service-list .anchor-toggle')"), null, "the setup wizard's list carries none");
+    assert.equal(unsaved.evaluate(one(".anchor-toggle") + " !== null"), false, "a tab with no list saved carries no anchor");
+    assert.equal(unsaved.evaluate("document.querySelector('#setup-service-list .anchor-toggle') !== null"), false, "the setup wizard's list carries none");
     assert.ok(!generateServiceList({ idPrefix: "prompt", order: offeredServiceOrder() }).includes("anchor-toggle"), "nor does the list the upgrade prompt renders");
 
     await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
@@ -2537,7 +2538,7 @@ describe("the service anchors", () => {
       setAnchor(ctx, first, true);
       await ctx.flushAsync();
 
-      assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the answer's panel takes the place of the one the page held");
+      assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the answer's panel takes the place of the one the page held");
       assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "the answer's toggle reads anchored");
       assert.equal(ctx.evaluate("document.activeElement === " + toggle(first)), true, "the focus stays on the toggle");
       assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [first], "the server holds the anchor");
@@ -2652,7 +2653,7 @@ describe("the service anchors", () => {
       ctx.evaluate(one(".service-list-ranked") + ".setAttribute('data-harness-old', '1');");
       await releaseHeld(ctx, ANCHOR);
 
-      assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "precondition: the landing's panel takes the place of the one the page held");
+      assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "precondition: the landing's panel takes the place of the one the page held");
       assert.equal(tooltip(), "Release " + name, "the landing's toggle names the release");
 
       setAnchor(ctx, first, false);
@@ -2742,6 +2743,91 @@ describe("the count card and its reset", () => {
     assert.equal(hidden(), true, "zero hides it again");
   });
 
+  test("a panel a hold kept shows the newest count as the hold's end places it, though its answer was drawn before that count", async () => {
+
+    // The switch's save is held, so the server draws its panel and patch at request time with no own order, and only their delivery waits behind the own order.
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [first]) => {
+
+      try {
+
+        installHoldRig(ctx);
+        holdRequests(ctx, [RANKING]);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+        await giveOwnOrder(ctx);
+
+        assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "precondition: the card shows the own order");
+
+        pickUp(ctx, first, rowTop(1));
+        markPanel(ctx);
+        await releaseHeld(ctx, RANKING);
+
+        assert.equal(panelStands(ctx), true, "precondition: the landing's panel waits for the hold's end");
+
+        pointerEvent(ctx, "pointerup", rowTop(1));
+
+        assert.equal(panelStands(ctx), false, "the hold's end places the panel");
+        assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "whose card shows the newest count");
+        assert.equal(ctx.evaluate("document.getElementById('own-order-count').textContent"), ownOrderLabel(1).sentence, "worded for that count");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+        await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+      }
+    });
+  });
+
+  test("a page served with an own order and no count applied keeps its card through a failed save's put-back", async () => {
+
+    // The panel is served as the server renders it for one channel holding an order of its own, its card shown and worded, before any script reads it, so the
+    // count the page holds comes from its HTML alone and no patch has applied one.
+    const open = async (): Promise<DisposableDomTestContext> => setupConfigRuntime({ beforeScripts: (page) => {
+
+      page.evaluate("document.getElementById('own-order-card').hidden = false; document.getElementById('own-order-count').textContent = " +
+        JSON.stringify(ownOrderLabel(1).sentence) + ";");
+    } });
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      routeFetch(ctx, { "/config/service-order": { throws: true } });
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "precondition: the failed save put the panel back");
+      assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "the put-back's card shows the count the page was served with");
+    }, open);
+  });
+
+  test("the link's note reads the newest count when a queued answer drawn before a channel editor's save lands after it", async () => {
+
+    // The switch's save is held, so the server draws its link at request time with no own order, and the editor's save, outside the queue, lands first.
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx) => {
+
+      const note = (): unknown => ctx.evaluateJson("(() => { const note = document.getElementById('own-order-note'); return [ note.hidden, note.textContent ]; })()");
+
+      try {
+
+        holdRequests(ctx, [RANKING]);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+        await openEditForm(ctx, "abc");
+        ctx.evaluate("(() => { const form = document.getElementById('edit-channel-form-abc'); Array.from(form.querySelectorAll('.source-row'))" +
+          ".find((row) => row.dataset.sourceKey === 'abc').querySelector('[name=\"on\"]').click(); form.querySelector('button[type=\"submit\"]').click(); })();");
+        await ctx.flushAsync();
+
+        assert.deepEqual(note(), [ false, ownOrderLabel(1).note ], "precondition: the editor's save shows the channel's own order in the note");
+
+        await releaseHeld(ctx, RANKING);
+
+        assert.deepEqual(note(), [ false, ownOrderLabel(1).note ], "the queued answer's link reads the newest count");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+        await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+      }
+    });
+  });
+
   test("Reset posts the route, the toast offers Undo for 10 seconds with the focus on it, and Undo posts back what the reset cleared", async () => {
 
     await using ctx = await setupConfigRuntime();
@@ -2785,7 +2871,7 @@ describe("the count card and its reset", () => {
       await ctx.flushAsync();
 
       assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }]);
-      assert.equal(ctx.evaluate(UNDO), null);
+      assert.equal(ctx.evaluate(UNDO + " !== null"), false);
     });
   }
 
@@ -2811,7 +2897,7 @@ describe("the count card and its reset", () => {
     clickIn(ctx, RESET);
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate(UNDO), null);
+    assert.equal(ctx.evaluate(UNDO + " !== null"), false);
   });
 });
 
@@ -2833,12 +2919,12 @@ describe("a profile write on an open page", () => {
     const pack = await (await fetch(ctx.urlFor("/config/profiles/export?profile=follow-test"))).text();
     const row = "document.getElementById('display-row-on-my-service')";
 
-    assert.equal(ctx.evaluate(row), null, "precondition: the page was served ahead of the channel");
+    assert.equal(ctx.evaluate(row + " !== null"), false, "precondition: the page was served ahead of the channel");
 
     ctx.evaluate(one("[data-service-order]") + ".setAttribute('data-harness-old', '1'); window.confirm = () => true; window.deleteUserProfile('follow-test');");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the delete places the answer's Services panel");
+    assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the delete places the answer's Services panel");
     assert.ok(!(ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the patch holds every listed channel's row, this one with the service gone");
     assert.ok(!rowsIn(ctx, "other").includes("myservice"), "the panel offers no service the delete took");
 
@@ -2849,7 +2935,7 @@ describe("a profile write on an open page", () => {
     ctx.evaluate("window.executeImport();");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("window.modalDialog._served"), null, "no detached modal holds the keys");
+    assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no detached modal holds the keys");
     assert.equal(ctx.evaluate("document.body.style.overflow"), "", "no detached modal holds the scroll lock");
     assert.ok((ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the row follows the service the pack maps");
     assert.ok(rowsIn(ctx, "other").includes("myservice"), "the panel offers the service the pack brought");
@@ -3529,6 +3615,7 @@ describe("one save queue for every write that places the Services panel", () => 
         assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save your services: The request failed.", type: "error" },
           { text: "Failed to reset the channel orders: An earlier save failed.", type: "error" } ], "the list says why, and the reset says it failed");
         assert.equal(ctx.evaluate(UNDO + " !== null"), false, "offering no Undo");
+        assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "the put-back's card shows the own order the reset never cleared");
       } finally {
 
         await postJson(ctx, "/config/channels/reset-sources", {});

@@ -399,7 +399,7 @@ describe("config.ts: the service list's saves through the Services tab", () => {
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
-    assert.equal(ctx.evaluate("document.getElementById('edit-channel-form-abc')"), null, "the save closes the editor");
+    assert.equal(ctx.evaluate("document.getElementById('edit-channel-form-abc') !== null"), false, "the save closes the editor");
     assert.deepEqual(settled(ctx).toasts.filter((toast) => toast.type === "warning"),
       [{ text: "Warned Service is not on your list, so PrismCast does not use it for this channel until you add it.", type: "warning" }]);
     assert.equal(ctx.evaluate(WARNING_ACTION + ".textContent"), "Add Warned Service", "the warning offers to add the service");

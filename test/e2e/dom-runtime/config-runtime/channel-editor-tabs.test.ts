@@ -343,7 +343,7 @@ describe("the rows the tab derives from", () => {
       assert.deepEqual(rowKeys(ctx), [ "abc", "abc-hulu", "abc-cox" ]);
       assert.equal(ctx.evaluate(row("abc-hulu") + ".querySelector('.service-grip').getAttribute('aria-label')"), "Move Hulu", "the grip names the source");
       assert.equal(ctx.evaluate(row("abc-hulu") + ".querySelector('.service-grip').tagName"), "BUTTON", "the grip is a real button");
-      assert.equal(ctx.evaluate(FORM + ".querySelector('.service-arrow, [draggable]')"), null, "no row holds an arrow or drags natively");
+      assert.equal(ctx.evaluate(FORM + ".querySelector('.service-arrow, [draggable]') !== null"), false, "no row holds an arrow or drags natively");
 
       pressRow(ctx, "abc-hulu", "up");
 
