@@ -3950,6 +3950,40 @@ describe("one save queue for every write that places the Services panel", () => 
     }
   });
 
+  test("a placed panel carrying a list another page saved becomes the record, so the next change saves", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      await postJson(ctx, "/config/service-order", { services: [ "direct", first ] });
+
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [], "precondition: the page has not heard of the list");
+
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first ], "precondition: the reset's panel shows the list the server holds");
+      assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [ "direct", first ], "the record follows the placed panel");
+
+      installSettleRig(ctx);
+      installFetchSpy(ctx);
+      answerListSaves(ctx);
+      setBox(ctx, second, true);
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", first, second ]], "and a change made on it saves");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
   test("with no list saved and no change made, a reset that lands shows the arrangement its panel carries, a login recorded since among it", async () => {
 
     await using ctx = await setupConfigRuntime();

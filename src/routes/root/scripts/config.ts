@@ -1755,10 +1755,12 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    /* The service list the server last accepted: the one the served panel carries as the page loads, and then the one each save that lands answers with. Every read of
-     * the accepted list goes through this record, here or through window.readSavedServiceOrder, save the one a placed panel makes of its own list, because the panel
-     * is what the rows then show. The rows and boxes are read to compose the list a change saves and to carry an arrangement no save has carried over a placed
-     * panel. An empty record is the list a user has not chosen.
+    /* The service list the server last accepted: the one the served panel carries as the page loads, and then the one each save that lands answers with. A record
+     * that reads not chosen also takes the list of a placed panel that carries one, because an answer about channels' own orders names no list and its panel can
+     * still show one another page saved, or one the server took after this page's save ran out of time, and a record left empty under those rows would have the
+     * next change save nothing. A record holding a list stands until a save that lands names another, whatever panel is placed, a panel put back after a refused
+     * save among them. Every read of the accepted list goes through this record, here or through window.readSavedServiceOrder. The rows and boxes are read to
+     * compose the list a change saves and to carry an arrangement no save has carried over a placed panel. An empty record is the list a user has not chosen.
      */
     "  const servicesSection = document.querySelector('#channels-subtab-services .section');",
     "  const readPanelOrder = () => JSON.parse(servicesSection.querySelector('[data-service-order]').getAttribute('data-service-order'));",
@@ -1814,7 +1816,9 @@ export function generateConfigSubtabScript(): string {
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    const icons = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), iconOf).map(({ icon, key }) => [ key, icon ]));",
     "    servicesSection.innerHTML = html;",
-    "    hasUnsavedArrangement &&= (readPanelOrder().length === 0);",
+    "    const placed = readPanelOrder();",
+    "    if(savedServiceOrder.length === 0) savedServiceOrder = placed;",
+    "    hasUnsavedArrangement &&= (placed.length === 0);",
     "    if(hasUnsavedArrangement) { servicesList.show(kept); recountLeaveNotice(servicesSection, servicesList.order()); }",
     "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
@@ -1838,8 +1842,8 @@ export function generateConfigSubtabScript(): string {
     /* Show an answer a list write landed with: the list it wrote becomes the record, its panel and link take their places, and the rows follow from the patch, which
      * holds every row whose walk the write moved, so the page holds no pass of its own over them. The icon pass runs last, over whatever the answer placed. This is the
      * one function a landed list write goes through: this script's save calls it, and so does the Setup Wizard's service step, which saves the list itself. An answer
-     * about channels' own orders carries no list and leaves the record as it is. The link carries the own-order count of its render, which can be older than a
-     * count the page has applied from another save, so the channel table writes the newest count over it, as it does over a placed panel.
+     * about channels' own orders carries no list, and a record reading not chosen then takes the list its panel carries. The link carries the count of its render,
+     * which can be older than a count the page has applied from another save, so the channel table writes the newest count over it, as it does over a placed panel.
      */
     "  window.applySavedServiceOrder = (answer) => {",
     "    if(answer.services) { savedServiceOrder = answer.services; }",
