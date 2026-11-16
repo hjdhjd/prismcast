@@ -3195,6 +3195,15 @@ export function monitorPlaybackHealth(
 
     beginDisruption();
 
+    // The settlement a source reload takes once it has run, whether or not the styling after it held: the reload is marked attempted, so the next recovery
+    // navigates the page rather than reloading the source again, and the stream is marked discontinuous, because the reload disrupted the video source.
+    const settleSourceReload = (): void => {
+
+      recoveryState.sourceReloadAttempted = true;
+
+      markStreamDiscontinuity();
+    };
+
     try {
 
       // Levels 1-2: In-page recovery via ensurePlayback().
@@ -3211,9 +3220,7 @@ export function monitorPlaybackHealth(
 
         if(recoveryState.escalationLevel === 2) {
 
-          recoveryState.sourceReloadAttempted = true;
-
-          markStreamDiscontinuity();
+          settleSourceReload();
         }
 
         setRecoveryGracePeriod(recoveryState.escalationLevel);
@@ -3285,6 +3292,15 @@ export function monitorPlaybackHealth(
     } catch(error) {
 
       LOG.warn("Recovery via %s failed: %s.", getRecoveryMethod(recoveryState.escalationLevel), formatError(error));
+
+      /* A source reload recovery rejects only from the styling after the reload, because ensurePlayback swallows the reload's own errors, so the reload has run
+       * and takes its settlement, and the next recovery escalates to page navigation rather than reloading the source again. The grace window and the
+       * resolution reset belong to a recovery that resolved, so neither applies here, and a monitor that stopped while the styling ran applies nothing.
+       */
+      if((recoveryState.escalationLevel === 2) && !abandonRecoveryIfStopped()) {
+
+        settleSourceReload();
+      }
     }
 
     recoveryState.inProgress = false;

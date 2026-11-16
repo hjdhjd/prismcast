@@ -23,7 +23,8 @@
  * recordRecoveryAttempt/Success, getRecoveryMethod - live in recovery.ts and are covered by recovery.test.ts.
  */
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
-import { EvaluateTimeoutError, LOG, formatError, formatProseDuration, initDebugFilter, registerAbortController, unregisterAbortController } from "../utils/index.ts";
+import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, initDebugFilter, registerAbortController,
+  unregisterAbortController } from "../utils/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, collectStreamStatuses, flushMicrotasks, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { MonitorDeps, StreamEndKind } from "./monitor.ts";
@@ -1904,6 +1905,10 @@ interface ObservedPageOptions {
   // The clock the double stamps its calls with.
   readonly clock: TestClock;
 
+  // Whether the styling's read is left unanswered on the double's record of evaluations, for the row to settle, in place of the answer a recovery's reads take.
+  // Defaults to false.
+  readonly heldStyling?: boolean;
+
   // Whether each navigation loads its document, so a page navigation can succeed, is rejected, so each one fails, meets a stream limit screen, so each one
   // fails on the service's limit, or is held, its goto call left unanswered on the double's record of navigations for the row to settle. Defaults to rejected.
   readonly navigations?: "held" | "limited" | "loaded" | "rejected";
@@ -1912,8 +1917,9 @@ interface ObservedPageOptions {
   // Defaults to the answer a recovery's reads take, which names no video, so the tick takes the video-not-found ladder.
   readonly presence?: (index: number) => Record<string, unknown>;
 
-  // Whether a recovery's own reads are answered, so ensurePlayback settles, or refused, so it throws.
-  readonly recoveryReads: "answered" | "refused";
+  // Whether a recovery's own reads are answered, so ensurePlayback settles, or time out, rejecting with an evaluate's timeout, which the styling passes on, so
+  // ensurePlayback rejects.
+  readonly recoveryReads: "answered" | "timedOut";
 
   // What the state read of the given index answers: a video state, null for no video at all, HANG to leave it unanswered, DETACHED to fail it as a destroyed
   // execution context, or FAILED to fail it with an ordinary error.
@@ -1935,19 +1941,19 @@ interface ObservedPageOptions {
 /**
  * Builds a Page double for the observation rows that answers every call itself, so a row drives the monitor's whole timeline by advancing its clock. The state
  * read, the one page function that reads the playhead, answers from the row's reading program by its index. Every other evaluate is a recovery's own read - play
- * and unmute, the styling, the fullscreen check, the presence and validation probes - and is answered or refused as the row says, which decides whether
- * ensurePlayback settles or throws. A read of the reloaded video's ready state answers the row's figure when it gives one, and so does a presence read. Each
- * navigation is rejected, so each page navigation the monitor issues fails, on a stream limit screen when the row asks for limited navigations, unless the row
- * asks for loaded navigations, whose documents load at once, or for held navigations, whose goto calls stay unanswered on the double's record of navigations
- * for the row to settle. A validation probe answers from the row's validation program when it gives one, and otherwise finds the video on a document a
- * navigation loaded, so a re-search before the navigation finds none, and in the context the tick's re-search validates after a state read the program
- * answered DETACHED. The volume write a muted reading draws fails on a detached frame or stays open when the row asks for that, and is otherwise answered as a
- * recovery's read is.
- * @param options - The row's clock, its reading, presence and validation programs, how its navigations answer, how a recovery's reads answer, what the
- *                  reloaded video's ready state reads, and how a muted reading's volume write does.
- * @returns The double, beside a count of the recovery reads it answered or refused.
+ * and unmute, the styling, the fullscreen check, the presence and validation probes - and is answered or times out as the row says, which decides whether
+ * ensurePlayback settles or rejects, and the styling's read stays unanswered when the row holds it. A read of the reloaded video's ready state answers the
+ * row's figure when it gives one, and so does a presence read. Each navigation is rejected, so each page navigation the monitor issues fails, on a stream
+ * limit screen when the row asks for limited navigations, unless the row asks for loaded navigations, whose documents load at once, or for held navigations,
+ * whose goto calls stay unanswered on the double's record of navigations for the row to settle. A validation probe answers from the row's validation program
+ * when it gives one, and otherwise finds the video on a document a navigation loaded, so a re-search before the navigation finds none, and in the context the
+ * tick's re-search validates after a state read the program answered DETACHED. The volume write a muted reading draws fails on a detached frame or stays open
+ * when the row asks for that, and is otherwise answered as a recovery's read is.
+ * @param options - The row's clock, its reading, presence and validation programs, how its navigations answer, how a recovery's reads answer, whether the
+ *                  styling's read is held, what the reloaded video's ready state reads, and how a muted reading's volume write does.
+ * @returns The double, beside a count of the recovery reads it answered, timed out or held.
  */
-function makeObservedPage({ clock, navigations = "rejected", presence, reading, recoveryReads, reloadedReadyState, validation,
+function makeObservedPage({ clock, heldStyling = false, navigations = "rejected", presence, reading, recoveryReads, reloadedReadyState, validation,
   volumeWrites = "answered" }: ObservedPageOptions): { fake: ReturnType<typeof makeFakePage>; recoveryReadCount: () => number } {
 
   let stateReads = 0;
@@ -2020,6 +2026,12 @@ function makeObservedPage({ clock, navigations = "rejected", presence, reading, 
         return;
       }
 
+      // The styling is the one read that raises the video into the top layer, which is what tells it apart from a recovery's other reads.
+      if(heldStyling && String(call.args[0]).includes("showPopover")) {
+
+        return;
+      }
+
       if(recoveryReads === "answered") {
 
         // A validation probe answers from the row's program when it gives one. Otherwise the probe of a document a navigation loaded finds its video, which is
@@ -2031,7 +2043,7 @@ function makeObservedPage({ clock, navigations = "rejected", presence, reading, 
         return;
       }
 
-      call.reject(new Error("The recovery read was refused."));
+      call.reject(new EvaluateTimeoutError(15000));
     },
     onGoto: (call): void => {
 
@@ -2794,6 +2806,139 @@ describe("monitorPlaybackHealth: a play or source-reload recovery is confirmed o
   });
 });
 
+describe("monitorPlaybackHealth: a source reload whose styling rejects", () => {
+
+  /* Each row ticks at INTERVAL_MS and plays at its first tick, and an errored reading runs the source reload. ensurePlayback swallows the reload's own failures,
+   * so a rejection out of it comes from the styling after the reload: the reload has run, and the next recovery navigates the page rather than reloading the
+   * source again. That settlement is the source reload's alone, so a play/unmute whose styling rejects settles nothing, and a rejection leaves the resolution
+   * state as it was. The stream's segmenter counts the discontinuities the monitor marks.
+   */
+  const INTERVAL_MS = 2000;
+
+  test("marks the reload attempted and the stream discontinuous when its styling times out, so the next errored tick navigates the page", async (t) => {
+
+    // The styling times out at the second tick, which arms no grace window, so the errored reading at the third runs the next recovery at once.
+    const clock = new TestClock();
+    const numericStreamId = 9481;
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index === 1) || (index === 2)) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "timedOut" });
+    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+
+    try {
+
+      const handle = startMonitor(fake.page, "styling-timeout-" + String(numericStreamId), numericStreamId, clock,
+        { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+      await advanceSettled({ clock, totalMs: 5000 });
+
+      assert.equal(countMessages(lines, "Recovery via source reload failed"), 1, "precondition: the source reload at the second tick rejected");
+      assert.equal(stream.discontinuities(), 1, "the rejected reload marked one discontinuity");
+      assert.deepEqual(fake.navigations.map(({ at }) => at), [], "and navigated nothing");
+
+      await advanceSettled({ clock, totalMs: 2000 });
+
+      handle.dispose();
+
+      assert.ok(lines.includes("Source reload did not resolve the issue - escalating to page navigation."), "the next recovery escalated past the reload");
+      assert.deepEqual(fake.navigations.map(({ at }) => at), [6000], "to a page navigation at the third tick");
+    } finally {
+
+      unregisterStream(numericStreamId);
+    }
+  });
+
+  test("marks nothing when the monitor stops while the reload's styling is held", async (t) => {
+
+    // The styling the reload runs at the second tick is held, the monitor stops, and the styling then rejects with the stream's end, as termination's abort makes it.
+    const clock = new TestClock();
+    const numericStreamId = 9482;
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, heldStyling: true, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered", reloadedReadyState: 4 });
+    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+
+    try {
+
+      const handle = startMonitor(fake.page, "styling-stopped-" + String(numericStreamId), numericStreamId, clock,
+        { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+      await advanceSettled({ clock, totalMs: 5000 });
+
+      const styling = fake.evaluations.find((call) => String(call.args[0]).includes("showPopover"));
+
+      assert.ok(styling, "precondition: the reload's styling is held");
+
+      handle.dispose();
+      styling.reject(new EvaluateAbortError());
+
+      await settle();
+
+      assert.equal(countMessages(lines, "Recovery via source reload failed"), 1, "the recovery resumed and reported its failure");
+      assert.equal(stream.discontinuities(), 0, "and marked no discontinuity for a monitor that has stopped");
+    } finally {
+
+      unregisterStream(numericStreamId);
+    }
+  });
+
+  test("settles nothing when a play/unmute's styling times out, so the next recovery reloads the source rather than navigating the page", async (t) => {
+
+    // Paused readings at the four-, six- and eight-second ticks run the play/unmute at the last of them, whose styling times out and arms no grace window, so
+    // the paused reading at the ten-second tick runs the next recovery at once.
+    const clock = new TestClock();
+    const numericStreamId = 9483;
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 4)) ? { ...playing({ size: SIZE_720, time: 1 }), paused: true,
+      readyState: 4 } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "timedOut" });
+    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+
+    try {
+
+      const handle = startMonitor(fake.page, "styling-l1-" + String(numericStreamId), numericStreamId, clock,
+        { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+      await advanceSettled({ clock, totalMs: 9000 });
+
+      assert.equal(countMessages(lines, "Recovery via play/unmute failed"), 1, "precondition: the play/unmute at the eight-second tick rejected");
+      assert.equal(stream.discontinuities(), 0, "the rejected play/unmute marked no discontinuity");
+
+      await advanceSettled({ clock, totalMs: 2000 });
+
+      handle.dispose();
+
+      assert.ok(lines.includes("Play/unmute did not resolve the issue - escalating to source reload."), "the next recovery reloaded the source");
+      assert.deepEqual(fake.navigations, [], "and navigated nothing");
+    } finally {
+
+      unregisterStream(numericStreamId);
+    }
+  });
+
+  test("leaves the resolution state as it was, so a degraded run counted before the rejection counts on after it", async (t) => {
+
+    /* Readings at 1920x1080 set the peak through the resolution grace window, and readings at 854x480 from the thirty-two-second tick count a degraded run. An
+     * errored reading at the thirty-eight-second tick runs the source reload, whose styling times out, and the run counts on through the readings at 854x480
+     * after it until the picture climbs back, so the self-healed line times every reading at 854x480 but the errored one. A resolution reset at the rejection
+     * would zero the run and open a fresh grace window, so the climb would end no counted run.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => ({ ...playing({ size: ((index >= 15) && (index <= 20)) ? SIZE_480 : SIZE_1080, time: index + 1 }),
+      error: (index === 18) }), recoveryReads: "timedOut" });
+    const handle = startMonitor(fake.page, "styling-resolution-9484", 9484, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    await advanceSettled({ clock, totalMs: 50000 });
+
+    handle.dispose();
+
+    assert.equal(countMessages(lines, "Recovery via source reload failed"), 1, "precondition: the source reload at the thirty-eight-second tick rejected");
+    assert.deepEqual(lines.filter((line) => line.startsWith("Video resolution recovered on its own")),
+      ["Video resolution recovered on its own to 1920x1080 after " + formatProseDuration(5 * INTERVAL_MS) + " at 854x480 (peak 1920x1080)."],
+      "the run counted on through the rejection");
+  });
+});
+
 describe("monitorPlaybackHealth: a recovery's time runs from the start of its failure", () => {
 
   /* Each row ticks every two seconds and reads by index, the read of index zero landing at two seconds, and a firing a recovery holds takes no index, so a read after
@@ -3491,15 +3636,15 @@ describe("monitorPlaybackHealth: a recovery begun inside the first minute disqua
     handle.dispose();
   });
 
-  test("the source reload rung, whose playback reads fail so it arms no grace window", async () => {
+  test("the source reload rung, whose styling times out so it arms no grace window", async () => {
 
-    // Ticking every four seconds: open at four, an errored reading at eight that runs the source reload, whose reads are refused so it throws and arms nothing,
-    // playing again from twelve.
+    // Ticking every four seconds: open at four, an errored reading at eight that runs the source reload, whose reads time out so the styling after it rejects
+    // and arms no grace window, playing again from twelve.
     const clock = new TestClock();
 
     const events: DeliveredSizeEvent[] = [];
     const { fake, recoveryReadCount } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
-      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "refused" });
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "timedOut" });
     const handle = startMonitor(fake.page, "observe-l2-1", 9412, clock, { onDeliveredSize: (event): void => { events.push(event); },
       settings: makeStreamSettings({ monitorInterval: 4000 }) });
 
