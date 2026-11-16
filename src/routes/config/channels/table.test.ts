@@ -472,6 +472,138 @@ describe("the Sources cell's Ranked automatically badge", () => {
 
     assert.equal(abcnewsCell().includes(BADGE), false, "with no list the walk is the head alone");
   });
+
+  test("a ranked walk keeps the badge whatever is anchored, every source among it", async () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+    CONFIG.channels.automaticRanking = true;
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { anchors: { "abcnews-hulu": true, "abcnews-yttv": true } };
+    });
+
+    assert.ok(abcnewsCell().includes(BADGE), "anchors leave the ranking on for the channel");
+  });
+});
+
+describe("the channel editor's anchors", () => {
+
+  /* abcnews under a list of Hulu and YouTube TV, which holds its sources on those services and leaves out the rest, its own source on Cox among them. A row reads
+   * the editor the server renders for it.
+   */
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-editor-anchor-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    setServiceOrder([ "hulu", "yttv" ]);
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.anchoredServices = [];
+    setServiceOrder([]);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // Stores abcnews's own anchors.
+  const anchor = async (anchors: Record<string, boolean>): Promise<void> => {
+
+    await mutateChannels((data) => {
+
+      data.channelSources["abcnews"] = { anchors };
+    });
+  };
+
+  // One of the editor's rows, from its opening tag to its close, and the row's anchor toggle.
+  const rowOf = (editor: string, sourceKey: string): string => new RegExp("<li class=\"source-row[^\"]*\" data-source-key=\"" + sourceKey + "\"[\\s\\S]*?</li>")
+    .exec(editor)?.[0] ?? "";
+  const toggleOf = (row: string): string => /<input[^>]* name="anchor"[^>]*>/.exec(row)?.[0] ?? "";
+
+  test("each row carries a toggle checked by the channel's anchor or its service's, carrying its service's, and its detail names which anchor holds it", async () => {
+
+    CONFIG.channels.anchoredServices = ["hulu"];
+    await anchor({ "abcnews-yttv": true });
+
+    const editor = generateChannelEditor("abcnews", []);
+    const hulu = rowOf(editor, "abcnews-hulu");
+    const yttv = rowOf(editor, "abcnews-yttv");
+
+    assert.ok(toggleOf(hulu).includes(" checked "), "Hulu's service anchor holds it");
+    assert.ok(toggleOf(hulu).includes("data-service-anchored=\"true\""));
+    assert.ok(hulu.includes("Anchored on the Services tab. Automatic ranking leaves it in this place."));
+    assert.ok(hulu.includes("<span class=\"anchor-label anchor-label-released\">Anchor Hulu in place</span>") &&
+      hulu.includes("<span class=\"anchor-label anchor-label-anchored\">Release Hulu</span>"), "the toggle carries the label of each state");
+    assert.ok(toggleOf(yttv).includes(" checked "), "the channel's own anchor holds YouTube TV");
+    assert.ok(toggleOf(yttv).includes("data-service-anchored=\"false\""));
+    assert.ok(yttv.includes("Anchored. Automatic ranking leaves it in this place."));
+    assert.ok(editor.includes("data-holds-hidden-choice=\"false\""), "the anchor the rows show is no hidden choice");
+    assert.ok(editor.includes("data-click-action=\"" + ACTIONS.resetSourceRows + "\">Reset to Service Order"), "and Reset is lit for it");
+  });
+
+  test("the row Add Custom Source places reads released and carries a tier, and with no list saved no row carries a toggle", async () => {
+
+    const template = /<template class="source-custom-template">[\s\S]*?<\/template>/.exec(generateChannelEditor("abcnews", []))?.[0] ?? "";
+
+    assert.match(template, /data-ranked-tier="\d+"/);
+    assert.ok(toggleOf(template).includes("data-service-anchored=\"false\"") && !toggleOf(template).includes(" checked "));
+
+    setServiceOrder([]);
+
+    assert.equal(generateChannelEditor("abcnews", []).includes("name=\"anchor\""), false);
+  });
+
+  test("an anchor of a source the rows do not hold is a hidden choice while it differs from its service's, and none once it equals it", async () => {
+
+    setServiceOrder(["hulu"]);
+    await anchor({ "abcnews-yttv": true });
+
+    const held = generateChannelEditor("abcnews", []);
+
+    assert.ok(held.includes("data-holds-hidden-choice=\"true\""));
+    assert.ok(held.includes("data-click-action=\"" + ACTIONS.resetSourceRows + "\">Reset to Service Order"));
+
+    await anchor({ "abcnews-yttv": false });
+
+    const following = generateChannelEditor("abcnews", []);
+
+    assert.ok(following.includes("data-holds-hidden-choice=\"false\""));
+    assert.ok(following.includes("data-click-action=\"" + ACTIONS.resetSourceRows + "\" disabled>Reset to Service Order"), "the channel follows the list");
+  });
+
+  test("a move line names the nearest row no anchor holds, never an anchored row the ranked one sits below", async () => {
+
+    const clock = new TestClock(1700000000000);
+    const ranking = CONFIG.channels.automaticRanking;
+
+    await loadHealthState(null, clock);
+    setServiceOrder([ "hulu", "yttv", "sling" ]);
+    CONFIG.channels.automaticRanking = true;
+
+    try {
+
+      // Hulu and YouTube TV each fail twice, so the ranking puts the healthy Sling above each of them, while Hulu, anchored, keeps the head of the user's order.
+      for(const sourceKey of [ "abcnews-hulu", "abcnews-hulu", "abcnews-yttv", "abcnews-yttv" ]) {
+
+        markSourceFailed("abcnews", tuneOfSource(sourceKey), "failed");
+      }
+
+      await anchor({ "abcnews-hulu": true });
+
+      const editor = generateChannelEditor("abcnews", []);
+
+      assert.equal(/source-next-tune-walk">([^<]*)</.exec(editor)?.[1], "Hulu → Sling TV → YouTube TV", "precondition: Hulu keeps the head, Sling ranked after it");
+      assert.ok(rowOf(editor, "abcnews-sling").includes("Ranked above YouTube TV, which failed its last tries."), "Sling names YouTube TV, the row it moved above");
+      assert.doesNotMatch(editor, /Ranked above Hulu/, "and no row names the anchored Hulu, which keeps its place above them");
+    } finally {
+
+      CONFIG.channels.automaticRanking = ranking;
+      await loadHealthState(null, clock);
+    }
+  });
 });
 
 describe("generateChannelsPanel - the Services link", () => {

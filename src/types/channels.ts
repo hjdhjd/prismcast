@@ -440,6 +440,10 @@ export type StoredChannelMap = Record<string, StoredChannel>;
  */
 export interface ChannelSourceChoice {
 
+  // The channel's own anchors, keyed by source key: true anchors the source in the place the channel's order gives it, false releases it to automatic ranking, and
+  // a source with no entry follows its service's anchor on the Services tab.
+  anchors?: Record<string, boolean>;
+
   // The channel's automatic-ranking choice. Absent follows the global switch.
   automaticRanking?: boolean;
 

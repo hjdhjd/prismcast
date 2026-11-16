@@ -4,17 +4,17 @@
  *
  * A channel's sources control which variant of a multi-service channel is used at stream time (e.g., Hulu vs ESPN.com for ESPN). The service order ranks the services a
  * user has, and restricts which service tags participate in the playlist and table. A channel's login panel answers here too, since it lists the same sources, and so
- * does the Services tab's automatic-ranking switch, which orders the sources the list cuts.
+ * do the Services tab's automatic-ranking switch, which orders the sources the list cuts, and its service anchors, which hold a service's sources in place under it.
  */
+import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, isPlainObject, ownEntry } from "../../../../utils/index.ts";
+import { LOG, isPlainObject, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
-import { RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isRankingChoice, refuseSourceNames } from "./crud.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
+import { choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceOrder,
+  hasOwnOrder, listChannelSources, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, readTuneWalk } from "../../../../config/services.ts";
 import { generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
-import { getAllServiceTags, getCanonicalKey, getChannelAvailability, getResolvedChannel, getServiceOrder, hasOwnOrder, listChannelSources, mutateAutomaticRanking,
-  mutateServiceOrder, readTuneWalk } from "../../../../config/services.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
@@ -35,18 +35,30 @@ export const RANKING_NOT_BOOLEAN_MESSAGE = "enabled must be true or false.";
 // Services tab saves nothing.
 export const RANKING_NEEDS_LIST_MESSAGE = "Save your service order before turning on automatic ranking.";
 
+// The sentence the service anchor endpoint refuses a body with when its anchor is not a boolean.
+export const ANCHORED_NOT_BOOLEAN_MESSAGE = "anchored must be true or false.";
+
+// The sentence the service anchor endpoint refuses every write with while no list is saved, since the Services tab offers no anchor until then.
+export const ANCHOR_NEEDS_LIST_MESSAGE = "Save your order to anchor a service.";
+
 // Reports whether a whole-table write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
 const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => getChannelAvailability(key) !== was);
 
+// The tags a service write may name: each service PrismCast offers, and each tag the saved list already names though no current channel or profile produces it, so a
+// stale tag can be taken off the list without blocking the request.
+const readWritableTags = (): ReadonlySet<string> => new Set([ ...getAllServiceTags().map(({ tag }) => tag), ...getServiceOrder() ]);
+
 /* What a channel's row shows of the list: the walk its cell names and whether automatic ranking ordered it, which the cell's badge marks, or with nothing to walk
- * why, because a channel can move from one reason to the other with its walk standing empty. A first list changes the walk with the order standing, since no list
- * cuts the walk to its head, and the automatic-ranking switch can change the badge alone, where the ranking orders a walk as the user's order already does.
+ * why, because a channel can move from one reason to the other with its walk standing empty, and whether the channel holds an order of its own, which the Own
+ * order badge marks. A first list changes the walk with the order standing, since no list cuts the walk to its head, the automatic-ranking switch can change the
+ * ranking badge alone, where the ranking orders a walk as the user's order already does, and a service's anchor can change the Own order badge alone, where a
+ * channel's stored anchor comes to equal or to differ from its service's.
  */
-const readRowWalk = (key: string): Pick<TuneWalk, "ranked" | "walk"> | ChannelAvailability => {
+const readRowWalk = (key: string): { readonly ownOrder: boolean; readonly shown: Pick<TuneWalk, "ranked" | "walk"> | ChannelAvailability } => {
 
   const { ranked, walk } = readTuneWalk(key);
 
-  return (walk.length > 0) ? { ranked, walk } : getChannelAvailability(key);
+  return { ownOrder: hasOwnOrder(getChannelSource(key)), shown: (walk.length > 0) ? { ranked, walk } : getChannelAvailability(key) };
 };
 
 // What every listed row shows of the list, keyed by channel.
@@ -88,18 +100,18 @@ export function registerServiceRoutes(app: Express): void {
     sendSuccess(res, { data: { panelHtml: generateLoginPanel(canonicalKey) } });
   }));
 
-  // PUT /config/channels/:key/sources - Save a channel's whole source order, its switches and its automatic-ranking choice. A field the body leaves out keeps what is
-  // stored. A channel with one source takes a switch here as any other does.
+  // PUT /config/channels/:key/sources - Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. A field the body leaves out
+  // keeps what is stored. A channel with one source takes a switch here as any other does.
   app.put("/config/channels/:key/sources", route("save channel sources", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ automaticRanking?: unknown; off?: unknown; order?: unknown }>(req, res);
+    const body = readRequestBody<{ anchors?: unknown; automaticRanking?: unknown; off?: unknown; order?: unknown }>(req, res);
 
     if(!body) {
 
       return;
     }
 
-    const { automaticRanking, off, order } = body;
+    const { anchors, automaticRanking, off, order } = body;
 
     for(const [ field, names ] of [ [ "off", off ], [ "order", order ] ] as const) {
 
@@ -114,6 +126,13 @@ export function registerServiceRoutes(app: Express): void {
     if(!isRankingChoice(automaticRanking)) {
 
       sendValidationError(res, RANKING_CHOICE_MESSAGE);
+
+      return;
+    }
+
+    if((anchors !== undefined) && !isAnchorRecord(anchors)) {
+
+      sendValidationError(res, ANCHORS_MESSAGE);
 
       return;
     }
@@ -133,14 +152,14 @@ export function registerServiceRoutes(app: Express): void {
 
       const sources = listChannelSources(canonicalKey);
       const names = { ...(off ? { off: off as string[] } : {}), ...(order ? { order: order as string[] } : {}) };
-      const refusal = refuseSourceNames(sources, names);
+      const refusal = refuseSourceNames(sources, { ...names, ...(anchors ? { anchors: Object.keys(anchors) } : {}) });
 
       if(refusal) {
 
         throw new ConfigurationRejectedError(refusal);
       }
 
-      applySourceOrder(data, canonicalKey, { ...names, ...((automaticRanking === undefined) ? {} : { automaticRanking }), sources });
+      applySourceOrder(data, canonicalKey, { ...(anchors ? { anchors } : {}), ...names, ...((automaticRanking === undefined) ? {} : { automaticRanking }), sources });
     });
 
     LOG.info("The sources of %s were saved.", getResolvedChannel(canonicalKey)?.name ?? canonicalKey);
@@ -149,8 +168,10 @@ export function registerServiceRoutes(app: Express): void {
     sendSuccess(res, { affectedKeys: [canonicalKey], ...((getChannelAvailability(canonicalKey) === before) ? {} : { message: PLAYLIST_HINT.trim() }) });
   }));
 
-  /* POST /config/channels/reset-sources - Clear every channel's own order and switches, so each follows the list, names of unlisted sources included. A channel's
-   * automatic-ranking choice stands. The answer carries what each channel held, which the page posts back for an Undo, because only the page knows the Undo was asked.
+  /* POST /config/channels/reset-sources - Clear every channel's own order, switches and anchors, so each follows the list, names of unlisted sources included. A
+   * channel's automatic-ranking choice stands. Every choice that names a source is cleared, an anchor equal to its service's among them, because such an anchor
+   * reads as following only until its service's anchor moves, and the count and the message name the channels that held an order of their own. The answer
+   * carries what each channel held, which the page posts back for an Undo, because only the page knows the Undo was asked.
    */
   app.post("/config/channels/reset-sources", route("reset the channel orders", async (_req: Request, res: Response) => {
 
@@ -161,12 +182,19 @@ export function registerServiceRoutes(app: Express): void {
 
       for(const [ key, choice ] of Object.entries(data.channelSources)) {
 
+        if(choiceNames(choice).size === 0) {
+
+          continue;
+        }
+
+        // A channel that held an order of its own is one whose rows and playlist place the reset can move, so the count and the patch read those alone.
         if(hasOwnOrder(choice)) {
 
           before.set(key, getChannelAvailability(key));
-          previous[key] = { ...(choice.first?.length ? { first: choice.first } : {}), ...(choice.off?.length ? { off: choice.off } : {}) };
-          applySourceOrder(data, key, { reset: true, sources: [] });
         }
+
+        previous[key] = choiceSources(choice);
+        applySourceOrder(data, key, { reset: true, sources: [] });
       }
     });
 
@@ -176,8 +204,9 @@ export function registerServiceRoutes(app: Express): void {
       previous }, message: followingMessage(before.size), playlistHint: availabilityMoved(before) });
   }));
 
-  /* POST /config/channels/restore-sources - Put back the orders a reset answered with, each merged over what the channel holds. A channel a write has since removed
-   * is passed over, and a name of a source since gone prunes at the rebuild as any stale name does.
+  /* POST /config/channels/restore-sources - Put back the orders a reset answered with, each merged over what the channel holds, an anchor equal to its service's
+   * among them, and count the channels it gives an order of their own again. A channel a write has since removed is passed over, and a name of a source since gone
+   * prunes at the rebuild as any stale name does.
    */
   app.post("/config/channels/restore-sources", route("restore the channel orders", async (req: Request, res: Response) => {
 
@@ -200,13 +229,21 @@ export function registerServiceRoutes(app: Express): void {
 
     await mutateChannels((data) => {
 
-      for(const [ key, { first, off } ] of Object.entries(restored)) {
+      for(const [ key, choice ] of Object.entries(restored)) {
 
-        if(isHeldChannel(key, data.channels) && hasOwnOrder({ first, off })) {
+        const sources = choiceSources(choice);
+
+        if(!isHeldChannel(key, data.channels) || (choiceNames(sources).size === 0)) {
+
+          continue;
+        }
+
+        if(hasOwnOrder(sources)) {
 
           before.set(key, getChannelAvailability(key));
-          data.channelSources[key] = { ...ownEntry(data.channelSources, key), ...(first ? { first } : {}), ...(off ? { off } : {}) };
         }
+
+        data.channelSources[key] = { ...ownEntry(data.channelSources, key), ...sources };
       }
     });
 
@@ -235,14 +272,11 @@ export function registerServiceRoutes(app: Express): void {
       return;
     }
 
-    // Validate all tags are known. Tags already in the service list are accepted even if no current channel or profile produces them - this allows stale tags to be
-    // removed via the UI without blocking the request.
-    const knownTags = new Set(getAllServiceTags().map((t) => t.tag));
-    const currentTags = new Set(getServiceOrder());
+    const writable = readWritableTags();
 
     for(const tag of given) {
 
-      if(!knownTags.has(tag) && !currentTags.has(tag)) {
+      if(!writable.has(tag)) {
 
         sendValidationError(res, UNKNOWN_SERVICE_MESSAGE);
 
@@ -303,6 +337,51 @@ export function registerServiceRoutes(app: Express): void {
 
     // Every row whose walk or badge the switch moved re-renders from the server, as a list save's do, and the Services panel and link take the switch's new state.
     sendSuccess(res, { data: { enabled, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
+      persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+  }));
+
+  // POST /config/service-anchors - Anchor or release one service on the Services tab, for every channel's source on it that holds no anchor of its own. A channel's
+  // own anchor stands.
+  app.post("/config/service-anchors", route("save the service anchor", async (req: Request, res: Response) => {
+
+    const body = readRequestBody<{ anchored?: unknown; service?: unknown }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
+    const { anchored } = body;
+    const service = readTextField(body.service);
+
+    if(typeof anchored !== "boolean") {
+
+      sendValidationError(res, ANCHORED_NOT_BOOLEAN_MESSAGE);
+
+      return;
+    }
+
+    if(!readWritableTags().has(service)) {
+
+      sendValidationError(res, UNKNOWN_SERVICE_MESSAGE);
+
+      return;
+    }
+
+    if(getServiceOrder().length === 0) {
+
+      sendValidationError(res, ANCHOR_NEEDS_LIST_MESSAGE);
+
+      return;
+    }
+
+    const before = readRowWalks();
+    const { persisted } = await mutateServiceAnchor(service, anchored);
+
+    LOG.info("Service anchors were saved.");
+
+    // Every row whose walk or Own order badge the anchor moved re-renders from the server, as a switch save's do, and the Services panel and link take the anchor.
+    sendSuccess(res, { data: { anchored, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
 }

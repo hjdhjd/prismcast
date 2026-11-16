@@ -167,6 +167,10 @@ export interface HLSConfig {
  */
 export interface ChannelsConfig {
 
+  // Service tags anchored on the Services tab. A channel's source on one of these services keeps the place the channel's order gives it while automatic ranking
+  // orders the rest, unless the channel releases it. An empty array anchors no service.
+  anchoredServices: string[];
+
   // Service tags whose automatic login is on. Automatic login is off for every service by default, so an empty array means no service logs in automatically.
   automaticLoginServices: string[];
 

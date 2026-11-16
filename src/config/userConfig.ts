@@ -823,6 +823,9 @@ export interface UserStreamingConfig {
  */
 export interface UserChannelsConfig {
 
+  // Service tags anchored on the Services tab, none by default.
+  anchoredServices?: string[];
+
   // Service tags whose automatic login is on, off for every service by default.
   automaticLoginServices?: string[];
 
@@ -1641,6 +1644,7 @@ export const DEFAULTS: Config = {
 
   channels: {
 
+    anchoredServices: [],
     automaticLoginServices: [],
     automaticRanking: false,
     channelSortDirection: "asc",
@@ -2469,6 +2473,7 @@ export type ProcessField =
  */
 const PROCESS_FIELD_TABLE = {
 
+  "channels.anchoredServices": { kind: "state", reactivity: "live" },
   "channels.automaticLoginServices": { kind: "state", reactivity: "live" },
   "channels.automaticRanking": { kind: "state", reactivity: "live" },
   "channels.channelSortDirection": { kind: "state", reactivity: "live" },

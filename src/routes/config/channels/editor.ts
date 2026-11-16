@@ -11,12 +11,13 @@ import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from
 import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
 import { NEW_CUSTOM_SOURCE, compareRankedSources, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
   getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
-  getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, listChannelSources, readRankInputs, readTuneWalk } from "../../../config/services.ts";
-import type { SourceBand, SourceBandReading, SourceDelivery } from "../../../config/health.ts";
+  getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, isAutomaticRanking, isServiceAnchored, isSourceAnchored, listChannelSources, placeAnchored, readRankedInputs,
+  readTuneWalk } from "../../../config/services.ts";
+import type { SourceBand, SourceDelivery } from "../../../config/health.ts";
 import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
   resolveChannelRowInputs } from "./table.ts";
 import { formatMegabits, formatResolution, formatResolutionLabel, formatTimeAgo } from "../../../utils/format.ts";
-import { generateBadge, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
+import { generateAnchorToggle, generateBadge, generateRowGrip, generateSelect, serviceDisplaySpan } from "../../components.ts";
 import { getChannelCustomizations, getEffectiveHdhrEnabled, hasChannelOverrides, isPredefinedChannel, isRemovableSource } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -90,11 +91,78 @@ interface RowRanking {
   // The row's band, which its chip names below healthy, healthy for a channel the ranking does not order.
   readonly band: SourceBand;
 
-  // The sentences the row's detail adds, its band's and its move's, empty for a channel the ranking does not order.
-  readonly lines: readonly string[];
+  // The failures that set the row's band, which its words count below healthy.
+  readonly failures: number;
+
+  // The whole hours left of a failing band's hold on the row, rounded up, which its words name while no anchor holds it.
+  readonly hours: number;
+
+  // The sentence naming the nearest row the ranking placed this one above, empty where it names none or the ranking does not order the channel.
+  readonly move: string;
 
   // The row's place in the ranked order with the user's order left out, so sources tying on every other key share one.
   readonly tier: number;
+}
+
+/**
+ * A row's anchor as its toggle shows it with a list saved.
+ */
+interface RowAnchor {
+
+  // Whether the walk holds the row's source in the place its order gives it, the channel's own anchor or its service's.
+  readonly anchored: boolean;
+
+  // Whether the row's service is anchored on the Services tab, the state the toggle reads as following.
+  readonly service: boolean;
+}
+
+/**
+ * Words what a source's row says of its band and its anchor under automatic ranking: a shaky source's one failure, a failing source's count with how long the
+ * ranking tries it after the others, and an anchored source's place, which the ranking leaves it in, so an anchored failing source's words state its failures
+ * alone. The anchor's sentence names the Services tab while the row's anchor is its service's. The server words each row with this function and the page words a
+ * row again with it as its toggle moves, so each sentence is stated here alone. The body is deliberately self-contained, literals and no module-scope helpers,
+ * because it is emitted to the browser via Function.prototype.toString() and may therefore reference only its parameter.
+ * @param options - What the words derive from.
+ * @param options.anchored - Whether the row's source is anchored.
+ * @param options.band - The source's band, healthy for a channel the ranking does not order.
+ * @param options.failures - The failures that set the band.
+ * @param options.hours - The whole hours left of a failing band's hold on the source.
+ * @param options.service - Whether the source's service is anchored on the Services tab.
+ * @returns The sentences, empty for a healthy source no anchor holds.
+ */
+export function rankingDetail({ anchored, band, failures, hours, service }: { readonly anchored: boolean; readonly band: SourceBand; readonly failures: number;
+  readonly hours: number; readonly service: boolean; }): string {
+
+  const anchor = anchored ? (service ? "Anchored on the Services tab." : "Anchored.") + " Automatic ranking leaves it in this place." : "";
+
+  switch(band) {
+
+    case "failing": {
+
+      return "Failed its last " + String(failures) + " tries. " + (anchored ? anchor : "Automatic ranking tries it after the others for up to " +
+        ((hours === 1) ? "1 more hour" : String(hours) + " more hours") + ".");
+    }
+
+    case "healthy": {
+
+      return anchor;
+    }
+
+    case "shaky": {
+
+      return anchored ? "Failed its last try. " + anchor : "Failed its last try.";
+    }
+  }
+}
+
+/**
+ * Emits the browser-runtime statement that installs rankingDetail as a const inside the configuration script's IIFE, so the page words a row's band and anchor by the
+ * function the server words them by.
+ * @returns The script fragment that installs it, indented to sit inside the IIFE.
+ */
+export function generateRankingDetailDeclaration(): string {
+
+  return "  const rankingDetail = " + rankingDetail.toString() + ";";
 }
 
 /**
@@ -138,6 +206,16 @@ export function sourcesViewWords({ following, labels, ranked, rowCount }: { read
 export function generateSourcesViewWordsDeclaration(): string {
 
   return "  const sourcesViewWords = " + sourcesViewWords.toString() + ";";
+}
+
+/**
+ * Emits the browser-runtime statement that installs placeAnchored as a const inside the configuration script's IIFE, so the page places the anchored rows of Next Tune
+ * Tries by the function the walk places its sources by.
+ * @returns The script fragment that installs it, indented to sit inside the IIFE.
+ */
+export function generatePlaceAnchoredDeclaration(): string {
+
+  return "  const placeAnchored = " + placeAnchored.toString() + ";";
 }
 
 /**
@@ -234,32 +312,6 @@ function demotionDetail(reason: DemotionChipReason, sourceKey: string): string {
 }
 
 /**
- * Words what a source's band says under automatic ranking, from the failures that set it: a shaky source's one failure, and a failing source's count with how
- * long the ranking tries it after the others, the hours left rounded up to whole hours.
- * @param band - The source's band below healthy.
- * @param reading - The failures that set the band and how long the newest of them holds it.
- * @returns The sentence.
- */
-function bandDetail(band: LowerBand, { failures, heldMs }: SourceBandReading): string {
-
-  switch(band) {
-
-    case "failing": {
-
-      const hours = Math.ceil(heldMs / HOUR_MS);
-
-      return "Failed its last " + String(failures) + " tries. Automatic ranking tries it after the others for up to " +
-        ((hours === 1) ? "1 more hour" : String(hours) + " more hours") + ".";
-    }
-
-    case "shaky": {
-
-      return "Failed its last try.";
-    }
-  }
-}
-
-/**
  * Words why automatic ranking placed a source above one the user's order put above it, from the key that decided between them. A source that has never established
  * wins at the relay key, the first quality key, so the relay key's line for it says it gets one try, and its line for an established source names a relay above a
  * capture. At a later quality key each source has established, and the source above holds a value there, because a known value ranks above an unknown one.
@@ -315,23 +367,29 @@ function moveLine({ above, below, key, label }: { readonly above: RankInputs; re
 }
 
 /**
- * Reads what automatic ranking says of each of a channel's rows. Each source's inputs are read once, as readTuneWalk reads them, a switched-off row's among them, and
- * every row takes its tier, its place in the ranked order with the user's order left out, so the page can order Next Tune Tries by tier and then by the rows' own
- * order as a drag or a switch moves them, which is the order the ranking reads. For a channel the ranking orders, a row below healthy names its band, its chip
- * and note taking a band reading of their own beside the inputs, and a switched-on row the ranking placed above one the user's order put above it names the
- * nearest such row below it and the key that decided. A move is read in the ranked order before the demotion, the ranking's own placement, since a row a tune
- * tries last says why in its own chips.
+ * Reads what automatic ranking says of each of a channel's rows. Each source's inputs are read once, as readTuneWalk reads them, a switched-off row's and an anchored
+ * row's among them, and every row takes its tier, its place in the ranked order with the user's order left out, so the page can order the rows no anchor holds by
+ * tier and then by their own order as a drag or a switch moves them, which is the order the ranking reads, and place them around the anchored rows as the walk
+ * does. For a channel the ranking orders, a row below healthy names its band, its chip and note taking a band reading of their own beside the inputs, and a
+ * switched-on row the ranking placed above one the user's order put above it names the nearest such row below it and the key that decided. A move is read over
+ * the placed order before the demotion, the ranking's own placement, among the rows no anchor holds, because an anchored row keeps its place, and a row a tune
+ * tries last says why in its own chips. A row's words of its band and its anchor are rankingDetail's, from the band, failures and hours read here and the anchor
+ * its toggle shows, so an anchored row says so whether or not the ranking orders the channel.
  * @param options - The read's options.
+ * @param options.anchors - Each row's anchor, keyed by its source's key.
  * @param options.ranked - Whether automatic ranking orders the channel's sources.
  * @param options.rows - The channel's rows, in the user's order.
  * @returns Each row's reading, keyed by its source's key.
  */
-function readRowRankings({ ranked, rows }: { readonly ranked: boolean; readonly rows: readonly SourceRow[] }): ReadonlyMap<string, RowRanking> {
+function readRowRankings({ anchors, ranked, rows }: { readonly anchors: ReadonlyMap<string, RowAnchor>; readonly ranked: boolean; readonly rows: readonly SourceRow[] }):
+ReadonlyMap<string, RowRanking> {
 
   const labels = new Map(rows.map((row) => [ row.key, row.label ]));
-  const off = new Set(rows.filter((row) => row.off).map((row) => row.key));
-  const ordered = rows.map((row, index) => readRankInputs(row.key, index)).toSorted((a, b) => compareRankedSources(a, b).order);
-  const walked = ordered.filter(({ sourceKey }) => !off.has(sourceKey));
+  const held = new Set(rows.filter((row) => row.off || anchors.get(row.key)?.anchored).map((row) => row.key));
+  const ordered = readRankedInputs(rows.map((row, index) => ({ index, listTag: row.listTag, sourceKey: row.key })));
+
+  // The rows a move can name, in the order the walk places them: the switched-on rows no anchor holds, which fill the walk's free places in the ranked order.
+  const walked = ordered.filter(({ sourceKey }) => !held.has(sourceKey));
   const moves = new Map<string, string>();
   const rankings = new Map<string, RowRanking>();
   let tier = 0;
@@ -361,12 +419,11 @@ function readRowRankings({ ranked, rows }: { readonly ranked: boolean; readonly 
     }
 
     // A ranked row's chip and note read one band reading, so the note states the failures that set the chip: its chip that reading's band, healthy without
-    // one, and its note the words of the reading below healthy.
+    // one, and its note the failures and hours of the reading.
     const reading = (ranked && inputs.read) ? readSourceBand(inputs.sourceKey, inputs.read) : null;
-    const band = reading?.band ?? "healthy";
-    const detail = (reading && (band !== "healthy")) ? bandDetail(band, reading) : "";
 
-    rankings.set(inputs.sourceKey, { band, lines: [ detail, moves.get(inputs.sourceKey) ?? "" ].filter((line) => (line !== "")), tier });
+    rankings.set(inputs.sourceKey, { band: reading?.band ?? "healthy", failures: reading?.failures ?? 0, hours: Math.ceil((reading?.heldMs ?? 0) / HOUR_MS),
+      move: moves.get(inputs.sourceKey) ?? "", tier });
   }
 
   return rankings;
@@ -425,23 +482,24 @@ function generateSourceSettings({ canonicalKey, isOriginal, isUserAdded, profile
 
 /**
  * Renders one source's row. The row carries what the page derives the tab from: its source's key, the place it takes with no order of its own, its name, and with a
- * list saved its tier under automatic ranking. The hidden order input and the box valued by the key are what a save reads, in the row's place in the document.
+ * list saved its tier under automatic ranking and its anchor toggle, which carries its service's anchor as the state the toggle reads as following. The hidden order
+ * input and the boxes valued by the key are what a save reads, in the row's place in the document.
  * @param options - The row's options.
+ * @param options.anchor - The row's anchor, absent with no list saved, when automatic ranking has no walk to place it in and the row offers no toggle.
  * @param options.canonicalKey - The channel's key.
  * @param options.channelName - The channel's name, for the box's label.
  * @param options.defaultRank - The place the row takes with no order of its own.
  * @param options.hasList - Whether a service list is saved, the one case a tune walks past its head and so moves a source last.
  * @param options.profiles - The profiles for the dropdown.
  * @param options.rank - The row's place, counted from one.
- * @param options.ranking - What automatic ranking says of the row, absent with no list saved and for the row Add Custom Source places, which the page orders after
- *   every tier.
+ * @param options.ranking - What automatic ranking says of the row, absent with no list saved.
  * @param options.serviceMeta - What the service list knows of each service.
  * @param options.source - The source.
  * @returns The row's HTML.
  */
-function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, profiles, rank, ranking, serviceMeta, source }: { readonly canonicalKey: string;
-  readonly channelName: string; readonly defaultRank: number; readonly hasList: boolean; readonly profiles: readonly ProfileInfo[]; readonly rank: number;
-  readonly ranking?: RowRanking; readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
+function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, hasList, profiles, rank, ranking, serviceMeta, source }: { readonly anchor?: RowAnchor;
+  readonly canonicalKey: string; readonly channelName: string; readonly defaultRank: number; readonly hasList: boolean; readonly profiles: readonly ProfileInfo[];
+  readonly rank: number; readonly ranking?: RowRanking; readonly serviceMeta: ServiceMeta; readonly source: SourceRow;
 }): string {
 
   const safeKey = escapeHtml(source.key);
@@ -457,8 +515,15 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, pr
   // the walk the server worded. A switched-off row carries its reasons too, so switching it on names it where the walk would try it.
   const reasons = (hasList && (source.key !== NEW_CUSTOM_SOURCE.key)) ? getDemotionReasons(source.key) : [];
   const chipReasons = reasons.filter((reason): reason is DemotionChipReason => (reason !== "needsLogin"));
-  const details = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)), ...(ranking?.lines ?? []) ];
-  const detail = details.filter((line) => (line !== "")).join(" ");
+  const own = [ sourceDetail({ isOriginal, login, reasons, source }), ...chipReasons.map((reason) => demotionDetail(reason, source.key)) ]
+    .filter((line) => (line !== ""));
+
+  // The row's words of its band and its anchor stand in a span of their own, the band's failures and hours on it, so the page words them again through
+  // rankingDetail as the toggle moves. The span stands even while it says nothing, because a press can give it words.
+  const words = (ranking && anchor) ? "<span class=\"source-row-ranking\" data-band=\"" + ranking.band + "\" data-failures=\"" + String(ranking.failures) +
+    "\" data-hours=\"" + String(ranking.hours) + "\">" + escapeHtml(rankingDetail({ anchored: anchor.anchored, band: ranking.band, failures: ranking.failures,
+    hours: ranking.hours, service: anchor.service })) + "</span>" : "";
+  const details = [ escapeHtml(own.join(" ")), words, escapeHtml(ranking?.move ?? "") ].filter((part) => (part !== ""));
   const info = serviceMeta.get(source.tag);
   const settingsId = "edit-settings-" + safeKey;
 
@@ -479,7 +544,9 @@ function generateSourceRow({ canonicalKey, channelName, defaultRank, hasList, pr
     ...((chip.label === source.label) ? [] : [generateBadge(chip.label, { variant: chip.variant })]),
     ...chipReasons.map((reason) => generateBadge(DEMOTION_CHIPS[reason].label, { variant: DEMOTION_CHIPS[reason].variant })),
     ...((ranking && (ranking.band !== "healthy")) ? [generateBadge(BAND_CHIPS[ranking.band], { variant: "restart" })] : []),
-    "</div>" + ((detail === "") ? "" : "<div class=\"source-row-detail\">" + escapeHtml(detail) + "</div>") + "</div>",
+    "</div>" + ((details.length === 0) ? "" : "<div class=\"source-row-detail\">" + details.join(" ") + "</div>") + "</div>",
+    ...(anchor ? [generateAnchorToggle({ action: ACTIONS.toggleSource, anchored: anchor.anchored,
+      attributes: { "data-service-anchored": String(anchor.service), name: "anchor", value: source.key }, name: source.label })] : []),
     "<button type=\"button\" class=\"btn-icon btn-icon-edit source-settings-toggle\" title=\"Settings\" aria-label=\"Settings for " + safeLabel +
       "\" aria-expanded=\"false\" aria-controls=\"" + settingsId + "\" data-click-action=\"" + ACTIONS.toggleSourceSettings + "\">" + ICON_EDIT + "</button>",
     "</div>",
@@ -542,17 +609,33 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   const listedKeys = new Set(rows.map((row) => row.key));
   const inDefaultPlace = rows.every((row, index) => (defaultRanks.get(row.key) === index) && !row.off);
 
-  // A choice naming a source the rows do not hold, or one the rows cannot show because they read as the list does, stays an order of its own after the rows go back to
-  // the list's order. Only Reset clears it, so the page's mode line has to know.
-  const holdsHiddenChoice = hasOwnOrder(choice) && (inDefaultPlace ||
-    [ ...(choice?.first ?? []), ...(choice?.off ?? []) ].some((sourceKey) => !listedKeys.has(sourceKey)));
+  /* A choice the rows cannot show stays an order of its own after the rows go back to the list's place, and only Reset clears it, so the page's mode line has to know:
+   * an order or a switch while the rows read as the list does, a name of a source the rows do not hold, and an anchor of such a source that differs from its
+   * service's. An anchor of a row is one the row's toggle shows, so the page reads it from the toggle.
+   */
+  const order = { first: choice?.first, off: choice?.off };
+  const isHidden = (sourceKey: string): boolean => !listedKeys.has(sourceKey);
+  const holdsHiddenChoice = (hasOwnOrder(order) && (inDefaultPlace || [ ...(order.first ?? []), ...(order.off ?? []) ].some(isHidden))) ||
+    hasOwnOrder({ anchors: Object.fromEntries(Object.entries(choice?.anchors ?? {}).filter(([sourceKey]) => isHidden(sourceKey))) });
   const { ranked, walk } = readTuneWalk(key);
   const hasList = getServiceOrder().length > 0;
 
-  // The walk says whether automatic ranking orders the channel's sources, which takes a saved list and more than one source to order, so the mode line, the band
-  // chips and the move lines read ranked where the walk does. The select that sets the channel's own choice needs a saved list too, and with one saved every row
-  // carries its tier, so the page orders Next Tune Tries by the ranking whichever way the select turns.
-  const rankings = hasList ? readRowRankings({ ranked, rows }) : new Map<string, RowRanking>();
+  // A channel holds one custom source, read from every source it lists rather than the rows, so a custom source on a service the list leaves out holds the place and the
+  // foot line names it. A channel the user added has no original for one to sit beside.
+  const canAddCustom = isPredefinedChannel(key) && !listChannelSources(key).some((source) => source.custom);
+
+  // Each row's anchor with a list saved, the one case a walk holds more than its head for an anchor to place.
+  const anchors = new Map<string, RowAnchor>(hasList ? rows.map((row) => [ row.key, { anchored: isSourceAnchored(key, row.key),
+    service: isServiceAnchored(row.listTag) } ]) : []);
+
+  /* The walk says whether automatic ranking orders the channel's sources, which takes a saved list and more than one source to order, so the mode line, the band
+   * chips and the move lines read ranked where the walk does. The select that sets the channel's own choice needs a saved list too, and with one saved every row
+   * carries its tier, so the page orders Next Tune Tries by the ranking whichever way the select turns. The row Add Custom Source places takes the tier of a source
+   * that has never established, read beside the rows as one switched off, which names no move, so the page names a custom source just added where the walk would
+   * try it once saved.
+   */
+  const rankings = hasList ? readRowRankings({ anchors, ranked, rows: canAddCustom ? [ ...rows, { ...NEW_CUSTOM_SOURCE, off: true } ] : rows }) :
+    new Map<string, RowRanking>();
 
   // The walk's names are the Sources cell's, so the summary and the Next Tune Tries line name each source as the table row does, and the record is the source the
   // channel last tuned, as the row's is.
@@ -562,10 +645,6 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
   const healthSentence = channelHealthSentence({ availability, record: readChannelRecord(key) });
   const serviceMeta = getServiceMeta();
   const footLine = sourcesFootLine(key, name);
-
-  // A channel holds one custom source, read from every source it lists rather than the rows, so a custom source on a service the list leaves out holds the place and the
-  // foot line names it. A channel the user added has no original for one to sit beside.
-  const canAddCustom = isPredefinedChannel(key) && !listChannelSources(key).some((source) => source.custom);
 
   // Identity is the canonical's, and the customization concept applies only to a channel with a catalog baseline: a predefined-only channel has no change to mark and a
   // channel the user added has no baseline to compare against. Storage provenance, not value comparison, drives the treatment, which produces no false positives when
@@ -645,18 +724,19 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
         { label: "Off for this channel", selected: choice?.automaticRanking === false, value: "false" }
       ]
     })] : []),
-    "<ol class=\"source-rows\">",
-    ...rows.map((source, index) => generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles,
-      rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
+    "<ol class=\"source-rows\"" + ((hasList && !isAutomaticRanking(key)) ? " data-ranking-off" : "") + ">",
+    ...rows.map((source, index) => generateSourceRow({ anchor: anchors.get(source.key), canonicalKey: key, channelName: name,
+      defaultRank: defaultRanks.get(source.key) ?? index, hasList, profiles, rank: index + 1, ranking: rankings.get(source.key), serviceMeta, source })),
     "</ol>",
     "<div class=\"source-rows-status service-list-status\" role=\"status\"></div>",
     ...(canAddCustom ? [
       "<button type=\"button\" class=\"btn btn-secondary btn-sm source-add-custom\" data-click-action=\"" + ACTIONS.addCustomSource + "\">Add Custom Source</button>",
 
       // The server composes the row a press adds, so the page holds no row markup of its own, and a template's content stays out of the form's serialization until
-      // placed.
+      // placed. A custom source not yet saved has no service to follow, so its toggle reads released.
       "<template class=\"source-custom-template\">",
-      generateSourceRow({ canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles, rank: 1, serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
+      generateSourceRow({ anchor: hasList ? { anchored: false, service: false } : undefined, canonicalKey: key, channelName: name, defaultRank: -1, hasList, profiles,
+        rank: 1, ranking: rankings.get(NEW_CUSTOM_SOURCE.key), serviceMeta, source: { ...NEW_CUSTOM_SOURCE, off: false } }),
       "</template>"
     ] : []),
     "<div class=\"source-next-tune\"><span class=\"source-next-tune-title\">Next Tune Tries</span> <span class=\"source-next-tune-walk\">" + escapeHtml(words.nextTune) +

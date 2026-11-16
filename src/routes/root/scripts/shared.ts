@@ -810,6 +810,17 @@ export function generateSharedUtilitiesScript(): string {
     "  };",
     "  window.registerAction('" + ACTIONS.toggleServiceRow + "', (target) => serviceLists.find((list) => list.root.contains(target))?.toggle(target));",
 
+    /* The anchor toggle's tooltip, on every surface that renders one: the label its box's state shows, read from the toggle's own label spans, so the tooltip reads the
+     * name the stylesheet gives the box and its words live in the server's render alone. The server renders each toggle with the tooltip of the state it renders, a
+     * press on any toggle reaches this through its change event whatever action the box runs, and a script that sets a box with no event, as the channel editor's
+     * Reset does, calls this itself.
+     */
+    "  window.writeAnchorTooltip = (box) => {",
+    "    const toggle = box.closest('.anchor-toggle');",
+    "    toggle.title = toggle.querySelector(box.checked ? '.anchor-label-anchored' : '.anchor-label-released').textContent;",
+    "  };",
+    "  document.addEventListener('change', (event) => { if(event.target.matches('.anchor-box')) window.writeAnchorTooltip(event.target); });",
+
     // Wizard controller factory. Creates a reusable controller for stepped wizard modals. Handles step state management, step indicator DOM updates, navigation
     // with validation, error display, and open/close lifecycle. Each wizard instance provides its own renderStep and validateStep callbacks. The controller exposes
     // a state object for the caller to store wizard-specific data (e.g., selected providers, form values). State is reset to {} on close.

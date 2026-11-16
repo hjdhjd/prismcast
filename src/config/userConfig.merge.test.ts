@@ -722,6 +722,7 @@ describe("the fields the process writes are kept and restored by their known ans
 
   const KNOWN_ANSWERS: Readonly<Record<string, readonly (readonly [ boolean, unknown ])[]>> = {
 
+    "channels.anchoredServices": EMPTY_ARRAY_DEFAULT,
     "channels.automaticLoginServices": EMPTY_ARRAY_DEFAULT,
     "channels.automaticRanking": FALSE_DEFAULT,
     "channels.channelSortDirection": [

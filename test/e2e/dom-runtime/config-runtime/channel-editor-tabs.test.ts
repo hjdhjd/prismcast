@@ -17,14 +17,18 @@ const { EDIT_FORM_REQUEST, excludeFromHdhr, holdRequests, installFetchSpy, insta
   rowTop, settled, setupConfigRuntime, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
-const { getChannelSource, getResolvedChannel, setServiceOrder } = await import("../../../../src/config/services.ts");
+const { getAuthDomainForChannel, getChannelSource, getResolvedChannel, getSourceLabel, readTuneWalk, setServiceOrder } =
+  await import("../../../../src/config/services.ts");
 const { recordSourceFailure } = await import("../../../../src/config/demotion.ts");
+const { CONFIG } = await import("../../../../src/config/index.ts");
+const { markSourceFailed } = await import("../../../../src/config/health.ts");
 
 const FORM = "document.getElementById('edit-channel-form-abc')";
 
 // A body a save posts, the fields these rows read.
 interface SaveBody {
 
+  anchors?: Readonly<Record<string, boolean>>;
   automaticRanking?: boolean | null;
   name?: string;
   off?: readonly string[];
@@ -1031,6 +1035,344 @@ describe("automatic ranking in the Sources tab", () => {
 
       assert.equal((await saveOnce(ctx)).automaticRanking, null, "following the Services tab posts null");
       assert.equal(getChannelSource("abc"), undefined, "which clears the channel's own choice");
+    });
+  });
+});
+
+describe("anchors in the Sources tab", () => {
+
+  /* abc under a list of its website, Hulu and Cox, as the automatic-ranking rows serve it: with no health recorded the website ranks first and the services share
+   * a tier, so with ranking on and Hulu anchored first the walk keeps Hulu at the head and ranks the website and Cox into the places after it.
+   */
+  const LIST = [ "direct", "hulu", "cox" ];
+
+  /**
+   * Reads a row's anchor toggle as a script expression.
+   * @param key - The row's source key.
+   * @returns The expression.
+   */
+  function anchor(key: string): string {
+
+    return row(key) + ".querySelector('[name=\"anchor\"]')";
+  }
+
+  /**
+   * Presses a row's anchor toggle as a user does.
+   * @param ctx - The page.
+   * @param key - The row's source key.
+   */
+  function pressAnchor(ctx: DisposableDomTestContext, key: string): void {
+
+    ctx.evaluate(anchor(key) + ".click();");
+  }
+
+  /**
+   * Reads each row's toggle: whether it is checked and the service's anchor it carries.
+   * @param ctx - The page.
+   * @returns Each row's toggle, keyed by its source's key.
+   */
+  function toggles(ctx: DisposableDomTestContext): Record<string, { checked: boolean; service: string }> {
+
+    return ctx.evaluateJson("Object.fromEntries(Array.from(" + FORM + ".querySelectorAll('.source-row'), (each) => [ each.dataset.sourceKey, { checked: " +
+      "each.querySelector('[name=\"anchor\"]').checked, service: each.querySelector('[name=\"anchor\"]').dataset.serviceAnchored } ]))") as
+      Record<string, { checked: boolean; service: string }>;
+  }
+
+  /**
+   * Serves the page under the list with the Services tab's anchors given, runs the row, and puts the anchors back at its end.
+   * @param anchored - The service tags anchored on the Services tab.
+   * @param body - The row, given the page.
+   */
+  async function withAnchors(anchored: readonly string[], body: (ctx: DisposableDomTestContext) => Promise<void>): Promise<void> {
+
+    CONFIG.channels.anchoredServices = [...anchored];
+
+    try {
+
+      await withList(LIST, body);
+    } finally {
+
+      CONFIG.channels.anchoredServices = [];
+    }
+  }
+
+  // The names the server gives the walk of abc as it stands, for a row comparing Next Tune Tries with the saved channel's walk.
+  const savedWalk = (): string => readTuneWalk("abc").walk.map((sourceKey) => getSourceLabel(sourceKey)).join(" → ");
+
+  test("each row carries a toggle checked by its anchor and carrying its service's, and a press keeps the row in its place in Next Tune Tries", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true, first: [ "abc-hulu", "abc-cox", "abc" ] };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.deepEqual(toggles(ctx), { abc: { checked: false, service: "false" }, "abc-cox": { checked: false, service: "false" },
+        "abc-hulu": { checked: false, service: "false" } });
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Hulu → Cox Contour TV", "precondition: the ranking puts the website first");
+
+      pressAnchor(ctx, "abc-hulu");
+
+      assert.equal(sourcesWords(ctx).nextTune, "Hulu → ABC.com → Cox Contour TV", "Hulu keeps the head its row holds, and the ranking orders the rest after it");
+      assert.deepEqual(rowKeys(ctx), [ "abc-hulu", "abc-cox", "abc" ], "the rows keep the user's order");
+    });
+  });
+
+  test("a move of an anchored row across another places the ranked rows around it, the anchored row keeping the place its row takes", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { anchors: { "abc-cox": true }, automaticRanking: true, first: [ "abc-hulu", "abc-cox", "abc" ] };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.equal(sourcesWords(ctx).nextTune, "ABC.com → Cox Contour TV → Hulu", "precondition: Cox holds the middle place, the ranking filling the rest");
+
+      pressRow(ctx, "abc-cox", "up");
+
+      assert.deepEqual(rowKeys(ctx), [ "abc-cox", "abc-hulu", "abc" ], "Cox moves above Hulu");
+      assert.equal(sourcesWords(ctx).nextTune, "Cox Contour TV → ABC.com → Hulu", "Cox keeps the head its row takes after the move, the ranking filling the rest");
+    });
+  });
+
+  test("toggles dim while ranking is off for the channel and brighten when the select turns it on", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      const dimmed = (): boolean => ctx.evaluate(FORM + ".querySelector('.source-rows').hasAttribute('data-ranking-off')") as boolean;
+
+      await openEditForm(ctx, "abc");
+
+      assert.equal(dimmed(), true, "the Services tab's switch reads off, so the server renders the toggles dimmed");
+
+      ctx.evaluate("(() => { const select = " + FORM + ".querySelector('[name=\"automaticRanking\"]'); select.value = 'true'; " +
+        "select.dispatchEvent(new Event('input', { bubbles: true })); })();");
+
+      assert.equal(dimmed(), false, "ranking on for the channel");
+
+      ctx.evaluate("(() => { const select = " + FORM + ".querySelector('[name=\"automaticRanking\"]'); select.value = 'false'; " +
+        "select.dispatchEvent(new Event('input', { bubbles: true })); })();");
+
+      assert.equal(dimmed(), true, "ranking off for the channel");
+    });
+  });
+
+  test("a toggle away from its service's reads as an own order, and every toggle back reads as following again with Reset disabled", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      const resetDisabled = (): boolean => ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').disabled") as boolean;
+
+      await openEditForm(ctx, "abc");
+
+      assert.equal(sourcesWords(ctx).mode, "This channel follows your service order.", "precondition: the channel follows the list");
+
+      pressAnchor(ctx, "abc-cox");
+
+      assert.equal(sourcesWords(ctx).mode, "This channel has its own order.");
+      assert.equal(resetDisabled(), false);
+
+      pressAnchor(ctx, "abc-cox");
+
+      assert.equal(sourcesWords(ctx).mode, "This channel follows your service order.");
+      assert.equal(resetDisabled(), true);
+    });
+  });
+
+  test("Reset returns each toggle to its service's anchor, so the channel reads as following", async () => {
+
+    await withAnchors(["hulu"], async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { anchors: { "abc-cox": true, "abc-hulu": false } };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.deepEqual(toggles(ctx), { abc: { checked: false, service: "false" }, "abc-cox": { checked: true, service: "false" },
+        "abc-hulu": { checked: false, service: "true" } }, "precondition: the channel's own anchor and release stand over the services'");
+      assert.equal(sourcesWords(ctx).mode, "This channel has its own order.");
+
+      ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').click();");
+
+      assert.deepEqual(toggles(ctx), { abc: { checked: false, service: "false" }, "abc-cox": { checked: false, service: "false" },
+        "abc-hulu": { checked: true, service: "true" } });
+      assert.equal(sourcesWords(ctx).mode, "This channel follows your service order.");
+    });
+  });
+
+  test("each toggle's tooltip names what a press does, following a press and Reset, which sets the boxes with no event", async () => {
+
+    await withAnchors(["hulu"], async (ctx) => {
+
+      const tooltips = (): Record<string, string> => ctx.evaluateJson("Object.fromEntries(Array.from(" + FORM + ".querySelectorAll('.source-row'), (each) => " +
+        "[ each.dataset.sourceKey, each.querySelector('.anchor-toggle').getAttribute('title') ]))") as Record<string, string>;
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { anchors: { "abc-cox": true } };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.deepEqual(tooltips(), { abc: "Anchor ABC.com in place", "abc-cox": "Release Cox Contour TV", "abc-hulu": "Release Hulu" },
+        "precondition: each served toggle names the press its state offers");
+
+      pressAnchor(ctx, "abc-hulu");
+
+      assert.equal(tooltips()["abc-hulu"], "Anchor Hulu in place", "a press on an anchored toggle names the anchor the next press sets");
+
+      ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').click();");
+
+      assert.deepEqual(tooltips(), { abc: "Anchor ABC.com in place", "abc-cox": "Anchor Cox Contour TV in place", "abc-hulu": "Release Hulu" },
+        "Reset returns each toggle to its service's anchor and each tooltip with it");
+    });
+  });
+
+  test("Save posts each toggle that differs from its service's, only once they differ from the form at open, and the page names the walk the server saves",
+    async () => {
+
+      await withAnchors([], async (ctx) => {
+
+        await mutateChannels((data) => {
+
+          data.channelSources["abc"] = { automaticRanking: true, first: [ "abc-hulu", "abc-cox", "abc" ] };
+        });
+        await openEditForm(ctx, "abc");
+        recordPuts(ctx);
+        pressAnchor(ctx, "abc-hulu");
+
+        const named = sourcesWords(ctx).nextTune;
+        const sent = await saveOnce(ctx);
+
+        assert.deepEqual(sent.anchors, { "abc-hulu": true }, "the toggle away from its service posts");
+        assert.deepEqual(getChannelSource("abc")?.anchors, { "abc-hulu": true }, "and the route stores it");
+        assert.equal(savedWalk(), named, "the page named the walk the saved channel walks");
+      });
+
+      await withAnchors([], async (ctx) => {
+
+        await mutateChannels((data) => {
+
+          data.channelSources["abc"] = { anchors: { "abc-hulu": true } };
+        });
+        await openEditForm(ctx, "abc");
+        recordPuts(ctx);
+        ctx.evaluate("document.getElementById('edit-name-abc').value = 'Renamed';");
+
+        assert.equal("anchors" in await saveOnce(ctx), false, "a save leaving every toggle as it opened posts no anchors");
+      });
+
+      await withAnchors([], async (ctx) => {
+
+        await mutateChannels((data) => {
+
+          data.channelSources["abc"] = { anchors: { "abc-hulu": true } };
+        });
+        await openEditForm(ctx, "abc");
+        recordPuts(ctx);
+        pressAnchor(ctx, "abc-hulu");
+
+        assert.deepEqual((await saveOnce(ctx)).anchors, {}, "a toggle back to its service's posts the empty record");
+        assert.equal(getChannelSource("abc"), undefined, "which leaves the channel nothing of its own");
+      });
+    });
+
+  test("a failing anchored row keeps its chip and its failures on a channel with one other source, the anchored sentence standing for the ranking's", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      setServiceOrder([ "direct", "hulu" ]);
+
+      const hulu = getResolvedChannel("abc-hulu");
+      const failures = 2;
+
+      assert.ok(hulu, "precondition: the catalog holds abc-hulu");
+
+      for(let failure = 0; failure < failures; failure++) {
+
+        markSourceFailed("abc", { channel: hulu, domain: getAuthDomainForChannel("abc-hulu"), source: "abc-hulu" }, "failed");
+      }
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { anchors: { "abc-hulu": true }, automaticRanking: true };
+      });
+      await openEditForm(ctx, "abc");
+
+      const detail = ctx.evaluate(row("abc-hulu") + ".querySelector('.source-row-detail').textContent") as string;
+
+      assert.equal(ctx.evaluate(row("abc-hulu") + ".querySelector('.source-row-name').textContent.includes('Failing')"), true, "the chip stands");
+      assert.ok(detail.endsWith("Failed its last " + String(failures) + " tries. Anchored. Automatic ranking leaves it in this place."), detail);
+      assert.equal(detail.includes("Automatic ranking tries it after the others"), false, "the ranking moves no anchored row, so the row says nothing of a move");
+      assert.equal(sourcesWords(ctx).mode, "PrismCast ranks this channel's sources automatically and uses this channel's own order where they tie.",
+        "the channel still reads as ranked");
+    });
+  });
+
+  test("a row's detail follows its toggle through a release, an anchor and Reset, a failing row's clause among them, with no save", async () => {
+
+    await withAnchors(["hulu"], async (ctx) => {
+
+      const failures = 2;
+      const failed = "Failed its last " + String(failures) + " tries. ";
+      const serviceAnchor = "Anchored on the Services tab. Automatic ranking leaves it in this place.";
+      const ownAnchor = "Anchored. Automatic ranking leaves it in this place.";
+      const hulu = getResolvedChannel("abc-hulu");
+      const detail = (key: string): string => ctx.evaluate(row(key) + ".querySelector('.source-row-detail').textContent") as string;
+
+      assert.ok(hulu, "precondition: the catalog holds abc-hulu");
+
+      for(let failure = 0; failure < failures; failure++) {
+
+        markSourceFailed("abc", { channel: hulu, domain: getAuthDomainForChannel("abc-hulu"), source: "abc-hulu" }, "failed");
+      }
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true };
+      });
+      await openEditForm(ctx, "abc");
+
+      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "precondition: Hulu's service anchor holds the failing row");
+      assert.equal(detail("abc-cox").includes("Anchored"), false, "precondition: Cox follows its service's release");
+
+      pressAnchor(ctx, "abc-hulu");
+
+      assert.ok(detail("abc-hulu").includes(failed + "Automatic ranking tries it after the others for up to "), "a release states the ranking's clause");
+      assert.match(detail("abc-hulu"), / for up to (1 more hour|\d+ more hours)\.$/, "and how long it tries the failing row after the others");
+      assert.equal(detail("abc-hulu").includes("Anchored"), false, "and names no anchor");
+
+      pressAnchor(ctx, "abc-hulu");
+      pressAnchor(ctx, "abc-cox");
+
+      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "a toggle back at its service's anchor names the Services tab");
+      assert.ok(detail("abc-cox").endsWith(ownAnchor), "and an anchor of the channel's own names none");
+
+      ctx.evaluate(FORM + ".querySelector('[data-click-action=\"" + ACTIONS.resetSourceRows + "\"]').click();");
+
+      assert.ok(detail("abc-hulu").endsWith(failed + serviceAnchor), "Reset leaves Hulu at its service's anchor");
+      assert.equal(detail("abc-cox").includes("Anchored"), false, "and returns Cox to its service's release, its detail with it");
+    });
+  });
+
+  test("a custom source just added takes the tier of a source that has never established, so Next Tune Tries names it where the saved walk tries it", async () => {
+
+    await withAnchors([], async (ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { automaticRanking: true };
+      });
+      await openEditForm(ctx, "abc");
+      ctx.evaluate(FORM + ".querySelector('.source-add-custom').click();");
+
+      assert.equal(ctx.evaluate(row("+custom") + ".dataset.rankedTier"), "0", "the template row carries the website's tier, a source never established");
+      assert.equal(ctx.evaluate(anchor("+custom") + ".checked"), false, "and reads released");
+      assert.equal(sourcesWords(ctx).nextTune, "Your URL → ABC.com → Hulu → Cox Contour TV");
     });
   });
 });

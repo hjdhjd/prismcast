@@ -8,8 +8,8 @@
  * list's icons.
  */
 import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getTuneWalk, isUntrackedSource, listChannelSources } from "../../../config/services.ts";
-import { generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
+  getSourceLabel, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources } from "../../../config/services.ts";
+import { generateAnchorToggle, generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -36,10 +36,10 @@ const NOT_CHOSEN_LIST_NOTE = "This list starts with Channel Website and the serv
 // The button that saves the first list, on each surface that saves on a button.
 const SAVE_FIRST_LIST_LABEL = "Save My Order";
 
-// What the automatic-ranking card says of its switch, and what it says in its place while no list is saved, when the switch is disabled because no channel has a
-// walk of more than one source to rank.
+// What the automatic-ranking card says of its switch and of the anchor each listed service carries, and what it says in its place while no list is saved, when the
+// switch is disabled because no channel has a walk of more than one source to rank.
 const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
-  "channel can turn this on or off for itself in its editor.";
+  "channel can turn this on or off for itself in its editor. Anchor a service to keep it where this list puts it on every channel.";
 const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
 
 /**
@@ -84,13 +84,15 @@ export function offeredServiceOrder(): string[] {
  * Renders one service's row. The tags a list ranks can include one no store names any more, a deleted profile's among them, so the row names it by the tag itself and its
  * box still takes it off the list.
  * @param options - The row's options.
+ * @param options.anchored - Whether the service is anchored, absent on a surface that offers no anchor.
  * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
  * @param options.info - What the service list knows of the service, absent for a tag it does not know.
  * @param options.rank - The row's rank, absent for a row in Other Services.
  * @param options.tag - The service tag.
  * @returns The row's HTML.
  */
-function renderServiceRow({ idPrefix, info, rank, tag }: { idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
+function renderServiceRow({ anchored, idPrefix, info, rank, tag }: { anchored?: boolean; idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined;
+  rank?: number; tag: string;
 }): string {
 
   const name = info?.displayName ?? tag;
@@ -115,24 +117,32 @@ function renderServiceRow({ idPrefix, info, rank, tag }: { idPrefix: string; inf
       serviceDisplaySpan(name, info?.domain, info?.iconUrl) + "</span>",
     ...(isDirect ? ["<span class=\"service-note\">" + escapeHtml(DIRECT_NOTE) + "</span>"] : []),
     "</label>",
+
+    // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
+    ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
     "</li>"
   ].join("");
 }
 
 /**
  * Renders the ranked service list: a row per service, the listed ones in `ol.service-list-ranked` in their rank and every other service in `.service-list-other` in name
- * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first.
+ * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first. A surface that anchors services
+ * passes how each reads, and each row then carries its anchor toggle, so a surface that only ranks the list carries none.
  * @param options - The list's options.
  * @param options.idPrefix - What each box's id starts with.
+ * @param options.isAnchored - Reads whether a service is anchored, absent on a surface that offers no anchor.
  * @param options.order - The service tags to rank.
  * @returns The list's HTML.
  */
-export function generateServiceList({ idPrefix, order }: { readonly idPrefix: string; readonly order: readonly string[] }): string {
+export function generateServiceList({ idPrefix, isAnchored, order }: { readonly idPrefix: string; readonly isAnchored?: (tag: string) => boolean;
+  readonly order: readonly string[];
+}): string {
 
   const infoByTag = getServiceMeta();
   const ranked = order.includes("direct") ? order : [ "direct", ...order ];
-  const rows = ranked.map((tag, index) => renderServiceRow({ idPrefix, info: infoByTag.get(tag), rank: index + 1, tag }));
-  const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map((info) => renderServiceRow({ idPrefix, info, tag: info.tag }));
+  const rows = ranked.map((tag, index) => renderServiceRow({ anchored: isAnchored?.(tag), idPrefix, info: infoByTag.get(tag), rank: index + 1, tag }));
+  const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag))
+    .map((info) => renderServiceRow({ anchored: isAnchored?.(info.tag), idPrefix, info, tag: info.tag }));
 
   return [
     "<ol class=\"service-list-ranked\">" + rows.join("") + "</ol>",
@@ -424,8 +434,8 @@ export function generateUpgradePromptModal(): string {
 /**
  * Renders the Services tab: the heading and intro, the list, and a side column holding the automatic-ranking switch, the count of channels with their own order and
  * the examples. With no list saved the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is
- * pressed, so the switch is disabled until then. The answer's panel has the list, so from there each change saves once the list settles. The panel carries the list
- * the server holds, which seeds the page's record of it.
+ * pressed, so the switch is disabled and no row carries an anchor until then. The answer's panel has the list, so from there each change saves once the list settles,
+ * and each anchor as it is pressed. The panel carries the list the server holds, which seeds the page's record of it.
  * @returns The panel's HTML.
  */
 export function generateServicesPanel(): string {
@@ -447,7 +457,9 @@ export function generateServicesPanel(): string {
         "order.</p>",
       "<p class=\"service-list-hint\">" + NOT_CHOSEN_LIST_NOTE + "</p>"
     ] : []),
-    generateServiceList({ idPrefix: "services", order }),
+
+    // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes.
+    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), order }),
     ...(notSaved ? [
       generateLeaveNotice({ listing, order }),
       "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"

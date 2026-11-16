@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
  */
 const EXPECTED_ICON_NAMES = [
   "ICON_ADD",
+  "ICON_ANCHOR",
   "ICON_BOLT",
   "ICON_COPY",
   "ICON_DELETE",

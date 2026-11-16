@@ -391,4 +391,20 @@ describe("buildServiceGroups: the stored choices against the rebuilt groups", ()
     assert.deepEqual(pruneChoice({ automaticRanking: true, first: ["kept-gone"] }, new Set(["kept"])), { automaticRanking: true });
     assert.equal(pruneChoice({ first: ["kept-gone"] }, new Set(["kept"])), null);
   });
+
+  test("an anchor of a source the group does not hold is pruned and reported, and a choice left holding an anchor stands", () => {
+
+    setChannelSources({ kept: { anchors: { "kept-gone": true, "kept-sling": false }, first: ["kept-gone"] } });
+
+    assert.deepEqual(buildServiceGroups(channels), ["kept"]);
+    assert.deepEqual(getChannelSources(), { kept: { anchors: { "kept-sling": false } } });
+  });
+
+  test("a choice whose anchors all go with its names answers null, and one whose every anchor is held answers itself", () => {
+
+    const choice = { anchors: { kept: true } };
+
+    assert.equal(pruneChoice({ anchors: { "kept-gone": true }, off: ["kept-gone"] }, new Set(["kept"])), null);
+    assert.equal(pruneChoice(choice, new Set(["kept"])), choice);
+  });
 });

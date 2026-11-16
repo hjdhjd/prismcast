@@ -113,7 +113,11 @@ describe("PUT /config/channels/:key - the body", () => {
     [ "an order naming a source the channel does not list", "order", ["cbs-hulu"], "Each source must be one of the channel's sources." ],
     [ "an order naming one source twice", "order", [ "abc", "abc" ], "A source can be named only once." ],
     [ "switches naming a source the channel does not list", "off", ["cbs-hulu"], "Each source must be one of the channel's sources." ],
-    [ "an order placing a source the list leaves out", "order", [ "abc-sling", "abc" ], "This channel's sources changed. Open its editor again." ]
+    [ "an order placing a source the list leaves out", "order", [ "abc-sling", "abc" ], "This channel's sources changed. Open its editor again." ],
+    [ "anchors that are not an object", "anchors", ["abc"], "anchors must map each source to true or false." ],
+    [ "an anchor that is not true or false", "anchors", { abc: "yes" }, "anchors must map each source to true or false." ],
+    [ "anchors naming a source the channel does not list", "anchors", { "cbs-hulu": true }, "Each source must be one of the channel's sources." ],
+    [ "an anchor under an inherited name", "anchors", JSON.parse("{ \"__proto__\": true }") as unknown, "Each source must be one of the channel's sources." ]
   ] as const) {
 
     test(description + " answers 400 with its sentence and writes nothing", async (t) => {
@@ -269,6 +273,33 @@ describe("PUT /config/channels/:key - nothing changed", () => {
     }
 
     assert.equal(rename.mock.callCount(), 0);
+  });
+
+  test("a save changing only an anchor writes it, and the same anchors posted again answer no change with no write", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const app = await bootApp(ctx);
+
+    try {
+
+      await mutateServiceOrder(LIST);
+
+      const saved = await putSave(app, "abc", abcIdentity({ anchors: { "abc-hulu": true } }));
+
+      assert.equal(saved.body.message?.startsWith("Channel 'abc' updated successfully."), true, JSON.stringify(saved.body));
+      assert.deepEqual((await readPersistedJson(ctx, "channels.json") as ChannelsFile).channelSources?.["abc"], { anchors: { "abc-hulu": true } });
+
+      const rename = t.mock.method(fs.promises, "rename");
+
+      assert.equal((await putSave(app, "abc", abcIdentity({ anchors: { "abc-hulu": true } }))).body.message, "No changes to save.");
+      assert.equal(rename.mock.callCount(), 0, "the store wrote nothing");
+    } finally {
+
+      await mutateServiceOrder([]);
+    }
   });
 
   for(const [ description, asked ] of [
@@ -745,6 +776,23 @@ describe("PUT /config/channels/:key - a custom source", () => {
       assert.deepEqual(file.channelSources?.["abc"], { first: ["abc:predefined"], off: ["abc:predefined"] }, "the choice still means the source it named");
       assert.equal(listChannelSources("abc").find((source) => source.key === "abc")?.custom, true);
       assert.equal(getResolvedChannel("abc:predefined")?.url, ABC_URL, "the original stands beside it");
+    });
+  });
+
+  test("anchors a save asks read the token as the custom source and the channel's key as the original", async () => {
+
+    await withApp(LIST, async (app, ctx) => {
+
+      await mutateChannels((data) => {
+
+        data.channelSources["abc"] = { anchors: { abc: true } };
+      });
+
+      const asked = await putSave(app, "abc", abcIdentity({ anchors: { "+custom": false, abc: true }, sources: [customRow(CUSTOM_URL)] }));
+
+      assert.equal(asked.status, 200, JSON.stringify(asked.body));
+      assert.deepEqual((await readPersistedJson(ctx, "channels.json") as ChannelsFile).channelSources?.["abc"], { anchors: { abc: false, "abc:predefined": true } },
+        "the custom source's release is stored under the channel's key, and the original keeps its anchor under its new key");
     });
   });
 

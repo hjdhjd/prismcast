@@ -9,6 +9,10 @@
 export const ICON_ADD = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
   "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 3v10M3 8h10\"/></svg>";
 
+// A pushpin, its head and body one closed shape so the anchored state can fill it.
+export const ICON_ANCHOR = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
+  "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5.5 1.5h5\"/><path d=\"M6.5 1.5v4L4 9h8L9.5 5.5v-4z\"/><path d=\"M8 9v5.5\"/></svg>";
+
 export const ICON_BOLT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" " +
   "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9 1.5L4 9h4l-1 5.5L12 7H8l1-5.5z\"/></svg>";
 

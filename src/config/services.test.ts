@@ -9,16 +9,18 @@
  * lives in channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
+import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry,
+  getAllServiceTags, getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource,
+  getChannelSources, getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup,
+  getServiceOrder, getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
+  hasPredefinedSuffix, isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceAnchored,
+  isServiceTagEnabled, isServiceVariant, isSourceAnchored, listChannelSources, mutateServiceAnchor, mutateServiceOrder, placeAnchored, rankListedSources,
+  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  wouldBeCustomSource } from "./services.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } from "../types/index.ts";
-import { PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry, getAllServiceTags,
-  getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources,
-  getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder,
-  getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder, hasPredefinedSuffix,
-  isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
-  mutateServiceOrder, rankListedSources, readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder,
-  setServiceOrderObserver, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { applySourceOrder, dropSourceNames, renameSourceNames } from "./userChannels.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDelivery } from "./health.ts";
 import { recordSourceFailure, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
@@ -28,7 +30,6 @@ import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { SourceRead } from "./health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
-import { applySourceOrder } from "./userChannels.ts";
 import assert from "node:assert/strict";
 import { getDomainConfig } from "./profiles.ts";
 import { initializeDataDir } from "./paths.ts";
@@ -318,6 +319,57 @@ describe("isAutomaticLoginEnabled", () => {
       setServiceOrder([]);
     }
   });
+});
+
+describe("isServiceAnchored", () => {
+
+  afterEach(() => {
+
+    CONFIG.channels.anchoredServices = [];
+  });
+
+  test("answers false for every tag under the default list, and true for exactly the tags the running list names, read at each call", () => {
+
+    assert.deepEqual(CONFIG.channels.anchoredServices, [], "precondition: the default list is empty");
+    assert.equal(isServiceAnchored("hulu"), false);
+
+    CONFIG.channels.anchoredServices = [ "direct", "hulu" ];
+
+    assert.equal(isServiceAnchored("hulu"), true);
+    assert.equal(isServiceAnchored("direct"), true);
+    assert.equal(isServiceAnchored("sling"), false, "a tag the list does not name is released");
+
+    CONFIG.channels.anchoredServices = ["sling"];
+
+    assert.equal(isServiceAnchored("hulu"), false, "a new list the configuration holds reaches the next call");
+  });
+});
+
+describe("placeAnchored", () => {
+
+  // Each row's order is the user's and its ranked items the ones no anchor holds, in the ranking's order, each list its items apart by spaces, and an upper-case item
+  // is anchored.
+  const ROWS: readonly { readonly name: string; readonly order: string; readonly placed: string; readonly ranked: string }[] = [
+
+    { name: "nothing anchored takes the ranked order whole", order: "a b c d", placed: "d c b a", ranked: "d c b a" },
+    { name: "an anchored first item keeps the head", order: "A b c d", placed: "A d c b", ranked: "d c b" },
+    { name: "an anchored last item keeps the end", order: "a b c D", placed: "c b a D", ranked: "c b a" },
+    { name: "an anchored middle item keeps its place between ranked ones", order: "a B c d", placed: "d B c a", ranked: "d c a" },
+    { name: "several anchored items each keep their places", order: "A b C d", placed: "A d C b", ranked: "d b" },
+    { name: "every item anchored is the order itself", order: "A B C D", placed: "A B C D", ranked: "" },
+    { name: "a place the ranked items run short of keeps its own item", order: "a b c d", placed: "d b c d", ranked: "d" }
+  ];
+
+  // A row's list as its items.
+  const items = (list: string): string[] => ((list === "") ? [] : list.split(" "));
+
+  for(const { name, order, placed, ranked } of ROWS) {
+
+    test(name, () => {
+
+      assert.equal(placeAnchored(items(order), items(ranked), (item) => (item.toUpperCase() === item)).join(" "), placed);
+    });
+  }
 });
 
 describe("setServiceOrder and setChannelSources", () => {
@@ -807,6 +859,28 @@ describe("the running list and the persisted list", () => {
     });
   });
 
+  test("mutateServiceAnchor adds or drops its one tag in the stored list, so each save keeps the others' and the file and CONFIG hold the list", async () => {
+
+    await inDataDir(async () => {
+
+      await mutateServiceAnchor("hulu", true);
+      await mutateServiceAnchor("yttv", true);
+      await mutateServiceAnchor("yttv", true);
+
+      assert.deepEqual((await readConfig()).config.channels?.anchoredServices, [ "hulu", "yttv" ], "the file holds each tag once");
+      assert.deepEqual(CONFIG.channels.anchoredServices, [ "hulu", "yttv" ], "CONFIG holds the list");
+      assert.equal(isServiceAnchored("yttv"), true);
+
+      await mutateServiceAnchor("hulu", false);
+
+      assert.deepEqual((await readConfig()).config.channels?.anchoredServices, ["yttv"], "a release drops its tag alone");
+
+      await mutateServiceAnchor("yttv", false);
+
+      assert.deepEqual(CONFIG.channels.anchoredServices, [], "the last release leaves no service anchored");
+    });
+  });
+
   /* The service list's observer port. The slot holds one observer for the process, so each row below sets its own recorder and the hook after it puts a no-op
    * back, leaving no recorder for the rows that follow to feed.
    */
@@ -1275,6 +1349,63 @@ describe("a channel's source order", () => {
     });
   });
 
+  describe("anchors", () => {
+
+    afterEach(() => {
+
+      CONFIG.channels.anchoredServices = [];
+    });
+
+    test("a stored anchor is an own order only while it differs from its service's, read again as the Services tab's anchor moves", () => {
+
+      setChannelSources({ chan: { anchors: { "chan-yttv": true } } });
+
+      assert.equal(hasOwnOrder(getChannelSource("chan")), true, "an anchor YouTube TV's service does not hold");
+      assert.equal(countOwnOrders(), 1);
+
+      CONFIG.channels.anchoredServices = ["yttv"];
+
+      assert.equal(hasOwnOrder(getChannelSource("chan")), false, "the service's anchor moved to equal it, so the channel follows the list");
+      assert.equal(countOwnOrders(), 0);
+
+      setChannelSources({ chan: { anchors: { "chan-yttv": false } } });
+
+      assert.equal(hasOwnOrder(getChannelSource("chan")), true, "a release of an anchored service's source");
+    });
+
+    test("a source reads the channel's own anchor over its service's, an anchor or a release, and its service's with none of its own", () => {
+
+      CONFIG.channels.anchoredServices = ["sling"];
+      setChannelSources({ chan: { anchors: { chan: true, "chan-sling": false } } });
+
+      assert.equal(isSourceAnchored("chan", "chan"), true, "an own anchor on a service the Services tab leaves released");
+      assert.equal(isSourceAnchored("chan", "chan-sling"), false, "an own release of a service the Services tab anchors");
+      assert.equal(isSourceAnchored("chan", "chan-yttv"), false, "no anchor of its own and a released service");
+
+      CONFIG.channels.anchoredServices = [ "sling", "yttv" ];
+
+      assert.equal(isSourceAnchored("chan", "chan-yttv"), true, "no anchor of its own and an anchored service");
+    });
+
+    test("a saved custom source follows the anchor of the service its URL is on, and one not yet saved reads released", () => {
+
+      const predefined = PREDEFINED_CHANNELS["amcthrillers"];
+
+      assert.ok(predefined, "precondition: amcthrillers is a predefined channel");
+
+      buildServiceGroups({ amcthrillers: makeChannel({ ...predefined, url: "https://www.hulu.com/live" }) });
+      CONFIG.channels.anchoredServices = [ "direct", "hulu" ];
+
+      assert.equal(listChannelSources("amcthrillers").find((source) => source.custom)?.listTag, "hulu", "precondition: the custom source ranks under Hulu");
+      assert.equal(isSourceAnchored("amcthrillers", "amcthrillers"), true, "the saved custom source follows Hulu's anchor");
+      assert.equal(isSourceAnchored("amcthrillers", CUSTOM_SOURCE_TOKEN), false, "a custom source not yet saved reads released");
+
+      CONFIG.channels.anchoredServices = ["direct"];
+
+      assert.equal(isSourceAnchored("amcthrillers", "amcthrillers"), false, "Hulu released releases it");
+    });
+  });
+
   describe("listChannelSources", () => {
 
     test("answers a group's entries in group order, and fills the label of the one entry a channel with no group is", () => {
@@ -1653,6 +1784,58 @@ describe("applySourceOrder", () => {
 
     assert.deepEqual(data.channelSources["cnn"], { off: ["cnn"] }, "null clears it, so the channel follows the Services tab");
   });
+
+  test("a write's anchors replace the stored anchors of listed sources, and an unlisted source's stored anchor stands", () => {
+
+    const data = draft({ anchors: { "cnn-hulu": true, "cnn-sling": false, "cnn-yttv": false } });
+
+    applySourceOrder(data, "cnn", { anchors: { "cnn-cox": true }, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-cox": true, "cnn-sling": false } });
+  });
+
+  test("absent anchors keep the stored ones through an order, a switch and an automatic-ranking choice, and empty ones clear the listed ones", () => {
+
+    const data = draft({ anchors: { "cnn-hulu": true, "cnn-sling": true } });
+
+    applySourceOrder(data, "cnn", { automaticRanking: true, off: ["cnn"], order: [ "cnn-yttv", "cnn", "cnn-cox", "cnn-hulu" ], sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-hulu": true, "cnn-sling": true }, automaticRanking: true, first: ["cnn-yttv"], off: ["cnn"] });
+
+    applySourceOrder(data, "cnn", { anchors: {}, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-sling": true }, automaticRanking: true, first: ["cnn-yttv"], off: ["cnn"] });
+  });
+
+  test("a reset clears every anchor, an unlisted source's among them, and the anchors a reset carries set", () => {
+
+    const data = draft({ anchors: { "cnn-hulu": true, "cnn-sling": false }, automaticRanking: true });
+
+    applySourceOrder(data, "cnn", { reset: true, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { automaticRanking: true });
+
+    applySourceOrder(data, "cnn", { anchors: { "cnn-yttv": true }, reset: true, sources: SOURCES });
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-yttv": true }, automaticRanking: true });
+  });
+
+  test("a drop of names takes their anchors, a choice left with an anchor stands, and a rename moves an anchor to its source's new key", () => {
+
+    const data = draft({ anchors: { cnn: true, "cnn-hulu": false }, first: ["cnn"] });
+
+    dropSourceNames(data, "cnn", ["cnn"]);
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { "cnn-hulu": false } }, "the dropped source's anchor and name go, and the other anchor holds the choice");
+
+    renameSourceNames(data, "cnn", new Map([[ "cnn-hulu", "cnn" ]]));
+
+    assert.deepEqual(data.channelSources["cnn"], { anchors: { cnn: false } });
+
+    dropSourceNames(data, "cnn", ["cnn"]);
+
+    assert.equal(data.channelSources["cnn"], undefined, "a choice left holding nothing goes");
+  });
 });
 
 describe("automatic ranking", () => {
@@ -1940,5 +2123,112 @@ describe("automatic ranking", () => {
 
     assert.equal(isAutomaticRanking(CHANNEL_KEY), false, "a channel turning ranking off does not rank with the switch on");
     assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: false, walk: [ "rank-hulu", "rank-yttv" ] }, "so its walk is the user's order");
+  });
+
+  describe("anchored sources", () => {
+
+    /* The user's order and the order the ranking gives it with nothing anchored: Hulu fails, YouTube TV is shaky, and Sling and DirecTV, healthy and never
+     * established, tie on every key but the user's order, so the ranking puts them first in that order.
+     */
+    const USER_ORDER = [ "rank-hulu", "rank-yttv", "rank-sling", "rank-directv" ];
+    const RANKED = [ "rank-sling", "rank-directv", "rank-yttv", "rank-hulu" ];
+
+    beforeEach(() => {
+
+      CONFIG.channels.anchoredServices = [];
+      compare(USER_ORDER);
+      fail("rank-hulu", 2);
+      fail("rank-yttv", 1);
+    });
+
+    afterEach(() => {
+
+      CONFIG.channels.anchoredServices = [];
+    });
+
+    // Stores the channel's own anchors beside the switches the row's list left it.
+    const anchor = (anchors: Record<string, boolean>): void => {
+
+      setChannelSources({ [CHANNEL_KEY]: { ...getChannelSource(CHANNEL_KEY), anchors } });
+    };
+
+    const PLACEMENT_ROWS: readonly { readonly anchors: Record<string, boolean>; readonly name: string; readonly walk: readonly string[] }[] = [
+
+      { anchors: {}, name: "nothing anchored ranks every source, as with no anchor stored", walk: RANKED },
+      { anchors: { "rank-hulu": false, "rank-yttv": false }, name: "released sources rank as sources with no anchor do", walk: RANKED },
+      { anchors: { "rank-hulu": true }, name: "a source anchored first keeps the head of the walk", walk: [ "rank-hulu", "rank-sling", "rank-directv", "rank-yttv" ] },
+      { anchors: { "rank-directv": true }, name: "a source anchored last keeps the end", walk: [ "rank-sling", "rank-yttv", "rank-hulu", "rank-directv" ] },
+      { anchors: { "rank-yttv": true }, name: "a source anchored in the middle keeps its place", walk: [ "rank-sling", "rank-yttv", "rank-directv", "rank-hulu" ] },
+      { anchors: { "rank-hulu": true, "rank-sling": true }, name: "several anchored sources each keep their places",
+        walk: [ "rank-hulu", "rank-directv", "rank-sling", "rank-yttv" ] },
+      { anchors: Object.fromEntries(USER_ORDER.map((sourceKey) => [ sourceKey, true ])), name: "every source anchored walks the user's order", walk: USER_ORDER }
+    ];
+
+    for(const row of PLACEMENT_ROWS) {
+
+      test(row.name + ", the walk still reading as ranked", () => {
+
+        anchor(row.anchors);
+
+        assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: true, walk: row.walk });
+      });
+    }
+
+    test("one source left to rank stands in the user's order and reads no input, as with ranking off", () => {
+
+      CONFIG.channels.automaticRanking = false;
+      declaredReads = 0;
+      readTuneWalk(CHANNEL_KEY);
+
+      const off = declaredReads;
+
+      CONFIG.channels.automaticRanking = true;
+      anchor({ "rank-hulu": true, "rank-sling": true, "rank-yttv": true });
+      declaredReads = 0;
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY), { first: "rank-hulu", ranked: true, walk: USER_ORDER });
+      assert.equal(declaredReads, off, "no source's inputs were read");
+    });
+
+    test("an anchored source that probably cannot play still goes after the rest, the try-last split applying after the placement", () => {
+
+      anchor({ "rank-yttv": true });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-sling", "rank-yttv", "rank-directv", "rank-hulu" ], "precondition: YouTube TV keeps its place");
+
+      recordSourceFailure({ channel: readOf("rank-yttv").channel, phrase: "did not find the channel", sourceKey: "rank-yttv" });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-sling", "rank-directv", "rank-hulu", "rank-yttv" ]);
+    });
+
+    test("a source no anchor holds that probably cannot play goes after the rest though the ranking places it ahead of an anchored one", () => {
+
+      anchor({ "rank-yttv": true });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-sling", "rank-yttv", "rank-directv", "rank-hulu" ], "precondition: the ranking places Sling first");
+
+      recordSourceFailure({ channel: readOf("rank-sling").channel, phrase: "did not find the channel", sourceKey: "rank-sling" });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, [ "rank-yttv", "rank-directv", "rank-hulu", "rank-sling" ],
+        "the try-last split runs after the placement, so Sling leaves the place it took ahead of YouTube TV and goes last");
+    });
+
+    test("the Services tab's anchor holds a source with no anchor of its own, and the channel's own anchor or release wins over it", () => {
+
+      const anchoredHead = [ "rank-hulu", "rank-sling", "rank-directv", "rank-yttv" ];
+
+      CONFIG.channels.anchoredServices = ["hulu"];
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, anchoredHead, "Hulu's service anchor holds it first");
+
+      anchor({ "rank-hulu": false });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, RANKED, "the channel's release ranks it");
+
+      CONFIG.channels.anchoredServices = [];
+      anchor({ "rank-hulu": true });
+
+      assert.deepEqual(readTuneWalk(CHANNEL_KEY).walk, anchoredHead, "the channel's anchor holds it with Hulu released");
+    });
   });
 });

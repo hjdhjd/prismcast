@@ -8,14 +8,14 @@
  * Endpoints:
  *   POST   /config/channels                  - Create a new user channel.
  *   GET    /config/channels/:key/edit-form   - The channel's edit form, built when the user opens Edit.
- *   PUT    /config/channels/:key             - Save a channel: its identity fields, each source's binding, its order, its switches and its automatic-ranking choice
- *                                               in one write.
+ *   PUT    /config/channels/:key             - Save a channel: its identity fields, each source's binding, its order, its switches, its anchors and its
+ *                                               automatic-ranking choice in one write.
  *   DELETE /config/channels/:key             - Delete a user channel.
  *   POST   /config/channels/:key/revert      - Revert a predefined channel's changes, keeping every source the user added.
  *   PATCH  /config/channels/:key             - Partial update (inline cell edits: channelNumber, stationId, hdhrEnabled, tags).
  */
 import { CUSTOM_SOURCE_TOKEN, NEW_CUSTOM_SOURCE, PREDEFINED_SUFFIX, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, hasPredefinedSuffix,
-  isServiceTagEnabled, listChannelSources, sourceEntry, wouldBeCustomSource } from "../../../../config/services.ts";
+  isSameChoice, isServiceTagEnabled, listChannelSources, sourceEntry, wouldBeCustomSource } from "../../../../config/services.ts";
 import type { ChannelBindingValues, ChannelFormValues } from "../../../../config/channelForm.ts";
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
 import type { ChannelsFileData, UserChannel } from "../../../../config/userChannels.ts";
@@ -25,8 +25,8 @@ import { M3U_FIELDS, PLAYLIST_HINT, playlistHintForChange, playlistHintForDelta,
 import { NotFoundRefusalError, readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { applyChannelDelta, applySourceOrder, clearSourceOverrides, dropSourceNames, getPredefinedChannel, getUserChannels, hasChannelOverrides, inferTargetVariant,
   intersectBindingDeltas, isHeldChannel, isPredefinedChannel, isRemovableSource, isUserChannel, mutateChannels, normalizeTags, parseTagInput, promoteSource,
-  readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedSourceKeys, replaceVariantBinding, validateChannelKey, validateChannelName, validateChannelNumber,
-  validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
+  readSourceOrderWrite, removeUserChannel, renameSourceNames, renamedAnchors, renamedSourceKeys, replaceVariantBinding, validateChannelKey, validateChannelName,
+  validateChannelNumber, validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { bindingMatches, channelMatches, computePredefinedDelta } from "../../../../config/channelForm.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
 import { ConfigurationRejectedError } from "../../../../config/index.ts";
@@ -35,7 +35,6 @@ import type { SourceEntry } from "../../../../config/services.ts";
 import { buildServiceOrderWarning } from "../http/serviceWarning.ts";
 import { generateChannelEditor } from "../editor.ts";
 import { getProfiles } from "../../../../config/profiles.ts";
-import { isDeepStrictEqual } from "node:util";
 import { isKnownProfile } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
@@ -78,6 +77,13 @@ export const RANKING_CHOICE_MESSAGE = "automaticRanking must be true, false or n
 
 // A channel's automatic-ranking choice as a body carries it: true or false to set it, null to follow the Services tab, and absent to keep what is stored.
 export const isRankingChoice = (value: unknown): value is boolean | null | undefined => (value === undefined) || (value === null) || (typeof value === "boolean");
+
+// The sentence a write of a channel's sources answers for anchors that are not an object of true and false values.
+export const ANCHORS_MESSAGE = "anchors must map each source to true or false.";
+
+// A channel's own anchors as a body carries them: an object mapping each source to true to anchor it or false to release it.
+export const isAnchorRecord = (value: unknown): value is Record<string, boolean> => isPlainObject(value) &&
+  Object.values(value).every((anchored) => (typeof anchored === "boolean"));
 
 // The sentence a channel write answers for a field the page always posts as text.
 const NON_TEXT_FIELD_MESSAGE = "Each channel field must be text.";
@@ -368,6 +374,9 @@ interface SourceRow extends ChannelBindingValues {
 // What a save's body asks of a channel's sources. A field it leaves out keeps what is stored, and a source with no row stands as it is.
 interface SourcesWrite {
 
+  // The channel's own anchors, each source whose anchor differs from its service's.
+  readonly anchors?: Readonly<Record<string, boolean>>;
+
   // The channel's automatic-ranking choice, null to follow the Services tab, absent to keep what is stored.
   readonly automaticRanking?: boolean | null;
 
@@ -395,7 +404,7 @@ interface SourcesWrite {
  */
 function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly error: string } | SourcesWrite {
 
-  const { automaticRanking, off, order, remove, reset, sources } = body;
+  const { anchors, automaticRanking, off, order, remove, reset, sources } = body;
 
   for(const [ field, value ] of [ [ "off", off ], [ "order", order ], [ "remove", remove ], [ "sources", sources ] ] as const) {
 
@@ -413,6 +422,11 @@ function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly e
   if(!isRankingChoice(automaticRanking)) {
 
     return { error: RANKING_CHOICE_MESSAGE };
+  }
+
+  if((anchors !== undefined) && !isAnchorRecord(anchors)) {
+
+    return { error: ANCHORS_MESSAGE };
   }
 
   const rows: SourceRow[] = [];
@@ -438,22 +452,22 @@ function readSourcesWrite(body: Readonly<Record<string, unknown>>): { readonly e
     });
   }
 
-  return { ...((automaticRanking === undefined) ? {} : { automaticRanking }), ...(off ? { off: off as string[] } : {}), ...(order ? { order: order as string[] } : {}),
-    remove: (remove as string[] | undefined) ?? [], reset: reset === true, rows };
+  return { ...(anchors ? { anchors } : {}), ...((automaticRanking === undefined) ? {} : { automaticRanking }), ...(off ? { off: off as string[] } : {}),
+    ...(order ? { order: order as string[] } : {}), remove: (remove as string[] | undefined) ?? [], reset: reset === true, rows };
 }
 
 /**
- * Reads the source names a write of a channel's order, switches or rows names against the channel's sources.
+ * Reads the source names a write of a channel's anchors, order, switches or rows names against the channel's sources.
  * @param sources - The channel's entries.
  * @param names - The body's fields, each a list of source keys when present.
  * @returns The sentence refusing the names, or undefined when they stand.
  */
-export function refuseSourceNames(sources: readonly SourceEntry[], { off, order, rows }: { readonly off?: readonly string[]; readonly order?: readonly string[];
-  readonly rows?: readonly string[]; }): string | undefined {
+export function refuseSourceNames(sources: readonly SourceEntry[], { anchors, off, order, rows }: { readonly anchors?: readonly string[];
+  readonly off?: readonly string[]; readonly order?: readonly string[]; readonly rows?: readonly string[]; }): string | undefined {
 
   const keys = new Set(sources.map((source) => source.key));
 
-  for(const names of [ off, order, rows ]) {
+  for(const names of [ anchors, off, order, rows ]) {
 
     if(names && (new Set(names).size !== names.length)) {
 
@@ -766,12 +780,12 @@ function writeChannelSave(data: ChannelsFileData, { changedRows, key, listed, ta
 
   renameSourceNames(data, key, renames);
 
-  if(write.off || write.order || write.reset || (write.automaticRanking !== undefined)) {
+  if(write.anchors || write.off || write.order || write.reset || (write.automaticRanking !== undefined)) {
 
-    const { automaticRanking, off, order, reset } = write;
+    const { anchors, automaticRanking, off, order, reset } = write;
 
-    applySourceOrder(data, key, { ...((automaticRanking === undefined) ? {} : { automaticRanking }), ...(off ? { off: renamedSourceKeys(off, renames) } : {}),
-      ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset, sources });
+    applySourceOrder(data, key, { ...(anchors ? { anchors: renamedAnchors(anchors, renames) } : {}), ...((automaticRanking === undefined) ? {} : { automaticRanking }),
+      ...(off ? { off: renamedSourceKeys(off, renames) } : {}), ...(order ? { order: renamedSourceKeys(order, renames) } : {}), reset, sources });
   }
 
   dropSourceNames(data, key, listed.map((source) => source.key).filter((sourceKey) => !sources.some((source) => source.key === sourceKey)));
@@ -942,7 +956,8 @@ export function registerCrudRoutes(app: Express): void {
     // The save names the sources it leaves: what the channel lists without those it removes, and the custom source it adds.
     const leftSources = [ ...listed.filter((source) => !write.remove.includes(source.key)), ...(customRow ? [NEW_CUSTOM_SOURCE] : []) ];
     const names = { ...(write.off ? { off: write.off } : {}), ...(write.order ? { order: write.order } : {}) };
-    const refusal = refuseSourceNames(leftSources, { ...names, rows: write.rows.map((row) => row.key) });
+    const refusal = refuseSourceNames(leftSources, { ...names, ...(write.anchors ? { anchors: Object.keys(write.anchors) } : {}),
+      rows: write.rows.map((row) => row.key) });
 
     if(refusal) {
 
@@ -978,8 +993,8 @@ export function registerCrudRoutes(app: Express): void {
     const binding = customRow ?? ownRow ?? catalog ?? resolved;
     const values: ChannelFormValues = { ...formValues, channelSelector: binding?.channelSelector ?? "", profile: binding?.profile ?? "", url: binding?.url ?? "" };
 
-    // Nothing changed when the channel's values, every row, the order and the automatic-ranking choice all read as they stand. An unknown row reads as changed, and
-    // the write decides what it means.
+    // Nothing changed when the channel's values, every row, the order, the anchors and the automatic-ranking choice all read as they stand. An unknown row reads as
+    // changed, and the write decides what it means.
     const changedRows = write.rows.filter((row) => {
 
       const source = getResolvedChannel(row.key);
@@ -987,10 +1002,9 @@ export function registerCrudRoutes(app: Express): void {
       return (row.key !== key) && (row.key !== CUSTOM_SOURCE_TOKEN) && !(source && bindingMatches(source, row));
     });
     const choice = getChannelSource(key);
-    const nextChoice = readSourceOrderWrite(choice, { ...names, ...((write.automaticRanking === undefined) ? {} : { automaticRanking: write.automaticRanking }),
-      reset: write.reset, sources: listed });
-    const choiceStands = isDeepStrictEqual(nextChoice.first ?? [], choice?.first ?? []) && isDeepStrictEqual(new Set(nextChoice.off), new Set(choice?.off)) &&
-      (nextChoice.automaticRanking === choice?.automaticRanking);
+    const nextChoice = readSourceOrderWrite(choice, { ...names, ...(write.anchors ? { anchors: write.anchors } : {}),
+      ...((write.automaticRanking === undefined) ? {} : { automaticRanking: write.automaticRanking }), reset: write.reset, sources: listed });
+    const choiceStands = isSameChoice(nextChoice, choice);
 
     if(resolved && channelMatches(resolved, values, tags) && (changedRows.length === 0) && choiceStands && !customRow && (write.remove.length === 0)) {
 

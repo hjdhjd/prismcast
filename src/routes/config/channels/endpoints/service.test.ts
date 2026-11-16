@@ -5,8 +5,9 @@
  * the validation paths and the success responses with mock req/res against it; one list row reads the unsaved-change warning a success carries when the
  * configuration file refuses the write.
  */
+import { ANCHORED_NOT_BOOLEAN_MESSAGE, ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, RANKING_NOT_BOOLEAN_MESSAGE, REPEATED_SERVICE_MESSAGE,
+  UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
 import type { Express, RequestHandler } from "express";
-import { RANKING_NEEDS_LIST_MESSAGE, RANKING_NOT_BOOLEAN_MESSAGE, REPEATED_SERVICE_MESSAGE, UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelListing, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { getChannelSource, getServiceOrder, getTuneWalk, mutateServiceOrder, readTuneWalk, setServiceOrder } from "../../../../config/services.ts";
@@ -71,7 +72,8 @@ describe("registerServiceRoutes", () => {
     assert.ok(routes.find((r) => (r.method === "put") && (r.path === "/config/channels/:key/sources")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-order")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/automatic-ranking")));
-    assert.equal(routes.length, 6, "the service routes are these and no other");
+    assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-anchors")));
+    assert.equal(routes.length, 7, "the service routes are these and no other");
   });
 });
 
@@ -453,5 +455,174 @@ describe("POST /config/automatic-ranking", () => {
 
     assert.deepEqual(getTuneWalk("abc"), walk, "the walk stands");
     assert.ok(row?.displayRow?.includes(">Ranked automatically</span>"), "the patch renders the row again with its badge");
+  });
+});
+
+describe("POST /config/service-anchors", () => {
+
+  let anchor: RequestHandler;
+  let dir: string;
+  let originalOrder: string[];
+  let originalRanking: boolean;
+  let updateSources: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-anchor-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    originalOrder = getServiceOrder();
+    originalRanking = CONFIG.channels.automaticRanking;
+    CONFIG.channels.anchoredServices = [];
+    CONFIG.channels.automaticRanking = false;
+
+    const { app, routes } = makeMockApp();
+
+    registerServiceRoutes(app);
+
+    anchor = findRoute(routes, "post", "/config/service-anchors");
+    updateSources = findRoute(routes, "put", "/config/channels/:key/sources");
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.anchoredServices = [];
+    CONFIG.channels.automaticRanking = originalRanking;
+    setServiceOrder(originalOrder);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // Posts a body to the route, answering the status it set, absent for a success, and the body it answered.
+  const post = async (body: unknown): Promise<{ readonly answer: Record<string, unknown>; readonly status: unknown }> => {
+
+    const { json, req, res, status } = makeReqRes({ body });
+
+    await anchor(req, res, () => undefined);
+
+    return { answer: json.mock.calls[0]?.arguments[0] as Record<string, unknown>, status: status.mock.calls[0]?.arguments[0] };
+  };
+
+  // A row an answer's patch renders: its key and the display row it renders again.
+  interface PatchRow {
+
+    readonly displayRow?: string;
+    readonly key: string;
+  }
+
+  // The rows an answer's patch renders, in its order.
+  const patchRows = (answer: Record<string, unknown>): PatchRow[] => (answer["patch"] as { rows: PatchRow[] }).rows;
+
+  test("an anchor that is not true or false, or a service PrismCast does not offer, is refused with its sentence and writes nothing", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const refusals = await Promise.all([ { anchored: "true", service: "hulu" }, { service: "hulu" }, { anchored: true, service: "no-such-service" },
+      { anchored: true, service: ["hulu"] }, { anchored: true } ].map(async (body) => ({ body, ...(await post(body)) })));
+
+    assert.deepEqual(refusals.map(({ answer, status }) => [ status, answer["error"] ]), [ [ 400, ANCHORED_NOT_BOOLEAN_MESSAGE ], [ 400, ANCHORED_NOT_BOOLEAN_MESSAGE ],
+      [ 400, UNKNOWN_SERVICE_MESSAGE ], [ 400, UNKNOWN_SERVICE_MESSAGE ], [ 400, UNKNOWN_SERVICE_MESSAGE ] ], "each body is refused with its sentence");
+    assert.deepEqual(CONFIG.channels.anchoredServices, [], "no service is anchored");
+  });
+
+  test("a tag the saved list names though no store knows it is accepted, as the list's own route accepts it", async () => {
+
+    setServiceOrder([ "direct", "gone-service" ]);
+
+    const { status } = await post({ anchored: true, service: "gone-service" });
+
+    assert.equal(status, undefined, "the write succeeds");
+    assert.deepEqual(CONFIG.channels.anchoredServices, ["gone-service"]);
+  });
+
+  test("a service padded with spaces reads as the service it pads, as every request's text field reads", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const { status } = await post({ anchored: true, service: " hulu " });
+
+    assert.equal(status, undefined, "the write succeeds");
+    assert.deepEqual(CONFIG.channels.anchoredServices, ["hulu"], "the list holds the service's own tag");
+  });
+
+  test("with no list saved, anchoring or releasing a service is refused with its sentence and writes nothing", async () => {
+
+    setServiceOrder([]);
+
+    for(const { answer, status } of await Promise.all([ post({ anchored: true, service: "hulu" }), post({ anchored: false, service: "hulu" }) ])) {
+
+      assert.equal(status, 400);
+      assert.equal(answer["error"], ANCHOR_NEEDS_LIST_MESSAGE);
+    }
+
+    assert.deepEqual(CONFIG.channels.anchoredServices, [], "no service is anchored");
+  });
+
+  test("with a list saved, an anchor writes the running configuration and the file, logs, and patches every row whose walk it moved and no other", async (t) => {
+
+    // The list puts Hulu ahead of the channel websites, and with ranking on a website ranks ahead of the Hulu source, so anchoring Hulu puts its source back first.
+    setServiceOrder([ "hulu", "direct" ]);
+    CONFIG.channels.automaticRanking = true;
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const keys = getChannelListing().map(({ key }) => key);
+    const walks = new Map(keys.map((key) => [ key, readTuneWalk(key).walk ]));
+
+    assert.deepEqual(getTuneWalk("abc"), [ "abc", "abc-hulu" ], "precondition: the ranking puts the website ahead of the Hulu source");
+
+    const anchored = await post({ anchored: true, service: "hulu" });
+    const moved = keys.filter((key) => !isDeepStrictEqual(readTuneWalk(key).walk, walks.get(key)));
+    const saved = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")) as { channels?: { anchoredServices?: unknown } };
+
+    assert.equal(anchored.status, undefined, "the write succeeds");
+    assert.equal(anchored.answer["success"], true);
+    assert.equal(anchored.answer["anchored"], true, "the answer names the anchor as written");
+    assert.equal(anchored.answer["persistenceWarning"], undefined, "a write the file took carries no unsaved-change warning");
+    assert.deepEqual(CONFIG.channels.anchoredServices, ["hulu"], "the running configuration holds the anchor");
+    assert.deepEqual(saved.channels?.anchoredServices, ["hulu"], "the configuration file reads it back");
+    assert.deepEqual(getTuneWalk("abc"), [ "abc-hulu", "abc" ], "the Hulu source keeps the place the list gives it");
+    assert.ok(moved.includes("abc") && (moved.length < keys.length), "precondition: the anchor moves some rows and leaves others");
+    assert.deepEqual(patchRows(anchored.answer).map(({ key }) => key), moved, "the patch renders every row whose walk moved and no other");
+    assert.match(anchored.answer["panelHtml"] as string, /data-tag="hulu"(?:(?!<\/li>)[^])*<input data-service-control="anchor" checked /,
+      "the answer's panel shows Hulu's row anchored");
+    assert.equal(typeof anchored.answer["linkHtml"], "string", "the answer carries the link above the channel table");
+
+    const released = await post({ anchored: false, service: "hulu" });
+
+    assert.deepEqual(CONFIG.channels.anchoredServices, [], "the release drops the anchor");
+    assert.deepEqual(getTuneWalk("abc"), [ "abc", "abc-hulu" ], "the ranking orders the Hulu source again");
+    assert.deepEqual(patchRows(released.answer).map(({ key }) => key), moved, "releasing renders the same rows again");
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments).filter(([format]) => format === "Service anchors were saved."),
+      [ ["Service anchors were saved."], ["Service anchors were saved."] ], "each save logs");
+  });
+
+  test("an anchor of one service leaves another's standing", async () => {
+
+    setServiceOrder([ "direct", "hulu", "sling" ]);
+
+    await post({ anchored: true, service: "hulu" });
+    await post({ anchored: true, service: "sling" });
+    await post({ anchored: false, service: "hulu" });
+
+    assert.deepEqual(CONFIG.channels.anchoredServices, ["sling"]);
+  });
+
+  test("a row whose walk an anchor leaves in place renders again when its Own order badge moves", async () => {
+
+    // With ranking off an anchor moves no walk, so a channel whose stored anchor comes to equal its service's moves its badge alone.
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const { req, res } = makeReqRes({ body: { anchors: { "abc-hulu": true } }, params: { key: "abc" } });
+
+    await updateSources(req, res, () => undefined);
+
+    assert.deepEqual(getChannelSource("abc")?.anchors, { "abc-hulu": true }, "precondition: the channel anchors its Hulu source");
+
+    const walk = getTuneWalk("abc");
+    const { answer } = await post({ anchored: true, service: "hulu" });
+    const rows = patchRows(answer);
+
+    assert.deepEqual(getTuneWalk("abc"), walk, "the walk stands");
+    assert.deepEqual(rows.map(({ key }) => key), ["abc"], "the one row whose badge moved renders again");
+    assert.ok(!(rows[0]?.displayRow ?? "").includes(">Own order</span>"), "and it follows the list");
   });
 });

@@ -449,8 +449,9 @@ describe("the page's words for the service list and channel sources", () => {
 
     const api = generateApiReferenceContent();
 
-    for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel",
-      "POST /config/channels/reset-sources", "POST /config/channels/restore-sources", "POST /config/channels/services-prompt-closed" ]) {
+    for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "POST /config/service-anchors", "PUT /config/channels/:key/sources",
+      "GET /config/channels/:key/login-panel", "POST /config/channels/reset-sources", "POST /config/channels/restore-sources",
+      "POST /config/channels/services-prompt-closed" ]) {
 
       assert.ok(api.includes("<td class=\"endpoint\"><code>" + route + "</code></td>"), "a row names " + route);
       assert.ok(api.includes("<a href=\"#api-services\"><code>" + route + "</code></a>"), "and the index links to it");
@@ -468,15 +469,27 @@ describe("the page's words for the service list and channel sources", () => {
       "saved. Returns a channel table patch of every row whose order moved."), "the switch's row says what it does and when it is refused");
     assert.ok(api.indexOf("<code>POST /config/automatic-ranking</code></td>") > api.indexOf("<code>POST /config/service-order</code></td>"),
       "the switch's row follows the list's");
+    assert.ok(text.includes("Anchor a service, or release it, for every channel that holds no anchor of its own for its source there. Body: { \"anchored\": true, " +
+      "\"service\": \"hulu\" }. An anchored service's sources keep the place your order gives them under automatic ranking. Refused until your service order is " +
+      "saved. Returns a channel table patch of every row whose order moved."), "the anchor's row says what it does and when it is refused");
+    assert.ok(api.indexOf("<code>POST /config/service-anchors</code></td>") > api.indexOf("<code>POST /config/automatic-ranking</code></td>"),
+      "the anchor's row follows the switch's");
 
-    const sourcesRow = "<td>Save a channel's whole source order, its switches and its automatic-ranking choice. Body: <code>{ \"automaticRanking\": true, " +
-      "\"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>automaticRanking</code> is <code>true</code> or <code>false</code> for the " +
-      "channel's own choice, or <code>null</code> to follow the Services tab. A field the body leaves out keeps what is stored.</td>";
+    const sourcesRow = "<td>Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. Body: <code>{ \"anchors\": " +
+      "{ \"nbc\": true }, \"automaticRanking\": true, \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>anchors</code> maps a source " +
+      "to <code>true</code> to keep it in the place the order gives it under automatic ranking, or to <code>false</code> to let the ranking move it, for each source " +
+      "whose anchor differs from its service's on the Services tab, and replaces the channel's anchors of the sources your list holds. <code>automaticRanking</code> " +
+      "is <code>true</code> or <code>false</code> for the channel's own choice, or <code>null</code> to follow the Services tab. A field the body leaves out keeps " +
+      "what is stored.</td>";
 
-    assert.ok(api.includes(sourcesRow), "the sources route's row names the automatic-ranking choice, its example carrying it");
-    assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, automaticRanking, reset and remove."));
+    assert.ok(api.includes(sourcesRow), "the sources route's row names the anchors and the automatic-ranking choice, its example carrying each");
+    assert.ok(text.includes("Save a channel. Body holds its identity fields, and optionally sources, order, off, anchors, automaticRanking, reset and remove."));
+    assert.ok(text.includes("anchors maps a source to true or false as PUT /config/channels/:key/sources takes it."), "the save row points to the anchors' shape");
+    assert.ok(text.includes("Clear every channel's own order, switches and anchors, so each follows the service list."), "the reset row names the anchors");
+    assert.ok(text.includes("Restore channel orders, switches and anchors. Body: { \"channelSources\": { \"nbc\": { \"anchors\": { \"nbc\": true }, " +
+      "\"first\": [\"nbc-hulu\"] } } }, each channel's entry merging over its current one."), "and the restore row, its example carrying them");
     assert.ok(text.includes("serviceWarning when the new channel's service isn't on your list."));
-    assert.ok(text.includes("each channel's source order and switches as a JSON file download."), "the export names the orders");
+    assert.ok(text.includes("each channel's source order, switches and anchors as a JSON file download."), "the export names the orders and the anchors");
     assert.ok(text.includes("replacing all existing user channels, and their source orders when the file holds them."), "and the import");
 
     for(const gone of [ "/config/channels/:key/service<", "ervice filter", "service selection", "active filter" ]) {
@@ -490,7 +503,7 @@ describe("the page's words for the service list and channel sources", () => {
     const backup = words(generateConfigContent());
 
     assert.ok(backup.includes("Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each " +
-      "channel's source order and switches."));
+      "channel's source order, switches and anchors."));
     assert.ok(backup.includes("Import channel definitions from a previously saved file. This will replace all existing user channels, and their source orders when the " +
       "file holds them."));
   });

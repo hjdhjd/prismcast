@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * components.test.ts: Unit tests for the reusable HTML component generators in components.ts. The exports are pure string-building functions (buttons,
- * badges, status indicators, service display spans, text inputs, selects, sections, panel headers). Tests focus on output structure, attribute presence/absence,
- * HTML escaping of user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep both
- * files under the per-file LOC cap.
+ * badges, status indicators, service display spans, anchor toggles, text inputs, selects, sections, panel headers). Tests focus on output structure, attribute
+ * presence/absence, HTML escaping of user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in
+ * components.wizard.test.ts to keep each file under the per-file LOC cap.
  */
-import { BADGE_VARIANTS, generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator, generateTextInput,
-  serviceDisplaySpan } from "./components.ts";
+import { BADGE_VARIANTS, generateAnchorToggle, generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator,
+  generateTextInput, serviceDisplaySpan } from "./components.ts";
 import { describe, test } from "node:test";
+import { ICON_ANCHOR } from "./icons.ts";
 import assert from "node:assert/strict";
 
 describe("serviceDisplaySpan", () => {
@@ -115,6 +116,34 @@ describe("generateButton", () => {
     const html = generateButton("Save", { variant: "primary" });
 
     assert.match(html, /type="button"/);
+  });
+});
+
+describe("generateAnchorToggle", () => {
+
+  test("emits a box over the icon with a name for each state, the box checked while anchored and its row's attributes first, each name escaped", () => {
+
+    const names = "<span class=\"anchor-label anchor-label-released\">Anchor A&amp;B in place</span><span class=\"anchor-label anchor-label-anchored\">Release A&amp;B" +
+      "</span></label>";
+
+    assert.equal(generateAnchorToggle({ action: "save-x", anchored: false, attributes: { "data-service-control": "anchor" }, name: "A&B" }),
+      "<label class=\"anchor-toggle\" title=\"Anchor A&amp;B in place\"><input data-service-control=\"anchor\" class=\"anchor-box\" data-change-action=\"save-x\" " +
+      "type=\"checkbox\">" + ICON_ANCHOR + names, "a released toggle's box is unchecked");
+    assert.equal(generateAnchorToggle({ action: "save-x", anchored: true, attributes: { "data-service-control": "anchor" }, name: "A&B" }),
+      "<label class=\"anchor-toggle\" title=\"Release A&amp;B\"><input data-service-control=\"anchor\" checked class=\"anchor-box\" data-change-action=\"save-x\" " +
+      "type=\"checkbox\">" + ICON_ANCHOR + names, "an anchored toggle's box is checked");
+  });
+
+  test("carries a tooltip reading the label its state shows, a name holding quotes escaped alike in each", () => {
+
+    for(const [ anchored, state ] of [ [ false, "released" ], [ true, "anchored" ] ] as const) {
+
+      const html = generateAnchorToggle({ action: "save-x", anchored, name: "A \"B\" & C" });
+      const shown = new RegExp("<span class=\"anchor-label anchor-label-" + state + "\">([^<]*)</span>").exec(html)?.[1];
+
+      assert.ok(shown?.includes("A &quot;B&quot; &amp; C"), "precondition: the " + state + " label holds the escaped name");
+      assert.equal(/^<label class="anchor-toggle" title="([^"]*)">/.exec(html)?.[1], shown, "the " + state + " toggle's tooltip reads its shown label");
+    }
   });
 });
 

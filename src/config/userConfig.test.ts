@@ -777,6 +777,7 @@ describe("reactivity classification", () => {
 
   const KNOWN_PROCESS_FIELD_CLASSES: readonly (readonly [ string, ReactivityClass ])[] = [
 
+    [ "channels.anchoredServices", "live" ],
     [ "channels.automaticLoginServices", "live" ],
     [ "channels.automaticRanking", "live" ],
     [ "channels.channelSortDirection", "live" ],

@@ -72,8 +72,8 @@ function generateBackupPanel(): string {
     "<div class=\"backup-group-title\">Channels Backup</div>",
     "<div class=\"backup-section\">",
     "<h3>Download Channels</h3>",
-    "<p>Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each channel's source order ",
-    "and switches.</p>",
+    "<p>Download your channel definitions as a JSON file. This includes the channels you added, your changes to predefined channels, and each channel's source order, ",
+    "switches and anchors.</p>",
     "<button type=\"button\" class=\"btn btn-export\" data-click-action=\"" + ACTIONS.exportChannels + "\">Download Channels</button>",
     "</div>",
     "<div class=\"backup-section\">",
@@ -536,6 +536,7 @@ export function generateApiReferenceContent(): string {
     "<a href=\"#api-services\"><code>GET /services/:slug/channels</code></a>",
     "<a href=\"#api-services\"><code>POST /config/service-order</code></a>",
     "<a href=\"#api-services\"><code>POST /config/automatic-ranking</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/service-anchors</code></a>",
     "<a href=\"#api-services\"><code>PUT /config/channels/:key/sources</code></a>",
     "<a href=\"#api-services\"><code>GET /config/channels/:key/login-panel</code></a>",
     "<a href=\"#api-services\"><code>POST /config/channels/reset-sources</code></a>",
@@ -660,9 +661,11 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key</code></td>",
-    "<td>Save a channel. Body holds its identity fields, and optionally sources, order, off, automaticRanking, reset and remove. Each entry of <code>sources</code> is " +
-    "<code>{ \"channelSelector\": \"\", \"key\": \"nbc-hulu\", \"profile\": \"\", \"url\": \"https://www.hulu.com/live\" }</code>. For predefined channels, the " +
-    "handler computes a delta against the canonical definition. A top-level <code>url</code>, <code>profile</code> or <code>channelSelector</code> is refused.</td>",
+    "<td>Save a channel. Body holds its identity fields, and optionally sources, order, off, anchors, automaticRanking, reset and remove. Each entry of " +
+    "<code>sources</code> is <code>{ \"channelSelector\": \"\", \"key\": \"nbc-hulu\", \"profile\": \"\", \"url\": \"https://www.hulu.com/live\" }</code>. " +
+    "<code>anchors</code> maps a source to <code>true</code> or <code>false</code> as <code>PUT /config/channels/:key/sources</code> takes it. For predefined " +
+    "channels, the handler computes a delta against the canonical definition. A top-level <code>url</code>, <code>profile</code> or <code>channelSelector</code> " +
+    "is refused.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PATCH /config/channels/:key</code></td>",
@@ -680,7 +683,7 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/config/channels/export\"><code>GET /config/channels/export</code></a></td>",
-    "<td>Export the channels you added, your changes to predefined channels, and each channel's source order and switches as a JSON file download.</td>",
+    "<td>Export the channels you added, your changes to predefined channels, and each channel's source order, switches and anchors as a JSON file download.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/import</code></td>",
@@ -748,10 +751,18 @@ export function generateApiReferenceContent(): string {
     "Returns a channel table patch of every row whose order moved.</td>",
     "</tr>",
     "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/service-anchors</code></td>",
+    "<td>Anchor a service, or release it, for every channel that holds no anchor of its own for its source there. Body: <code>{ \"anchored\": true, " +
+    "\"service\": \"hulu\" }</code>. An anchored service's sources keep the place your order gives them under automatic ranking. Refused until your service order " +
+    "is saved. Returns a channel table patch of every row whose order moved.</td>",
+    "</tr>",
+    "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key/sources</code></td>",
-    "<td>Save a channel's whole source order, its switches and its automatic-ranking choice. Body: <code>{ \"automaticRanking\": true, \"off\": [\"nbc-hulu\"], " +
-    "\"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>automaticRanking</code> is <code>true</code> or <code>false</code> for the channel's own choice, or " +
-    "<code>null</code> to follow the Services tab. A field the body leaves out keeps what is stored.</td>",
+    "<td>Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. Body: <code>{ \"anchors\": { \"nbc\": true }, " +
+    "\"automaticRanking\": true, \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>anchors</code> maps a source to <code>true</code> to " +
+    "keep it in the place the order gives it under automatic ranking, or to <code>false</code> to let the ranking move it, for each source whose anchor differs from " +
+    "its service's on the Services tab, and replaces the channel's anchors of the sources your list holds. <code>automaticRanking</code> is <code>true</code> or " +
+    "<code>false</code> for the channel's own choice, or <code>null</code> to follow the Services tab. A field the body leaves out keeps what is stored.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>GET /config/channels/:key/login-panel</code></td>",
@@ -759,13 +770,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/reset-sources</code></td>",
-    "<td>Clear every channel's own order and switches, so each follows the service list. Returns what it cleared in <code>previous</code>, for " +
+    "<td>Clear every channel's own order, switches and anchors, so each follows the service list. Returns what it cleared in <code>previous</code>, for " +
     "<code>POST /config/channels/restore-sources</code>.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/restore-sources</code></td>",
-    "<td>Restore channel orders and switches. Body: <code>{ \"channelSources\": { \"nbc\": { \"first\": [\"nbc-hulu\"] } } }</code>, each channel's entry merging over " +
-    "its current one.</td>",
+    "<td>Restore channel orders, switches and anchors. Body: <code>{ \"channelSources\": { \"nbc\": { \"anchors\": { \"nbc\": true }, \"first\": [\"nbc-hulu\"] } } }" +
+    "</code>, each channel's entry merging over its current one.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/services-prompt-closed</code></td>",

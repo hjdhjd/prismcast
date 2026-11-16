@@ -88,6 +88,7 @@ export const ACTIONS = {
   revertChannel: "revert-channel",
   saveAutomaticRanking: "save-automatic-ranking",
   saveProfile: "save-profile",
+  saveServiceAnchor: "save-service-anchor",
   saveServiceOrder: "save-service-order",
   saveServicesPrompt: "save-services-prompt",
   selectServicePill: "select-service-pill",

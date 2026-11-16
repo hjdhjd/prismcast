@@ -600,6 +600,9 @@ export function generateLandingPageStyles(): string {
     ".source-settings { display: none; padding: 8px 12px 12px; border-top: 1px solid var(--border-light); }",
     ".source-row-expanded .source-settings { display: block; }",
     ".source-row-removed { display: none; }",
+
+    // While automatic ranking is off for the channel its anchors move nothing, so the toggles dim and stay in reach for when it is on.
+    ".source-rows[data-ranking-off] .anchor-toggle { opacity: 0.45; }",
     ".source-add-custom { display: block; margin: 0 0 12px 0; }",
     ".source-add-custom[hidden] { display: none; }",
     ".source-remove { margin-top: 8px; color: var(--interactive-delete); }",
@@ -866,6 +869,7 @@ export function generateLandingPageStyles(): string {
     ".service-list-other { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; list-style: none; margin: 0; padding: 0; }",
     ".service-list-other .service-row { min-height: 40px; }",
     ".service-list-other .service-rank, .service-list-other .service-grip { display: none; }",
+    ".service-list-other .anchor-toggle { display: none; }",
     ".service-list-other-section h3 { margin: 0 0 8px 0; font-size: 14px; }",
     ".service-list-hint { margin: 0 0 8px 0; font-size: 13px; color: var(--text-secondary); }",
     ".service-row { display: flex; align-items: center; gap: 8px; position: relative; }",
@@ -878,6 +882,21 @@ export function generateLandingPageStyles(): string {
     ".service-row-lifted .service-grip { cursor: grabbing; }",
     ".service-rank { flex-shrink: 0; width: 22px; font-size: 13px; font-weight: 600; text-align: right; color: var(--text-secondary); }",
     ".service-box { flex-shrink: 0; width: 18px; height: 18px; margin: 0; }",
+
+    // The anchor toggle, on a ranked service row and on a source row. Its box lies over the icon, so the box takes the press and the focus while the icon shows the
+    // state, filled while anchored. Each label is out of sight but in the accessibility tree, and the box's state hides the label that does not hold, so the toggle's
+    // name is the one its state reads.
+    ".anchor-toggle { position: relative; flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; " +
+      "border-radius: var(--radius-sm); color: var(--text-muted); cursor: pointer; }",
+    ".anchor-toggle:hover { background: var(--surface-hover); }",
+    ".anchor-box { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border-radius: inherit; cursor: inherit; -webkit-appearance: none; " +
+      "appearance: none; }",
+    ".anchor-box:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
+    ".anchor-box:checked + svg { color: var(--interactive-primary); fill: currentColor; }",
+    ".anchor-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }",
+    ".anchor-label-anchored { display: none; }",
+    ".anchor-box:checked ~ .anchor-label-anchored { display: inline; }",
+    ".anchor-box:checked ~ .anchor-label-released { display: none; }",
     ".service-label { flex: 1; min-width: 0; display: flex; flex-direction: column; margin: 0; font-size: 14px; font-weight: 500; line-height: 1.2; " +
       "color: var(--text-primary); cursor: pointer; }",
     ".service-name { display: inline-flex; align-items: center; gap: 6px; }",
@@ -893,9 +912,10 @@ export function generateLandingPageStyles(): string {
     ".service-leave-notice[hidden] { display: none; }",
     ".service-leave-notice::before { content: \"\\25CF\"; color: var(--stream-recovering); }",
 
-    // At phone width the side column stacks above the list, Other Services takes one column, and a grip grows to what a finger can hold. This follows the rules it
-    // narrows, which it would otherwise lose to.
+    // At phone width the side column stacks above the list, Other Services takes one column, and a grip and an anchor toggle grow to what a finger can hold. This
+    // follows the rules it narrows, which it would otherwise lose to.
     "@media (max-width: 768px) { .services-panel { flex-direction: column; } .services-panel-main, .services-panel-side { flex: none; min-width: 0; width: 100%; } " +
-      ".services-panel-side { order: -1; } .service-list-other { grid-template-columns: minmax(0, 1fr); } .service-grip { width: 40px; height: 40px; } }"
+      ".services-panel-side { order: -1; } .service-list-other { grid-template-columns: minmax(0, 1fr); } .service-grip { width: 40px; height: 40px; } " +
+      ".anchor-toggle { width: 40px; height: 40px; } }"
   ].join("\n");
 }

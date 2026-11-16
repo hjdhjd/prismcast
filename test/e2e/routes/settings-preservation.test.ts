@@ -210,6 +210,7 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
  */
 const SEED_VALUES: Record<string, unknown> = {
 
+  "channels.anchoredServices": [ "hulu", "sling" ],
   "channels.automaticLoginServices": [ "cox", "hulu" ],
   "channels.automaticRanking": true,
   "channels.channelSortDirection": "desc",

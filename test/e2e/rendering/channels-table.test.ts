@@ -1496,7 +1496,8 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
       assert.ok(following.indexOf("name=\"automaticRanking\"") < following.indexOf("class=\"source-rows\""), "and above the rows");
       assert.deepEqual(tiersOf(following), [ [ "abc", "0" ], [ "abc-hulu", "1" ], [ "abc-yttv", "1" ] ],
         "the website ranks above the services, which tie on every other key and share a tier");
-      assert.doesNotMatch(following.slice(following.indexOf("<template")), /data-ranked-tier/, "the row Add Custom Source places carries none");
+      assert.match(following.slice(following.indexOf("<template")), /data-ranked-tier="0"/,
+        "the row Add Custom Source places carries the tier of a source that has never established, which ties with the website's");
       assert.ok(following.includes("This channel follows your service order."), "ranking off reads the mode line as it was");
 
       CONFIG.channels.automaticRanking = true;

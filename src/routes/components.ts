@@ -2,8 +2,8 @@
  *
  * components.ts: Reusable UI components for PrismCast web pages.
  */
+import { ICON_ANCHOR, ICON_GRIP } from "./icons.ts";
 import { escapeHtml, serializeAttrs } from "../utils/index.ts";
-import { ICON_GRIP } from "./icons.ts";
 
 /* This module provides reusable HTML component generators for consistent UI across PrismCast. Each component returns an HTML string that can be included in page
  * generation. Components use CSS custom properties from theme.ts for styling, ensuring automatic dark mode support.
@@ -693,6 +693,30 @@ export function generateRowGrip(name: string, disabled = false): string {
     disabled,
     type: "button"
   }) + ">" + ICON_GRIP + "</button>";
+}
+
+/**
+ * Generates the anchor toggle of a ranked row: a checkbox drawn as the anchor icon, checked while the row's source or service keeps the place its order gives it under
+ * automatic ranking. A service list and the channel editor's source rows render this one control, so each surface offers the same toggle. Its name follows its state
+ * through the stylesheet, which shows the label for the state the box is in, so no script keeps the name in step with a press. Its tooltip names that same label,
+ * rendered here for the state the box starts in and kept in step by the page's writeAnchorTooltip wherever the state moves with no render. The tooltip sits on the
+ * wrapping label rather than on the box, which already takes the label as its name, so the box carries no description repeating it.
+ * @param options - The toggle's options.
+ * @param options.action - The client action a change of the box runs.
+ * @param options.anchored - Whether the box starts checked.
+ * @param options.attributes - The box's own attributes on the row that holds it, such as its form name and value or its row control.
+ * @param options.name - The name of what the row ranks, for the toggle's label.
+ * @returns The toggle's HTML.
+ */
+export function generateAnchorToggle({ action, anchored, attributes = {}, name }: { readonly action: string; readonly anchored: boolean;
+  readonly attributes?: Readonly<Record<string, string | boolean | undefined>>; readonly name: string; }): string {
+
+  const labels = { anchored: "Release " + name, released: "Anchor " + name + " in place" };
+
+  return "<label" + serializeAttrs({ "class": "anchor-toggle", title: anchored ? labels.anchored : labels.released }) + "><input" + serializeAttrs({ ...attributes,
+    checked: anchored, "class": "anchor-box", "data-change-action": action, type: "checkbox" }) + ">" + ICON_ANCHOR +
+    "<span class=\"anchor-label anchor-label-released\">" + escapeHtml(labels.released) + "</span><span class=\"anchor-label anchor-label-anchored\">" +
+    escapeHtml(labels.anchored) + "</span></label>";
 }
 
 /**

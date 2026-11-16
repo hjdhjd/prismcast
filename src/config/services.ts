@@ -17,6 +17,7 @@ import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { StreamLimitReading } from "./demotion.ts";
 import { getDomainConfig } from "./profiles.ts";
+import { isDeepStrictEqual } from "node:util";
 import { pixelArea } from "../types/index.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
 
@@ -476,6 +477,26 @@ export async function mutateAutomaticRanking(enabled: boolean): Promise<ProcessW
 }
 
 /**
+ * Anchors or releases one service on the Services tab through one process write, so every channel's source on the service that holds no anchor of its own keeps or
+ * leaves the place the channel's order gives it at its next read of a walk. The list is read from the stored configuration the write is handed, so saves in quick
+ * succession each add or drop their own tag rather than one writing over the other, the file holding the list unless the store refuses the write, which the
+ * answer reports.
+ * @param tag - The service tag.
+ * @param anchored - Whether the service is anchored.
+ * @returns Whether the file took the write.
+ */
+export async function mutateServiceAnchor(tag: string, anchored: boolean): Promise<ProcessWriteResult> {
+
+  return writeProcessFields((stored) => {
+
+    const listed = stored.channels?.anchoredServices;
+    const others = (Array.isArray(listed) ? listed : []).filter((anchoredTag) => anchoredTag !== tag);
+
+    return { "channels.anchoredServices": anchored ? [ ...others, tag ] : others };
+  });
+}
+
+/**
  * A change to the running service list, measured against the running list the write found. The sets compare the lists, and an empty list enables
  * every service, so a move to or from the empty list reports only the tags listed on either side; a consumer that needs a service's enabled state reads
  * isServiceTagEnabled.
@@ -573,6 +594,27 @@ export function isServiceTagEnabled(tag: string): boolean {
 export function isAutomaticLoginEnabled(tag: string): boolean {
 
   return CONFIG.channels.automaticLoginServices.includes(tag);
+}
+
+/**
+ * Checks whether a service is anchored on the Services tab. The running anchored list is read here and in isAnyServiceAnchored alone. No service is anchored by
+ * default, and the list is read from the running configuration at each call, so an anchor saved on the Services tab reaches the next walk.
+ * @param tag - The service tag the list ranks a source under.
+ * @returns True when the service is anchored.
+ */
+export function isServiceAnchored(tag: string): boolean {
+
+  return CONFIG.channels.anchoredServices.includes(tag);
+}
+
+/**
+ * Checks whether any service is anchored on the Services tab, so a walk with no anchor stored for its channel or on the tab reads no source's anchor. The list is
+ * read from the running configuration at each call, as isServiceAnchored reads it.
+ * @returns True when the list holds a service.
+ */
+export function isAnyServiceAnchored(): boolean {
+
+  return CONFIG.channels.anchoredServices.length > 0;
 }
 
 /**
@@ -885,32 +927,101 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
 }
 
 /**
- * Prunes a choice to the sources held. A list left empty goes, and a choice left holding nothing answers null.
+ * Reads the source keys a choice names, each key mapChoiceSources reads. Each prune of a choice reads its names here, so a field that names sources is pruned
+ * wherever a choice is.
+ * @param choice - The stored choice.
+ * @returns The source keys the choice names.
+ */
+export function choiceNames(choice: Readonly<ChannelSourceChoice>): Set<string> {
+
+  const names = new Set<string>();
+
+  mapChoiceSources(choice, (sourceKey) => {
+
+    names.add(sourceKey);
+
+    return sourceKey;
+  });
+
+  return names;
+}
+
+/**
+ * Rebuilds a choice through a mapping of the source keys it names. This is the one statement of which fields of a choice name sources: the sources it puts
+ * first, the ones it switches off and every source it holds an anchor for, so a prune, a drop, a rename, a file's read and a reset's snapshot each carry every
+ * such field by rebuilding through here. A key the mapping answers undefined for leaves the choice, a field left empty leaves with it, and the
+ * automatic-ranking choice, which names no source, stands.
+ * @param choice - The stored choice.
+ * @param mapKey - The key a source key becomes, or undefined to take it out. Each key stands by default.
+ * @returns The rebuilt choice, or null when it is left holding nothing.
+ */
+export function mapChoiceSources(choice: Readonly<ChannelSourceChoice>, mapKey: (sourceKey: string) => string | undefined = (sourceKey) => sourceKey):
+Nullable<ChannelSourceChoice> {
+
+  const mapKeys = (sourceKeys: readonly string[] = []): string[] => sourceKeys.flatMap((sourceKey) => mapKey(sourceKey) ?? []);
+  const anchors = Object.entries(choice.anchors ?? {}).flatMap(([ sourceKey, anchored ]) => mapKeys([sourceKey]).map((mapped) => [ mapped, anchored ] as const));
+  const first = mapKeys(choice.first);
+  const off = mapKeys(choice.off);
+
+  if(!anchors.length && !first.length && !off.length && (choice.automaticRanking === undefined)) {
+
+    return null;
+  }
+
+  return {
+
+    ...(anchors.length ? { anchors: Object.fromEntries(anchors) } : {}),
+    ...((choice.automaticRanking === undefined) ? {} : { automaticRanking: choice.automaticRanking }),
+    ...(first.length ? { first } : {}),
+    ...(off.length ? { off } : {})
+  };
+}
+
+/**
+ * Reads the part of a choice a reset clears and an Undo restores: every field that names sources, each holding a name, as mapChoiceSources rebuilds them. The
+ * automatic-ranking choice names no source, so it stays out of the part, and a reset leaves it standing.
+ * @param choice - The stored choice.
+ * @returns The fields of the choice that name sources.
+ */
+export function choiceSources(choice: Readonly<ChannelSourceChoice>): Omit<ChannelSourceChoice, "automaticRanking"> {
+
+  const rebuilt: ChannelSourceChoice = mapChoiceSources(choice) ?? {};
+  const { automaticRanking: _automaticRanking, ...sources } = rebuilt;
+
+  return sources;
+}
+
+/**
+ * Reports whether a stored choice and another hold the same thing: the same sources first in the same order, the same sources switched off, the same anchors and
+ * the same automatic-ranking choice. Each side is read as mapChoiceSources rebuilds it, so a field left empty reads as an absent one and every field the rebuild
+ * carries is compared, the switched-off sources as a set, since their order means nothing. A save's no-change check reads this, so it names no field of its own.
+ * @param a - A stored choice, undefined for a channel with none.
+ * @param b - The choice to compare it with.
+ * @returns True when each stores what the other does.
+ */
+export function isSameChoice(a: Readonly<ChannelSourceChoice> | undefined, b: Readonly<ChannelSourceChoice> | undefined): boolean {
+
+  const settle = (choice: Readonly<ChannelSourceChoice> = {}): ChannelSourceChoice => {
+
+    const rebuilt: ChannelSourceChoice = mapChoiceSources(choice) ?? {};
+
+    return { ...rebuilt, ...(rebuilt.off ? { off: Array.from(new Set(rebuilt.off)).toSorted() } : {}) };
+  };
+
+  return isDeepStrictEqual(settle(a), settle(b));
+}
+
+/**
+ * Prunes a choice to the sources held. A list or an anchor record left empty goes, and a choice left holding nothing answers null.
  * @param choice - The choice to prune.
  * @param held - The source keys it may name.
  * @returns The choice unchanged when it names only held sources, its pruned copy otherwise, or null when nothing is left.
  */
 export function pruneChoice(choice: ChannelSourceChoice, held: ReadonlySet<string>): Nullable<ChannelSourceChoice> {
 
-  const first = choice.first?.filter((key) => held.has(key));
-  const off = choice.off?.filter((key) => held.has(key));
+  const pruned = mapChoiceSources(choice, (sourceKey) => (held.has(sourceKey) ? sourceKey : undefined));
 
-  if(!first?.length && !off?.length && (choice.automaticRanking === undefined)) {
-
-    return null;
-  }
-
-  if((first?.length === choice.first?.length) && (off?.length === choice.off?.length)) {
-
-    return choice;
-  }
-
-  return {
-
-    ...((choice.automaticRanking === undefined) ? {} : { automaticRanking: choice.automaticRanking }),
-    ...(first?.length ? { first } : {}),
-    ...(off?.length ? { off } : {})
-  };
+  return ((pruned !== null) && choiceNames(choice).isSubsetOf(held)) ? choice : pruned;
 }
 
 // Module-load side effect: a profile or domain write moves the tags and labels a group holds, so the rebuild reads the last merged map. Only an override whose service
@@ -1157,14 +1268,36 @@ export function getChannelSource(canonicalKey: string): Readonly<ChannelSourceCh
 }
 
 /**
- * Reports whether a choice holds an order of the channel's own: a `first` or an `off` with a name in it. Every reader of an own order takes this test, because a
- * stored empty list or a lone automatic-ranking choice leaves the channel following the list.
+ * Reports whether a choice holds an order of the channel's own: a `first` or an `off` with a name in it, or an anchor that differs from its source's service's
+ * anchor on the Services tab. Every reader of an own order takes this test, because a stored empty list, a lone automatic-ranking choice and an anchor equal to its
+ * service's leave the channel following the list. A stored anchor reads against its service's at each call, so a channel whose anchors all come to equal their
+ * services' follows the list again with no write.
  * @param choice - The stored choice, undefined for a channel with none.
- * @returns True when the choice names a source.
+ * @returns True when the choice names a source the list would place otherwise.
  */
 export function hasOwnOrder(choice: Readonly<ChannelSourceChoice> | undefined): boolean {
 
-  return ((choice?.first?.length ?? 0) > 0) || ((choice?.off?.length ?? 0) > 0);
+  return ((choice?.first?.length ?? 0) > 0) || ((choice?.off?.length ?? 0) > 0) ||
+    Object.entries(choice?.anchors ?? {}).some(([ sourceKey, anchored ]) => anchored !== isServiceAnchored(getSourceListTag(sourceKey)));
+}
+
+/**
+ * Reads whether a source is anchored for a channel: the channel's own anchor where it holds one, and its service's anchor on the Services tab otherwise, a saved
+ * custom source's among them. A custom source not yet saved has no service to follow and no entry to hold an anchor, so it reads released.
+ * @param canonicalKey - The canonical channel key.
+ * @param sourceKey - The source's key.
+ * @returns True when the source keeps the place the channel's order gives it under automatic ranking.
+ */
+export function isSourceAnchored(canonicalKey: string, sourceKey: string): boolean {
+
+  return (sourceKey !== CUSTOM_SOURCE_TOKEN) && readAnchor(channelSources.get(canonicalKey)?.anchors, sourceKey, getSourceListTag(sourceKey));
+}
+
+// A source's anchor from its channel's stored anchors and the tag the list ranks it under, which its caller has read: the channel's own entry, read as an own
+// entry because a source key is user data, and its service's anchor otherwise.
+function readAnchor(anchors: Readonly<Record<string, boolean>> | undefined, sourceKey: string, listTag: string): boolean {
+
+  return (anchors ? ownEntry(anchors, sourceKey) : undefined) ?? isServiceAnchored(listTag);
 }
 
 /**
@@ -1429,7 +1562,7 @@ export interface TuneWalk {
   readonly first: string;
 
   // Whether automatic ranking ordered the walk: the channel ranks, by its own choice or the Services tab's switch, and its walk holds more than one source to
-  // order, which a list saved and a canonical key allow.
+  // order, which a list saved and a canonical key allow, whatever its anchors leave for the ranking to move.
   readonly ranked: boolean;
 
   // The source keys a tune of the key walks, in order, every source that probably cannot play after the rest, empty when the channel has no eligible
@@ -1532,14 +1665,29 @@ export function resolveSourceRead(sourceKey: string): Nullable<SourceRead> {
 }
 
 /**
+ * A source as automatic ranking takes it from its caller: its key, its place in the user's order and the tag the list ranks it under, which the caller reads once
+ * because it also reads the source's anchor by that tag.
+ */
+export interface RankSource {
+
+  // The source's place in the user's order.
+  readonly index: number;
+
+  // The tag the list ranks the source under.
+  readonly listTag: string;
+
+  // The source's key.
+  readonly sourceKey: string;
+}
+
+/**
  * Reads what automatic ranking reads of one source, each fact once, under the binding and the auth domain a tune of the source reads: its band from the health
  * store, whether its service declares one stream through the demotion memory's registered reader, its delivery from the health store, and whether its list tag
  * names a channel website. A source that resolves to no channel has no binding to read under, so it reads healthy and never established.
- * @param sourceKey - The source's key.
- * @param index - The source's place in the cut.
+ * @param source - The source.
  * @returns The source's inputs.
  */
-export function readRankInputs(sourceKey: string, index: number): RankInputs {
+function readRankInputs({ index, listTag, sourceKey }: RankSource): RankInputs {
 
   const read = resolveSourceRead(sourceKey);
 
@@ -1553,8 +1701,35 @@ export function readRankInputs(sourceKey: string, index: number): RankInputs {
     oneStream: readDeclaredStreamLimit(read?.domain ?? getAuthDomainForChannel(sourceKey)) === 1,
     read,
     sourceKey,
-    website: getSourceListTag(sourceKey) === "direct"
+    website: listTag === "direct"
   };
+}
+
+/**
+ * Reads what automatic ranking reads of each source and answers their inputs in the order the ranking puts them, the one sort of the ranking: the walk orders
+ * the sources no anchor holds through it, and the editor reads its rows' tiers and moves from it, so the two read one order.
+ * @param sources - The sources to rank, each with its place in the user's order.
+ * @returns Each source's inputs, ranked.
+ */
+export function readRankedInputs(sources: readonly RankSource[]): RankInputs[] {
+
+  return sources.map((source) => readRankInputs(source)).toSorted((a, b) => compareRankedSources(a, b).order);
+}
+
+/**
+ * Places the ranked items around the anchored ones: each anchored item keeps its place in the order, and each place no anchor holds takes the next ranked item in
+ * turn, a place the ranked items run short of keeping its own item. This is the one statement of where an anchored source stands, and its body is deliberately
+ * self-contained, its parameters alone and no module-scope helper, so a page runs this same function shipped through Function.prototype.toString().
+ * @param order - The items in the user's order.
+ * @param ranked - The items no anchor holds, in the order automatic ranking puts them.
+ * @param isAnchored - Whether an item keeps its place.
+ * @returns The items as the placement leaves them.
+ */
+export function placeAnchored<T>(order: readonly T[], ranked: readonly T[], isAnchored: (item: T) => boolean): T[] {
+
+  let next = 0;
+
+  return order.map((item) => (isAnchored(item) ? item : (ranked[next++] ?? item)));
 }
 
 /**
@@ -1579,16 +1754,40 @@ export function compareRankedSources(a: RankInputs, b: RankInputs): { readonly k
   return { key: "order", order: 0 };
 }
 
+/* Orders a cut of more than one source as automatic ranking leaves it: each anchored source in its place and the rest ranked into the places left. Each source's
+ * list tag is read once, for its anchor and its inputs alike, and with no anchor stored for the channel or on the Services tab no anchor is read at all, so such a
+ * walk reads what the ranking alone reads.
+ */
+function rankCut(canonicalKey: string, sources: readonly string[]): readonly string[] {
+
+  const anchors = channelSources.get(canonicalKey)?.anchors;
+  const anchoring = (anchors !== undefined) || isAnyServiceAnchored();
+  const entries = sources.map((sourceKey, index) => ({ index, listTag: getSourceListTag(sourceKey), sourceKey }));
+  const anchored = new Set(anchoring ? entries.filter(({ listTag, sourceKey }) => readAnchor(anchors, sourceKey, listTag)).map(({ sourceKey }) => sourceKey) : []);
+  const free = entries.filter(({ sourceKey }) => !anchored.has(sourceKey));
+
+  // A cut that leaves one source or none to rank stands where the user's order puts it, the anchored sources around it.
+  if(free.length < 2) {
+
+    return sources;
+  }
+
+  const ranked = readRankedInputs(free).map(({ sourceKey }) => sourceKey);
+
+  return (anchored.size === 0) ? ranked : placeAnchored(sources, ranked, (sourceKey) => anchored.has(sourceKey));
+}
+
 /**
- * Reads what a tune of this key walks and the head of the rank it walks from. With automatic ranking on for the channel, the sources readTuneCut answers are
- * ordered by health band, then with a service known to hold one stream at a time below the rest, then by native relay, delivered resolution, frame rate and
- * native bitrate, then a channel website ahead of a service, then the user's order, each source's inputs read once. Every source that probably cannot play then
- * moves after the rest, each part keeping its order, so such a source is still tried when nothing else plays and takes its place again once its reason clears.
- * Only a cut of more than one source is ordered, so a channel with no list saved and a variant key, whose cuts hold one source, read no input. The head stays
- * the user's, because a reason is transient and the ranking orders the walk alone, so the login icon with no record standing, the Sources sort, fallback off,
- * a profile override and the playlist's service filter read the source the user ranked. This is the one read of what a tune walks, and a surface that reads a
- * channel's walk and the head of its rank takes them here, so the head is the one the walk came from. Nothing on the path logs, because it runs for every row
- * and every tune.
+ * Reads what a tune of this key walks and the head of the rank it walks from. With automatic ranking on for the channel, each anchored source among those
+ * readTuneCut answers keeps its place in the user's order, and the rest fill the places left in the order the ranking puts them: by health band, then with a
+ * service known to hold one stream at a time below the rest, then by native relay, delivered resolution, frame rate and native bitrate, then a channel website
+ * ahead of a service, then the user's order, each source's inputs read once. Every source that probably cannot play then moves after the rest, an anchored one
+ * among them, each part keeping its order, so such a source is still tried when nothing else plays and takes its place again once its reason clears. Only a cut
+ * of more than one source is ordered, so a channel with no list saved and a variant key, whose cuts hold one source, read no input, and a cut that leaves one
+ * source or none to rank stays in the user's order with no input read. The head stays the user's, because a reason is transient and the ranking orders the
+ * walk alone, so the login icon with no record standing, the Sources sort, fallback off, a profile override and the playlist's service filter read the source
+ * the user ranked. This is the one read of what a tune walks, and a surface that reads a channel's walk and the head of its rank takes them here, so the head
+ * is the one the walk came from. Nothing on the path logs, because it runs for every row and every tune.
  * @param key - The canonical channel key or a variant key.
  * @returns The head of the rank, whether the walk was ranked, and the walk.
  */
@@ -1603,8 +1802,7 @@ export function readTuneWalk(key: string): TuneWalk {
   }
 
   const ranked = isAutomaticRanking(key);
-  const order = ranked ? sources.map((sourceKey, index) => readRankInputs(sourceKey, index)).toSorted((a, b) => compareRankedSources(a, b).order)
-    .map(({ sourceKey }) => sourceKey) : sources;
+  const order = ranked ? rankCut(key, sources) : sources;
   const ahead: string[] = [];
   const demoted: string[] = [];
 

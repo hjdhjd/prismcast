@@ -9,9 +9,9 @@ import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSor
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceOrder, buildServiceGroups, defaultServiceOrder, getAuthDomainForChannel, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel,
-  hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, pruneChoice, rankListedSources,
-  setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
+import { applyServiceOrder, buildServiceGroups, choiceNames, defaultServiceOrder, getAuthDomainForChannel, getCanonicalKey, getChannelSources, getFirstSource,
+  getResolvedChannel, hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mapChoiceSources,
+  pruneChoice, rankListedSources, setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -190,6 +190,14 @@ export function parseChannelSources(value: unknown): Record<string, ChannelSourc
 
     const entry = raw;
     const choice: ChannelSourceChoice = {};
+    const anchors = entry["anchors"];
+
+    // An anchor is stored under the source key the file names, so an inherited name such as __proto__ never lands on the anchors.
+    if(isPlainObject(anchors)) {
+
+      choice.anchors = Object.fromEntries(Object.entries(anchors).filter((anchor): anchor is [ string, boolean ] => (anchor[0] !== "__proto__") &&
+        (typeof anchor[1] === "boolean")));
+    }
 
     if(typeof entry["automaticRanking"] === "boolean") {
 
@@ -206,7 +214,8 @@ export function parseChannelSources(value: unknown): Record<string, ChannelSourc
       }
     }
 
-    parsed[key] = choice;
+    // A field the file leaves empty, or holds nothing of its type in, is stored as no field, through the rebuild every stored choice takes.
+    parsed[key] = mapChoiceSources(choice) ?? {};
   }
 
   return parsed;
@@ -229,6 +238,10 @@ export function promoteSource(data: ChannelsFileData, canonicalKey: string, sour
 // What a write of a channel's own order changes, for applySourceOrder.
 export interface SourceOrderWrite {
 
+  // The channel's own anchors for the sources the list holds, each true or false where it differs from its service's, leaving the stored anchors when absent. They
+  // replace the stored anchors of those sources, and an unlisted source's stored anchor stands.
+  readonly anchors?: Readonly<Record<string, boolean>>;
+
   // The channel's automatic-ranking choice: true or false to set it, null to clear it so the channel follows the Services tab, and absent to keep what is stored.
   readonly automaticRanking?: boolean | null;
 
@@ -238,7 +251,7 @@ export interface SourceOrderWrite {
   // The order asked for, leaving the stored order when absent. Listed sources it leaves out follow it in rank.
   readonly order?: readonly string[];
 
-  // Clears the stored order and switches, the names of unlisted sources included, before anything else applies.
+  // Clears the stored order, switches and anchors, the names of unlisted sources included, before anything else applies.
   readonly reset?: boolean;
 
   // The channel's entries as this write leaves them, in group order.
@@ -249,17 +262,20 @@ export interface SourceOrderWrite {
  * Reads what a write of a channel's own order and switches leaves of its choice. The order is stored as the shortest `first` that reproduces it, so a channel following
  * the list stores nothing and a service checked later still moves through the rest. The rank reads the caller's entries, which the write has just left, so a changed URL
  * names nothing on its own. A source the running list leaves out cannot take a place in the order, so a stored name of one stands beside what is asked, ready for the
- * service's return, and only a reset clears it. The channel's automatic-ranking choice stands unless the write sets or clears it, so no reset of an order touches it.
+ * service's return, and only a reset clears it, as a stored anchor of one stands beside the anchors a write asks. The channel's automatic-ranking choice stands
+ * unless the write sets or clears it, so no reset of an order touches it.
  * @param stored - The choice the channel holds.
  * @param write - What the write changes, and the channel's entries.
  * @returns The choice the write leaves.
  */
-export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | undefined, { automaticRanking, off, order, reset = false, sources }: SourceOrderWrite):
-ChannelSourceChoice {
+export function readSourceOrderWrite(stored: Readonly<ChannelSourceChoice> | undefined,
+  { anchors, automaticRanking, off, order, reset = false, sources }: SourceOrderWrite): ChannelSourceChoice {
 
+  const storedAnchors = reset ? [] : Object.entries(stored?.anchors ?? {});
   const storedFirst = reset ? [] : (stored?.first ?? []);
   const storedOff = reset ? [] : (stored?.off ?? []);
   const unlisted = new Set(sources.filter((source) => !isServiceTagEnabled(source.listTag)).map((source) => source.key));
+  const anchorEntries = anchors ? [ ...storedAnchors.filter(([key]) => unlisted.has(key)), ...Object.entries(anchors) ] : storedAnchors;
   const first = order ? [ ...shortestFirst(rankListedSources(sources, order).map((source) => source.key), sources), ...storedFirst.filter((key) => unlisted.has(key)) ] :
     storedFirst;
   const switchedOff = off ? [...new Set([ ...off, ...storedOff.filter((key) => unlisted.has(key)) ])] : storedOff;
@@ -267,6 +283,7 @@ ChannelSourceChoice {
 
   return {
 
+    ...((anchorEntries.length > 0) ? { anchors: Object.fromEntries(anchorEntries) } : {}),
     ...((ranking === undefined) ? {} : { automaticRanking: ranking }),
     ...((first.length > 0) ? { first } : {}),
     ...((switchedOff.length > 0) ? { off: switchedOff } : {})
@@ -284,13 +301,8 @@ export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, w
   data.channelSources[canonicalKey] = readSourceOrderWrite(ownEntry(data.channelSources, canonicalKey), write);
 }
 
-/**
- * Takes names out of a channel's choice wherever it holds them. A choice left holding nothing goes.
- * @param data - The channels file data, mutated in place.
- * @param canonicalKey - The canonical channel key.
- * @param names - The source keys to take out.
- */
-export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, names: readonly string[]): void {
+// Rebuilds a channel's stored choice over a draft through a mapping of its source keys, the choice going when it is left holding nothing.
+function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, mapKey: (sourceKey: string) => string | undefined): void {
 
   const choice = ownEntry(data.channelSources, canonicalKey);
 
@@ -299,16 +311,26 @@ export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, na
     return;
   }
 
-  const held = new Set([ ...(choice.first ?? []), ...(choice.off ?? []) ].filter((key) => !names.includes(key)));
-  const pruned = pruneChoice(choice, held);
+  const mapped = mapChoiceSources(choice, mapKey);
 
-  if(pruned) {
+  if(mapped) {
 
-    data.channelSources[canonicalKey] = pruned;
+    data.channelSources[canonicalKey] = mapped;
   } else {
 
     Reflect.deleteProperty(data.channelSources, canonicalKey);
   }
+}
+
+/**
+ * Takes names out of a channel's choice wherever it holds them. A choice left holding nothing goes.
+ * @param data - The channels file data, mutated in place.
+ * @param canonicalKey - The canonical channel key.
+ * @param names - The source keys to take out.
+ */
+export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, names: readonly string[]): void {
+
+  mapStoredChoice(data, canonicalKey, (sourceKey) => (names.includes(sourceKey) ? undefined : sourceKey));
 }
 
 /**
@@ -323,6 +345,17 @@ export function renamedSourceKeys(names: readonly string[], renames: ReadonlyMap
 }
 
 /**
+ * Reads a record of anchors keyed by source through a rename.
+ * @param anchors - Each source's anchor, keyed by its key.
+ * @param renames - The new key of each name that changes.
+ * @returns The anchors as the rename leaves them, each under its source's new key.
+ */
+export function renamedAnchors(anchors: Readonly<Record<string, boolean>>, renames: ReadonlyMap<string, string>): Record<string, boolean> {
+
+  return Object.fromEntries(Object.entries(anchors).map(([ name, anchored ]) => [ renames.get(name) ?? name, anchored ]));
+}
+
+/**
  * Renames sources in a channel's choice wherever it holds them, as a custom source's add or removal moves the channel's own key to another source.
  * @param data - The channels file data, mutated in place.
  * @param canonicalKey - The canonical channel key.
@@ -330,15 +363,7 @@ export function renamedSourceKeys(names: readonly string[], renames: ReadonlyMap
  */
 export function renameSourceNames(data: ChannelsFileData, canonicalKey: string, renames: ReadonlyMap<string, string>): void {
 
-  const choice = ownEntry(data.channelSources, canonicalKey);
-
-  if(!choice) {
-
-    return;
-  }
-
-  data.channelSources[canonicalKey] = { ...choice, ...(choice.first ? { first: renamedSourceKeys(choice.first, renames) } : {}),
-    ...(choice.off ? { off: renamedSourceKeys(choice.off, renames) } : {}) };
+  mapStoredChoice(data, canonicalKey, (sourceKey) => renames.get(sourceKey) ?? sourceKey);
 }
 
 /**
@@ -1447,7 +1472,7 @@ export async function mutateChannels(fn: (data: ChannelsFileData) => void): Prom
     // A channel a write removed takes its choices with it, so a channel recreated under the key starts with none, and a choice holding nothing is no choice.
     for(const [ key, choice ] of Object.entries(data.channelSources)) {
 
-      if(!isHeldChannel(key, data.channels) || !pruneChoice(choice, new Set([ ...(choice.first ?? []), ...(choice.off ?? []) ]))) {
+      if(!isHeldChannel(key, data.channels) || !pruneChoice(choice, choiceNames(choice))) {
 
         Reflect.deleteProperty(data.channelSources, key);
       }

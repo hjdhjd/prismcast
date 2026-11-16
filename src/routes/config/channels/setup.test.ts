@@ -86,6 +86,7 @@ describe("setupChannelRoutes", () => {
       { method: "put", path: "/config/channels/:key/sources" },
       { method: "post", path: "/config/service-order" },
       { method: "post", path: "/config/automatic-ranking" },
+      { method: "post", path: "/config/service-anchors" },
       // tags.ts
       { method: "get", path: "/config/tags" },
       { method: "post", path: "/config/tags" },
@@ -109,6 +110,6 @@ describe("setupChannelRoutes", () => {
     setupChannelRoutes(app);
 
     // Lock the current route count so any drift surfaces as a clear test diff.
-    assert.equal(routes.length, 29, "expected 29 channel-config routes");
+    assert.equal(routes.length, 30, "the channel-config routes are the expected ones and no other");
   });
 });

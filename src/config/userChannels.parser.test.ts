@@ -225,6 +225,18 @@ describe("parseChannelsFile: channelSources", () => {
     assert.equal(Object.getPrototypeOf(result.channelSources), Object.prototype, "the record's prototype stands");
   });
 
+  test("keeps a choice's anchors as the own boolean entries of a plain object, so an inherited name never lands and the file's anchors round-trip", () => {
+
+    const raw = "{ \"channelSources\": { \"abc\": { \"anchors\": { \"__proto__\": true, \"abc\": false, \"abc-hulu\": true, \"abc-sling\": \"yes\" }, " +
+      "\"first\": [\"abc-hulu\"] }, \"cbs\": { \"anchors\": [\"cbs\"], \"off\": [\"cbs\"] } } }";
+    const result = parseChannelsFile(raw);
+
+    assert.deepEqual(result.channelSources["abc"], { anchors: { abc: false, "abc-hulu": true }, first: ["abc-hulu"] });
+    assert.equal(Object.getPrototypeOf(result.channelSources["abc"].anchors), Object.prototype, "the record's prototype stands");
+    assert.deepEqual(result.channelSources["cbs"], { off: ["cbs"] }, "anchors that are not a plain object are passed over");
+    assert.deepEqual(parseChannelsFile(JSON.stringify(prepareChannelsForWrite(result))).channelSources, result.channelSources, "a write reads back alike");
+  });
+
   test("ignores a channelSources that is not an object", () => {
 
     assert.deepEqual(parseChannelsFile(JSON.stringify({ channelSources: [ "not", "an", "object" ] })).channelSources, {});
