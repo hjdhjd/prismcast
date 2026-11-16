@@ -417,9 +417,10 @@ export function removeStreamStatus(streamId: number): void {
 }
 
 /**
- * Emits a channel table update event. The payload is a partial patch - any combination of rows, counts, scopeCounts, and logos. SSE clients that have the
- * channels tab open apply the patch via channelTable.applyPatch. Used for server-initiated updates like logo population that have no associated client request.
- * @param patch - The partial channel table patch to emit.
+ * Emits a channel table update event. The payload is what its sender built: the health bridge's channel table patch, with its rows, counts and render, or the
+ * logo population's logos patch. SSE clients that have the channels tab open apply it via channelTable.applyPatch. Used for server-initiated updates that have
+ * no associated client request.
+ * @param patch - The channel table patch to emit.
  */
 export function emitChannelUpdate(patch: unknown): void {
 

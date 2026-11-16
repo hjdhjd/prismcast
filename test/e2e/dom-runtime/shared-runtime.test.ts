@@ -2054,9 +2054,9 @@ describe("shared.ts: channelTable applies each patch in the order the server ren
   const hasRow = (ctx: DisposableDomTestContext, key: string): boolean => ctx.document.getElementById("display-row-" + key) !== null;
 
   /**
-   * Runs a row with the builder's patch of no rows built before a write that moves every count the page shows, and the same patch built after it: the user's own
-   * channel written, tagged and kept out of HDHR, and a builtin channel disabled, with the tags column showing so each patch carries its tag counts. The builtin
-   * channel and the column are put back once the row ends.
+   * Runs a row with the builder's patch of no rows built before a write that moves the summary, scope, HDHR and tag counts, and the same patch built after it: the
+   * user's own channel written, tagged and kept out of HDHR, and a builtin channel disabled, with the tags column showing so each patch carries its tag counts. The
+   * builtin channel and the column are put back once the row ends. No step writes a source order, so the own-order count stands.
    * @param ctx - The DOM test context, whose booted server takes the channel's edit.
    * @param body - The row, given the patch built before the write and the one built after it.
    */
