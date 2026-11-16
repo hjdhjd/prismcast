@@ -833,9 +833,11 @@ export function generateLandingPageStyles(): string {
     // Channel count display in the modal header area.
     ".browse-header-count { font-size: 13px; color: var(--text-muted); font-weight: 400; }",
 
-    // The Services tab: the list beside a side column that stacks above it at phone width, so the count and the examples stay in view of a short screen.
+    // The Services tab: the list beside a side column that stacks above it at phone width, so the count and the examples stay in view of a short screen. The list's
+    // column stops growing at a width that keeps a row's name near its anchor and the intro at a readable measure, so a wide window leaves margin beside the side
+    // column rather than stretching each row across it.
     ".services-panel { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px; }",
-    ".services-panel-main { flex: 1 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }",
+    ".services-panel-main { flex: 1 1 560px; min-width: 0; max-width: 640px; display: flex; flex-direction: column; gap: 14px; }",
     ".services-intro { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }",
     ".services-panel-side { flex: 0 1 400px; min-width: 300px; display: flex; flex-direction: column; gap: 14px; }",
     ".services-save { align-self: flex-start; }",
@@ -914,7 +916,8 @@ export function generateLandingPageStyles(): string {
 
     // At phone width the side column stacks above the list, Other Services takes one column, and a grip and an anchor toggle grow to what a finger can hold. This
     // follows the rules it narrows, which it would otherwise lose to.
-    "@media (max-width: 768px) { .services-panel { flex-direction: column; } .services-panel-main, .services-panel-side { flex: none; min-width: 0; width: 100%; } " +
+    "@media (max-width: 768px) { .services-panel { flex-direction: column; } .services-panel-main, .services-panel-side { flex: none; min-width: 0; " +
+      "max-width: none; width: 100%; } " +
       ".services-panel-side { order: -1; } .service-list-other { grid-template-columns: minmax(0, 1fr); } .service-grip { width: 40px; height: 40px; } " +
       ".anchor-toggle { width: 40px; height: 40px; } }"
   ].join("\n");

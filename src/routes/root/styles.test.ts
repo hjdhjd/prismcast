@@ -284,6 +284,14 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /@media \(max-width: 768px\) \{[^@]*\.services-panel-side \{ order: -1; \}/);
   });
 
+  test("the Services list's column stops growing at its measure, and takes the whole width at phone width", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.services-panel-main \{ flex: 1 1 560px; [^}]*max-width: 640px;/, "the column caps where a row's name stays near its anchor");
+    assert.match(css, /@media \(max-width: 768px\) \{[^@]*\.services-panel-main, \.services-panel-side \{ [^}]*max-width: none;/, "and the phone rule lifts the cap");
+  });
+
   test("a ranked row and a source row's main line read 38px whole, a grip takes touch-action alone, and a grip grows at phone width past the rule it narrows", () => {
 
     const css = generateLandingPageStyles();

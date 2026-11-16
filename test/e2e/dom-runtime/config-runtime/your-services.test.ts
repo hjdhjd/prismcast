@@ -1989,6 +1989,43 @@ describe("a change on the tab settles before it saves", () => {
     });
   });
 
+  test("a placed panel's row takes the icon its service's row already drew, and draws its own where the name the icon is drawn from moved", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {
+
+      const icon = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] .provider-display");
+
+      await moveWithSaveOut(ctx, third);
+      markPanel(ctx);
+      ctx.evaluate(icon(first) + ".setAttribute('data-harness-icon', 'kept');");
+      ctx.evaluate(icon(second) + ".setAttribute('data-harness-icon', 'renamed');");
+      ctx.evaluate(one(".service-row[data-tag=\"" + second + "\"]") + ".setAttribute('data-name', 'A name the server does not render');");
+      ctx.evaluate(icon(third) + ".setAttribute('data-harness-icon', 'moved');");
+      ctx.evaluate(icon(third) + ".setAttribute('data-domain', 'a-domain-the-server-does-not-render.test');");
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "precondition: the landing places its panel, every row a new node");
+      assert.equal(ctx.evaluate(icon(first) + ".getAttribute('data-harness-icon')"), "kept", "a row drawn from the same service keeps the icon already on the page");
+      assert.equal(ctx.evaluate(icon(second) + ".getAttribute('data-harness-icon')"), null, "a row whose name moved draws its own");
+      assert.equal(ctx.evaluate(icon(third) + ".getAttribute('data-harness-icon')"), null, "and so does a row whose icon's domain moved");
+    });
+  });
+
+  test("a placed panel's row draws its own icon where the image its service's row drew gave up on every address, so the addresses are tried again", async () => {
+
+    await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, , third ]) => {
+
+      const icon = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] .provider-display");
+
+      await moveWithSaveOut(ctx, third);
+      ctx.evaluate(icon(first) + ".setAttribute('data-harness-icon', 'gave up');");
+      ctx.evaluate(icon(first) + ".innerHTML = '<img style=\"display: none\">';");
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(ctx.evaluate(icon(first) + ".getAttribute('data-harness-icon')"), null, "the row draws its own");
+    });
+  });
+
   test("a drop during a hold a landing met settles what the rows show, and that save's landing places the panel", async () => {
 
     await withSavedList(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, second, third ]) => {

@@ -1756,8 +1756,9 @@ export function generateConfigSubtabScript(): string {
     "  };",
 
     /* The service list the server last accepted: the one the served panel carries as the page loads, and then the one each save that lands answers with. Every read of
-     * the accepted list goes through this record, here or through window.readSavedServiceOrder, and the rows and boxes are read only to compose the list a change
-     * saves. An empty record is the list a user has not chosen.
+     * the accepted list goes through this record, here or through window.readSavedServiceOrder, save the one a placed panel makes of its own list, because the panel
+     * is what the rows then show. The rows and boxes are read to compose the list a change saves and to carry an arrangement no save has carried over a placed
+     * panel. An empty record is the list a user has not chosen.
      */
     "  const servicesSection = document.querySelector('#channels-subtab-services .section');",
     "  const readPanelOrder = () => JSON.parse(servicesSection.querySelector('[data-service-order]').getAttribute('data-service-order'));",
@@ -1768,6 +1769,16 @@ export function generateConfigSubtabScript(): string {
     "  let acceptedServicesPanel = servicesSection.innerHTML;",
     "  let isPanelHeld = false;",
     "  let hasUnsavedArrangement = false;",
+
+    // A service row's icon element and what it was drawn from, the row's service and name with the element's domain and icon address, so a placed panel can tell a
+    // row that would draw the same icon again. An image that gave up on every address reads apart from one a new row would draw, so that row draws its own and
+    // tries the addresses again.
+    "  function iconOf(row) {",
+    "    const icon = row.querySelector('.provider-display');",
+    "    const gaveUp = icon.querySelector('img')?.style.display === 'none';",
+    "    const drawnFrom = [ row.getAttribute('data-tag'), row.getAttribute('data-name'), icon.getAttribute('data-domain'), icon.getAttribute('data-icon-url') ];",
+    "    return { icon, key: JSON.stringify([ ...drawnFrom, gaveUp ]) };",
+    "  }",
 
     /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, with a grip whose row has left the
      * ranked list its box, or the control of the same id, which the automatic-ranking switch is. A focus on a control the new panel does not hold, Save My Order or
@@ -1787,6 +1798,9 @@ export function generateConfigSubtabScript(): string {
      *
      * A panel carries the own-order count of its own render, which a panel a hold kept, or one put back after a failed save, can carry behind a count the page has
      * applied since, so the channel table writes the newest count over it as it lands.
+     *
+     * A new row takes the icon its service's row already drew wherever the panel would draw the same one, because every save's answer brings a whole panel and an
+     * image built again loads again, which shows as a flicker down the list with each change. A row whose name, domain or icon address moved draws its own.
      */
     "  function placeServicesPanel(html) {",
     "    acceptedServicesPanel = html;",
@@ -1798,11 +1812,13 @@ export function generateConfigSubtabScript(): string {
     "    const control = active?.getAttribute('data-service-control');",
     "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
+    "    const icons = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), iconOf).map(({ icon, key }) => [ key, icon ]));",
     "    servicesSection.innerHTML = html;",
     "    hasUnsavedArrangement &&= (readPanelOrder().length === 0);",
     "    if(hasUnsavedArrangement) { servicesList.show(kept); recountLeaveNotice(servicesSection, servicesList.order()); }",
     "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
+    "    for(const { icon, key } of rows.map(iconOf)) { if(icons.has(key)) icon.replaceWith(icons.get(key)); }",
     "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
     "    if(active) {",
     "      const controls = [ ...[ control, 'box' ].map((name) => row?.querySelector('[data-service-control=\"' + name + '\"]')), id && document.getElementById(id) ];",
@@ -1913,8 +1929,8 @@ export function generateConfigSubtabScript(): string {
     // something it discarded, was a change the tab shows ahead of the server: a list, a control or a settling list. Every other failure only releases a panel a
     // hold kept, for one reason: the panel last accepted then holds nothing the rows should go back to, because a failure carrying no change leaves them on the
     // list the server holds, and while no list is saved the server holds none, so a put-back could only discard an arrangement no save has carried, the one a
-    // failed first save sent among them. A panel an earlier landing left waiting for the failed save still lands at that release, around the arrangement, as
-    // any panel placed while no list is saved does.
+    // failed first save sent among them. A panel an earlier landing left waiting for the failed save still lands at that release, around an arrangement the
+    // user has made, as any panel placed while no list is saved does.
     "  function endSavesBehind(entry, outcome) {",
     "    const discarded = waitingSaves;",
     "    const isListSettling = Boolean(settlingOrder);",
