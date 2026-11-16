@@ -16,14 +16,13 @@ import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, cle
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
 import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
-import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, readFullscreenOwner,
-  restoreVideoFullscreen, tuneToChannel, validateVideoElement, verifyFullscreen, watchFullscreenChanges } from "../browser/video.ts";
+import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
+  validateVideoElement, verifyFullscreen } from "../browser/video.ts";
 import { emitStreamHealthChanged, projectSourceAttempts } from "./statusEmitter.ts";
-import { getCaptureImpairment, isLoginOnScreen, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
+import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import type { FullscreenRestore } from "../browser/video.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { captureCodecName } from "./codec.ts";
@@ -245,83 +244,24 @@ interface HeldDeliveryWindow {
  */
 type DeliveryWindow = HeldDeliveryWindow | OpenDeliveryWindow | WaitingDeliveryWindow;
 
-/**
- * What a fullscreen episode counts in every phase, from the first correction that answers a lost fullscreen chain to the episode's close.
- */
-interface FullscreenEpisodeTally {
-
-  // The corrections in the episode that took their tab hold, answering restored or failed.
-  readonly attempts: number;
-
-  // Whether the episode's first relapse has logged its line, which no later relapse repeats.
-  readonly relapsed: boolean;
-
-  // The failed attempts and the relapses in the episode, the count the back-off doubles on.
-  readonly setbacks: number;
-
-  // The clock instant of the episode's last stuck warning, or null before its first.
-  readonly stuckWarnedAt: Nullable<number>;
-}
-
-/**
- * A fullscreen episode that holds: the chain read whole when the episode entered this phase, and the episode waits out a minute of ticks before it closes, so a
- * site that undoes each fix inside that minute meets the back-off rather than a fresh episode.
- */
-interface HoldingFullscreenEpisode extends FullscreenEpisodeTally {
-
-  // The tick from which a steady reading of the whole chain closes the episode.
-  readonly closeAtTick: number;
-
-  // What the hold began on, which picks the close's line: a correction's fix, or the chain coming back without one.
-  readonly origin: "chain" | "correction";
-
-  readonly phase: "holding";
-}
-
-/**
- * A fullscreen episode that is trying: its last attempt failed or its hold met a loss, and its next attempt waits on the back-off.
- */
-interface TryingFullscreenEpisode extends FullscreenEpisodeTally {
-
-  readonly phase: "trying";
-
-  // The tick from which a trigger may correct again.
-  readonly retryAtTick: number;
-}
-
-/**
- * The fullscreen correction's episode: holding while the chain it restored waits out its minute, or trying while it waits on the back-off. Each transition
- * replaces the record, so a reading that finds the record it started with knows nothing moved the episode in between.
- */
-type FullscreenEpisode = HoldingFullscreenEpisode | TryingFullscreenEpisode;
-
 /* MonitorDeps is the cross-module collaborator set the monitor reaches other layers through: the capture-impairment read the recovery ladder consults before offering tab
- * replacement, the window-visibility sync, and the fullscreen correction's collaborators - the login check every take of the shared window's selection reads, which
- * holds a correction off while a login is on screen, the fullscreen chain read a steady tick takes, the correction that restores the chain, and the enrollment that
- * hears the page's own fullscreen changes. The window-visibility sync settles the shared window after each monitor action that can restore it: a page-navigation
- * recovery on every exit, a tab replacement that failed while its stream continues, and a fullscreen correction that took the tab hold, and after the native
- * fallback's deferred revert as well. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in
- * streaming/setup.ts and VideoTuneDeps in browser/video.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while
- * production uses the real defaultMonitorDeps built from the functions this module already imports. The impairment read belongs here for a reason of its own: a
- * replacement starts a fresh capture, so whether one can succeed is a fact about the browser, and injecting the read is what lets a test drive the ladder's availability
- * decision without a live Chrome. The correction's collaborators belong here for the same reason: each reaches a live page, a tab hold or the login session, and
- * injecting them is what lets a test drive an episode through its every transition. The set carries the library's Clock as one of its members: every grace window, every
- * navigation and segment mark, every recovery instant, and the tick's own cadence read it, so production wires the system clock while a test wires a virtual clock and
- * drives the monitor's whole timeline from one advance.
+ * replacement, and the window-visibility sync. The window-visibility sync settles the shared window after each monitor action that can restore it: a page-navigation
+ * recovery on every exit and a tab replacement that failed while its stream continues, each of which loads a page, and after the native fallback's deferred revert
+ * as well. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in streaming/setup.ts and VideoTuneDeps in browser/video.ts, so a test can
+ * substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real defaultMonitorDeps built from the functions this
+ * module already imports. The impairment read belongs here for a reason of its own: a replacement starts a fresh capture, so whether one can succeed is a fact about
+ * the browser, and injecting the read is what lets a test drive the ladder's availability decision without a live Chrome. The set carries the library's Clock as one
+ * of its members: every grace window, every navigation and segment mark, every recovery instant, and the tick's own cadence read it, so production wires the system
+ * clock while a test wires a virtual clock and drives the monitor's whole timeline from one advance.
  */
 export interface MonitorDeps {
 
   readonly clock: Clock;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
-  readonly isLoginOnScreen: typeof isLoginOnScreen;
-  readonly readFullscreenOwner: typeof readFullscreenOwner;
-  readonly restoreVideoFullscreen: typeof restoreVideoFullscreen;
   readonly syncWindowVisibility: typeof syncWindowVisibility;
-  readonly watchFullscreenChanges: typeof watchFullscreenChanges;
 }
 
-const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, isLoginOnScreen, readFullscreenOwner, restoreVideoFullscreen,
-  syncWindowVisibility, watchFullscreenChanges };
+const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, syncWindowVisibility };
 
 /* The reason each way the monitor gives up on a source names, keyed by the ending it hands the stream's owner. A termination names it in the stream's end line, so
  * the log says which failure ended each stream, and the endings that share a reason read it from one entry.
@@ -551,10 +491,6 @@ export function releaseRelayState(entry: StreamRegistryEntry): void {
  * exhausted round and every other round giving up on the source with the limit's ending, while a page navigation's limit gives up on the source only when the
  * owner's answer says it ends the source, and otherwise fails the navigation as any failed navigation does.
  *
- * The fullscreen correction: on a profile whose sequence requests the video's fullscreen, the monitor restores the fullscreen chain that sequence set up when a
- * site takes it or it drops out, at once on the page's own fullscreen change and on the steady ticks as the backstop, each episode's later attempts waiting on a
- * back-off that slows to about one a minute.
- *
  * The returned cleanup function should be called when the stream ends to stop monitoring and release resources.
  *
  * @param page - The Puppeteer page object.
@@ -565,11 +501,10 @@ export function releaseRelayState(entry: StreamRegistryEntry): void {
  * @param streamInfo - Stream metadata for status updates.
  * @param callbacks - The stream owner's hand-offs: the ending that gives up on the source, the optional delivered-size recorder, the optional word that the source
  *                    struggles or recovered, the optional answer to a page navigation's limit screen, and the optional tab replacement.
- * @param deps - The injected browser-boundary collaborators; defaults to defaultMonitorDeps. Threaded so a test drives the ladder's availability decision, the
- *               window sync and the fullscreen correction without a live Chrome.
+ * @param deps - The injected browser-boundary collaborators; defaults to defaultMonitorDeps. Threaded so a test drives the ladder's availability decision and the
+ *               window sync without a live Chrome.
  * @returns A MonitorHandle exposing the live recovery metrics (getMetrics), whether a delivery window that clears the stuck-round tally is open
- *          (deliveryWindowOpen), the held tab's freeze check (holdReadyTab), and a self-contained dispose that stops the monitor's polling interval and removes
- *          its enrollment in the page's fullscreen watch.
+ *          (deliveryWindowOpen), the held tab's freeze check (holdReadyTab), and a self-contained dispose that stops the monitor's polling interval.
  */
 export function monitorPlaybackHealth(
   page: Page,
@@ -599,16 +534,15 @@ export function monitorPlaybackHealth(
 
   /* How many ticks pass between capture-surface re-affirmations, and the count of ticks since this stream's monitor started. Thirty ticks is about a minute at the
    * default cadence, which is the resolution the catch-all is aiming for: fast enough that no disturbance survives long in a recording, slow enough that the
-   * command costs nothing measurable next to the health reads the same tick performs. The count is also the timeline the fullscreen correction's back-off, an
-   * episode's hold and the page metrics read are measured on, so each pauses with the ticks while a recovery runs.
+   * command costs nothing measurable next to the health reads the same tick performs. The count is also the timeline the page metrics read is measured on, so it
+   * pauses with the ticks while a recovery runs.
    */
   const SURFACE_REAFFIRM_TICK_INTERVAL = 30;
 
   let reaffirmTickCounter = 0;
 
-  /* A minute of ticks at this stream's own cadence, read once from the stream's settings. The fullscreen correction's back-off caps at it, an episode holds for
-   * it before it closes, and the reinforcement counts it as its stuck onset, so each is about a minute at any monitor interval rather than a fixed count of ticks
-   * whose length the interval sets.
+  /* A minute of ticks at this stream's own cadence, read once from the stream's settings. The reinforcement counts it as its stuck onset, so the onset is about a
+   * minute at any monitor interval rather than a fixed count of ticks whose length the interval sets.
    */
   const MINUTE_OF_TICKS = Math.ceil(60000 / streamInfo.settings.monitorInterval);
 
@@ -631,20 +565,9 @@ export function monitorPlaybackHealth(
   // so nothing resets it.
   let objectHeapWarnedPage: Nullable<Page> = null;
 
-  // How long a stuck warning waits to repeat while its problem lasts, the correction's and the reinforcement's alike, so a problem that lasts is still reported
-  // without a warning on every capped attempt.
+  // How long the reinforcement's stuck warning waits to repeat while its problem lasts, so a problem that lasts is still reported without a warning on every
+  // attempt.
   const STUCK_WARNING_REPEAT_MS = 900000;
-
-  /* The fullscreen correction's dispatch: idle, a correction running, or a correction running with a fullscreen change heard during it, which earns one re-run
-   * once it ends. Written only by correctFullscreen and its dispatch's finally.
-   */
-  let fullscreenDispatch: "idle" | "rerun" | "running" = "idle";
-
-  // The fullscreen episode in progress, or null while no lost fullscreen is being answered.
-  let fullscreenEpisode: Nullable<FullscreenEpisode> = null;
-
-  // The remover of this monitor's enrollment in its page's fullscreen watch, or null while nothing is enrolled.
-  let removeFullscreenWatch: Nullable<() => void> = null;
 
   // The video's currentTime from the previous check. Used to detect whether the video is progressing. Null on first check since we have no previous value.
   let lastTime: Nullable<number> = null;
@@ -1271,7 +1194,7 @@ export function monitorPlaybackHealth(
 
         /* The replacement did not take, but the stream continues un-terminated - and because nothing was disposed before the swap, what it continues on is the
          * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy. The replacement's exhaustion already
-         * settled the presentation the attempt's fullscreen sequence may have restored.
+         * settled the presentation the attempt's page load may have restored.
          *
          * The restore is correct in both entry conditions. A proxy that is still healthy simply resumes. A proxy that had already stopped itself on its error
          * threshold re-triggers this fallback on a later tick - deliberately: the grace window throttles each cycle and the circuit breaker bounds the count, so a
@@ -1481,11 +1404,10 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Resets the failure and retry counters to zero, clears the buffering timer and the failure's start, and makes a trying fullscreen episode's retry due, so a fresh
-   * page or document is corrected at its first steady tick and times any buffering or failure from its own first tick rather than from one the page before it saw.
-   * Called by a tab replacement's success, by each page navigation's success, and by the sustained-healthy reset, to give the stream a fresh start. It leaves the
-   * reinforcement's stuck-warning stamp, so a problem that lasts across a recovery still warns only on its repeat, and a holding episode's minute, so a hold carries
-   * across the recovery and the fresh page's steady ticks finish it; the episode itself carries across in every phase.
+   * Resets the failure and retry counters to zero and clears the buffering timer and the failure's start, so a fresh page or document times any buffering or failure
+   * from its own first tick rather than from one the page before it saw. Called by a tab replacement's success, by each page navigation's success, and by the
+   * sustained-healthy reset, to give the stream a fresh start. It leaves the reinforcement's stuck-warning stamp, so a problem that lasts across a recovery still
+   * warns only on its repeat.
    */
   function resetRecoveryCounters(): void {
 
@@ -1497,11 +1419,6 @@ export function monitorPlaybackHealth(
     recoveryState.pauseCount = 0;
     recoveryState.stallCount = 0;
     videoNotFoundCount = 0;
-
-    if(fullscreenEpisode?.phase === "trying") {
-
-      fullscreenEpisode = { ...fullscreenEpisode, retryAtTick: reaffirmTickCounter };
-    }
   }
 
   /**
@@ -1609,17 +1526,14 @@ export function monitorPlaybackHealth(
 
   /**
    * Stops the monitoring interval. Pairs the operations that must always happen together: setting intervalCleared so any in-flight async tick short-circuits at
-   * its next stop check, clearing the interval so no further ticks fire, removing the monitor's enrollment in its page's fullscreen watch so a fullscreen
-   * change on the page dispatches nothing for a stopped monitor, and disarming the held tab's freeze check, so a resuming reading moves no stream. Every path that
-   * stops the monitor - the tick's own guards, each ending that gives up on the source, and dispose() - routes through here, so a stopped monitor can never look
-   * un-stopped to a resuming await, which would go on to act on a stream that has already been terminated.
+   * its next stop check, clearing the interval so no further ticks fire, and disarming the held tab's freeze check, so a resuming reading moves no stream. Every
+   * path that stops the monitor - the tick's own guards, each ending that gives up on the source, and dispose() - routes through here, so a stopped monitor can
+   * never look un-stopped to a resuming await, which would go on to act on a stream that has already been terminated.
    */
   function stopMonitoring(): void {
 
     intervalCleared = true;
     interval[Symbol.dispose]();
-    removeFullscreenWatch?.();
-    removeFullscreenWatch = null;
     heldTabFreeze = null;
   }
 
@@ -1704,9 +1618,9 @@ export function monitorPlaybackHealth(
 
   /**
    * Applies successful tab replacement state. Updates page and context references, clears the retired page's crash and arms the crash answer on the fresh page,
-   * moves the fullscreen watch's enrollment to the fresh page, resets all failure/escalation state for the fresh tab, and records the replacement as awaiting its
-   * capture's delivery window, whose holding confirms the recovery. Consolidated here so executeTabReplacement's success path is one, whichever attempt produced
-   * the result: its attempt helper answers a handler's throw as a failed attempt, so a result reaches this one path alone.
+   * resets all failure/escalation state for the fresh tab, and records the replacement as awaiting its capture's delivery window, whose holding confirms the
+   * recovery. Consolidated here so executeTabReplacement's success path is one, whichever attempt produced the result: its attempt helper answers a handler's
+   * throw as a failed attempt, so a result reaches this one path alone.
    * @param result - The successful tab replacement result containing the new page and context.
    * @param round - The round the replacement's trigger began, which fails if the fresh capture's window has not held before the next replacement or its death.
    */
@@ -1717,13 +1631,6 @@ export function monitorPlaybackHealth(
     rendererCrashed = false;
 
     watchPageCrash();
-
-    // The fresh page's fullscreen changes report here from now on, and the retired page's no longer do. Nothing runs at the move: the replacement still holds
-    // the recovery flag, and the fresh page's first steady tick reads its chain.
-    if(profile.useRequestFullscreen) {
-
-      watchPageFullscreen();
-    }
 
     const settledAt = deps.clock.now();
 
@@ -2037,8 +1944,8 @@ export function monitorPlaybackHealth(
       return { outcome: "terminated" };
     }
 
-    /* A replacement that failed can still have run a fullscreen sequence in the shared window, which restores a minimized window, and its stream continues, so no
-     * termination pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place that settles the window
+    /* A replacement that failed can still have loaded a page in the shared window, which restores a minimized window, and its stream continues, so no termination
+     * pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place that settles the window
      * after a failed replacement. A terminated stream is settled by its termination instead. The warning that the stream continues lives here too, because this is
      * the one outcome that leaves it continuing: the breaker's trip, the net and the stuck-round end above each end it.
      */
@@ -2324,8 +2231,8 @@ export function monitorPlaybackHealth(
    * 4. Validates the video element exists and is accessible
    * 5. Only returns success if all validations pass
    *
-   * Every exit settles the shared window afterwards, because the tune after the navigation can run a fullscreen sequence, which restores a minimized window, and a
-   * recovery that failed may have run one too.
+   * Every exit settles the shared window afterwards, because the navigation loads a page, which restores a minimized window, and a recovery that failed may have
+   * loaded one too.
    *
    * A stream limit screen the tune meets fails the navigation, and the stream's owner answers whether it also ends the source. When it does, the monitor stops and
    * gives up on the source with the limit's ending, writing no line of its own beyond the failed tune's warning, and every caller's stop check after its await
@@ -3293,8 +3200,7 @@ export function monitorPlaybackHealth(
       // Levels 1-2: In-page recovery via ensurePlayback().
       if(recoveryState.escalationLevel <= 2) {
 
-        await ensurePlayback(currentPage, currentContext, profile,
-          { clock: deps.clock, recoveryLevel: recoveryState.escalationLevel, skipNativeFullscreen: true });
+        await ensurePlayback(currentPage, currentContext, profile, { clock: deps.clock, recoveryLevel: recoveryState.escalationLevel });
 
         // The stream can terminate while ensurePlayback runs. A resumption after the monitor stopped applies none of the settlement below - the source-reload
         // mark, the discontinuity, the grace window, the resolution reset. Returning true is what makes the caller exit the tick immediately.
@@ -3409,214 +3315,14 @@ export function monitorPlaybackHealth(
     }
   }
 
-  // The fullscreen correction.
-
   /**
-   * Whether a fullscreen correction may run now: not once the monitor has stopped, not while a recovery runs, which can raise the video or reload its page under
-   * a correction, not while a login session is on screen, whose view a tab hold would take the shared window from, and not while the registry holds the stream as
-   * native, which has no capture to restore. Every trigger reads it, and each correction asks it again right before its tab hold.
-   * @returns True when a correction may run.
-   */
-  function mayCorrect(): boolean {
-
-    return !intervalCleared && !recoveryState.inProgress && !deps.isLoginOnScreen() && (getStream(streamInfo.numericStreamId)?.identity.mode !== "native");
-  }
-
-  /**
-   * The one rule every stuck warning follows, the correction's and the reinforcement's alike: a warning is due when none stands, or when the one that stands is
-   * at least STUCK_WARNING_REPEAT_MS old.
+   * The rule the reinforcement's stuck warning follows: a warning is due when none stands, or when the one that stands is at least STUCK_WARNING_REPEAT_MS old.
    * @param warnedAt - The clock instant of the last warning, or null when none stands.
    * @returns True when the warning is due.
    */
   function isStuckWarningDue(warnedAt: Nullable<number>): boolean {
 
     return (warnedAt === null) || ((deps.clock.now() - warnedAt) >= STUCK_WARNING_REPEAT_MS);
-  }
-
-  /**
-   * Sets an episode back, for a correction that took its tab hold and restored nothing, or for a hold the site undid. Each setback doubles the back-off before the
-   * next attempt, up to a minute of ticks, and a setback whose back-off is at that cap warns that the episode is stuck when the warning is due.
-   * @param tally - The tallies of the episode the setback lands on, its attempts already counted.
-   * @returns The episode, trying, its retry due once the back-off has passed.
-   */
-  function setBackFullscreenEpisode(tally: FullscreenEpisodeTally): TryingFullscreenEpisode {
-
-    const setbacks = tally.setbacks + 1;
-    const backoff = Math.min(2 ** (setbacks - 1), MINUTE_OF_TICKS);
-
-    let stuckWarnedAt = tally.stuckWarnedAt;
-
-    if((backoff === MINUTE_OF_TICKS) && isStuckWarningDue(stuckWarnedAt)) {
-
-      LOG.warn("PrismCast still could not keep the fullscreen on the video after %d attempts.", tally.attempts);
-
-      stuckWarnedAt = deps.clock.now();
-    }
-
-    return { attempts: tally.attempts, phase: "trying", relapsed: tally.relapsed, retryAtTick: reaffirmTickCounter + backoff, setbacks, stuckWarnedAt };
-  }
-
-  /**
-   * Notes a correction's answer on the episode. A correction that declined or was not needed moves nothing, so a trying episode's retry stays due. A fix opens an
-   * episode, or ends a trying one's attempts, holding for a minute of ticks; a failure opens an episode, or counts another attempt in a trying one, as a setback.
-   * @param restore - The correction's answer.
-   */
-  function noteFullscreenRestore(restore: FullscreenRestore): void {
-
-    // A correction runs only while no episode holds, so an answer never meets a holding episode, and one that did would leave it as it is.
-    if(fullscreenEpisode?.phase === "holding") {
-
-      return;
-    }
-
-    const tally: FullscreenEpisodeTally = fullscreenEpisode ?? { attempts: 0, relapsed: false, setbacks: 0, stuckWarnedAt: null };
-    const attempts = tally.attempts + 1;
-
-    switch(restore.result) {
-
-      case "declined":
-      case "not-needed": {
-
-        return;
-      }
-
-      case "restored": {
-
-        if(!fullscreenEpisode) {
-
-          if(restore.cause === "other") {
-
-            LOG.info("The site took over the fullscreen, so PrismCast gave it back to the video.");
-          } else {
-
-            LOG.info("The video dropped out of fullscreen, so PrismCast made it fullscreen again.");
-          }
-        }
-
-        fullscreenEpisode = { attempts, closeAtTick: reaffirmTickCounter + MINUTE_OF_TICKS, origin: "correction", phase: "holding", relapsed: tally.relapsed,
-          setbacks: tally.setbacks, stuckWarnedAt: tally.stuckWarnedAt };
-
-        return;
-      }
-
-      case "failed": {
-
-        if(!fullscreenEpisode) {
-
-          if(restore.cause === "other") {
-
-            LOG.info("The site took over the fullscreen, and PrismCast could not give it back to the video. It will keep trying.");
-          } else {
-
-            LOG.info("The video dropped out of fullscreen, and PrismCast could not make it fullscreen again. It will keep trying.");
-          }
-        }
-
-        fullscreenEpisode = setBackFullscreenEpisode({ ...tally, attempts });
-
-        return;
-      }
-    }
-  }
-
-  /**
-   * Closes a holding episode whose minute has passed on a steady reading of the whole chain. A hold the chain began on its own reports the video's return, a
-   * correction's fix after more than one attempt reports the attempts it took, and a first-attempt fix, already reported when it landed, adds nothing; every
-   * close then logs at debug, so a watch of the episode ends on an event.
-   * @param episode - The holding episode to close.
-   */
-  function closeFullscreenEpisode(episode: HoldingFullscreenEpisode): void {
-
-    const plural = (episode.attempts === 1) ? "" : "s";
-
-    if(episode.origin === "chain") {
-
-      LOG.info("The video has the fullscreen again after %d attempt%s.", episode.attempts, plural);
-    } else if(episode.attempts > 1) {
-
-      LOG.info("PrismCast gave the fullscreen back to the video after %d attempts.", episode.attempts);
-    }
-
-    LOG.debug("browser:video", "The video held the fullscreen for a minute, so the episode closed after %d attempt%s.", episode.attempts, plural);
-
-    fullscreenEpisode = null;
-  }
-
-  /**
-   * Runs a fullscreen correction when the episode allows one: at once for a loss with no episode open, never while an episode holds, since the steady ticks
-   * judge its chain, and in a trying episode only from its retryAtTick on. One correction runs at a time; a fullscreen change heard while one runs earns a
-   * single re-run once it ends, judged by the episode as it then stands, and any other trigger meanwhile is dropped, the next steady tick reading the chain
-   * again. The correction runs in the stream's context and is never awaited, and its answer is noted only while the monitor still runs and the page it
-   * corrected is still the monitored one.
-   * @param trigger - What asked for the correction: the page's own fullscreen change, the monitor's start, or a steady tick that read the chain broken.
-   */
-  function correctFullscreen(trigger: "change" | "start" | "tick"): void {
-
-    if(!mayCorrect()) {
-
-      return;
-    }
-
-    if(fullscreenDispatch !== "idle") {
-
-      if(trigger === "change") {
-
-        fullscreenDispatch = "rerun";
-      }
-
-      return;
-    }
-
-    if((fullscreenEpisode?.phase === "holding") || ((fullscreenEpisode?.phase === "trying") && (reaffirmTickCounter < fullscreenEpisode.retryAtTick))) {
-
-      return;
-    }
-
-    fullscreenDispatch = "running";
-
-    const targetPage = currentPage;
-
-    void runWithStreamContext(streamContext, async (): Promise<void> => {
-
-      try {
-
-        const restore = await deps.restoreVideoFullscreen(currentPage, currentContext, selectorType, (): boolean => mayCorrect() && (currentPage === targetPage));
-
-        // A correction that took the tab hold requested the video's fullscreen, which restores a minimized window, so the window is settled whether or not the
-        // monitor still runs. A correction that declined or had nothing to do raised nothing.
-        if((restore.result === "failed") || (restore.result === "restored")) {
-
-          void deps.syncWindowVisibility();
-        }
-
-        if(!intervalCleared && (targetPage === currentPage)) {
-
-          noteFullscreenRestore(restore);
-        }
-      } catch(error) {
-
-        LOG.debug("browser:video", "The fullscreen correction could not run: %s.", formatError(error));
-      } finally {
-
-        const rerun = fullscreenDispatch === "rerun";
-
-        fullscreenDispatch = "idle";
-
-        if(rerun) {
-
-          correctFullscreen("change");
-        }
-      }
-    });
-  }
-
-  /**
-   * Enrolls this monitor for the current page's fullscreen changes, removing its enrollment on the page it watched before.
-   */
-  function watchPageFullscreen(): void {
-
-    removeFullscreenWatch?.();
-    removeFullscreenWatch = deps.watchFullscreenChanges(currentPage, (): void => correctFullscreen("change"));
   }
 
   /**
@@ -3675,86 +3381,6 @@ export function monitorPlaybackHealth(
         }
       });
     });
-  }
-
-  /**
-   * The backstop: a steady tick's reading of the fullscreen chain, and the move it makes on the episode. The read runs inside the recovery grace too, on the
-   * confirmation probe's bound, so a hung ancestor holds a tick no longer than a probe would. A correction that is running when the tick arrives, or that starts
-   * while the read is pending, owns the episode, so the tick then reads or applies nothing.
-   *
-   * A holding episode closes on a reading of the whole chain once its minute has passed, and a loss read while it holds is a relapse that sets it back, unless the
-   * loss lands inside the recovery grace, where it is the recovery's doing and is corrected at once with no setback. A trying episode whose chain came back without
-   * a correction holds on its own. A loss read with no episode open, or in a trying episode, asks for a correction, which the episode's own rules then judge. A
-   * read that answers nothing moves nothing.
-   * @param withinRecoveryGrace - Whether the tick is inside the post-recovery grace window.
-   * @returns Whether the tick's styling re-apply may run: not while a correction runs or overtook the read, and not on a broken chain a correction can answer,
-   *          where a raise over another element restores nothing and a re-apply counted there would double the stuck warning. A chain that dropped out while no
-   *          correction can be dispatched, a login on screen holding them off, lets the re-apply run, because nothing else keeps that video filling the viewport
-   *          until a correction can run again; a chain another element holds keeps it off even then.
-   */
-  async function readFullscreenChain(withinRecoveryGrace: boolean): Promise<boolean> {
-
-    // The dispatch is read through a function at each check, because a correction can start while the read below is pending.
-    const correctionRunning = (): boolean => fullscreenDispatch !== "idle";
-
-    if(correctionRunning()) {
-
-      return false;
-    }
-
-    // Each transition replaces the episode's record, so finding the same record after the read means no correction moved the episode, its attempts included.
-    const episode = fullscreenEpisode;
-    const owner = await deps.readFullscreenOwner(currentContext, selectorType, { clock: deps.clock, timeoutMs: UNRESPONSIVE_PROBE_TIMEOUT });
-
-    if(correctionRunning() || (fullscreenEpisode !== episode)) {
-
-      return false;
-    }
-
-    if(owner === null) {
-
-      return true;
-    }
-
-    if(owner === "video") {
-
-      if((episode?.phase === "holding") && (reaffirmTickCounter >= episode.closeAtTick)) {
-
-        closeFullscreenEpisode(episode);
-      } else if(episode?.phase === "trying") {
-
-        fullscreenEpisode = { attempts: episode.attempts, closeAtTick: reaffirmTickCounter + MINUTE_OF_TICKS, origin: "chain", phase: "holding",
-          relapsed: episode.relapsed, setbacks: episode.setbacks, stuckWarnedAt: episode.stuckWarnedAt };
-      }
-
-      return true;
-    }
-
-    if(episode?.phase !== "holding") {
-
-      correctFullscreen("tick");
-
-      return (owner === "none") && !mayCorrect();
-    }
-
-    if(withinRecoveryGrace) {
-
-      fullscreenEpisode = { attempts: episode.attempts, phase: "trying", relapsed: episode.relapsed, retryAtTick: reaffirmTickCounter, setbacks: episode.setbacks,
-        stuckWarnedAt: episode.stuckWarnedAt };
-
-      correctFullscreen("tick");
-
-      return false;
-    }
-
-    if(!episode.relapsed) {
-
-      LOG.info("The site keeps taking the fullscreen back, so PrismCast will retry more slowly.");
-    }
-
-    fullscreenEpisode = setBackFullscreenEpisode({ ...episode, relapsed: true });
-
-    return false;
   }
 
   /**
@@ -4179,13 +3805,9 @@ export function monitorPlaybackHealth(
         }
 
         /* A steady tick: playback progressing and ready, neither paused, errored nor ended. The readyState guard prevents false positives during momentary
-         * readyState dips where the reads below cannot find a ready video even though the video layout has not changed. On a profile whose sequence requests the
-         * video's fullscreen, a steady tick reads the fullscreen chain that sequence set up, inside the recovery grace too, and moves the fullscreen episode on
-         * what it reads; a tick that finds a correction running, or a chain read broken, leaves the styling below alone, unless the chain dropped out while no
-         * correction can be dispatched.
+         * readyState dips where the reads below cannot find a ready video even though the video layout has not changed.
          */
         const isSteady = isProgressing && !state.paused && !state.error && !state.ended && (state.readyState >= 3);
-        const chainAllowsStyling = (isSteady && profile.useRequestFullscreen) ? await readFullscreenChain(withinRecoveryGrace) : true;
 
         /* Fullscreen reinforcement. Some streaming sites (notably Hulu) revert the video to a mini-player or PiP layout in response to browser state changes such as
          * window minimization or visibility events. Because the video continues playing normally in the smaller frame, no existing recovery condition is triggered - the
@@ -4193,11 +3815,14 @@ export function monitorPlaybackHealth(
          * the viewport on every steady tick outside the recovery grace and re-apply CSS fullscreen styling when it shrinks. The response is graduated: basic CSS
          * first (sufficient for well-behaved sites like Hulu), escalating to !important priority only if basic styles don't hold by the next tick, and warning
          * once the attempts reach the stuck onset, a minute of ticks, and again only on the stuck warning's repeat while the problem lasts. A null return from
-         * verifyFullscreen() indicates the check was inconclusive (e.g. context destroyed) and is ignored.
+         * verifyFullscreen() indicates the check was inconclusive (e.g. context destroyed) and is ignored. For a video in a frame, the check and the re-apply each
+         * walk the iframe elements on the way up, on the monitor's clock and the read bound the tick's health read runs on, so a hung ancestor ends the tick the
+         * way a hung health read does.
          */
-        if(isSteady && !withinRecoveryGrace && chainAllowsStyling) {
+        if(isSteady && !withinRecoveryGrace) {
 
-          const isFullscreen = await verifyFullscreen(currentContext, selectorType);
+          const stylingBound = { clock: deps.clock };
+          const isFullscreen = await verifyFullscreen(currentContext, selectorType, stylingBound);
 
           if(isFullscreen === false) {
 
@@ -4222,7 +3847,7 @@ export function monitorPlaybackHealth(
               fullscreenReapplyWarnedAt = deps.clock.now();
             }
 
-            await applyVideoStyles(currentContext, selectorType, useImportant);
+            await applyVideoStyles(currentContext, selectorType, useImportant, stylingBound);
           } else if(isFullscreen) {
 
             fullscreenReapplyWarnedAt = null;
@@ -4465,20 +4090,10 @@ export function monitorPlaybackHealth(
     }));
   }, streamInfo.settings.monitorInterval, { repeat: true });
 
-  /* On a profile whose sequence requests the video's fullscreen, the page's own fullscreen changes reach the correction from here on, and one correction runs at
-   * once for a loss that landed during the tune. They come after the interval, so every declaration a change's handler reads exists by the time it can run.
-   */
-  if(profile.useRequestFullscreen) {
-
-    watchPageFullscreen();
-    correctFullscreen("start");
-  }
-
   watchPageCrash();
 
-  /* The monitor's teardown: mark the interval cleared (so any in-flight async tick short-circuits), clear it, and remove the fullscreen watch's enrollment, all
-   * through stopMonitoring. Self-contained - it owns the interval and that enrollment, and nothing else. Defined as a const so it is exposed as dispose() and as
-   * [Symbol.dispose].
+  /* The monitor's teardown: mark the interval cleared (so any in-flight async tick short-circuits) and clear it, through stopMonitoring. Self-contained - it owns
+   * the interval, and nothing else. Defined as a const so it is exposed as dispose() and as [Symbol.dispose].
    */
   const dispose = (): void => {
 

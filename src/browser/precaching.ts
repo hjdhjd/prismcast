@@ -2516,7 +2516,7 @@ export async function withBackgroundPage<T>({ discoveryOverlay = false, holdMs, 
     signal?.addEventListener("abort", onAbort, { once: true });
 
     // The walk is a lifecycle transition, so the window-visibility policy settles the shared window before the work begins, and a window restored since the last
-    // pass, by a user or by a player entering fullscreen, is not left on screen for as long as the work runs. The pass follows the open, which can renew the shared
+    // pass, by a user or by a page load, is not left on screen for as long as the work runs. The pass follows the open, which can renew the shared
     // window. A plain page the open lapses into can come up in a window of its own, which the pass does not reach, and it stays where Chrome put it.
     await deps.syncWindowVisibility();
 

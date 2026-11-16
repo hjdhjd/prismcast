@@ -24,7 +24,7 @@ import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, s
 import { getAuthDomainForChannel, getChannelServiceLabel, getServiceDisplayName, getSourceLabel, hasPredefinedSuffix } from "../config/services.ts";
 import { getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
-import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
+import { initializePlayback, injectVideoSelector, muteExistingVideos, navigateToPage } from "../browser/video.ts";
 import { isPageGiveUp, isPageWaitError } from "../browser/pageWait.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
@@ -831,17 +831,16 @@ function disposePage(page: Page): void {
 /* CreatePageWithCaptureDeps is the cross-module collaborator set createPageWithCapture composes on at the browser boundary: the shared-browser accessor, the capture
  * acquisition, and the overlay-handling poll the static-capture branch fires. It is injected as a default parameter, mirroring VideoTuneDeps in browser/video.ts and
  * PrecachingDeps in browser/precaching.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real
- * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: a player's
- * fullscreen sequence restores the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe that
- * ordering without a real window. emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it,
- * and the ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue
+ * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the tune's page
+ * load restores the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe that ordering
+ * without a real window. emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it, and
+ * the ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue
  * that closes the establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as
- * small as the pipeline it drives. So is the fullscreen watch, installed beside the activation heal on a page whose profile requests the video's fullscreen, which is how
- * the stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the stream page's event logging installed beside them, whose listeners a
- * hand-built page double then need not carry. So is the page creation itself, which runs through the tab-selection module rather than a bare browser call, so a test
- * observes that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The managed-page registration (registerManagedPage,
- * unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the remaining direct calls are reached through the
- * page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the library's Clock port.
+ * small as the pipeline it drives. So is the stream page's event logging installed beside them, whose listeners a hand-built page double then need not carry. So is the
+ * page creation itself, which runs through the tab-selection module rather than a bare browser call, so a test observes that the capture page is asked for through
+ * that primitive rather than opened wherever Chrome would put it. The managed-page registration (registerManagedPage, unregisterManagedPage) stays a direct import
+ * because it mutates an in-process page set and needs no substitution; the remaining direct calls are reached through the page double itself or are not exercised on
+ * the paths the tests drive. This is the collaborator-injection form of the library's Clock port.
  */
 export interface CreatePageWithCaptureDeps {
 
@@ -854,7 +853,6 @@ export interface CreatePageWithCaptureDeps {
   readonly emulateCaptureSurface: typeof emulateCaptureSurface;
   readonly getCurrentBrowser: typeof getCurrentBrowser;
   readonly installActivationHeal: typeof installActivationHeal;
-  readonly installFullscreenWatch: typeof installFullscreenWatch;
   readonly installStreamPageLogging: typeof installStreamPageLogging;
   readonly openSharedWindowTab: typeof openSharedWindowTab;
   readonly reaffirmCaptureSurface: typeof reaffirmCaptureSurface;
@@ -863,8 +861,8 @@ export interface CreatePageWithCaptureDeps {
 }
 
 const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure,
-  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installFullscreenWatch, installStreamPageLogging, openSharedWindowTab, reaffirmCaptureSurface,
-  startOverlayHandling, syncWindowVisibility };
+  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installStreamPageLogging, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling,
+  syncWindowVisibility };
 
 /**
  * Answers the first-tune reload option an establishment hands its tune, without the bound establishChannelPlayback states. A tab replacement takes none, because
@@ -993,17 +991,11 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
   // Hold an ad SDK's config retries beside it, so a loop behind a DNS filter cannot grow the renderer's heap until it crashes.
   await installAdRetryHold(page);
 
-  // Install the tab-activation heal alongside it, before capture is acquired, so the page is enrolled and carries its listener from its first document onward:
-  // whichever way this tab becomes the selected one, the capture's composition moves back to the emulated surface about a second later.
+  // Install the tab-activation heal alongside it, before capture is acquired, so the page carries its listener from its first document onward: when a user's
+  // click selects this tab, the capture's composition moves back to the emulated surface about a second later.
   await deps.installActivationHeal(page);
 
-  // Install the fullscreen watch beside it on a profile whose sequence requests the video's fullscreen, because only those pages have a fullscreen to restore.
-  if(profile.useRequestFullscreen) {
-
-    await deps.installFullscreenWatch(page);
-  }
-
-  // Install the stream page's event logging beside them. The establishment runs in its stream's context, which the install binds each handler to, so whatever the
+  // Install the stream page's event logging beside it. The establishment runs in its stream's context, which the install binds each handler to, so whatever the
   // page hits from here on logs under this stream's prefix.
   deps.installStreamPageLogging(page);
 
@@ -1311,15 +1303,13 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
     throw error;
   }
 
-  /* Both establishment branches join here, which is why the re-affirmation sits at this point: a tune of a fullscreen-activating profile selects this tab for its
-   * fullscreen sequence and hands the selection back, or, while a login is on screen, styles the video without taking the selection at all. Re-issuing the page's
-   * own declared metrics is what leaves the capture composing the emulated surface rather than the window's fitted view of it, whatever the establishment did
-   * with the selection.
+  /* Both establishment branches join here, which is why the re-affirmation sits at this point: re-issuing the page's own declared metrics is what leaves the
+   * capture composing the emulated surface rather than the window's fitted view of it, whatever became of the tab's selection while the establishment ran.
    */
   await deps.reaffirmCaptureSurface(page);
 
-  // Re-settle the window now that the page is established. A fullscreen sequence in the tune restores the shared window, so a pass here returns it to where the
-  // policy puts it after the tune, as every other transition does.
+  // Re-settle the window now that the page is established. The tune's page load restores the shared window, so a pass here returns it to where the policy puts it
+  // after the tune, as every other transition does.
   await deps.syncWindowVisibility();
 
   LOG.debug("timing:startup", "Page with capture ready. Total: %sms.", captureElapsed());
@@ -2063,8 +2053,8 @@ export type ReestablishChannelManifestDeps = Partial<EstablishChannelPlaybackDep
  * only on the proactive timer's path, which has none. The page's audio is re-muted on the initialization's own settlement rather than at any fixed step: playback
  * establishment unmutes by direct property write, so an already-playing element stays audible until re-muted, and attaching the re-mute to the initialization
  * promise covers every outcome - success, failure, and a timed-out attempt whose establishment completes late - while the play-override the native upgrade
- * registered keeps future play() calls muted without re-registration. A fullscreen sequence the initialization can run restores a minimized shared window, so
- * every exit settles the window afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
+ * registered keeps future play() calls muted without re-registration. The navigation loads a page, which restores a minimized shared window, so every exit
+ * settles the window afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
  *
  * The refresh needs the channel's manifest rather than its picture, so its tune alone runs with its playable video optional: a player that idles after the
  * selection loaded the channel still yields the interception. Without a playing video to confirm the click, a guide tune accepts only a playlist that arrived

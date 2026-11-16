@@ -40,9 +40,8 @@ export function selectedVideoId(window: Window, type: string): Nullable<string> 
 }
 
 /**
- * One call the shim answered, on a shimmed element or, for an exit, on the document, with the popover state of the element the call names at the moment of the
- * call, before the call acted on it. Those readings are what the browser decides on: a show needs the popover attribute already set, and a fullscreen request is
- * refused on a showing popover.
+ * One call the shim answered on a shimmed element, with the popover state of that element at the moment of the call, before the call acted on it. Those readings
+ * are what the browser decides on: a show needs the popover attribute already set.
  */
 export interface TopLayerCall {
 
@@ -50,12 +49,12 @@ export interface TopLayerCall {
   readonly hadPopoverAttribute: boolean;
 
   // The method called.
-  readonly method: "exitFullscreen" | "hidePopover" | "requestFullscreen" | "showPopover";
+  readonly method: "hidePopover" | "showPopover";
 
   // Whether the element's popover showed.
   readonly showing: boolean;
 
-  // The element the method was called on, or for an exit the element the document's fullscreen exited.
+  // The element the method was called on.
   readonly target: Element;
 }
 
@@ -67,13 +66,6 @@ export interface TopLayerShim {
   // Every call the shim answered, in order.
   readonly calls: TopLayerCall[];
 
-  // What document.fullscreenElement answers: null for a page that is not fullscreen, or the element a row seeds to stand for native fullscreen on it.
-  fullscreenElement: Nullable<Element>;
-
-  // How many times document.fullscreenElement has been read. An in-page wait reads it as it answers, so a count that grows after the answer shows a listener
-  // or a timer the wait left armed, which the answer alone cannot show because a promise settles only once.
-  reads: number;
-
   // The shimmed elements whose popovers show, in the order each was shown, so the last entry stands for the top of the top layer.
   readonly showing: Element[];
 
@@ -82,20 +74,16 @@ export interface TopLayerShim {
 }
 
 /**
- * Installs a stand-in for the browser's top layer on the given elements and on the window's document. happy-dom renders no top layer: an element carries the
- * popover property but no showPopover or hidePopover, :popover-open never matches, and the document has no fullscreenElement, no requestFullscreen and no
- * exitFullscreen. A row that runs an in-page function raising or lowering a video would otherwise exercise only the throw an absent method raises. The
- * document's exitFullscreen() exits whatever element its fullscreenElement holds, a shimmed one or not, recording the call with that element as its target and
- * setting the fullscreen element to null; on a document holding nothing it rejects with a TypeError, as the browser does, and records nothing, since the call
- * names no element. The shim is opt-in and lives on the element instances and the document rather than on a prototype, because happy-dom shares its classes
+ * Installs a stand-in for the browser's top layer on the given elements. happy-dom renders no top layer: an element carries the popover property but no
+ * showPopover or hidePopover, and :popover-open never matches. A row that runs an in-page function raising or lowering an element would otherwise exercise only
+ * the throw an absent method raises. The shim is opt-in and lives on the element instances rather than on a prototype, because happy-dom shares its classes
  * across every window, so a prototype patch would outlive the row.
- * @param window - The window backing the fixture document.
- * @param elements - The elements whose popover and fullscreen methods the shim answers.
+ * @param elements - The elements whose popover methods the shim answers.
  * @returns The shim's state, which every answer reads and writes.
  */
-export function installTopLayerShim(window: Window, elements: Element[]): TopLayerShim {
+export function installTopLayerShim(elements: Element[]): TopLayerShim {
 
-  const shim: TopLayerShim = { calls: [], fullscreenElement: null, reads: 0, showing: [], throwOnShow: false };
+  const shim: TopLayerShim = { calls: [], showing: [], throwOnShow: false };
   const isShowing = (element: Element): boolean => shim.showing.includes(element);
 
   // Records a call with the popover state of the element it names before the call acts on it.
@@ -103,39 +91,6 @@ export function installTopLayerShim(window: Window, elements: Element[]): TopLay
 
     shim.calls.push({ hadPopoverAttribute: element.hasAttribute("popover"), method, showing: isShowing(element), target: element });
   };
-
-  Object.defineProperties(window.document, {
-
-    // The browser rejects an exit on a document holding no fullscreen element. Any other exit takes the document's fullscreen element out of the fullscreen.
-    exitFullscreen: {
-
-      configurable: true,
-      value: async (): Promise<void> => {
-
-        const exited = shim.fullscreenElement;
-
-        if(!exited) {
-
-          throw new TypeError("The document has no fullscreen element.");
-        }
-
-        record("exitFullscreen", exited);
-        shim.fullscreenElement = null;
-      }
-    },
-
-    // An unseeded read would answer undefined, which no real page does, so the document answers the shim's seed, null until a row sets one, and counts the read.
-    fullscreenElement: {
-
-      configurable: true,
-      get: (): Nullable<Element> => {
-
-        shim.reads++;
-
-        return shim.fullscreenElement;
-      }
-    }
-  });
 
   for(const element of elements) {
 
@@ -189,23 +144,6 @@ export function installTopLayerShim(window: Window, elements: Element[]): TopLay
           }
 
           removeAttribute(name);
-        }
-      },
-
-      // The browser's fullscreen element ready check refuses a showing popover. Any other request succeeds, and the element becomes the fullscreen element.
-      requestFullscreen: {
-
-        configurable: true,
-        value: async (): Promise<void> => {
-
-          record("requestFullscreen", element);
-
-          if(isShowing(element)) {
-
-            throw new TypeError("The element is a showing popover.");
-          }
-
-          shim.fullscreenElement = element;
         }
       },
 

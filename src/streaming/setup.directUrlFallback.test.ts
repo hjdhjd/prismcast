@@ -122,7 +122,6 @@ const deps: CreatePageWithCaptureDeps = {
   emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
   getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
-  installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
   installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
   reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },

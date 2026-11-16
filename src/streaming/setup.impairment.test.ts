@@ -99,7 +99,6 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
       throw failure;
     },
     installActivationHeal: async (): Promise<void> => { /* No page is ever created to heal. */ },
-    installFullscreenWatch: async (): Promise<void> => { /* No page is ever created to watch. */ },
     installStreamPageLogging: (): void => { /* No page is ever created to log for. */ },
 
     openSharedWindowTab: async (): Promise<Page> => {

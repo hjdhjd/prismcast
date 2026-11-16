@@ -24,7 +24,6 @@
  *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording stand-in for the injected open)
  *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
- *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
  *   - installStreamPageLogging (the listeners that log what a stream's page hits, driven by emitting on the page double from outside any stream's context)
  *   - observeCaptureExtensionClosed (the capture extension's closed reader, driven against connected and disconnected browser doubles with an injected mark)
  *   - getExecutablePath (the env-var-or-search executable resolver)
@@ -61,24 +60,23 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   composeSystemStatus, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
-  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
+  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, installActivationHeal,
   installBrowserAdapter, installStreamPageLogging,
   isBrowserConnected, isBrowserIdleForRestart, isGracefulShutdown, isSavedLoginApprovalOn, makeFocusReaffirmCallback, noteBrowserCaptureImpaired,
   noteBrowserCaptureRestored, noteSharedWindow,
   observeCaptureExtensionClosed, openLoginPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindow,
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import type { Config, Nullable, StreamingMode } from "../types/index.ts";
-import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
+import type { Config, Nullable } from "../types/index.ts";
+import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
+import { FakeCdpSession, firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
-import { firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
-import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
-import { makePendingCaptureIdentity, registerStream, unregisterStream } from "../streaming/registry.ts";
+import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
 import type { ChildProcess } from "node:child_process";
 import type { Clock } from "homebridge-plugin-utils";
@@ -88,7 +86,6 @@ import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
 import { PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
-import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { applyConfigChanges } from "../config/reactivity.ts";
 import assert from "node:assert/strict";
 import { format } from "node:util";
@@ -98,6 +95,7 @@ import { initializeDataDir } from "../config/paths.ts";
 import { launch } from "puppeteer-core";
 import { launchWithCaptureExtension } from "../capture/index.ts";
 import { makeGpuCapabilities } from "./display.helpers.ts";
+import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { openSharedWindowTab } from "./tabSelection.ts";
 import os from "node:os";
 import path from "node:path";
@@ -138,8 +136,8 @@ interface DeclaredSurface {
 }
 
 /* The page double the capture-surface rows run against: evaluate answers with whatever the row's display reports (or rejects, or stays pending on a deferred),
- * and setViewport records what was declared, in call order, so a row can read both the count and the content. This file's literal-double convention covers it;
- * a single consumer does not earn a shared helper.
+ * and setViewport records what was declared, in call order, so a row can read both the count and the content, while the session the page creates for its
+ * visible size answers every command. This file's literal-double convention covers it; a single consumer does not earn a shared helper.
  * @param evaluate - The reader standing in for the page's devicePixelRatio read.
  * @returns The recorded declarations and the page to hand to emulateCaptureSurface.
  */
@@ -150,7 +148,8 @@ function makeCapturePage(evaluate: () => Promise<number>): { declared: DeclaredS
   return {
 
     declared,
-    page: { evaluate, setViewport: async (viewport: DeclaredSurface): Promise<void> => { declared.push(viewport); } } as unknown as Page
+    page: { createCDPSession: async (): Promise<FakeCdpSession> => new FakeCdpSession(null), evaluate,
+      setViewport: async (viewport: DeclaredSurface): Promise<void> => { declared.push(viewport); } } as unknown as Page
   };
 }
 
@@ -935,6 +934,120 @@ describe("emulateCaptureSurface", () => {
 
       CONFIG.streaming.qualityPreset = originalPreset;
     }
+  });
+});
+
+describe("the capture page's visible size", () => {
+
+  // The surface the rows declare: a fitted size that is no preset's, at a density of 2.
+  const SURFACE = { height: 576, width: 1024 };
+
+  // The size the visible size is declared at, as Chrome's command takes it.
+  const VISIBLE = { height: SURFACE.height, width: SURFACE.width };
+
+  /**
+   * Builds a capture page double that keeps the override it was handed as its standing record, as Puppeteer does, and answers each CDP session the row's
+   * factory builds, every step a row reads filed on one timeline.
+   * @param session - Builds the session the page's createCDPSession answers. Defaults to one that answers every command.
+   * @returns The page, its timeline, the sessions it created, and the command the session answers.
+   */
+  const makeSizedPage = (session: (timeline: string[]) => Promise<FakeCdpSession> = async (timeline): Promise<FakeCdpSession> => new FakeCdpSession(null, {
+
+    "Emulation.setVisibleSize": async (): Promise<void> => { timeline.push("visible"); }
+  })): { created: FakeCdpSession[]; page: Page; timeline: string[] } => {
+
+    const created: FakeCdpSession[] = [];
+    const timeline: string[] = [];
+
+    let standing: Nullable<DeclaredSurface> = null;
+
+    const page = {
+
+      createCDPSession: async (): Promise<FakeCdpSession> => {
+
+        const answered = await session(timeline);
+
+        created.push(answered);
+
+        return answered;
+      },
+      evaluate: async (): Promise<number> => 2,
+      setViewport: async (viewport: DeclaredSurface): Promise<void> => {
+
+        timeline.push("viewport");
+        standing = viewport;
+      },
+      viewport: (): Nullable<DeclaredSurface> => standing
+    } as unknown as Page;
+
+    return { created, page, timeline };
+  };
+
+  test("declares the visible size at the surface after the override, on one session the page keeps", async () => {
+
+    const { created, page, timeline } = makeSizedPage();
+
+    await emulateCaptureSurface(page, SURFACE);
+
+    assert.deepEqual(timeline, [ "viewport", "visible" ], "the visible size goes out after the override that would otherwise reset it");
+    assert.equal(created.length, 1, "on one session");
+    assert.deepEqual(firstOf(created, "session").sent, [{ method: "Emulation.setVisibleSize", params: VISIBLE }], "at the surface's width and height");
+    assert.equal(firstOf(created, "session").detachCalls, 0, "and the session stays attached, since Chrome restores the size when it detaches");
+  });
+
+  test("re-sends the visible size after each re-affirmed override, on the session the page already holds", async () => {
+
+    const { created, page, timeline } = makeSizedPage();
+
+    await emulateCaptureSurface(page, SURFACE);
+    await reaffirmCaptureSurface(page);
+    await reaffirmCaptureSurface(page);
+
+    assert.deepEqual(timeline, [ "viewport", "visible", "viewport", "visible", "viewport", "visible" ], "each re-affirmation re-sends the size after its override");
+    assert.equal(created.length, 1, "on the one session the emulation created");
+    assert.ok(firstOf(created, "session").sent.every(({ params }) => (JSON.stringify(params) === JSON.stringify(VISIBLE))), "at the same size every time");
+    assert.equal(firstOf(created, "session").detachCalls, 0, "and the session stays attached");
+  });
+
+  test("warns once and goes on when Chrome refuses the session, the re-affirmation then sending nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const refusal = new Error("Protocol error: Target closed.");
+    const { created, page, timeline } = makeSizedPage(async (): Promise<FakeCdpSession> => { throw refusal; });
+
+    await assert.doesNotReject(emulateCaptureSurface(page, SURFACE), "the emulation resolves with the override declared");
+    await reaffirmCaptureSurface(page);
+
+    assert.deepEqual(timeline, [ "viewport", "viewport" ], "the overrides went out, and no visible size beside them");
+    assert.equal(created.length, 0, "with no session made");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "The capture page's visible size could not be declared, so an embedded player may paint " +
+      "only part of the capture: %s.", formatError(refusal) ]], "one warning, naming the refusal");
+  });
+
+  test("warns once per page when Chrome refuses the command, however many re-affirmations it refuses", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const { created, page } = makeSizedPage(async (): Promise<FakeCdpSession> => new FakeCdpSession(null, {
+
+      "Emulation.setVisibleSize": async (): Promise<void> => { throw new Error("'Emulation.setVisibleSize' wasn't found."); }
+    }));
+
+    await emulateCaptureSurface(page, SURFACE);
+    await reaffirmCaptureSurface(page);
+    await reaffirmCaptureSurface(page);
+
+    assert.equal(firstOf(created, "session").sent.length, 3, "every re-affirmation still tried the command");
+    assert.equal(warn.mock.calls.length, 1, "and the page warned once");
+  });
+
+  test("propagates the stream's end rather than warning", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const abort = new EvaluateAbortError();
+    const { page } = makeSizedPage(async (): Promise<FakeCdpSession> => { throw abort; });
+
+    await assert.rejects(emulateCaptureSurface(page, SURFACE), (error: unknown): boolean => (error === abort), "the emulation rejects with the stream's end");
+    assert.equal(warn.mock.calls.length, 0, "and warns nothing");
   });
 });
 
@@ -1900,8 +2013,8 @@ describe("makeFocusReaffirmCallback", () => {
 
   test("one page's activation leaves another page's in-flight ladder alone", async () => {
 
-    /* The counter lives inside each callback's own closure, so two capture pages cannot reach each other's schedules. Were it shared, a second stream's tab
-     * give-back would cut the first stream's heal short and leave that capture composing the window's view of the page.
+    /* The counter lives inside each callback's own closure, so two capture pages cannot reach each other's schedules. Were it shared, a click on a second stream's
+     * tab would cut the first stream's heal short and leave that capture composing the window's view of the page.
      */
     const firstPage = {} as unknown as Page;
     const secondPage = {} as unknown as Page;
@@ -2061,21 +2174,13 @@ describe("installActivationHeal", () => {
 
     await assert.rejects(installing, EvaluateTimeoutError);
   });
-});
 
-describe("healActivatedCaptureTab", () => {
+  test("hands the page one binding, whose invocation runs the focus ladder against that page on the injected clock", async () => {
 
-  /* Every row here enrolls its pages through installActivationHeal itself rather than around it, because the enrollment and the exposed binding holding the same
-   * callback instance is the whole of the two-triggers-one-ladder guarantee - an enrollment built beside the install point would prove nothing about it. The page
-   * double records the binding it is handed, and the injected collaborators are what make the enrolled callback observable: the recording re-issue counts the
-   * shots a report produced, and the virtual clock the row drains lets a ladder run to its end without waiting out its rungs.
-   */
-  const enroll = async (): Promise<{ binding: () => Promise<void>; clock: TestClock; page: Page; shots: Page[] }> => {
-
+    // The binding is the heal's one trigger, so the row drives it as the page's focus listener does and reads the shots the injected re-issue records.
     const bindings: (() => Promise<void>)[] = [];
     const clock = new TestClock();
     const shots: Page[] = [];
-
     const page = {
 
       evaluateOnNewDocument: async (): Promise<void> => undefined,
@@ -2084,118 +2189,15 @@ describe("healActivatedCaptureTab", () => {
 
     await installActivationHeal(page, { clock, reaffirm: async (target: Page): Promise<void> => { shots.push(target); } });
 
-    const binding = bindings[0];
+    assert.equal(bindings.length, 1, "the install hands the page exactly one binding");
 
-    assert.ok(binding, "the install point handed the page a binding");
-    assert.equal(bindings.length, 1, "and exactly one");
-
-    return { binding, clock, page, shots };
-  };
-
-  // A registry entry as the match reads one: an identity and a page. Nothing else on an entry is looked at, so nothing else is built.
-  const streamEntry = (page: Nullable<Page>, mode: StreamingMode): StreamRegistryEntry => {
-
-    return { identity: (mode === "native") ? makeNativeIdentity() : makePendingCaptureIdentity(), page } as unknown as StreamRegistryEntry;
-  };
-
-  // The collaborators a report is delivered through, in the shape the match reads them: a registry walk and a page-to-tab lookup.
-  interface ReportDeps {
-
-    readonly getAllStreams: () => StreamRegistryEntry[];
-    readonly getCachedTabId: (page: Page) => number | undefined;
-  }
-
-  /* The tab lookup refuses a null page rather than answering undefined for one, because an answer would let a match that skipped the registry's own nullability
-   * guard pass this file unremarked.
-   */
-  const makeDeps = (entries: StreamRegistryEntry[], tabIds: Map<Page, number>): ReportDeps => ({
-
-    getAllStreams: (): StreamRegistryEntry[] => entries,
-    getCachedTabId: (page: Page): number | undefined => {
-
-      assert.notEqual(page, null, "the match narrows an entry's nullable page before asking which tab it is");
-
-      return tabIds.get(page);
-    }
-  });
-
-  test("fires the enrolled page's own ladder, which the page's binding then supersedes rather than doubling", async () => {
-
-    /* The report is the trigger a captured page cannot raise for itself, so what it has to reach is the same callback the binding reaches. The proof is
-     * behavioral rather than structural: the report starts a ladder, the binding's invocation lands inside it, and what follows is the collapse signature of two
-     * invocations of one callback - both immediate shots and a single rung schedule - rather than the ten shots two independent ladders would have produced.
-     */
-    const { binding, clock, page, shots } = await enroll();
-    const deps = makeDeps([streamEntry(page, "capture")], new Map([[ page, 42 ]]));
-
-    healActivatedCaptureTab(42, deps);
-
-    assert.equal(shots.length, 1, "the report's immediate shot is away before anything yields");
-
-    const bound = binding();
+    const ladder = firstOf(bindings, "binding")();
 
     await drainClock(clock);
-    await bound;
+    await ladder;
 
-    assert.equal(shots.length, 6, "two immediate shots and one rung schedule: the binding superseded the report's ladder instead of running beside it");
-    assert.ok(shots.every((target) => target === page), "and every shot went to the page the report named");
-  });
-
-  test("fires nothing for a native stream, an unmatched id, a null page, or a page that was never enrolled", async () => {
-
-    /* The negative controls, all read through the recording re-issue rather than through the absence of a throw: a report that quietly did nothing and a report
-     * that fired the wrong page's ladder look identical to a row that only asserts it survived. The native entry is enrolled and its id matches, so the
-     * streaming-mode test is the only thing standing between it and a shot.
-     */
-    const native = await enroll();
-    const capture = await enroll();
-    const unenrolled = {} as unknown as Page;
-
-    const deps = makeDeps([
-
-      streamEntry(native.page, "native"),
-      streamEntry(null, "capture"),
-      streamEntry(unenrolled, "capture"),
-      streamEntry(capture.page, "capture")
-    ], new Map([ [ native.page, 1 ], [ unenrolled, 4 ], [ capture.page, 9 ] ]));
-
-    for(const tabId of [ 1, 4, 777 ]) {
-
-      healActivatedCaptureTab(tabId, deps);
-    }
-
-    await immediate();
-
-    assert.equal(native.clock.pending, 0, "no ladder started, so neither page's clock carries a rung");
-    assert.equal(capture.clock.pending, 0, "and the enrolled capture page's clock carries none either");
-    assert.equal(native.shots.length, 0, "a native stream's page is never re-issued against, enrolled and matched by id though it is");
-    assert.equal(capture.shots.length, 0, "and the one enrolled capture page went unnamed by all three reports");
-  });
-
-  test("fires only the page the report named, leaving another enrolled page's heal alone", async () => {
-
-    /* Two capture streams share a browser and a report carries one tab id, so the match has to be an identity question rather than a "some capture page was
-     * activated" one. Each page carries its own recorder, which is what tells a shot meant for one from a shot that reached the other.
-     */
-    const first = await enroll();
-    const second = await enroll();
-    const deps = makeDeps([ streamEntry(first.page, "capture"), streamEntry(second.page, "capture") ], new Map([ [ first.page, 1 ], [ second.page, 2 ] ]));
-
-    healActivatedCaptureTab(1, deps);
-
-    await drainClock(first.clock);
-
-    assert.equal(first.shots.length, 5, "the named page ran its full ladder");
-    assert.equal(second.shots.length, 0, "and the other page's heal never ran");
-
-    healActivatedCaptureTab(2, deps);
-
-    await drainClock(second.clock);
-
-    assert.equal(second.shots.length, 5, "the second report ran the second page's ladder");
-    assert.equal(first.shots.length, 5, "without adding anything to the first page's");
-    assert.ok(first.shots.every((target) => target === first.page) && second.shots.every((target) => target === second.page),
-      "each ladder's shots went to its own page");
+    assert.equal(shots.length, 5, "the immediate shot and one per rung");
+    assert.ok(shots.every((target) => target === page), "each against the page the heal was installed on");
   });
 });
 

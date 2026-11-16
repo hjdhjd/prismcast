@@ -222,7 +222,7 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "browser:session", description: "Provider session renewal schedule: arms, renewal page opens, renewals, skips, transient failures, re-arms." },
   { category: "browser:signInState", description: "Sign-in state readings of a site's page: each reading's answer, the address it read, its reads and its time." },
   { category: "browser:tabObserver", description: "Tab network observer: root CDP session creation, per-target attach and detach, disposal." },
-  { category: "browser:video", description: "Video context, fullscreen, volume locking, playback." },
+  { category: "browser:video", description: "Video context, styling, volume locking, playback." },
   { category: "cdp", description: "Enables the Chrome DevTools Protocol proxy at /cdp. Feature gate, not a log filter - observable via its HTTP/WS surface." },
   { category: "config:general", description: "Service groups, version checking." },
   { category: "config:reactivity", description: "Config-change reactivity dispatch: a handler's rejection ignored for a path the handler was not given." },

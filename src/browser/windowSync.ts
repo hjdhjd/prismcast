@@ -4,8 +4,8 @@
  *
  * The shared browser window rests minimized: the desktop stays clear and the GPU idle, and Chrome's tab capture reads the emulated surface each capture page
  * declares, which does not depend on the window being presented. The one reason the window comes on screen is login mode, where a human has to see and click it.
- * A launch opens the window minimized, and Chrome restores a minimized window on its own when a player in it enters fullscreen, which is why the policy is
- * re-applied at every lifecycle transition after the launch rather than set once: each pass returns the window to where the policy puts it.
+ * A launch opens the window minimized, and Chrome restores a minimized window on its own when a page in it loads, which is why the policy is re-applied at every
+ * lifecycle transition after the launch rather than set once: each pass returns the window to where the policy puts it.
  *
  * The decision is a pure function over that one input, and every caller reaches it through one serialized executor. That shape is deliberate: window presentation
  * is a single shared resource driven from every lifecycle transition after a launch (establishment, teardown, recovery, precaching, login), and gating each

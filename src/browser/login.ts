@@ -449,10 +449,10 @@ export function isLoginModeActive(): boolean {
 }
 
 /**
- * Returns whether a login is on screen: from a start's claim, through the session, until its end has closed the tab and settled the window. Every taker of the
- * shared window's selection reads it through the tab-selection executor (tabSelection.ts), at each hold's turn, so nothing PrismCast does takes the selection
- * from the user while a login is on screen. The browser restart's tick and its final guard (index.ts) read it too, so no relaunch closes the
- * browser under a login that is still opening its tab or closing it. The readers of the session itself answer from the active state alone.
+ * Returns whether a login is on screen: from a start's claim, through the session, until its end has closed the tab and settled the window. The browser
+ * restart's tick and its final guard (index.ts) read it, so no relaunch closes the browser under a login that is still opening its tab or closing it, and the
+ * automatic login, the cookie carry and precaching's page readings each hold off while it reads true. The readers of the session itself answer from the active
+ * state alone.
  * @returns True while login mode is opening, active or closing.
  */
 export function isLoginOnScreen(): boolean {

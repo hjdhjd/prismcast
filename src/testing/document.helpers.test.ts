@@ -3,8 +3,7 @@
  * document.helpers.test.ts: Unit tests for the synthetic-DOM fixture helper. What earns coverage here is the global-slot discipline rather than happy-dom itself:
  * the helper mutates two process globals for the duration of a body, and a restore that misses either slot leaks a synthetic DOM into every suite that follows.
  * The top layer's showing assertion earns a row of its own, because every suite that raises a video reads the top layer through it, and an assertion that passed
- * a wrong list would weaken each of those rows at once. So does the shim's document exit, because the correction's rows read each exit off its record and each
- * exit the browser would refuse off its rejection.
+ * a wrong list would weaken each of those rows at once.
  */
 import { assertTopLayerShowing, installTopLayerShim, withDocument } from "./document.helpers.ts";
 import { describe, test } from "node:test";
@@ -160,7 +159,7 @@ describe("assertTopLayerShowing", () => {
 
       assert.ok(first && second, "the fixture holds each video");
 
-      const topLayer = installTopLayerShim(window, [ first, second ]);
+      const topLayer = installTopLayerShim([ first, second ]);
 
       topLayer.showing.push(first);
 
@@ -183,59 +182,6 @@ describe("assertTopLayerShowing", () => {
       topLayer.showing.splice(0, topLayer.showing.length, first, second);
 
       assert.doesNotThrow(() => assertTopLayerShowing(topLayer, [ first, second ], "the videos show"), "and the same elements in the order they show pass");
-    });
-  });
-});
-
-describe("installTopLayerShim", () => {
-
-  test("exits the document's fullscreen element, shimmed or not, recording the exit with that element as its target and leaving nothing fullscreen", async () => {
-
-    // The exit is called the way an in-page function calls it, through the bare document global. Every element comparison reads one boolean, so a failure
-    // never formats an element.
-    await withDocument("<div id=\"c\"><video id=\"v\" popover=\"manual\"></video></div>", async (window: Window): Promise<void> => {
-
-      const video = window.document.getElementById("v");
-      const container = window.document.getElementById("c");
-
-      assert.ok(video && container, "the fixture holds the video and its container");
-
-      const topLayer = installTopLayerShim(window, [video]);
-      const exited = [ video, container ];
-
-      topLayer.showing.push(video);
-      topLayer.fullscreenElement = video;
-
-      await document.exitFullscreen();
-
-      assert.ok(Object.is(topLayer.fullscreenElement, null), "nothing is fullscreen once the document exits its shimmed video");
-
-      topLayer.fullscreenElement = container;
-
-      await document.exitFullscreen();
-
-      assert.ok(Object.is(topLayer.fullscreenElement, null), "nor once it exits an element the shim does not answer for");
-      assert.deepEqual(topLayer.calls.map(({ hadPopoverAttribute, method, showing }) => ({ hadPopoverAttribute, method, showing })), [
-        { hadPopoverAttribute: true, method: "exitFullscreen", showing: true },
-        { hadPopoverAttribute: false, method: "exitFullscreen", showing: false }
-      ], "each exit is recorded with the popover state of the element it exited");
-      assert.ok(topLayer.calls.every(({ target }, index) => Object.is(target, exited[index])), "and that element as its target");
-      assertTopLayerShowing(topLayer, [video], "the exit leaves the top layer's popovers as they were");
-    });
-  });
-
-  test("rejects an exit on a document holding no fullscreen element with a TypeError, and records nothing", async () => {
-
-    await withDocument("<video id=\"v\"></video>", async (window: Window): Promise<void> => {
-
-      const video = window.document.getElementById("v");
-
-      assert.ok(video, "the fixture holds the video");
-
-      const topLayer = installTopLayerShim(window, [video]);
-
-      await assert.rejects(document.exitFullscreen(), TypeError, "the exit rejects as the browser's does");
-      assert.equal(topLayer.calls.length, 0, "and no call is recorded, since the exit names no element");
     });
   });
 });

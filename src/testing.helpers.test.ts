@@ -49,6 +49,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "makeExecFileError",
   "makeFakeCdpPage",
   "makeFakePage",
+  "makeFrameChain",
   "makePageRequest",
   "makePlayedSetupResult",
   "makeTargetWait",

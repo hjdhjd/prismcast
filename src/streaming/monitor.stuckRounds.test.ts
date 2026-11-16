@@ -185,22 +185,13 @@ function countMessages(messages: string[], prefix: string): number {
 }
 
 /**
- * Builds the deps of an unmarked browser, on which a replacement can always start, over the row's clock, with every fullscreen collaborator at rest.
+ * Builds the deps of an unmarked browser, on which a replacement can always start, over the row's clock.
  * @param clock - The clock the row drives.
  * @returns The dependency set.
  */
 function makeDeps(clock: TestClock): MonitorDeps {
 
-  return {
-
-    clock,
-    getCaptureImpairment: (): null => null,
-    isLoginOnScreen: (): boolean => false,
-    readFullscreenOwner: async (): Promise<"video"> => "video",
-    restoreVideoFullscreen: async (): Promise<{ result: "not-needed" }> => ({ result: "not-needed" }),
-    syncWindowVisibility: async (): Promise<void> => undefined,
-    watchFullscreenChanges: (): (() => void) => (): void => undefined
-  };
+  return { clock, getCaptureImpairment: (): null => null, syncWindowVisibility: async (): Promise<void> => undefined };
 }
 
 /**

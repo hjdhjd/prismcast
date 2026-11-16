@@ -11,10 +11,10 @@ import { DELIVERED_SIZE_WINDOW_MS, RECOVERY_METHODS, classifyNativeSegmentHealth
   nextNativeIssueRecord, observeDeliveredSize, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import { EvaluateTimeoutError, TimeLimitError, timeoutSignal } from "../utils/index.ts";
 import type { PixelSize, VideoState } from "../types/index.ts";
-import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE } from "../browser/tabSelection.ts";
 import { describe, test } from "node:test";
 import type { DeliveredSizeObservation } from "./recovery.ts";
 import { PageWaitError } from "../browser/pageWait.ts";
+import { TAB_NOT_FOUND_MESSAGE } from "../browser/tabSelection.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { driveProtocolTimeout } from "../testing.helpers.ts";
@@ -201,13 +201,11 @@ describe("isCaptureInfrastructureError", () => {
     assert.equal(isCaptureInfrastructureError(new Error("The capture extension is not ready on this browser.")), true);
   });
 
-  test("classifies the tab-selection primitive's own failures as capture infrastructure", () => {
+  test("classifies the tab-selection module's own failure as capture infrastructure", () => {
 
-    // Each message carries the phrase "capture extension", which is the classifier's hook: a capture start whose tab the extension could not find, like a
-    // fullscreen hold whose tab it could not select, is a browser-side fault, so it earns the 503 back-off and the browser's capture re-verification rather than a
-    // 500 the client would not retry.
+    // The message carries the phrase "capture extension", which is the classifier's hook: a capture start whose tab the extension could not find is a browser-side
+    // fault, so it earns the 503 back-off and the browser's capture re-verification rather than a 500 the client would not retry.
     assert.equal(isCaptureInfrastructureError(new Error(TAB_NOT_FOUND_MESSAGE)), true);
-    assert.equal(isCaptureInfrastructureError(new Error(TAB_NOT_SELECTED_MESSAGE)), true);
   });
 
   test("accepts either an Error or a bare string", () => {

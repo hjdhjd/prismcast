@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture profiles
- * and only for those; that it emulates the capture surface and installs the activation heal before it acquires capture, with the fullscreen watch after the heal on a
- * profile that requests the video's fullscreen and the stream page's event logging after them, re-affirming that surface once the capture is acquired; that it reads the
- * stream's signal ahead of its open, so a stream ended before the open begins opens no tab and a replacement whose stream ends during the open has the page closed by its
- * own unwind; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate on both bounds, its keyframe interval and its
- * shed bound, whatever the running configuration holds. createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so
+ * and only for those; that it emulates the capture surface and installs the activation heal before it acquires capture, with the stream page's event logging after
+ * it, re-affirming that surface once the capture is acquired; that it reads the stream's signal ahead of its open, so a stream ended before the open begins opens no
+ * tab and a replacement whose stream ends during the open has the page closed by its own unwind; and that the capture it acquires runs at the stream's settings,
+ * its bitrates and bitrate mode, its frame rate on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds.
+ * createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so
  * the test drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording
  * overlay poll, a recording window sync, a recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The
  * stub page is shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected
@@ -60,9 +60,6 @@ const STREAM_SIGNAL = new AbortController().signal;
 let healPages: Page[] = [];
 let reaffirmPages: Page[] = [];
 
-// The page each fullscreen-watch install received, in call order, so a row can check the watch landed on the establishment's own page.
-let watchPages: Page[] = [];
-
 // The page each event-logging install received, in call order, so a row can check the logging landed on the establishment's own page.
 let loggedPages: Page[] = [];
 
@@ -105,8 +102,8 @@ function makeStubPage(): Page {
  * browser fails loudly (no Chrome), openSharedWindowTab records the context it was asked for and returns the recording stub page, acquireCaptureStream records the
  * options it was asked for and yields a real PassThrough so the real createCaptureSession has a stream to own (no extension protocol), startOverlayHandling records each
  * poll's phase and abort signal in place of a live poll, syncWindowVisibility records the window passes in place of CDP traffic, emulateCaptureSurface records the
- * density step and the surface it was handed and answers with that surface, and installActivationHeal, installFullscreenWatch, installStreamPageLogging and
- * reaffirmCaptureSurface record the activation heal, the fullscreen watch, the page's event logging and the surface re-affirmation rather than performing them.
+ * density step and the surface it was handed and answers with that surface, and installActivationHeal, installStreamPageLogging and reaffirmCaptureSurface
+ * record the activation heal, the page's event logging and the surface re-affirmation rather than performing them.
  * createPageWithCapture defaults every one of these to the real functions; substituting them here is what keeps the call off a live browser, and recording the
  * acquisition alongside the rest is what makes their order observable.
  */
@@ -146,11 +143,6 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("installActivationHeal");
     healPages.push(page);
   },
-  installFullscreenWatch: async (page: Page): Promise<void> => {
-
-    depsCalls.push("installFullscreenWatch");
-    watchPages.push(page);
-  },
   installStreamPageLogging: (page: Page): void => {
 
     depsCalls.push("installStreamPageLogging");
@@ -189,7 +181,6 @@ beforeEach(() => {
   reaffirmPages = [];
   surfacePages = [];
   syncPasses = 0;
-  watchPages = [];
 });
 
 describe("createPageWithCapture - static-capture overlay poll", () => {
@@ -298,10 +289,10 @@ describe("createPageWithCapture - window visibility ordering", () => {
      * recorded call order is the assertion: moving either step below capture acquisition reorders these entries and fails here. The closing entry is the pass that ends
      * the establishment, which carries the page it just built so the executor can use that tab's CDP session rather than hunting for an open page.
      *
-     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Whatever the establishment did with the selection - a fullscreen sequence
-     * on the tune path - the re-issue that follows acquisition is what leaves the capture composing the emulated surface rather than the window's fitted view of the
-     * page. The activation heal is installed before all of that, so the page carries its focus listener from its first document onward. The static branch this test
-     * drives reaches both, which is what makes the assertion valid here.
+     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Whatever became of the tab's selection while the establishment ran,
+     * the re-issue that follows acquisition is what leaves the capture composing the emulated surface rather than the window's fitted view of the page. The
+     * activation heal is installed before all of that, so the page carries its focus listener from its first document onward. The static branch this test drives
+     * reaches both, which is what makes the assertion valid here.
      */
     const profile = makeProfile({ staticCapture: true });
 
@@ -324,25 +315,6 @@ describe("createPageWithCapture - window visibility ordering", () => {
     assert.equal(reaffirmPages[0], result.page, "the closing re-affirmation is issued against that same page");
     assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection module rather than created on the browser");
     assert.equal(typeof openContexts[0]?.deps.resolveWindow, "function", "the call site supplies the window resolver the module cannot reach for itself");
-  });
-
-  test("installs the fullscreen watch right after the activation heal, on that page, for a profile that requests the video's fullscreen", async () => {
-
-    /* Only a page whose sequence requests the video's fullscreen has a fullscreen for the monitor to restore, so only such a page carries the watch, and it
-     * carries it from its first document onward, installed beside the activation heal and before capture is acquired. The row above, on a profile without the
-     * flag, reads the same order with no watch in it.
-     */
-    const profile = makeProfile({ staticCapture: true, useRequestFullscreen: true });
-
-    const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
-      skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
-
-    // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
-    result.captureSession.dispose();
-
-    assert.deepEqual(depsCalls, [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installFullscreenWatch", "installStreamPageLogging",
-      "acquireCaptureStream", "reaffirmCaptureSurface", "syncWindowVisibility" ], "the fullscreen watch follows the activation heal, ahead of capture acquisition");
-    assert.deepEqual(watchPages, [result.page], "and it is installed once, on the page the establishment captured and handed back");
   });
 });
 

@@ -2,28 +2,27 @@
  *
  * index.ts: Browser lifecycle management for PrismCast.
  */
-import type { Browser, Dialog, LaunchOptions, Page } from "puppeteer-core";
+import type { Browser, CDPSession, Dialog, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import { CAPTURE_BASELINE_CODEC, PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
 import { CONFIG, getCaptureCodecAllowlist, getCustomCaptureCodecAllowlist, getVideoBitrateMode } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort, VideoBitrateMode } from "../capture/index.ts";
 import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
+import { EvaluateAbortError, LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isPlainObject,
+  isProcessRunning, listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
-import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isPlainObject, isProcessRunning,
-  listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound,
-  withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer, needsSavedLoginApproval } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
-import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
-import { getCachedTabId, identifyTab, installStrayOpenTabReaper, minimizeWindow, onTabActivation, openSharedWindowTab, readWindows,
-  unminimizeWindow } from "./tabSelection.ts";
+import { getAllStreams, getStreamCount, hasEstablishedStreams } from "../streaming/registry.ts";
 import { getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "../streaming/codec.ts";
 import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } from "../capture/index.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
+import { identifyTab, installStrayOpenTabReaper, minimizeWindow, openSharedWindowTab, readWindows, unminimizeWindow } from "./tabSelection.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
@@ -1752,12 +1751,97 @@ async function declareSurface(page: Page, surface: PixelSize, deviceScaleFactor:
   return { height: surface.height, width: surface.width };
 }
 
+/* The session each capture page declares its visible size on, created once by the page's capture surface emulation and kept for the page's life. Chrome restores
+ * a page's visible size when the session that declared it detaches, so nothing here ever detaches one: it ends with its page, and keying on the page lets the
+ * entry go with it.
+ */
+const visibleSizeSessions = new WeakMap<Page, CDPSession>();
+
+// The capture pages whose visible size has warned, so each page warns once however many re-affirmations its session refuses.
+const visibleSizeWarnedPages = new WeakSet<Page>();
+
+/**
+ * Warns, once per page, that a capture page's visible size could not be declared. A stream's end is no refusal, so it propagates to the caller instead.
+ * @param page - The capture page.
+ * @param error - What the session's creation or the command rejected with.
+ * @throws EvaluateAbortError when the stream ended during the declaration.
+ */
+function noteVisibleSizeRefused(page: Page, error: unknown): void {
+
+  if(error instanceof EvaluateAbortError) {
+
+    throw error;
+  }
+
+  if(visibleSizeWarnedPages.has(page)) {
+
+    return;
+  }
+
+  visibleSizeWarnedPages.add(page);
+
+  LOG.warn("The capture page's visible size could not be declared, so an embedded player may paint only part of the capture: %s.", formatError(error));
+}
+
+/**
+ * Sends a capture page's visible size on the session that holds it, warning once per page for a command Chrome refuses.
+ * @param page - The capture page.
+ * @param session - The session the page holds for its life.
+ * @param size - The visible size to declare, the page's declared surface.
+ * @throws EvaluateAbortError when the stream ended during the command.
+ */
+async function sendVisibleSize(page: Page, session: CDPSession, size: PixelSize): Promise<void> {
+
+  try {
+
+    await withEvaluateBound(() => session.send("Emulation.setVisibleSize", { height: size.height, width: size.width }));
+  } catch(error) {
+
+    noteVisibleSizeRefused(page, error);
+  }
+}
+
+/**
+ * Declares a capture page's visible size, the area Chrome paints, at its surface's width and height. The device-metrics override sizes the page's layout, while
+ * the visible size is what a cross-site frame, which renders in a process of its own, paints into: without it that frame paints only the part of itself the
+ * window's view shows, so an embedded player styled to fill the surface is cut where the window ends. Chrome keeps the size only while the session that declared
+ * it stays attached, so the session is created here once per page, through withDisposingBound with a late detach for a creation that lands after its bound gave
+ * up, and kept for the page's life. The command is experimental and deprecated with no supported equivalent, so a refused creation or command warns once per
+ * page and the establishment goes on without it. Browser.setContentsSize is no replacement, because Chrome refuses it while the window is minimized and it sizes
+ * the window, which the screen caps at its own height.
+ * @param page - The capture page, its surface just declared.
+ * @param size - The declared surface.
+ * @throws EvaluateAbortError when the stream ended during the declaration.
+ */
+async function declareVisibleSize(page: Page, size: PixelSize): Promise<void> {
+
+  let session = visibleSizeSessions.get(page);
+
+  if(!session) {
+
+    try {
+
+      session = await withDisposingBound(() => page.createCDPSession(), async (late) => late?.detach());
+    } catch(error) {
+
+      noteVisibleSizeRefused(page, error);
+
+      return;
+    }
+
+    visibleSizeSessions.set(page, session);
+  }
+
+  await sendVisibleSize(page, session, size);
+}
+
 /**
  * Emulates a capture surface on a page that is about to be captured: the dimensions the caller hands it, the stream's own surface, declared at the pixel density
  * the display actually has. The surface arrives as a parameter because the stream decided it once, when it registered, so every capture the stream establishes -
  * its first and each tab replacement - declares the same surface whatever a later save or a later learned size says. Chrome composes an active tab's capture
  * from the window presentation unless the page's device-metrics override declares a density explicitly and that density matches the display's real one, so the
  * density is read from the page itself - a page carrying no declared density reports the display's own - and declared back before capture acquires the page.
+ * The page's visible size follows the override, declared at the same width and height on the session the page keeps for its life.
  * @param page - The page to emulate the capture surface on.
  * @param surface - The dimensions to declare, the stream's capture surface.
  * @returns The dimensions declared on the page.
@@ -1777,6 +1861,8 @@ export async function emulateCaptureSurface(page: Page, surface: PixelSize): Pro
   }
 
   const declared = await declareSurface(page, surface, deviceScaleFactor);
+
+  await declareVisibleSize(page, declared);
 
   LOG.debug("browser:lifecycle", "Emulated the capture surface at %dx%d with a pixel density of %s.", declared.width, declared.height, deviceScaleFactor);
 
@@ -1804,9 +1890,10 @@ export async function emulateLayoutSurface(page: Page): Promise<PixelSize> {
  * already declared on this page - nothing about the page's emulation changes.
  *
  * The re-issue goes through the page's own emulation session, the one Puppeteer keeps on the page's primary target, because the override is only as durable as
- * the session that holds it and Chrome restores the window's view size when a session that declared one detaches.
+ * the session that holds it and Chrome restores the window's view size when a session that declared one detaches. The override sets the visible size along with
+ * it, so the page's declared visible size is sent again after it, on the session the capture surface emulation created for that page.
  * @param page - The page to re-affirm. A page carrying no explicitly declared density is left alone.
- * @throws Whatever the viewport setter rejects with. Each trigger site decides whether that matters to it.
+ * @throws Whatever the viewport setter rejects with, or the stream's end during the visible size's re-send. Each trigger site decides whether that matters to it.
  */
 export async function reaffirmCaptureSurface(page: Page): Promise<void> {
 
@@ -1829,6 +1916,14 @@ export async function reaffirmCaptureSurface(page: Page): Promise<void> {
   }
 
   await page.setViewport(viewport);
+
+  // The device-metrics override sets the visible size along with it, so the declared one goes out again after it, on the session that holds it.
+  const session = visibleSizeSessions.get(page);
+
+  if(session) {
+
+    await sendVisibleSize(page, session, viewport);
+  }
 }
 
 /**
@@ -1889,21 +1984,14 @@ export async function createDiscoveryPage(browser: Browser, open: typeof openSha
  */
 const ACTIVATION_REAFFIRM_LADDER_MS: readonly number[] = [ 250, 750, 1500, 3000 ];
 
-/* The heal enrolled for each capture page, which is the trigger the selection primitive's activation report fires. Keying on the page rather than on a tab id is
- * what makes the enrollment expire on its own: an entry lives exactly as long as the page it heals. The callback held here is the very instance that page's focus
- * binding invokes, so the two triggers share one generation counter and an activation arriving through either route supersedes an in-flight ladder rather than
- * running a second one beside it.
- */
-const activationHeals = new WeakMap<Page, () => Promise<void>>();
-
 /**
  * Builds the callback the page's focus binding invokes: an immediate re-issue, then a ladder of follow-ups at ACTIVATION_REAFFIRM_LADDER_MS's offsets from this
  * invocation. The ladder is what makes the heal land, because the compositor's switch outlasts the focus event announcing it - the immediate shot alone cannot
  * reach the far side of the switch, so later shots have to.
  *
  * Invocations supersede rather than accumulate. A generation counter makes the newest invocation the owner of the rung schedule: the duplicate focus events a
- * single activation fires collapse into one schedule a few milliseconds newer than the first, while an activation that genuinely arrives later - a second
- * stream's tab give-back landing on this page, another click - gets a full bracket timed from its own moment instead of inheriting the tail of an in-flight one.
+ * single activation fires collapse into one schedule a few milliseconds newer than the first, while an activation that genuinely arrives later - another click -
+ * gets a full bracket timed from its own moment instead of inheriting the tail of an in-flight one.
  * The counter lives in this closure, so a callback supersedes only the ladders it started itself and two streams' pages cannot reach each other's schedules.
  *
  * Nothing cancels a superseded ladder, because nothing has to: it returns at its next generation check, a shot against a page mid-teardown rejects into the
@@ -1965,8 +2053,8 @@ export function makeFocusReaffirmCallback(page: Page, reaffirm: (page: Page) => 
 
 /**
  * The collaborators a page's heal is built from: the time source its ladder's waits run on, and the re-issue each of its shots performs. Injected as a default
- * parameter in the shape CreatePageWithCaptureDeps, TabCaptureDeps, FullscreenDeps, and PrecachingDeps already use, so a test drives the enrolled callback through
- * the install point itself rather than around it. The port holds no state, and production call sites pass nothing.
+ * parameter in the shape CreatePageWithCaptureDeps, TabCaptureDeps, and PrecachingDeps already use, so a test drives the bound callback through the install point
+ * itself rather than around it. The port holds no state, and production call sites pass nothing.
  */
 export interface ActivationHealDeps {
 
@@ -1982,11 +2070,8 @@ const defaultActivationHealDeps: ActivationHealDeps = { clock: systemClock, reaf
  * capture tab becomes the selected one that capture starts recording a clipped view of itself; the re-issue ladder this installs moves the composition back to
  * the emulated surface about a second later.
  *
- * The heal has two triggers and one ladder between them. The exposed binding is fired by a focus listener inside the page, which covers the activation that
- * arrives with a user's click focusing the browser window. The enrollment in activationHeals is fired by the selection primitive's activation report, which
- * covers every activation PrismCast performs for itself - the give-back returning a user to a capture tab, the selection step - and a captured page
- * hears none of those: capture holds it visible and the extension's update moves no operating-system focus, so no page event fires at all (measured 2026-08-30).
- * Both triggers hold the same callback instance, which is what lets them share its generation counter instead of running two schedules against one page.
+ * The exposed binding is fired by a focus listener inside the page, which covers the activation that arrives with a user's click focusing the browser window.
+ * PrismCast itself selects no capture tab, so that click is the activation left to heal.
  *
  * The listener is registered through evaluateOnNewDocument so it survives the page's navigations, exactly as the shared video-selector helper does, and the
  * binding survives them on Puppeteer's own terms.
@@ -1995,13 +2080,7 @@ const defaultActivationHealDeps: ActivationHealDeps = { clock: systemClock, reaf
  */
 export async function installActivationHeal(page: Page, deps: ActivationHealDeps = defaultActivationHealDeps): Promise<void> {
 
-  const callback = makeFocusReaffirmCallback(page, deps.reaffirm, deps.clock);
-
-  // Enrolled ahead of the binding, so the report-side trigger is live from the first moment either trigger could be. An exposeFunction that fails takes the page
-  // down with it, and the entry goes when the page does.
-  activationHeals.set(page, callback);
-
-  await withEvaluateBound(() => page.exposeFunction("__prismcastReaffirmSurface", callback));
+  await withEvaluateBound(() => page.exposeFunction("__prismcastReaffirmSurface", makeFocusReaffirmCallback(page, deps.reaffirm, deps.clock)));
 
   await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
@@ -2011,47 +2090,6 @@ export async function installActivationHeal(page: Page, deps: ActivationHealDeps
     });
   }));
 }
-
-/**
- * Heals the capture page showing in a tab the selection primitive has just activated.
- *
- * The report names a tab and what needs healing is a page, so the match walks the registry for a capture-mode stream whose page is known as that tab. A
- * report matching nothing is the ordinary case rather than a failure - a give-back returning the selection to the user's own tab, a native stream that composes
- * no capture at all, a page registered before its setup reached the install point - and every one of them is a quiet no-op.
- * @param tabId - The tab the selection primitive activated.
- * @param deps - The registry read and the page-to-tab lookup the match runs through. Defaults to the production pair.
- */
-export function healActivatedCaptureTab(tabId: number, deps: { readonly getAllStreams: typeof getAllStreams; readonly getCachedTabId: typeof getCachedTabId } =
-  { getAllStreams, getCachedTabId }): void {
-
-  for(const entry of deps.getAllStreams()) {
-
-    // The mode is read through the registry's own published predicate rather than off the entry, keeping this layer's knowledge of a stream's shape to what the
-    // registry chooses to publish. A stream's page is nullable, because an entry is registered before its setup has produced one, so the narrowing comes ahead
-    // of the lookup that needs a page to ask about.
-    if(!isCaptureIdentity(entry) || (entry.page === null)) {
-
-      continue;
-    }
-
-    if(deps.getCachedTabId(entry.page) !== tabId) {
-
-      continue;
-    }
-
-    // A page whose install point has not run yet has nothing enrolled to fire, and the monitor's periodic re-affirmation is what covers it in the meantime.
-    void activationHeals.get(entry.page)?.();
-  }
-}
-
-/* The extension-side trigger, subscribed once for the life of the process. Every activation PrismCast performs goes through the selection primitive and is
- * reported by it, which is the only way an activation of a captured page can be known at all; the page's own focus listener covers the one activation the
- * primitive does not perform, a user's click that focuses the window. A browser relaunch changes neither module, so nothing here is re-subscribed.
- */
-onTabActivation((tabId: number): void => {
-
-  healActivatedCaptureTab(tabId);
-});
 
 /**
  * Installs the listeners that log what a stream's page hits and nothing else reports: a renderer crash, which Puppeteer delivers as the page's error event, and a

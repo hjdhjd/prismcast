@@ -1,19 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * video.test.ts: Unit tests for the testable helpers in video.ts. The module's broader API drives Puppeteer pages through page.click, page.waitForSelector,
- * page.goto, and the fullscreen sequence - those paths are deferred to e2e. The unit tests here cover buildVideoSelectorType (a pure profile->string mapper), the
- * evaluate-backed helpers that route through evaluateWithAbort with no other browser interaction (getVideoState, enforceVideoVolume, validateVideoElement,
- * checkVideoPresence, reloadVideoSource, startVideoPlayback, applyVideoStyles, lockVolumeProperties, verifyFullscreen), and the injection helpers that register their
- * in-page scripts via page.evaluateOnNewDocument (injectVideoSelector, whose registered selection the rows also run against a synthetic document, and
- * suppressPageAudio, which also runs an immediate page.evaluate to mute existing videos).
+ * video.test.ts: Unit tests for the testable helpers in video.ts. The paths that run a whole tune or the fullscreen ladder through a page have suites of their own
+ * beside this one. The unit tests here cover buildVideoSelectorType (a pure profile->string mapper), the evaluate-backed helpers that route through
+ * evaluateWithAbort with no other browser interaction (getVideoState, enforceVideoVolume, validateVideoElement, checkVideoPresence, reloadVideoSource,
+ * startVideoPlayback, applyVideoStyles, lockVolumeProperties, verifyFullscreen), triggerFullscreen's lowering and its button click on a page double, the walk the
+ * styling, the lowering and the fill check take up a frame chain built by makeFrameChain, and the injection helpers that register their in-page scripts via
+ * page.evaluateOnNewDocument (injectVideoSelector, whose registered selection the rows also run against a synthetic document, and suppressPageAudio, which also
+ * runs an immediate page.evaluate to mute existing videos).
  * Each helper is exercised against a stub context whose evaluate() returns a configurable value or throws, so the helper's argument-passing and result-handling
  * contracts are locked without spinning up Chrome.
  */
 import type { Element, Window } from "happy-dom";
 import type { Frame, Page } from "puppeteer-core";
+import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, getVideoState, injectVideoSelector, lockVolumeProperties,
-  reloadVideoSource, startVideoPlayback, suppressPageAudio, validateVideoElement, verifyFullscreen } from "./video.ts";
-import { assertTopLayerShowing, installTopLayerShim, registeredScript, seedVideoSelector, selectedVideoId, withDocument } from "../testing.helpers.ts";
+  reloadVideoSource, startVideoPlayback, suppressPageAudio, triggerFullscreen, validateVideoElement, verifyFullscreen } from "./video.ts";
+import { assertTopLayerShowing, installTopLayerShim, makeFrameChain, registeredScript, seedVideoSelector, selectedVideoId,
+  withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import type { Nullable } from "../types/index.ts";
 import type { VideoPresenceResult } from "./video.ts";
@@ -501,7 +504,7 @@ describe("applyVideoStyles", () => {
 
       seedVideoSelector(window, video);
 
-      const topLayer = installTopLayerShim(window, [video]);
+      const topLayer = installTopLayerShim([video]);
 
       callback("selectFirstVideo", false);
       callback("selectFirstVideo", false);
@@ -510,7 +513,7 @@ describe("applyVideoStyles", () => {
 
       assert.equal(video.getAttribute("popover"), "manual", "the video is raised as a manual popover, which no click or Escape on the page dismisses");
       assertTopLayerShowing(topLayer, [video], "and shows in the top layer");
-      assert.equal(shows.length, 1, "a pass over a video that already shows, with nothing fullscreen, shows nothing again");
+      assert.equal(shows.length, 1, "a pass over a video that already shows shows nothing again");
       assert.equal(shows[0]?.hadPopoverAttribute, true, "the attribute is set before the show, which the browser requires");
 
       topLayer.showing.length = 0;
@@ -518,60 +521,6 @@ describe("applyVideoStyles", () => {
       callback("selectFirstVideo", false);
 
       assertTopLayerShowing(topLayer, [video], "a video taken out of the top layer is raised again by the next pass");
-    });
-  });
-
-  test("shows the video again above an element that is fullscreen", async () => {
-
-    /* Native fullscreen adds its element to the top layer after a video already showing there, and a later entry paints above an earlier one, so a fullscreen
-     * player container would cover the raised video. Hiding the video and showing it again moves it to the top.
-     */
-    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
-
-    withDocument(PLAYER_FIXTURE, (window) => {
-
-      const video = elementOf(window, "v");
-
-      seedVideoSelector(window, video);
-
-      const topLayer = installTopLayerShim(window, [video]);
-
-      callback("selectFirstVideo", false);
-
-      topLayer.calls.length = 0;
-      topLayer.fullscreenElement = elementOf(window, "c");
-
-      callback("selectFirstVideo", false);
-
-      assert.deepEqual(topLayer.calls.map((call) => call.method), [ "hidePopover", "showPopover" ], "the video is hidden and shown again");
-      assertTopLayerShowing(topLayer, [video], "and shows at the end");
-      assert.equal(video.getAttribute("popover"), "manual", "still carrying the attribute, since it shows");
-    });
-  });
-
-  test("sheds the popover attribute and shows nothing when the video is itself the fullscreen element", async () => {
-
-    /* A fullscreen video already sits in the top layer, and the browser refuses to show a popover whose element is fullscreen. An attribute left on it would
-     * also render the video as display: none, because the browser hides an element that carries the attribute without showing.
-     */
-    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
-
-    withDocument(PLAYER_FIXTURE, (window) => {
-
-      const video = elementOf(window, "v");
-
-      seedVideoSelector(window, video);
-
-      const topLayer = installTopLayerShim(window, [video]);
-
-      video.setAttribute("popover", "manual");
-      topLayer.fullscreenElement = video;
-
-      callback("selectFirstVideo", false);
-
-      assert.equal(video.hasAttribute("popover"), false, "the attribute is removed");
-      assert.ok(topLayer.calls.length === 0, "and no show or hide is attempted");
-      assert.equal(styleOf(window, "v").transform, "none", "while the styling still applies");
     });
   });
 
@@ -588,7 +537,7 @@ describe("applyVideoStyles", () => {
 
       seedVideoSelector(window, video);
 
-      const topLayer = installTopLayerShim(window, [video]);
+      const topLayer = installTopLayerShim([video]);
 
       topLayer.throwOnShow = true;
 
@@ -612,7 +561,7 @@ describe("applyVideoStyles", () => {
       const video = elementOf(window, "v");
 
       seedVideoSelector(window, video);
-      installTopLayerShim(window, [video]);
+      installTopLayerShim([video]);
 
       const authored = stylesBesideTheVideo(window);
 
@@ -807,6 +756,138 @@ describe("verifyFullscreen", () => {
     const callback = await captureCallback<VerifyCallback>((context) => verifyFullscreen(context, "selectFirstVideo"));
 
     assert.equal(verifyWithRect(callback, { height: 1080, left: 960, top: 0, width: 1920 }), false, "a box half off screen does not verify");
+  });
+});
+
+/* A video in a frame fills only its frame's viewport, so the styling, the lowering before a fullscreen button's click and the fill check each go on up the chain
+ * to the main frame, taking each step on the iframe element that holds the frame below in its parent's document. Each row drives a video in a frame in a frame
+ * in the page through the chain double, whose page functions run for real against the video and the iframe elements holding it, and reads what each element shows.
+ */
+describe("the frame chain", () => {
+
+  // Reads the inline style declaration of a chain element.
+  const styleOf = (element: Nullable<Element> | undefined): CSSStyleDeclaration => (element as unknown as HTMLElement).style;
+
+  test("styles and raises each iframe element on the way up at the styling's own priority, releasing every handle its lookups answered", async () => {
+
+    const chain = makeFrameChain();
+    const [ videoLevel, holderLevel, mainLevel ] = chain.levels;
+
+    await applyVideoStyles(videoLevel.frame, "selectFirstVideo", true);
+
+    const iframes = [ videoLevel.element, holderLevel.element ].filter((element): element is Element => element !== null);
+
+    for(const [ name, element ] of [ [ "the video", chain.video ], [ "the iframe holding it", iframes[0] ], [ "the iframe above that", iframes[1] ] ] as const) {
+
+      assert.equal(styleOf(element).position, "fixed", name + " is positioned against its own viewport");
+      assert.equal(styleOf(element).getPropertyPriority("transform"), "important", name + " carries the styling's priority");
+    }
+
+    assertTopLayerShowing(chain.topLayer, [ chain.video, ...iframes ], "and each is raised in its document");
+    assert.ok(Object.is(holderLevel.evaluates[0]?.args[2], videoLevel.element), "the frame holding the video styled the iframe element that holds it");
+    assert.ok(Object.is(mainLevel.evaluates[0]?.args[2], holderLevel.element), "and the main frame the iframe element above that");
+    assert.deepEqual(chain.levels.map(({ disposals, lookups }) => [ lookups, disposals ]), [ [ 1, 1 ], [ 1, 1 ], [ 0, 0 ] ],
+      "one lookup per frame below the main frame, each handle released once");
+  });
+
+  test("styles and raises each iframe element on the way up when the frame's own selection finds no video", async () => {
+
+    /* A frame attached after the selection helper went in can miss it, and its document then finds no video, so styling each iframe element from its parent is the
+     * only fill the chain has left. The video's frame answers here from a document whose selection finds nothing.
+     */
+    const chain = makeFrameChain();
+    const [ videoLevel, holderLevel ] = chain.levels;
+
+    (videoLevel.frame as unknown as { evaluate: (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => Promise<unknown> }).evaluate =
+      async (fn: (...args: unknown[]) => unknown, ...args: unknown[]): Promise<unknown> => withDocument("", (frameWindow: Window): unknown => {
+
+        seedVideoSelector(frameWindow, null);
+
+        return fn(...args);
+      });
+
+    await applyVideoStyles(videoLevel.frame, "selectFirstVideo");
+
+    const iframes = [ videoLevel.element, holderLevel.element ].filter((element): element is Element => element !== null);
+
+    assert.equal(styleOf(chain.video).position, "", "precondition: the frame's own selection found no video to style");
+    assert.ok((iframes.length === 2) && iframes.every((element) => styleOf(element).position === "fixed"), "each iframe element on the way up is styled still");
+    assertTopLayerShowing(chain.topLayer, iframes, "and raised in its parent's document");
+  });
+
+  test("lowers the video and each iframe element the styling raised before the fullscreen button's click", async () => {
+
+    const chain = makeFrameChain();
+    const clock = new TestClock();
+    const [ videoLevel, holderLevel ] = chain.levels;
+    const shownAtClick: number[] = [];
+    const page = {
+
+      $: async (): Promise<{ dispose: () => Promise<void> }> => ({ dispose: async (): Promise<void> => undefined }),
+      click: async (): Promise<void> => { shownAtClick.push(chain.topLayer.showing.length); }
+    } as unknown as Page;
+
+    await applyVideoStyles(videoLevel.frame, "selectFirstVideo");
+
+    assert.equal(chain.topLayer.showing.length, 3, "precondition: the styling raised the video and each iframe element");
+
+    const run = triggerFullscreen(page, videoLevel.frame, makeProfile({ fullscreenSelector: ".fs" }), "selectFirstVideo", clock);
+
+    await drainClock(clock);
+    await run;
+
+    assert.deepEqual(shownAtClick, [0], "the click met nothing raised over the page");
+    assert.ok([ chain.video, videoLevel.element, holderLevel.element ].every((element) => !element?.hasAttribute("popover")), "and nothing left carrying the attribute");
+    assert.deepEqual(chain.levels.map(({ disposals, lookups }) => disposals === lookups), [ true, true, true ], "each lowering's handle released");
+  });
+
+  test("reads the fill true only when the video and each iframe element on the way up fill their own viewports", async () => {
+
+    const chain = makeFrameChain();
+    const [ videoLevel, holderLevel, mainLevel ] = chain.levels;
+
+    assert.equal(await verifyFullscreen(videoLevel.frame, "selectFirstVideo"), true, "a chain filling at every level verifies");
+
+    videoLevel.moveElement({ height: holderLevel.viewport.height, width: holderLevel.viewport.width / 2, x: 0, y: 0 });
+
+    assert.equal(await verifyFullscreen(videoLevel.frame, "selectFirstVideo"), false, "the iframe holding the video short of its parent's viewport does not");
+
+    videoLevel.moveElement({ height: holderLevel.viewport.height, width: holderLevel.viewport.width, x: 0, y: 0 });
+    holderLevel.moveElement({ height: mainLevel.viewport.height / 2, width: mainLevel.viewport.width, x: 0, y: 0 });
+
+    assert.equal(await verifyFullscreen(videoLevel.frame, "selectFirstVideo"), false, "nor does the iframe above it short of the page's");
+
+    const lookups = chain.levels.map((level) => level.lookups);
+
+    chain.moveVideo({ height: videoLevel.viewport.height, width: videoLevel.viewport.width / 2, x: 0, y: 0 });
+
+    assert.equal(await verifyFullscreen(videoLevel.frame, "selectFirstVideo"), false, "and a video short of its own frame's viewport does not");
+    assert.deepEqual(chain.levels.map((level) => level.lookups), lookups, "with no ancestor read at all");
+    assert.deepEqual(chain.levels.map(({ disposals, lookups: count }) => disposals === count), [ true, true, true ], "each check's handles released");
+  });
+
+  test("ends the walk quietly at a frame that reads detached or whose element cannot be found, the fill check reading inconclusive", async () => {
+
+    const detached = makeFrameChain();
+
+    detached.levels[1].detached = true;
+
+    await applyVideoStyles(detached.levels[0].frame, "selectFirstVideo");
+
+    assert.equal(styleOf(detached.levels[0].element).position, "fixed", "the iframe holding the video is styled from its attached frame's parent");
+    assert.equal(styleOf(detached.levels[1].element).position, "", "while the walk stops at the detached frame, styling nothing above it");
+    assert.equal(detached.levels[1].lookups, 0, "and looking nothing up there");
+    assert.equal(await verifyFullscreen(detached.levels[0].frame, "selectFirstVideo"), null, "the fill check reads the chain inconclusive");
+
+    const missing = makeFrameChain();
+
+    missing.levels[0].missing = true;
+
+    await applyVideoStyles(missing.levels[0].frame, "selectFirstVideo");
+
+    assert.equal(styleOf(missing.video).position, "fixed", "a frame whose element cannot be found still has its video styled");
+    assert.ok([ missing.levels[0].element, missing.levels[1].element ].every((element) => styleOf(element).position === ""), "and nothing above it");
+    assert.equal(await verifyFullscreen(missing.levels[0].frame, "selectFirstVideo"), null, "the fill check reads that chain inconclusive too");
   });
 });
 

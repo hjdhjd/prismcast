@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabSelection.test.ts: Unit tests for the tab-selection primitive in tabSelection.ts. The module's whole world is the capture extension's tabs API plus a page it
- * writes a title into, so what is asserted here is that conversation as an ordered timeline: which reads it takes, in what order it takes them, what it updates,
- * what it announces to its activation subscribers, and what it hands back.
+ * tabSelection.test.ts: Unit tests for tabSelection.ts, the capture extension's conversation about tabs and windows. The module's whole world is the extension's
+ * tabs and windows APIs plus a page it writes a title into, so what is asserted here is that conversation as an ordered timeline: which reads it takes, in what
+ * order it takes them, what it creates and updates, and what it hands back.
  *
  * Nothing is mocked at the loader. The browser's target wait is the testing layer's target-wait double, and everything else is faked in this file, in the shape
  * tabCapture.test.ts established: a capture extension whose worker evaluate dispatches on the source text of the callback it is handed and runs the create's own function
@@ -11,25 +11,22 @@
  */
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
-import { LoginOnScreenError, OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS,
-  defaultTabSelectionDeps, getCachedTabId, identifyTab, installStrayOpenTabReaper, minimizeWindow, onTabActivation, openSharedWindowTab, readWindows,
-  unminimizeWindow, withTabSelected } from "./tabSelection.ts";
-import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
+import { OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, identifyTab, installStrayOpenTabReaper, minimizeWindow,
+  openSharedWindowTab, readWindows, unminimizeWindow } from "./tabSelection.ts";
 import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { beforeEach, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { formatProseDuration, getStreamId, initDebugFilter, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
-import { CONFIG } from "../config/index.ts";
 import { EventEmitter } from "node:events";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { Nullable } from "../types/index.ts";
+import type { SharedWindowTabDeps } from "./tabSelection.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
-import { isLoginOnScreen } from "./login.ts";
 import { makeTargetWait } from "../testing.helpers.ts";
 import { runInNewContext } from "node:vm";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
-// A tab in the fake browser: what the extension would report for it, plus the mutable selected flag the fake's own updates move.
+// A tab in the fake browser: what the extension would report for it, plus the mutable selected flag a selecting create moves.
 interface FakeTab {
 
   active: boolean;
@@ -136,7 +133,7 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
   };
 
   // The page double. Its evaluate is the identification's own channel: the first call writes the token and answers with the title it replaced, the second writes
-  // that title back. Both are recorded, so a row can assert that a second selection of the same page identifies nothing at all.
+  // that title back. Both are recorded, so a row can assert that a second identification of the same page writes nothing at all.
   fixture.page = {
 
     browser: (): Browser => ({ connected: true } as unknown as Browser),
@@ -261,43 +258,6 @@ function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fix
         return fixture.tabs.map((tab) => ({ active: tab.active, id: tab.id, title: tab.title, url: tab.url, windowId: tab.windowId }));
       }
 
-      if(source.includes("chrome.tabs.query")) {
-
-        timeline.push("query:window:" + String(arg));
-
-        return fixture.tabs.filter((tab) => tab.active && (tab.windowId === arg))
-          .map((tab) => ({ active: tab.active, id: tab.id, url: tab.url, windowId: tab.windowId }));
-      }
-
-      if(source.includes("chrome.tabs.get")) {
-
-        timeline.push("get:" + String(arg));
-
-        const tab = fixture.tabs.find((candidate) => candidate.id === arg);
-
-        if(!tab) {
-
-          throw new Error("No tab with id " + String(arg) + ".");
-        }
-
-        return { active: tab.active, id: tab.id, title: tab.title, url: tab.url, windowId: tab.windowId };
-      }
-
-      if(source.includes("chrome.tabs.update")) {
-
-        timeline.push("update:" + String(arg));
-
-        for(const tab of fixture.tabs) {
-
-          if(tab.windowId === fixture.tabs.find((candidate) => candidate.id === arg)?.windowId) {
-
-            tab.active = (tab.id === arg);
-          }
-        }
-
-        return {};
-      }
-
       throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
     },
 
@@ -319,17 +279,6 @@ function asCaptureBrowser(extension: CaptureExtension): CaptureBrowser {
   return { extension } as unknown as CaptureBrowser;
 }
 
-/**
- * Composes the deps a hold runs against.
- * @param fixture - The fixture whose extension double the hold talks to.
- * @param isLoginOnScreen - What the login read answers at each of the hold's checks. Defaults to no login on screen.
- * @returns The deps.
- */
-function makeDeps(fixture: Fixture, isLoginOnScreen = (): boolean => false): TabSelectionDeps {
-
-  return { getCaptureExtension: (): CaptureBrowser => asCaptureBrowser(fixture.extension), isLoginOnScreen };
-}
-
 // A tab an open produced: the page behind it, the URL it wears, its id, and whether it has been closed.
 interface OpenedTab {
 
@@ -339,9 +288,8 @@ interface OpenedTab {
   url: string;
 }
 
-/* The world an open runs in. The extension double and the tab table are the hold rows' own, so a selection left where it was is the same read those rows make; what
- * is new is the window the resolver answers, a browser that reports its pages and resolves the target an open produced, and the dials a row turns to make
- * each degradation happen.
+/* The world an open runs in. The extension double and the tab table are the identification rows' own; what is new is the window the resolver answers, a browser
+ * that reports its pages and resolves the target an open produced, and the dials a row turns to make each degradation happen.
  */
 interface OpenWorld {
 
@@ -660,7 +608,7 @@ function makeOpenWorld(): OpenWorld {
 }
 
 /**
- * Composes the deps an open runs against: the extension lookup the hold rows use and the window answer the module cannot resolve for itself.
+ * Composes the deps an open runs against: the extension lookup the identification rows use and the window answer the module cannot resolve for itself.
  * @param world - The world the open runs in.
  * @returns The deps.
  */
@@ -678,738 +626,6 @@ function makeOpenDeps(world: OpenWorld): SharedWindowTabDeps {
     }
   };
 }
-
-/* Every row runs against the one module-level selection chain, so a row that leaves a hold outstanding would be observed by the next. The rows that lapse a
- * ceiling settle their bodies before they finish for that reason.
- */
-describe("withTabSelected", () => {
-
-  let clock: TestClock;
-
-  beforeEach(() => {
-
-    clock = new TestClock();
-  });
-
-  test("selects the tab, runs the body, and hands back the tab that was selected before it, in that order", async () => {
-
-    /* The whole protocol as one ordered log. The fresh read comes first because the window a tab sits in can change between holds; the previous-tab read is
-     * scoped to that window; the update and its confirmation follow; and only after the body has run does the re-read and the give-back land. Nothing in the log
-     * touches a window's focus. An implementation that skipped the confirmation, or gave the tab back before the body, reorders or shortens this log.
-     */
-    const fixture = makeFixture();
-
-    await withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); }, { clock, deps: makeDeps(fixture) });
-
-    assert.deepEqual(fixture.timeline,
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "get:42", "body", "get:42", "update:7" ],
-      "identify, read fresh, read the previous tab in that window, select, confirm, run, then give the tab back");
-  });
-
-  test("identifies a page once, by a title token it puts back", async () => {
-
-    /* The extension cannot see CDP target ids and a capture page is a fresh about:blank when it is first identified, so a token in the page's own title is the
-     * only thing both sides can see. Two things make it safe: the title is restored, and the answer is cached - a second hold on the same page writes no title at
-     * all, which is what the page's own evaluate log proves.
-     */
-    const fixture = makeFixture();
-
-    await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
-
-    assert.deepEqual(fixture.pageEvaluates, [ "title:set", "title:restore" ], "the token goes in and the page's own title comes back");
-    assert.equal(fixture.tabs.find((tab) => tab.id === 42)?.title?.startsWith("prismcast-tab-"), true, "the tab was found wearing the token");
-
-    fixture.pageEvaluates.length = 0;
-
-    await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
-
-    assert.deepEqual(fixture.pageEvaluates, [], "a second hold on the same page touches its title not at all");
-  });
-
-  test("identifies a page outside any hold, caching its id and selecting nothing", async () => {
-
-    /* A capture start names its tab by id and takes no hold, so the identification it calls has to stand on its own: it names the page's tab, leaves the id
-     * where the activation heal looks it up, and issues no update at all. The timeline is the identification's own steps and nothing after them, which is
-     * what tells an identification from a hold that happened to select the tab on the way.
-     */
-    const fixture = makeFixture();
-
-    assert.equal(getCachedTabId(fixture.page), undefined, "a page never identified has no cached id");
-    assert.equal(await identifyTab(fixture.page, fixture.extension, new AbortController().signal), 42, "the identification names the page's own tab");
-    assert.equal(getCachedTabId(fixture.page), 42, "and the id it named is the one the cache answers with");
-    assert.deepEqual(fixture.timeline, [ "page:title", "query:all", "page:restore" ], "the token goes in, the tab wearing it is found, and the title comes back");
-    assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "with no update issued, so nothing was selected");
-  });
-
-  test("hands the tab back even when the body throws, and the body's rejection travels unchanged", async () => {
-
-    // The give-back is the user's tab coming back, so it cannot be conditional on the work succeeding. The rejection is the caller's to see, unwrapped.
-    const fixture = makeFixture();
-    const failure = new Error("The body could not do its work.");
-
-    await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { throw failure; }, { clock, deps: makeDeps(fixture) }),
-      (error: unknown) => error === failure, "the body's own error object reaches the caller");
-
-    assert.equal(fixture.timeline.at(-1), "update:7", "the previous tab was selected again on the way out");
-    assert.equal(fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and it is the selected tab once more");
-  });
-
-  test("gives nothing back when the tab that was selected before is this page's own, or when nothing was selected", async () => {
-
-    /* Two shapes with the same answer: re-selecting the tab that is already selected is a round trip that changes nothing, and a window with no selected tab has
-     * no previous selection to restore. Both would be harmless updates, which is exactly why an implementation could carry them unnoticed.
-     */
-    for(const tabs of [
-
-      [{ active: true, id: 42, url: "https://example.test/live", windowId: 1 }],
-      [{ active: false, id: 42, url: "https://example.test/live", windowId: 1 }]
-    ]) {
-
-      const fixture = makeFixture({ tabs });
-
-      // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
-      await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
-
-      assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 1, "exactly one update: the selection itself, and no give-back");
-    }
-  });
-
-  test("swallows a give-back whose update fails, leaving the body's result intact", async () => {
-
-    // The tab that had the selection may have closed while the hold ran. There is nothing else to hand it to, and the caller's work succeeded either way.
-    const fixture = makeFixture();
-    const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-    let held = false;
-
-    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-        if(held && String(target).includes("chrome.tabs.update") && (arg === 7)) {
-
-          throw new Error("The tab is gone.");
-        }
-
-        return evaluate(signal, target as never, arg as never);
-      };
-
-    const result = await withTabSelected(fixture.page, async (): Promise<string> => {
-
-      held = true;
-
-      return "the body's answer";
-    }, { clock, deps: makeDeps(fixture) });
-
-    assert.equal(result, "the body's answer", "a failed give-back is not the caller's problem");
-  });
-
-  test("rejects with the not-found message when no tab wears the token, or the tab that does carries no id", async () => {
-
-    /* The identification is the one step with nothing to fall back on: without a tab id there is no selection to take. Both shapes have to fail before anything
-     * is updated, and the page's title has to come back either way - a page left wearing a marker is a visible defect in the browser the user is looking at.
-     */
-    for(const tabs of [
-
-      [{ active: true, id: 7, url: "https://example.test/other", windowId: 1 }],
-
-      [
-
-        { active: true, id: 7, url: "https://example.test/other", windowId: 1 },
-        { active: false, id: 42, url: "https://example.test/live", windowId: 1 }
-      ]
-    ]) {
-
-      const fixture = makeFixture({ tabs });
-
-      // The second shape has a tab that will wear the token, but the extension reports it without an id.
-      if(tabs.length === 2) {
-
-        const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-        (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-          async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-            const answer = await evaluate(signal, target as never, arg as never);
-
-            if(String(target).includes("chrome.tabs.query({})")) {
-
-              return (answer as { id?: number }[]).map((tab) => ({ ...tab, id: undefined }));
-            }
-
-            return answer;
-          };
-      }
-
-      // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
-      await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-        { constructor: Error, message: TAB_NOT_FOUND_MESSAGE }, "an unidentifiable tab fails the hold");
-
-      assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "nothing was selected");
-      assert.deepEqual(fixture.pageEvaluates, [ "title:set", "title:restore" ], "and the page's own title came back");
-    }
-  });
-
-  test("rejects with the not-selected message when Chrome does not honor the update, after the give-back has had its say", async () => {
-
-    /* A selection Chrome did not take is a failure to report rather than one to run a fullscreen request against: Chrome refuses the request on a tab that is not
-     * its window's selected one. The give-back still runs on this path, and what it does is the interesting half: it re-reads, sees that this page's tab is not
-     * the selected one, and leaves the selection where it is - which is right, because a selection that never moved has nothing to restore. The user's tab is
-     * untouched throughout.
-     */
-    const fixture = makeFixture();
-    const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-        // The update is accepted and then quietly undone, which is how a refusal Chrome does not raise would look from here.
-        if(String(target).includes("chrome.tabs.update") && (arg === 42)) {
-
-          fixture.timeline.push("update:42");
-
-          return {};
-        }
-
-        return evaluate(signal, target as never, arg as never);
-      };
-
-    await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-      { constructor: Error, message: TAB_NOT_SELECTED_MESSAGE }, "an unconfirmed selection fails the hold");
-
-    assert.equal(fixture.timeline.at(-1), "get:42", "the give-back ran, and its re-read is the last thing the hold did");
-    assert.equal(fixture.timeline.filter((entry) => entry === "update:7").length, 0, "no redundant update: the tab that had the selection never lost it");
-    assert.equal(fixture.tabs.find((tab) => tab.id === 7)?.active, true, "and it is still the selected tab");
-  });
-
-  test("leaves the selection alone when something else took it during the hold, and gives it back when the tab is gone", async () => {
-
-    /* Whoever moved the selection during the hold - a user clicking a tab, login mode opening its page - chose more recently, so their choice stands. The
-     * complementary case is a tab that cannot be read at all: the page has gone, nothing of ours holds the selection, and the previous tab is where it belongs.
-     */
-    const moved = makeFixture();
-
-    await withTabSelected(moved.page, async (): Promise<void> => {
-
-      for(const tab of moved.tabs) {
-
-        tab.active = (tab.id === 7);
-      }
-    }, { clock, deps: makeDeps(moved) });
-
-    assert.equal(moved.timeline.filter((entry) => entry === "update:7").length, 0, "no give-back update was issued over the newer choice");
-
-    const gone = makeFixture();
-
-    await withTabSelected(gone.page, async (): Promise<void> => {
-
-      gone.tabs = gone.tabs.filter((tab) => tab.id !== 42);
-    }, { clock, deps: makeDeps(gone) });
-
-    assert.equal(gone.timeline.at(-1), "update:7", "a tab that cannot be read hands the selection back to the tab that had it");
-  });
-
-  test("serializes holds: the second begins only after the first has given the tab back, and a failed hold does not stop it", async () => {
-
-    /* A window has one selected tab, so two holders alternating under each other would leave each running against the other's selection. The chain is what makes
-     * that unrepresentable, and it has to survive a failure: a rejected hold hands its rejection to its own caller while the chain moves on.
-     */
-    const first = makeFixture();
-    const second = makeFixture();
-    const order: string[] = [];
-
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-    const { promise, resolve } = Promise.withResolvers<void>();
-
-    const failing = withTabSelected(first.page, async (): Promise<void> => {
-
-      order.push("first:body");
-
-      await promise;
-
-      throw new Error("The first hold's body failed.");
-    }, { clock, deps: makeDeps(first) });
-
-    const queued = withTabSelected(second.page, async (): Promise<void> => { order.push("second:body"); }, { clock, deps: makeDeps(second) });
-
-    await Promise.resolve();
-
-    assert.deepEqual(second.timeline, [], "the second hold has not touched the extension while the first is holding");
-
-    resolve();
-
-    await assert.rejects(failing, { constructor: Error, message: "The first hold's body failed." });
-    await queued;
-
-    assert.deepEqual(order, [ "first:body", "second:body" ], "the bodies ran one after the other");
-    assert.equal(first.timeline.at(-1), "update:7", "the first hold gave its tab back before the second began");
-  });
-
-  test("scopes the previous-tab read and the give-back to the window the fresh read named", async () => {
-
-    /* A user can drag a capture tab into another window between holds, which is why the tab id is the only cached identity and the window is read fresh every
-     * time. A hold that read the previous tab without scoping it would find the other window's selected tab and hand this window's selection to a tab that is
-     * not even in it.
-     */
-    const fixture = makeFixture({
-
-      tabs: [
-
-        { active: true, id: 3, url: "https://example.test/elsewhere", windowId: 9 },
-        { active: true, id: 7, url: "https://example.test/other", windowId: 2 },
-        { active: false, id: 42, url: "https://example.test/live", windowId: 2 }
-      ]
-    });
-
-    await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
-
-    assert.ok(fixture.timeline.includes("query:window:2"), "the previous-tab read is scoped to the window the fresh read reported");
-    assert.equal(fixture.timeline.at(-1), "update:7", "and the give-back targets that window's tab, not the other window's selected tab");
-    assert.equal(fixture.tabs.find((tab) => tab.id === 3)?.active, true, "the other window's selection was never touched");
-  });
-
-  test("leaves the selection on the held tab at its ceiling and moves the chain on, while the body's own result still reaches its caller", async () => {
-
-    /* A body this module does not own can hang - an extension evaluate has no timeout of its own - and a chain wedged by one body would block every later open
-     * and fullscreen request for the life of the process, surviving even a browser relaunch. The ceiling ends the HOLD rather than the body: the give-back runs
-     * under the same ceiling, so it is skipped and the held tab stays selected, the next tab request goes ahead and selects its own tab, and the caller still
-     * receives what its own body eventually produced.
-     */
-    const fixture = makeFixture();
-    const queuedFixture = makeFixture();
-    const lapsingClock = new TestClock();
-
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-    const { promise, resolve } = Promise.withResolvers<void>();
-
-    const warnings: LogEntry[] = [];
-    const unsubscribe = subscribeToLogs((entry) => { warnings.push(entry); });
-
-    const held = withTabSelected(fixture.page, async (): Promise<string> => {
-
-      await promise;
-
-      return "the body's answer";
-    }, { clock: lapsingClock, deps: makeDeps(fixture) });
-
-    const queued = withTabSelected(queuedFixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(queuedFixture) });
-
-    await settle();
-    assert.equal((lapsingClock.nextDeadline ?? -1) - lapsingClock.now(), CONFIG.streaming.navigationTimeout,
-      "a bare call uses the navigation timeout, the bound every page-side wait runs under");
-
-    lapsingClock.advance(CONFIG.streaming.navigationTimeout);
-
-    await queued;
-
-    assert.equal(fixture.timeline.includes("update:7"), false, "the selection was not handed back at the ceiling");
-    assert.equal(fixture.tabs.find((tab) => tab.id === 42)?.active, true, "so it stays on the held tab");
-    assert.ok(queuedFixture.timeline.includes("update:42"), "the queued hold's own select took the window");
-    assert.equal(queuedFixture.timeline.at(-1), "update:7", "and the queued hold ran to completion before the lapsed body settled");
-
-    resolve();
-
-    assert.equal(await held, "the body's answer", "the caller still receives what its body produced");
-
-    unsubscribe();
-
-    const lapseWarnings = warnings.filter((entry) => entry.level === "warn");
-
-    assert.equal(lapseWarnings.length, 1, "the lapse is reported once");
-    assert.equal(lapseWarnings[0]?.message, "A tab selection was held past its 10 second limit, so the held tab stays selected and the next tab request goes " +
-      "ahead while the slow operation continues.", "naming the limit it was held past and the selection it left");
-  });
-
-  test("uses the ceiling its caller names", async () => {
-
-    // The fullscreen path holds a selection for a whole activation sequence and passes a ceiling of its own, so the value has to be the caller's rather than a
-    // constant of this module's.
-    const fixture = makeFixture();
-    const recordingClock = new TestClock();
-
-    await withTabSelected(fixture.page, async (): Promise<void> => undefined, { ceilingMs: 6000, clock: recordingClock, deps: makeDeps(fixture) });
-
-    assert.deepEqual(recordingClock.requested, [6000], "the context's ceiling is the one the bound runs on");
-    assert.equal(recordingClock.pending, 0, "and the bound was cancelled once the body settled");
-  });
-
-  test("ends a hold whose extension evaluate wedges at the hold's ceiling, and moves the chain on", async () => {
-
-    /* The hold's own calls to the extension run under its ceiling as well as its body, because a wedged worker would otherwise hold the selection chain the same
-     * way a wedged body would. The select's update here never answers, the way a wedged worker's evaluate does, and honors its signal the way the real handle
-     * does, so the ceiling is the one thing that can end it: the hold rejects with its lapse before the body runs, and the hold queued behind it runs its turn.
-     */
-    const fixture = makeFixture();
-    const queuedFixture = makeFixture();
-    const lapsingClock = new TestClock();
-    const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-    let bodyRan = false;
-
-    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-        if(String(target).includes("chrome.tabs.update") && (arg === 42)) {
-
-          fixture.timeline.push("update:wedged");
-
-          const wedged = Promise.withResolvers<unknown>();
-
-          signal.addEventListener("abort", () => { wedged.reject(signal.reason); }, { once: true });
-
-          return wedged.promise;
-        }
-
-        return evaluate(signal, target as never, arg as never);
-      };
-
-    const held = withTabSelected(fixture.page, async (): Promise<void> => { bodyRan = true; }, { clock: lapsingClock, deps: makeDeps(fixture) });
-    const queued = withTabSelected(queuedFixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(queuedFixture) });
-
-    await settle();
-
-    assert.equal(fixture.timeline.at(-1), "update:wedged", "precondition: the hold is waiting on the select that never answers");
-
-    lapsingClock.advance(CONFIG.streaming.navigationTimeout);
-
-    await assert.rejects(held, { constructor: Error, message: /held longer than/ }, "the hold ends with its own lapse");
-    await queued;
-
-    assert.equal(bodyRan, false, "before its body ever ran");
-    assert.equal(queuedFixture.timeline.at(-1), "update:7", "and the queued hold ran its turn to completion");
-  });
-
-  test("rejects with the not-found message when the fresh read carries no id or no window, before anything is updated", async () => {
-
-    /* A fresh read's id and window are what the selection is scoped by, and the narrowing that requires them sits at the read rather than at the point of use. A
-     * read missing either has to fail before an update goes out against a window nobody knows.
-     */
-    for(const missing of [ "id", "windowId" ]) {
-
-      const fixture = makeFixture();
-      const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-      (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-        async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-          const answer = await evaluate(signal, target as never, arg as never);
-
-          if(String(target).includes("chrome.tabs.get")) {
-
-            return { ...(answer as object), [missing]: undefined };
-          }
-
-          return answer;
-        };
-
-      // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
-      await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-        { constructor: Error, message: TAB_NOT_FOUND_MESSAGE }, "a read missing " + missing + " cannot be selected against");
-
-      assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "nothing was updated");
-    }
-  });
-
-  test("takes nothing at the turn of a hold aborted before it, settling its caller at the abort and releasing the chain to the hold after it", async () => {
-
-    /* A caller that stopped waiting is answered at once with its signal's reason, while its hold keeps its place in the chain: at its turn the hold reads the
-     * abort before it identifies anything, so the page's title is never written and the extension never spoken to, and the hold queued behind it still runs.
-     */
-    const first = makeFixture();
-    const aborted = makeFixture();
-    const later = makeFixture();
-    const controller = new AbortController();
-    const reason = new Error("The caller stopped waiting.");
-    const gate = Promise.withResolvers<undefined>();
-
-    const holding = withTabSelected(first.page, async (): Promise<void> => { await gate.promise; }, { clock, deps: makeDeps(first) });
-    const abandoned = withTabSelected(aborted.page, async (): Promise<void> => { aborted.timeline.push("body"); },
-      { clock, deps: makeDeps(aborted), signal: controller.signal });
-    const queued = withTabSelected(later.page, async (): Promise<void> => { later.timeline.push("body"); }, { clock, deps: makeDeps(later) });
-
-    controller.abort(reason);
-
-    await assert.rejects(abandoned, (error: unknown) => error === reason, "the caller is rejected with the signal's reason");
-    assert.equal(first.timeline.includes("update:7"), false, "at once, while the hold ahead of it still holds");
-
-    gate.resolve(undefined);
-
-    await holding;
-    await queued;
-
-    assert.deepEqual(aborted.timeline, [], "the aborted hold identified nothing and selected nothing");
-    assert.deepEqual(aborted.pageEvaluates, [], "and never wrote the page's title");
-    assert.equal(later.timeline.at(-1), "update:7", "while the hold after it ran its whole turn");
-  });
-
-  test("takes nothing for a hold aborted after its reads and before its select, and gives nothing back", async () => {
-
-    // The reads before the select are round trips to the extension, so a caller can stop waiting in the middle of them. The check right before the select reads
-    // that abort, and it sits outside the give-back, so the hold neither selects the tab nor issues a give-back read.
-    const fixture = makeFixture();
-    const after = makeFixture();
-    const controller = new AbortController();
-    const reason = new Error("The caller stopped waiting.");
-    const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-        const answer = await evaluate(signal, target as never, arg as never);
-
-        // The caller stops waiting as the previous-tab read answers, the last read before the select.
-        if(fixture.timeline.at(-1)?.startsWith("query:window:")) {
-
-          controller.abort(reason);
-        }
-
-        return answer;
-      };
-
-    await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); },
-      { clock, deps: makeDeps(fixture), signal: controller.signal }), (error: unknown) => error === reason, "the caller is rejected with the signal's reason");
-
-    // The hold queued behind it runs only once the aborted hold has released the chain, so the aborted hold's whole turn is in its timeline by then.
-    await withTabSelected(after.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(after) });
-
-    assert.deepEqual(fixture.timeline, [ "page:title", "query:all", "page:restore", "get:42", "query:window:1" ],
-      "the hold read its tab and the window's selected tab, then selected nothing, ran no body and read nothing to give back");
-    assert.equal(after.timeline.at(-1), "update:7", "and the hold after it ran its whole turn");
-  });
-
-  test("runs the body of a hold aborted after its select, while its caller is settled at the abort", async () => {
-
-    // A body is the caller's work, so a hold aborted once its select has begun runs the body to its end and gives the selection back, while the caller, which
-    // has stopped waiting, is settled at the abort with the signal's reason.
-    const fixture = makeFixture();
-    const after = makeFixture();
-    const controller = new AbortController();
-    const reason = new Error("The caller stopped waiting.");
-    const gate = Promise.withResolvers<undefined>();
-
-    let finished = false;
-
-    const held = withTabSelected(fixture.page, async (): Promise<void> => {
-
-      controller.abort(reason);
-
-      await gate.promise;
-
-      finished = true;
-    }, { clock, deps: makeDeps(fixture), signal: controller.signal });
-
-    await assert.rejects(held, (error: unknown) => error === reason, "the caller is settled with the signal's reason at the abort");
-    assert.equal(finished, false, "while the body is still running");
-
-    gate.resolve(undefined);
-
-    await withTabSelected(after.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(after) });
-
-    assert.equal(finished, true, "the body ran to its end");
-    assert.equal(fixture.timeline.at(-1), "update:7", "and the hold gave the selection back");
-  });
-
-  test("refuses a hold whose turn comes while a login is on screen, before it identifies anything, and releases the chain", async () => {
-
-    // The login holds the shared window for the user, so the refusal lands at the turn's start: no title is written, the extension is never spoken to, and the
-    // hold queued behind it runs once the login is gone.
-    const fixture = makeFixture();
-    const later = makeFixture();
-
-    let bodyRan = false;
-
-    await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { bodyRan = true; }, { clock, deps: makeDeps(fixture, (): boolean => true) }),
-      { constructor: LoginOnScreenError, message: "A login is on screen, so PrismCast did not switch tabs." }, "the hold is refused with the login's own error");
-
-    await withTabSelected(later.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(later) });
-
-    assert.equal(bodyRan, false, "its body never ran");
-    assert.deepEqual(fixture.pageEvaluates, [], "no title was written");
-    assert.deepEqual(fixture.timeline, [], "and the extension was never spoken to");
-    assert.equal(later.timeline.at(-1), "update:7", "while the hold after it ran its whole turn");
-  });
-
-  test("refuses a hold whose login is claimed between its reads and its select, selecting nothing and giving nothing back", async () => {
-
-    // A login can be claimed while the hold's reads are in flight, so the login is read again right before the select, outside the give-back.
-    const fixture = makeFixture();
-    const after = makeFixture();
-    const evaluate = fixture.extension.evaluate.bind(fixture.extension);
-
-    let login = false;
-
-    (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-      async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-        const answer = await evaluate(signal, target as never, arg as never);
-
-        // The login is claimed as the previous-tab read answers, the last read before the select.
-        if(fixture.timeline.at(-1)?.startsWith("query:window:")) {
-
-          login = true;
-        }
-
-        return answer;
-      };
-
-    await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); },
-      { clock, deps: makeDeps(fixture, (): boolean => login) }), LoginOnScreenError, "the hold is refused");
-
-    await withTabSelected(after.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(after) });
-
-    assert.deepEqual(fixture.timeline, [ "page:title", "query:all", "page:restore", "get:42", "query:window:1" ],
-      "the hold read its tab and the window's selected tab, then selected nothing, ran no body and read nothing to give back");
-  });
-
-  test("reads login.ts's own login check in its production collaborators", () => {
-
-    assert.equal(defaultTabSelectionDeps.isLoginOnScreen, isLoginOnScreen, "every hold in production reads the login state login.ts owns");
-  });
-
-  /* The four rows below subscribe to the activation report, which lives in a module-level set. Each one unsubscribes in a finally for that reason: a subscription
-   * left behind would keep recording into a dead row's array while the rows after it ran, and the failure it produced would name the wrong row.
-   */
-
-  test("reports every activation it performs, in the order it performs them, naming the tab each one selected", async () => {
-
-    /* A captured page hears nothing when its tab is activated through the extension, so this report is the only announcement of the fact there is. Both of the
-     * module's updates make one, and where each lands in the timeline is the assertion: the selection's report sits behind its update and ahead of the
-     * confirmation, because the update is what Chrome acted on; the give-back's sits behind its own update, after the body. The bridge from a reported id back to
-     * a page is asserted beside them, since an id no subscriber can resolve to a page is an announcement about nothing.
-     */
-    const fixture = makeFixture();
-    const reported: number[] = [];
-
-    const unsubscribe = onTabActivation((tabId: number): void => {
-
-      reported.push(tabId);
-      fixture.timeline.push("report:" + String(tabId));
-    });
-
-    try {
-
-      await withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); }, { clock, deps: makeDeps(fixture) });
-    } finally {
-
-      unsubscribe();
-    }
-
-    assert.deepEqual(fixture.timeline,
-
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "report:42", "get:42", "body", "get:42", "update:7", "report:7" ],
-      "each report lands immediately behind the update that earned it, and nowhere else in the protocol");
-    assert.deepEqual(reported, [ 42, 7 ], "the selection's activation, then the give-back's");
-    assert.equal(getCachedTabId(fixture.page), 42, "and the id the selection reported resolves back to the page it named");
-  });
-
-  test("reports nothing for a give-back that yielded, one with nothing to give back, or one whose update was refused", async () => {
-
-    /* A report is a statement that Chrome activated a tab, so every give-back path that issues no update has to be silent. Three of them: one that finds
-     * something else selected and leaves the newer choice standing, one whose page already held the selection so there is nothing to restore, and one whose
-     * update is refused because the tab it was for has closed. All three still perform the selection's own activation, so the accurate reading of each is exactly
-     * one report - which is also what tells a silent give-back from a hold that stopped reporting altogether.
-     */
-    const reported: number[] = [];
-    const unsubscribe = onTabActivation((tabId: number): void => { reported.push(tabId); });
-
-    try {
-
-      // Yielded: something else took the selection while the body ran.
-      const yielded = makeFixture();
-
-      await withTabSelected(yielded.page, async (): Promise<void> => {
-
-        for(const tab of yielded.tabs) {
-
-          tab.active = (tab.id === 7);
-        }
-      }, { clock, deps: makeDeps(yielded) });
-
-      // Nothing to give back: the tab that held the selection before the hold is this page's own.
-      const own = makeFixture({ tabs: [{ active: true, id: 42, url: "https://example.test/live", windowId: 1 }] });
-
-      await withTabSelected(own.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(own) });
-
-      // Refused: the tab that held the selection has closed, so the give-back's update activates nothing.
-      const refused = makeFixture();
-      const evaluate = refused.extension.evaluate.bind(refused.extension);
-
-      let held = false;
-
-      (refused.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
-        async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
-
-          if(held && String(target).includes("chrome.tabs.update") && (arg === 7)) {
-
-            throw new Error("The tab is gone.");
-          }
-
-          return evaluate(signal, target as never, arg as never);
-        };
-
-      await withTabSelected(refused.page, async (): Promise<void> => { held = true; }, { clock, deps: makeDeps(refused) });
-    } finally {
-
-      unsubscribe();
-    }
-
-    assert.deepEqual(reported, [ 42, 42, 42 ], "three holds, three selection reports, and not one give-back among them");
-  });
-
-  test("stops delivering once the subscription is ended, and stands by the reports already taken", async () => {
-
-    // The set outlives every hold, so a subscriber that has gone away has exactly one way to stop being called, and the reports it already took are its own.
-    const first = makeFixture();
-    const reported: number[] = [];
-    const unsubscribe = onTabActivation((tabId: number): void => { reported.push(tabId); });
-
-    try {
-
-      await withTabSelected(first.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(first) });
-    } finally {
-
-      unsubscribe();
-    }
-
-    assert.deepEqual(reported, [ 42, 7 ], "the hold under the subscription was reported in full");
-
-    const second = makeFixture();
-
-    await withTabSelected(second.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(second) });
-
-    assert.deepEqual(reported, [ 42, 7 ], "and the hold after it added nothing");
-    assert.equal(second.timeline.at(-1), "update:7", "though that hold ran its activations all the same");
-  });
-
-  test("keeps a failing subscriber away from the hold and from the subscriber beside it", async () => {
-
-    /* A subscriber is somebody else's code, and a hold is the one thing here a caller waits on: a throw reaching the selection step would fail a fullscreen request,
-     * and one reaching the give-back would leave the user's tab where it was not. The second subscriber is what proves the swallow is per-listener rather than a
-     * bail-out that quietly drops the rest of the walk.
-     */
-    const fixture = makeFixture();
-    const reported: number[] = [];
-
-    const unsubscribeFailing = onTabActivation((): void => {
-
-      throw new Error("The subscriber could not handle the activation.");
-    });
-
-    const unsubscribe = onTabActivation((tabId: number): void => { reported.push(tabId); });
-
-    try {
-
-      assert.equal(await withTabSelected(fixture.page, async (): Promise<string> => "the body's answer", { clock, deps: makeDeps(fixture) }),
-        "the body's answer", "the hold completed and its body's result reached the caller");
-    } finally {
-
-      unsubscribeFailing();
-      unsubscribe();
-    }
-
-    assert.deepEqual(reported, [ 42, 7 ], "the subscriber behind the failing one received both reports");
-    assert.equal(fixture.timeline.at(-1), "update:7", "and the give-back still ran");
-  });
-});
 
 describe("identifyTab", () => {
 
@@ -1470,7 +686,8 @@ describe("identifyTab", () => {
 
     assert.equal(await second, 42, "and the second, handed none of it, names the tab itself");
     assert.equal(writes, 2, "through a token of its own");
-    assert.equal(getCachedTabId(fixture.page), 42, "which fills the cache");
+    assert.equal(await identifyTab(fixture.page, fixture.extension, new AbortController().signal), 42, "which fills the cache");
+    assert.equal(writes, 2, "so a third caller names the tab with no write of its own");
   });
 
   test("writes no token under a signal already aborted", async () => {
@@ -1483,6 +700,73 @@ describe("identifyTab", () => {
       "it ends with the signal's reason");
 
     assert.deepEqual(fixture.pageEvaluates, [], "and the page's title was never touched");
+  });
+
+  test("rejects with the not-found message when no tab wears the token, or the tab that does carries no id, and puts the page's own title back", async () => {
+
+    /* A capture start names its tab through the identification and has nothing to fall back on without an id, so each shape fails it with the message recovery
+     * reads as capture infrastructure. The page wears its own title again after each, and the failure caches nothing, so the next identification writes a token
+     * of its own and names the tab.
+     */
+    const identifyFailing = async (shape: string, arrange: (fixture: Fixture) => void): Promise<void> => {
+
+      const fixture = makeFixture();
+      const document = { title: "Example Live" };
+
+      let writes = 0;
+
+      (fixture.page as unknown as { evaluate: (target: unknown, ...args: unknown[]) => Promise<unknown> }).evaluate =
+        async (target: unknown, ...args: unknown[]): Promise<unknown> => {
+
+          if(String(target).includes("document.title = marker")) {
+
+            writes++;
+          }
+
+          const answer = (runInNewContext("(" + String(target) + ")", { document }) as (...values: unknown[]) => unknown)(...args);
+          const tab = fixture.tabs.find((candidate) => candidate.id === 42);
+
+          if(tab) {
+
+            tab.title = document.title;
+          }
+
+          return answer;
+        };
+
+      arrange(fixture);
+
+      await assert.rejects(identifyTab(fixture.page, fixture.extension, new AbortController().signal), { constructor: Error, message: TAB_NOT_FOUND_MESSAGE },
+        "the identification fails with the not-found message when " + shape);
+
+      assert.equal(document.title, "Example Live", "the page wears its own title again when " + shape);
+      assert.equal(await identifyTab(fixture.page, fixture.extension, new AbortController().signal), 42, "and a second identification names the tab");
+      assert.equal(writes, 2, "through a token of its own, the failure having cached no id, when " + shape);
+    };
+
+    await identifyFailing("no tab wears the token", (fixture) => { fixture.misses = 1; });
+    await identifyFailing("the tab wearing the token carries no id", (fixture) => {
+
+      const evaluate = fixture.extension.evaluate.bind(fixture.extension);
+
+      let stripped = false;
+
+      // The first query reports every tab without its id, as Chrome's own answer allows, and the next reports them whole.
+      (fixture.extension as unknown as { evaluate: (signal: AbortSignal, target: unknown, arg?: unknown) => Promise<unknown> }).evaluate =
+        async (signal: AbortSignal, target: unknown, arg?: unknown): Promise<unknown> => {
+
+          const answer = await evaluate(signal, target as never, arg as never);
+
+          if(stripped || !String(target).includes("chrome.tabs.query({})")) {
+
+            return answer;
+          }
+
+          stripped = true;
+
+          return (answer as { id?: number }[]).map((tab) => ({ ...tab, id: undefined }));
+        };
+    });
   });
 
   test("puts back the title of a page that answers after its caller's lapse, once, and never over a later caller's token", async () => {
@@ -1684,7 +968,9 @@ describe("openSharedWindowTab", () => {
     assert.match(world.opened[0]?.url ?? "", /^about:blank#prismcast-open-\d+$/, "the tab wears the pass's nonce, which the target wait matched on");
     assert.equal(page, world.opened[0]?.page, "the tab the create produced is what comes back");
     assert.equal(closesOf(world, page), 0, "the claim kept the reaper from closing it");
-    assert.equal(getCachedTabId(page), 100, "the create's answer named its tab, so the capture start that follows reads the id without touching the page");
+    assert.equal(await identifyTab(page, world.fixture.extension, new AbortController().signal), 100, "the create's answer named its tab, so the capture start " +
+      "that follows reads the id");
+    assert.equal(world.fixture.timeline.includes("opened:title"), false, "without touching the page");
     assert.equal(world.fixture.tabs.find((tab) => tab.id === 7)?.active, true, "the tab that had the selection has it still");
     assert.equal(world.fixture.tabs.find((tab) => tab.id === 100)?.active, false, "and the new tab was never selected");
     assert.equal(world.createdOptions.length, 0, "nothing was created the plain way");
@@ -1713,51 +999,6 @@ describe("openSharedWindowTab", () => {
 
     assert.equal(await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world), select: true }), world.createdPages[0], "the plainly created page comes back");
     assert.deepEqual(world.createdOptions, [{ background: false }], "created in the foreground");
-  });
-
-  test("opens beside a hold that holds the selection, leaving the hold's selection alone", async () => {
-
-    const held = makeFixture();
-    const world = makeOpenWorld();
-
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-    const { promise, resolve } = Promise.withResolvers<void>();
-
-    const holding = withTabSelected(held.page, async (): Promise<void> => { await promise; }, { clock: new TestClock(), deps: makeDeps(held) });
-
-    await settle();
-
-    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
-
-    assert.equal(page, world.opened[0]?.page, "the open finished while the hold still held");
-    assert.equal(held.timeline.includes("update:7"), false, "the hold had not given its tab back");
-
-    resolve();
-
-    await holding;
-
-    assert.equal(held.timeline.at(-1), "update:7", "and it gave the tab back as it would have");
-  });
-
-  test("leaves a hold free to run while an open waits for its tab", async () => {
-
-    const queuedFixture = makeFixture();
-    const world = makeOpenWorld();
-    const ceiling = new TestClock();
-
-    world.targetHangs = true;
-
-    const opening = openSharedWindowTab(world.browser, { ceilingMs: 150, clock: ceiling, deps: makeOpenDeps(world) });
-
-    await settle();
-
-    await withTabSelected(queuedFixture.page, async (): Promise<void> => undefined, { clock: new TestClock(), deps: makeDeps(queuedFixture) });
-
-    assert.equal(queuedFixture.timeline.at(-1), "update:7", "the hold ran its whole course with the open still waiting");
-
-    ceiling.advance(150);
-
-    await opening;
   });
 
   test("runs opens side by side, landing a tab for each", async () => {
@@ -1846,7 +1087,10 @@ describe("openSharedWindowTab", () => {
 
       assert.equal(world.fixture.creates.length, 1, "one create ran, for a tab reporting " + form);
       assert.equal(world.opened.length, 1, "so one tab landed");
-      assert.equal(getCachedTabId(page), world.opened[0]?.id, "and the page is seeded with that tab's own id");
+      // eslint-disable-next-line no-await-in-loop -- Each way of reporting the URL is its own open, whose page is identified in its own turn.
+      assert.equal(await identifyTab(page, world.fixture.extension, new AbortController().signal), world.opened[0]?.id, "and the page is seeded with that tab's " +
+        "own id");
+      assert.equal(world.fixture.timeline.includes("opened:title"), false, "which the capture start reads without touching the page");
     }
   });
 
@@ -2189,7 +1433,10 @@ describe("openSharedWindowTab", () => {
     const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
 
     assert.equal(page, world.opened[0]?.page, "the tab still comes back");
-    assert.equal(getCachedTabId(page), undefined, "with nothing cached for it");
+    assert.equal(world.fixture.timeline.includes("opened:title"), false, "precondition: the open wrote nothing into the page");
+    assert.equal(await identifyTab(page, world.fixture.extension, new AbortController().signal), world.opened[0]?.id, "with nothing cached for it, so the " +
+      "capture start names the tab itself");
+    assert.equal(world.fixture.timeline.includes("opened:title"), true, "through a token written into the page's title");
   });
 });
 

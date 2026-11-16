@@ -2710,21 +2710,12 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     const PROBE_MS = 2000;
 
     /**
-     * Builds the deps of an unmarked browser for a real monitor on the row's clock, with every fullscreen collaborator at rest.
+     * Builds the deps of an unmarked browser for a real monitor on the row's clock.
      * @returns The dependency set.
      */
     function makeMonitorDeps(): MonitorDeps {
 
-      return {
-
-        clock,
-        getCaptureImpairment: (): null => null,
-        isLoginOnScreen: (): boolean => false,
-        readFullscreenOwner: async (): Promise<"video"> => "video",
-        restoreVideoFullscreen: async (): Promise<{ result: "not-needed" }> => ({ result: "not-needed" }),
-        syncWindowVisibility: async (): Promise<void> => undefined,
-        watchFullscreenChanges: (): (() => void) => (): void => undefined
-      };
+      return { clock, getCaptureImpairment: (): null => null, syncWindowVisibility: async (): Promise<void> => undefined };
     }
 
     /**
@@ -4636,7 +4627,6 @@ describe("completeStreamSetup - the walk over the real setup", () => {
       emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
-      installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
       installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
       openSharedWindowTab: async (): Promise<Page> => makePage("about:blank"),
       reaffirmCaptureSurface: async (): Promise<void> => { /* The re-affirmation is not what this path measures. */ },

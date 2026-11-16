@@ -10,12 +10,14 @@
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration, through the settling of
  *                             the promise an async body returns), seedVideoSelector, selectedVideoId (the id of the video the page-side selection answers),
- *                             installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top layer and fullscreen state happy-dom does not render),
+ *                             installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top layer happy-dom does not render),
  *                             assertTopLayerShowing (what that top layer shows, read by identity), requireElement, stubRect, toDomRect (a fixture element and
  *                             the layout rectangle happy-dom does not compute)
  *   - exec.helpers.ts         FakeExecFileResult, FakeExecFile, bufferOrStringToString, makeExecFileError, execFileFromMap, execFileAlwaysSucceeds
  *   - fetch.helpers.ts        pendingBodyFetch (a Response whose headers land at once and whose body ends only on the request signal's abort)
  *   - fn.helpers.ts           noop, flushMicrotasks
+ *   - frameChain.helpers.ts   FrameChain, FrameChainLevel, FrameEvaluate, makeFrameChain (a video in a frame in a frame in the page, each frame a double
+ *                             whose evaluate runs in a document of its own and whose element lookup answers the iframe element holding it)
  *   - fs.helpers.ts           TMPDIR_PREFIX, withTempDir
  *   - loggers.helpers.ts      TestLogger, CapturedLogLine, silentLog, capturingLog
  *   - mockTimers.helpers.ts   settleOnMockTimers, SettleOnMockTimersOptions (a promise settled under the runner's mock timers, the clock moved in small steps),
@@ -44,6 +46,7 @@ export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
 export type { ChildProcessDouble, ChildProcessDoubleOptions } from "./testing/process.helpers.ts";
 export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
+export type { FrameChain, FrameChainLevel, FrameEvaluate } from "./testing/frameChain.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
 export type { StreamStatusCollector } from "./testing/status.helpers.ts";
 export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
@@ -63,6 +66,7 @@ export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePa
 export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";
+export { makeFrameChain } from "./testing/frameChain.helpers.ts";
 export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts";
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";
 export { mockPagePauses, settleOnMockTimers } from "./testing/mockTimers.helpers.ts";

@@ -11,7 +11,7 @@ import { getStreamId } from "./streamContext.ts";
 
 /* This module bounds the CDP calls PrismCast makes into a page. It keeps each stream's AbortController, keyed by the stream's id, and withEvaluateBound is the
  * one bound those calls wait under: evaluateWithAbort's evaluate runs through it, and so does any other per-page call that has to end with its stream, such as the
- * fullscreen chain read's frame-element lookup. withEvaluateBound's doc states what that bound is and why it is built the way it is. isPageGone is the one
+ * fullscreen button's click. withEvaluateBound's doc states what that bound is and why it is built the way it is. isPageGone is the one
  * reading of whether a page such a call goes to is gone, for a caller deciding whether a rejected call ends its work.
  */
 
