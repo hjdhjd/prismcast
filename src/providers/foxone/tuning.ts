@@ -548,7 +548,7 @@ export const foxProvider: ProviderModule = {
     category: "multiChannel",
     channelSelection: { strategy: "foxGrid" },
     description: "Fox.com live channel guide. Set Channel Selector to the station code (e.g., BTN, FOXD2C, FS1).",
-    extends: "fullscreenApi",
+    extends: "standard",
     summary: "Fox One (guide grid, needs selector)"
   },
   profileName: "foxLive",

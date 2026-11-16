@@ -1085,7 +1085,7 @@ export const directvProvider: ProviderModule = {
     category: "multiChannel",
     channelSelection: { strategy: "directvGrid" },
     description: "DirecTV Stream with direct tune via webpack injection. Set Channel Selector to the channel name as shown in the guide (e.g., CNN, ESPN, NBC).",
-    extends: "fullscreenApi",
+    extends: "standard",
     selectReadyVideo: true,
     summary: "DirecTV Stream (guide grid, needs selector)"
   },

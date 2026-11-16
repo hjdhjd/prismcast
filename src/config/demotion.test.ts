@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 const BASE_TIME_MS = 1700000000000;
 
 // A source's binding as a tune of it resolves it, and the same source after the user edits its URL.
-const BINDING = { channelSelector: undefined, profile: "keyboardDynamic", url: "https://www.example.com/live" };
+const BINDING = { channelSelector: undefined, profile: "dynamic", url: "https://www.example.com/live" };
 const EDITED = { ...BINDING, url: "https://www.example.com/watch" };
 
 describe("the recent-failure memory", () => {
@@ -55,7 +55,7 @@ describe("the recent-failure memory", () => {
     recordSourceFailure({ channel: BINDING, phrase: "did not find the channel", sourceKey: "abc" });
 
     assert.equal(readSourceFailure("abc", EDITED), null, "the edited source reads no failure");
-    assert.equal(readSourceFailure("abc", { ...BINDING, profile: "fullscreenApi" }), null, "nor does the source under another profile");
+    assert.equal(readSourceFailure("abc", { ...BINDING, profile: "standard" }), null, "nor does the source under another profile");
   });
 
   test("clears a source's failure when it plays, publishing once, and publishes nothing for a source it holds nothing for", () => {
@@ -76,7 +76,7 @@ describe("the recent-failure memory", () => {
     recordSourceFailure({ channel: BINDING, phrase: "did not find the channel", sourceKey: "abc" });
     events.length = 0;
 
-    clearSourceFailure({ channel: { ...BINDING, profile: "fullscreenApi" }, sourceKey: "abc" });
+    clearSourceFailure({ channel: { ...BINDING, profile: "standard" }, sourceKey: "abc" });
 
     assert.equal(readSourceFailure("abc", BINDING), "did not find the channel", "the failure under the stored binding stands");
     assert.deepEqual(events, [], "the clear publishes nothing");

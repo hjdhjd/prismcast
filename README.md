@@ -59,7 +59,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ### Technical
 - **Native HLS segmentation** - Builtin fMP4 segmenter with no external dependencies for segment generation.
 - **In-browser encoding** - The capture extension encodes each tab inside Chrome through WebCodecs, H.264 or HEVC with AAC audio, using hardware encoding where Chrome offers it, and PrismCast muxes the encoded samples into fragmented MP4 itself, so no FFmpeg process sits on the capture path.
-- **Site profile system** - Data-driven configuration for handling different streaming sites. Profiles define how to enter fullscreen, handle iframes, manage multi-channel players, and more. Adding support for a new site often requires just a few lines of configuration.
+- **Site profile system** - Data-driven configuration for handling different streaming sites. Profiles define how to find the video, handle iframes, manage multi-channel players, and more. Adding support for a new site often requires just a few lines of configuration.
 - **Gracenote integration** - Channels can include station IDs for automatic guide data matching in Channels DVR.
 - **MPEG-TS output** - In addition to HLS, PrismCast serves MPEG-TS streams for HDHomeRun-compatible clients. FFmpeg remuxes fMP4 to MPEG-TS with codec copy (no transcoding).
 - **Modern codebase** - Clean TypeScript with ESM modules, full type safety, and comprehensive documentation.

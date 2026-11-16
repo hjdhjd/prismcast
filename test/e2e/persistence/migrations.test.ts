@@ -8,6 +8,9 @@
  *   - schema v1 -> v2: stamp canonicalKey on hyphenated user channel entries whose identity matches a predefined canonical.
  *   - schema v2 -> v3: rename foxcom service references to foxone (and the special case fox-site -> fox-foxone).
  *   - schema v3 -> v4: remove each user-keyed variant that tunes exactly as another entry of its channel, and move a selection naming it to the entry that stays.
+ *   - schema v5 -> v6: give each stored profile its current builtin name, then remove the variants that leaves duplicated, moving a source choice naming one.
+ *
+ * The profiles and health stores' steps for the current builtin profile names run here too, each seeded at the version before its step.
  *
  * Each test seeds a fresh data directory with a v1 channels.json (no schemaVersion field, treated as version 1 by the framework), then drives the migration
  * runner through the initializePersistence helper. That helper calls ensureAllMigrated() first, which runs each store's ensureMigrated() and persists the
@@ -28,10 +31,10 @@ import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 describe("persistence migrations", () => {
 
-  test("v1 channels file with no schemaVersion field migrates to v5 and records the audit trail", async () => {
+  test("v1 channels file with no schemaVersion field migrates to v6 and records the audit trail", async () => {
 
     /* Seed: a v1-shape channels.json (no schemaVersion key). The framework's parser treats absent schemaVersion as 1, so the runner must apply every migration
-     * in sequence. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 5 and a migrationsApplied
+     * in sequence. After ensureAllMigrated runs (driven by initializePersistence), the on-disk file should carry schemaVersion: 6 and a migrationsApplied
      * audit list with every description in order.
      */
     await using ctx = await createIntegrationContext();
@@ -46,16 +49,17 @@ describe("persistence migrations", () => {
     const persisted = await readPersistedJson(ctx, "channels.json");
 
     assert.ok((typeof persisted === "object") && (persisted !== null), "channels.json should be a JSON object");
-    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 5, "schemaVersion should be at the current version");
+    assert.equal((persisted as { schemaVersion: unknown }).schemaVersion, 6, "schemaVersion should be at the current version");
 
     const migrationsApplied = (persisted as { migrationsApplied?: unknown }).migrationsApplied;
 
     assert.ok(Array.isArray(migrationsApplied), "migrationsApplied audit trail should be present");
-    assert.equal(migrationsApplied.length, 4, "every migration should have been applied (v1->v2, v2->v3, v3->v4 and v4->v5)");
+    assert.equal(migrationsApplied.length, 5, "every migration should have been applied (v1->v2, v2->v3, v3->v4, v4->v5 and v5->v6)");
     assert.match(migrationsApplied[0] as string, /canonicalKey/i, "first migration should be the canonicalKey stamping");
     assert.match(migrationsApplied[1] as string, /foxcom|foxone/i, "second migration should be the foxcom rename");
     assert.match(migrationsApplied[2] as string, /duplicate/i, "third migration should be the duplicate removal");
     assert.match(migrationsApplied[3] as string, /selection/i, "fourth migration should be the selection reset");
+    assert.match(migrationsApplied[4] as string, /profile/i, "fifth migration should be the profile rename");
   });
 
   test("v2 channels with a foxcom service selection chain through the rename and the reset, which counts it once", async () => {
@@ -119,7 +123,7 @@ describe("persistence migrations", () => {
 
   test("a file already at the current schema version is a no-op (repeat-safe)", async () => {
 
-    /* Seed a file that already declares schemaVersion: 5. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
+    /* Seed a file that already declares schemaVersion: 6. The runner should treat it as up-to-date and not record any new entries in migrationsApplied. We
      * also re-call initializePersistence a second time to prove no migrations are re-applied even after a full reload cycle.
      */
     await using ctx = await createIntegrationContext();
@@ -127,14 +131,14 @@ describe("persistence migrations", () => {
     await writePersistedJson(ctx, "channels.json", {
 
       migrationsApplied: ["seeded-historical-entry"],
-      schemaVersion: 5
+      schemaVersion: 6
     });
 
     await initializePersistence(ctx);
 
     const after = await readPersistedJson(ctx, "channels.json") as { migrationsApplied: unknown[]; schemaVersion: number };
 
-    assert.equal(after.schemaVersion, 5, "schemaVersion should still be 5");
+    assert.equal(after.schemaVersion, 6, "schemaVersion should still be 6");
     assert.deepEqual(after.migrationsApplied, ["seeded-historical-entry"], "no new migrations should be appended when already at current");
   });
 
@@ -170,7 +174,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
    *      that carries migrations (config.json's enabledProviders/foxcom/dvrHost migrations and channels.json's canonicalKey/foxcom-rename/duplicate-removal
    *      migrations) so the runner's contract holds independent of which store registers it.
    *
-   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v5 channels.json must skip every one. The skip-fully-current
+   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v6 channels.json must skip every one. The skip-fully-current
    *      case is covered by the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the
    *      runner's version-walking loop is asserted end-to-end.
    *
@@ -191,6 +195,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
   const CHANNELS_V3_DESCRIPTION = "Rename foxcom service references to foxone and persist legacy field name cleanup";
   const CHANNELS_V4_DESCRIPTION = "Remove duplicate channel variants and repoint their selections";
   const CHANNELS_V5_DESCRIPTION = "Reset every channel's service selection to the new source order";
+  const CHANNELS_V6_DESCRIPTION = "Rename stored profiles to the current builtin names and remove the variants that leaves duplicated";
 
   test("v1 config.json with v2 + v3 legacy fields chains both transformations and records descriptions in version order", async () => {
 
@@ -265,7 +270,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
       serviceSelections?: Record<string, string>;
     };
 
-    assert.equal(persisted.schemaVersion, 5, "channels.json should be at the current schema version after the chain");
+    assert.equal(persisted.schemaVersion, 6, "channels.json should be at the current schema version after the chain");
 
     // v2's transformation: canonicalKey stamped on the hyphenated entry whose prefix matches a predefined canonical.
     const abcEntry = persisted["abc-custom"] as { canonicalKey?: string; url?: string } | undefined;
@@ -277,8 +282,9 @@ describe("persistence migrations - chain ordering and repeat safety across store
     assert.equal(persisted.serviceSelections, undefined, "v5 should reset the selection v3 renamed");
 
     // Application order: each description in version order in migrationsApplied.
-    assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION, CHANNELS_V4_DESCRIPTION, CHANNELS_V5_DESCRIPTION ],
-      "migrationsApplied should list every migration in version order");
+    const inVersionOrder = [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION, CHANNELS_V4_DESCRIPTION, CHANNELS_V5_DESCRIPTION, CHANNELS_V6_DESCRIPTION ];
+
+    assert.deepEqual(persisted.migrationsApplied, inVersionOrder, "migrationsApplied should list every migration in version order");
   });
 
   test("v2 config.json skips v2 and applies every later migration (partial-chain repeat safety)", async () => {
@@ -319,12 +325,12 @@ describe("persistence migrations - chain ordering and repeat safety across store
       "v2 was already declared as applied; its description must not be re-appended");
   });
 
-  test("v5 channels.json skips every migration (full-chain repeat safety)", async () => {
+  test("v6 channels.json skips every migration (full-chain repeat safety)", async () => {
 
     /* A file already at the current schema version must not have any migration re-applied. The existing no-op-on-repeat test in the prior describe block covers an
      * empty fixture; here we use a richer fixture whose contents would be visibly mutated if a migration ran erroneously. We seed a -foxcom-suffixed key (which v3
-     * would rename if executed) and a copy of its own sibling (which v4 would remove) and assert each survives byte-for-byte. The negative observation is the
-     * structural assertion.
+     * would rename if executed), a copy of its own sibling (which v4 and v6 would remove) and a profile under a former builtin name (which v6 would rename), and
+     * assert each survives byte-for-byte. The negative observation is the structural assertion.
      */
     await using ctx = await createIntegrationContext();
 
@@ -333,7 +339,8 @@ describe("persistence migrations - chain ordering and repeat safety across store
       "abc-copy": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       "abc-foxcom": { canonicalKey: "abc", url: "https://abc-foxcom.example.test/" },
       migrationsApplied: ["seeded-historical"],
-      schemaVersion: 5
+      mine: { name: "Mine", profile: "keyboardIframe", url: "https://example.test/mine" },
+      schemaVersion: 6
     });
 
     await initializePersistence(ctx);
@@ -343,13 +350,15 @@ describe("persistence migrations - chain ordering and repeat safety across store
       schemaVersion?: number;
     };
 
-    assert.equal(persisted.schemaVersion, 5, "schemaVersion should still be 5 (no migration ran)");
+    assert.equal(persisted.schemaVersion, 6, "schemaVersion should still be 6 (no migration ran)");
     assert.deepEqual(persisted.migrationsApplied, ["seeded-historical"], "no new migration entries should be appended when already at current");
 
-    // The negative case: v3 and v4 were skipped. The -foxcom-suffixed key and the copy survive.
+    // The negative case: v3, v4 and v6 were skipped. The -foxcom-suffixed key, the copy and the former profile name survive.
     assert.ok("abc-foxcom" in persisted, "v3 was skipped; the -foxcom-suffixed key must survive byte-for-byte");
     assert.equal("abc-foxone" in persisted, false, "v3 was skipped; no foxone-renamed shadow entry should be created");
-    assert.ok("abc-copy" in persisted, "v4 was skipped; the copy must survive byte-for-byte");
+    assert.ok("abc-copy" in persisted, "v4 and v6 were skipped; the copy must survive byte-for-byte");
+    assert.deepEqual(persisted["mine"], { name: "Mine", profile: "keyboardIframe", url: "https://example.test/mine" },
+      "v6 was skipped; the stored profile keeps the name it was saved under");
   });
 });
 
@@ -447,11 +456,13 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
 
   /* What a row seeds and what the step leaves. A row names its removals as [ removed, kept ] pairs, and every other entry the seed holds must stay as the seed holds
    * it, so each row also reads as a check that the step touched nothing else. A row with a selection names the selections it expects after the step, which the reset that
-   * follows reads as its count: a selection the step moved to the canonical is stored as none, so the reset counts it no longer.
+   * follows reads as its count: a selection the step moved to the canonical is stored as none, so the reset counts it no longer. A row seeding a profile under a
+   * former builtin name names the entries it expects, because the v6 step that follows gives that profile its current name.
    */
   interface DuplicateRow {
 
     channels: Record<string, unknown>;
+    expectedChannels?: Record<string, unknown>;
     expectedSelections?: Record<string, string>;
     removals: readonly (readonly [ string, string ])[];
     selections?: Record<string, string>;
@@ -565,6 +576,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     {
 
       channels: { "amcthrillers-custom": { ...COPY_OF_CANONICAL, profile: "fullscreenApi" } },
+      expectedChannels: { "amcthrillers-custom": { ...COPY_OF_CANONICAL, profile: "standard" } },
       removals: [],
       title: "a variant differing by profile stays"
     },
@@ -626,7 +638,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     }
   ];
 
-  for(const { channels, expectedSelections, removals, selections, title } of ROWS) {
+  for(const { channels, expectedChannels, expectedSelections, removals, selections, title } of ROWS) {
 
     test(title, async () => {
 
@@ -649,10 +661,12 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
       const { migrationsApplied, schemaVersion, serviceSelections, ...entries } = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
       const removedKeys = new Set(removals.map(([removed]) => removed));
 
-      assert.equal(schemaVersion, 5, "the steps stamp the file");
+      assert.equal(schemaVersion, 6, "the steps stamp the file");
       assert.deepEqual(migrationsApplied, [ "seeded-historical", "Remove duplicate channel variants and repoint their selections",
-        "Reset every channel's service selection to the new source order" ], "the audit trail gains each step's entry");
-      assert.deepEqual(entries, Object.fromEntries(Object.entries(channels).filter(([key]) => !removedKeys.has(key))), "every entry but the removals stands as seeded");
+        "Reset every channel's service selection to the new source order",
+        "Rename stored profiles to the current builtin names and remove the variants that leaves duplicated" ], "the audit trail gains each step's entry");
+      assert.deepEqual(entries, expectedChannels ?? Object.fromEntries(Object.entries(channels).filter(([key]) => !removedKeys.has(key))),
+        "every entry but the removals stands as seeded");
       const resetCount = Object.keys(expectedSelections ?? {}).length;
 
       assert.equal(serviceSelections, undefined, "the reset leaves no selection in the file");
@@ -723,7 +737,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
 
     assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
-    assert.equal(file.schemaVersion, 5, "the main file is at the current version");
+    assert.equal(file.schemaVersion, 6, "the main file is at the current version");
     assert.equal("amcthrillers-sling" in file, false, "the backup's copy is gone from the main file");
     assert.equal(file.serviceSelections, undefined, "the backup's selection on the copy cleared");
   });
@@ -773,7 +787,7 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     const file = await readPersistedJson(ctx, "channels.json") as UpgradedFile;
 
     assert.deepEqual(lines, [removalLine("amcthrillers-sling", "amcthrillers")]);
-    assert.equal(file.schemaVersion, 5);
+    assert.equal(file.schemaVersion, 6);
     assert.equal("amcthrillers-sling" in file, false);
   });
 
@@ -786,5 +800,166 @@ describe("persistence migrations - schema v3 -> v4 removes provable duplicate va
     await ensureAllMigrated();
 
     assert.equal(await readFile(pathInDataDir(ctx, "snapshots", "channels.json.pre-vtest"), "utf-8"), SELECTED_COPY_SEED);
+  });
+});
+
+describe("persistence migrations - the current builtin profile names across the stores", () => {
+
+  /* Each row seeds the profiles file at v3, the channels file at v5 and the health file at v6, the versions an older build wrote under the former builtin
+   * names, and runs the boot's migration step. Each store's step reads its own file alone, so a current builtin name reads the same way in each: as the
+   * custom profile it could only have named, <name>-custom.
+   */
+  const CHANNEL_URL = "https://example.test/mine";
+  const COPY_URL = "https://example.test/copy";
+
+  // A source's binding as tuningOf composes it for the channel's URL and the given profile, the form health.json holds.
+  const bindingOf = (profile: string): string => JSON.stringify([ null, profile, CHANNEL_URL ]);
+
+  /**
+   * Seeds the profiles, channels and health stores, each naming the given profile, the profiles file holding the given custom profiles.
+   * @param ctx - The row's context.
+   * @param profile - The profile name every store names.
+   * @param profiles - The profiles file's custom profiles.
+   */
+  async function seedStores(ctx: Parameters<typeof writePersistedJson>[0], profile: string, profiles: Record<string, unknown>): Promise<void> {
+
+    await writePersistedJson(ctx, "profiles.json", { domains: { "mine.example.test": { profile } }, profiles, schemaVersion: 3 });
+    await writePersistedJson(ctx, "channels.json", { mine: { name: "Mine", profile, url: CHANNEL_URL }, schemaVersion: 5 });
+    await writePersistedJson(ctx, "health.json", { deliveredSizes: {}, domains: {}, loginAttempts: {}, schemaVersion: 6,
+      sources: { mine: { binding: bindingOf(profile), domain: "example.test", results: [] } } });
+  }
+
+  /**
+   * Reads the name each store's reference to the seeded profile holds after the step.
+   * @param ctx - The row's context.
+   * @returns The domain's, the channel's and the source binding's profile names.
+   */
+  async function referencesOf(ctx: Parameters<typeof readPersistedJson>[0]): Promise<string[]> {
+
+    const profiles = await readPersistedJson(ctx, "profiles.json") as { domains: Record<string, { profile: string }> };
+    const channels = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string }>;
+    const health = await readPersistedJson(ctx, "health.json") as { sources: Record<string, { binding: string }> };
+
+    const binding = JSON.parse(health.sources["mine"]?.binding ?? "[]") as string[];
+
+    return [ profiles.domains["mine.example.test"]?.profile ?? "", channels["mine"]?.profile ?? "", binding[1] ?? "" ];
+  }
+
+  /**
+   * Runs the boot's migration step and collects the warnings it logs.
+   * @returns The warnings, in the order they were logged.
+   */
+  async function migrateCollectingWarnings(): Promise<string[]> {
+
+    const warnings: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.level === "warn") {
+
+        warnings.push(entry.message);
+      }
+    });
+
+    try {
+
+      await ensureAllMigrated();
+    } finally {
+
+      unsubscribe();
+    }
+
+    return warnings;
+  }
+
+  test("every store's former builtin name takes the current one, and each step records its entry", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await seedStores(ctx, "keyboardDynamic", { mine: { category: "keyboard", extends: "keyboardFullscreen" } });
+
+    assert.deepEqual(await migrateCollectingWarnings(), [], "a rename the user need not act on warns of nothing");
+    assert.deepEqual(await referencesOf(ctx), [ "dynamic", "dynamic", "dynamic" ], "the domain, the channel and the source binding all name the current builtin");
+
+    const profiles = await readPersistedJson(ctx, "profiles.json") as { migrationsApplied: string[]; profiles: Record<string, unknown>; schemaVersion: number };
+
+    assert.deepEqual(profiles.profiles, { mine: { category: "standard", extends: "standard" } }, "the custom profile extends the current name in a current category");
+    assert.equal(profiles.schemaVersion, 4, "the profiles file is at its current version");
+    assert.deepEqual(profiles.migrationsApplied, ["Rename builtin profile references to the current builtin names"], "with the step's entry");
+  });
+
+  test("a custom profile held under a current builtin name takes its custom name, every store following it, with one warning naming each name", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await seedStores(ctx, "multiVideo", { multiVideo: { extends: "keyboardMultiVideo" } });
+
+    assert.deepEqual(await migrateCollectingWarnings(), ["The custom profile 'multiVideo' is renamed 'multiVideo-custom', because a builtin profile " +
+      "carries its name. Stream URLs naming 'multiVideo' reach the builtin profile and should name 'multiVideo-custom'."], "the boot warns once");
+    assert.deepEqual(await referencesOf(ctx), [ "multiVideo-custom", "multiVideo-custom", "multiVideo-custom" ], "every store names the renamed profile");
+    assert.deepEqual((await readPersistedJson(ctx, "profiles.json") as { profiles: Record<string, unknown> }).profiles,
+      { "multiVideo-custom": { extends: "multiVideo" } }, "which holds the profile under its custom name");
+    assert.deepEqual(await migrateCollectingWarnings(), [], "and a restart warns of nothing");
+  });
+
+  test("a custom profile whose custom name is taken stays behind the builtin, every store reaching the profile already holding the name", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await seedStores(ctx, "dynamic", { dynamic: { extends: "fullscreenApi" }, "dynamic-custom": { extends: "keyboardIframe" } });
+
+    assert.deepEqual(await migrateCollectingWarnings(), ["The custom profile 'dynamic' keeps its name behind the builtin profile 'dynamic', because a custom " +
+      "profile named 'dynamic-custom' already exists. Every channel and domain mapping naming 'dynamic' reaches 'dynamic-custom'."], "the boot warns once");
+    assert.deepEqual(await referencesOf(ctx), [ "dynamic-custom", "dynamic-custom", "dynamic-custom" ], "every store reaches the profile holding the name");
+    assert.deepEqual((await readPersistedJson(ctx, "profiles.json") as { profiles: Record<string, unknown> }).profiles,
+      { dynamic: { extends: "standard" }, "dynamic-custom": { extends: "embeddedPlayer" } }, "and each profile keeps its key");
+  });
+
+  test("a v5 channels file's variants the rename makes equal leave one, the choice naming the other moving to it, and the boot finds no stale choice", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "channels.json", {
+
+      channelSources: { mine: { anchors: { "mine-b": true }, first: ["mine-b"] } },
+      mine: { name: "Mine", url: CHANNEL_URL },
+      "mine-a": { canonicalKey: "mine", profile: "embeddedPlayer", url: COPY_URL },
+      "mine-b": { canonicalKey: "mine", profile: "keyboardIframe", url: COPY_URL },
+      schemaVersion: 5
+    });
+
+    const lines: { level: string; message: string }[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      lines.push({ level: entry.level, message: entry.message });
+    });
+
+    await initializePersistence(ctx);
+    unsubscribe();
+
+    const file = await readPersistedJson(ctx, "channels.json") as Record<string, unknown> & { channelSources?: Record<string, unknown> };
+
+    assert.equal("mine-b" in file, false, "the later of the equal variants goes");
+    assert.deepEqual(file.channelSources, { mine: { anchors: { "mine-a": true }, first: ["mine-a"] } }, "its place and anchor pass to the variant that stays");
+    assert.ok(lines.some((line) => line.message === "Removed the duplicate channel variant 'mine-b', which tunes exactly as 'mine-a'."), "the removal logs its line");
+    assert.deepEqual(lines.filter((line) => (line.level === "warn") && line.message.startsWith("Dropped the channel source choices")), [],
+      "and the boot's check finds no stale choice");
+  });
+
+  test("a v5 channels file's choice naming each of the equal variants keeps the one that stays in its own place", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "channels.json", {
+
+      channelSources: { mine: { first: [ "mine-b", "mine-a" ] } },
+      mine: { name: "Mine", url: CHANNEL_URL },
+      "mine-a": { canonicalKey: "mine", profile: "embeddedPlayer", url: COPY_URL },
+      "mine-b": { canonicalKey: "mine", profile: "keyboardIframe", url: COPY_URL },
+      schemaVersion: 5
+    });
+
+    await initializePersistence(ctx);
+
+    assert.deepEqual((await readPersistedJson(ctx, "channels.json") as { channelSources?: unknown }).channelSources, { mine: { first: ["mine-a"] } });
   });
 });

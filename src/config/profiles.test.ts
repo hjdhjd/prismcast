@@ -59,38 +59,25 @@ describe("resolveProfile", () => {
     const result = resolveProfile("staticPage");
 
     assert.equal(result.staticCapture, true);
-    assert.equal(result.useRequestFullscreen, false, "default flag inherited");
-  });
-
-  test("the builtin fullscreen families leave the native step off", () => {
-
-    /* Both fullscreen families name the native mechanism a site's player supports rather than one the base profile invokes, so neither contributes a flag and
-     * every descendant inherits the default. The third trigger, fullscreenSelector, is absent from these tables for the same reason. A profile that does opt
-     * into a native mechanism is registered by a provider module, which this tier does not load - the static builtin tables alone are visible here.
-     */
-    assert.equal(resolveProfile("fullscreenApi").useRequestFullscreen, false, "the api family's base contributes no flag");
-    assert.equal(resolveProfile("keyboardFullscreen").fullscreenKey, null, "the keyboard family's base contributes no key");
-    assert.equal(resolveProfile("brightcove").useRequestFullscreen, false, "an api-family descendant inherits the default");
-    assert.equal(resolveProfile("keyboardDynamic").fullscreenKey, null, "a keyboard-family descendant inherits the default");
+    assert.equal(result.needsIframeHandling, false, "default flag inherited");
   });
 
   test("resolves a derived profile by merging parent then child (extends chain)", () => {
 
-    // keyboardDynamicMultiVideo extends keyboardDynamic and sets selectReadyVideo: true. What the two assertions prove is that every ancestor contributing a
+    // multiChannelThumbnails extends dynamic and sets selectReadyVideo: true. What the two assertions prove is that every ancestor contributing a
     // flag is reached: the parent's network idle wait and the child's own video selection both land in the resolved shape.
-    const result = resolveProfile("keyboardDynamicMultiVideo");
+    const result = resolveProfile("multiChannelThumbnails");
 
-    assert.equal(result.waitForNetworkIdle, true, "inherited from keyboardDynamic");
-    assert.equal(result.selectReadyVideo, true, "set on keyboardDynamicMultiVideo itself");
+    assert.equal(result.waitForNetworkIdle, true, "inherited from dynamic");
+    assert.equal(result.selectReadyVideo, true, "set on multiChannelThumbnails itself");
   });
 
-  test("resolves multi-level inheritance (embeddedDynamicMultiVideo -> embeddedPlayer -> fullscreenApi)", () => {
+  test("resolves multi-level inheritance (embeddedDynamicMultiVideo -> embeddedPlayer -> standard)", () => {
 
-    // The chain is walked root-first, so each level that contributes a flag lands over the one below it. The root contributes none of its own, so the API flag
-    // in the resolved shape can only have come from the level above it.
+    // The chain is walked root-first, so each level that contributes a flag lands over the one below it. The root contributes none of its own, so the iframe
+    // flag in the resolved shape can only have come from the level above it.
     const result = resolveProfile("embeddedDynamicMultiVideo");
 
-    assert.equal(result.useRequestFullscreen, true, "from embeddedPlayer, whose players need the native call to escape the iframe's box");
     assert.equal(result.needsIframeHandling, true, "from embeddedPlayer");
     assert.equal(result.waitForNetworkIdle, true, "from embeddedDynamicMultiVideo");
     assert.equal(result.selectReadyVideo, true, "from embeddedDynamicMultiVideo");
@@ -98,7 +85,7 @@ describe("resolveProfile", () => {
 
   test("strips metadata fields (description, extends, summary, category) from the resolved output", () => {
 
-    const result = resolveProfile("keyboardFullscreen") as unknown as Record<string, unknown>;
+    const result = resolveProfile("standard") as unknown as Record<string, unknown>;
 
     assert.equal("description" in result, false, "description metadata not in resolved");
     assert.equal("extends" in result, false, "extends metadata not in resolved");
@@ -118,7 +105,7 @@ describe("getDomainConfig", () => {
 
   test("resolves a known full hostname before the concise domain", () => {
 
-    // tv.youtube.com -> youtubeTV must win over youtube.com -> keyboardDynamic for the same URL.
+    // tv.youtube.com -> youtubeTV must win over youtube.com -> dynamic for the same URL.
     const result = getDomainConfig("https://tv.youtube.com/watch/abc");
 
     assert.equal(result?.profile, "youtubeTV", "subdomain-specific entry wins");
@@ -216,7 +203,7 @@ describe("resolveLoginPage", () => {
 
         await mutateProfiles((data) => {
 
-          data.domains["www.hulu.com"] = { profile: "fullscreenApi", service: "Mapped Hulu" };
+          data.domains["www.hulu.com"] = { profile: "standard", service: "Mapped Hulu" };
         });
 
         assert.equal(getDomainConfig("https://www.hulu.com/live")?.service, "Mapped Hulu", "the domain lookup answers the user mapping");
@@ -240,7 +227,7 @@ describe("getProfileForUrl", () => {
     const result = getProfileForUrl(undefined);
 
     assert.equal(result.profileName, "default");
-    assert.equal(result.profile.useRequestFullscreen, false);
+    assert.equal(result.profile.needsIframeHandling, false);
   });
 
   test("resolves a domain-mapped profile by URL (hulu.com -> huluLive)", () => {
@@ -252,7 +239,7 @@ describe("getProfileForUrl", () => {
 
   test("uses the full hostname before falling back to the concise domain", () => {
 
-    // tv.youtube.com has its own DOMAIN_CONFIG entry pointing at youtubeTV. youtube.com points at keyboardDynamic. The full-hostname lookup must win.
+    // tv.youtube.com has its own DOMAIN_CONFIG entry pointing at youtubeTV. youtube.com points at dynamic. The full-hostname lookup must win.
     const result = getProfileForUrl("https://tv.youtube.com/watch/abc");
 
     assert.equal(result.profileName, "youtubeTV");
@@ -282,7 +269,7 @@ describe("getProfileForUrl", () => {
 
   test("merges domain-level hideSelector when configured (cnn.com)", () => {
 
-    // cnn.com carries hideSelector in its DOMAIN_CONFIG entry while resolving to the shared fullscreenApi profile, so the value can only reach the resolved
+    // cnn.com carries hideSelector in its DOMAIN_CONFIG entry while resolving to the shared standard profile, so the value can only reach the resolved
     // profile through the domain merge.
     const result = getProfileForUrl("https://www.cnn.com/videos/cnn");
 
@@ -308,9 +295,9 @@ describe("getProfileForChannel", () => {
 
   test("uses an explicit channel.profile over URL-based detection", () => {
 
-    const result = getProfileForChannel({ profile: "fullscreenApi", url: "https://www.hulu.com/live" });
+    const result = getProfileForChannel({ profile: "standard", url: "https://www.hulu.com/live" });
 
-    assert.equal(result.profileName, "fullscreenApi", "explicit profile wins over hulu.com -> huluLive");
+    assert.equal(result.profileName, "standard", "explicit profile wins over hulu.com -> huluLive");
   });
 
   test("treats profile=auto as unset and falls through to URL-based detection", () => {
@@ -322,21 +309,21 @@ describe("getProfileForChannel", () => {
 
   test("merges channelSelector from the channel into the resolved profile", () => {
 
-    const result = getProfileForChannel({ channelSelector: "ABC", profile: "fullscreenApi", url: "https://example.com" });
+    const result = getProfileForChannel({ channelSelector: "ABC", profile: "standard", url: "https://example.com" });
 
     assert.equal(result.profile.channelSelector, "ABC");
   });
 
   test("falls back to concise domain when explicit profile requires channelSelection but channel has no channelSelector", () => {
 
-    /* The fallback fires when the resolved profile has a non-"none" channelSelection strategy and the channel has no channelSelector. apiMultiVideo is a
-     * builtin general profile that declares a tileClick strategy. With it, the fallback to the concise domain (example.com -> default) bypasses apiMultiVideo
+    /* The fallback fires when the resolved profile has a non-"none" channelSelection strategy and the channel has no channelSelector. multiChannelTiles is a
+     * builtin general profile that declares a tileClick strategy. With it, the fallback to the concise domain (example.com -> default) bypasses multiChannelTiles
      * because the channel can't supply a selector.
      */
-    const result = getProfileForChannel({ profile: "apiMultiVideo", url: "https://example.com" });
+    const result = getProfileForChannel({ profile: "multiChannelTiles", url: "https://example.com" });
 
-    // The fallback only fires when there is a different concise-domain profile to fall back to. example.com has none, so the apiMultiVideo profileName persists
-    // but the resolution will still surface as apiMultiVideo. We lock the contract that the channel-level fallback path runs without throwing.
+    // The fallback only fires when there is a different concise-domain profile to fall back to. example.com has none, so the multiChannelTiles profileName persists
+    // but the resolution will still surface as multiChannelTiles. We lock the contract that the channel-level fallback path runs without throwing.
     assert.ok(result.profile, "resolution returns a defined profile");
     assert.ok(typeof result.profileName === "string", "resolution returns a profileName string");
   });
@@ -345,31 +332,31 @@ describe("getProfileForChannel", () => {
 
     /* Positive case for the channel-selection fallback at profiles.ts:190-199. The obvious fixture (watch.sling.com, slingLive) doesn't apply at
      * unit-test scope because slingLive is a provider profile registered only when browser/channelSelection.ts loads. We use an in-process equivalent: the
-     * channel asks for apiMultiVideo (a builtin general profile with strategy="tileClick") but provides no channelSelector and a URL whose concise domain
-     * (cnbc.com) maps to fullscreenApi - a profile that does not require channel selection. The fallback fires and the profileName flips from apiMultiVideo
-     * to fullscreenApi.
+     * channel asks for multiChannelTiles (a builtin general profile with strategy="tileClick") but provides no channelSelector and a URL whose concise domain
+     * (cnbc.com) maps to standard - a profile that does not require channel selection. The fallback fires and the profileName flips from multiChannelTiles
+     * to standard.
      */
-    const result = getProfileForChannel({ profile: "apiMultiVideo", url: "https://www.cnbc.com/livestream/" });
+    const result = getProfileForChannel({ profile: "multiChannelTiles", url: "https://www.cnbc.com/livestream/" });
 
-    assert.equal(result.profileName, "fullscreenApi", "channel-level fallback flipped to the concise-domain profile when the original required a selector");
+    assert.equal(result.profileName, "standard", "channel-level fallback flipped to the concise-domain profile when the original required a selector");
   });
 
   test("the explicit-profile fallback reports the displaced choice on its return", () => {
 
     /* The resolver's half of the override contract: it names the profile the channel asked for and did not get, and leaves the decision to surface that to
-     * whichever caller cares. Same fixture as the flip test above - apiMultiVideo needs a channel selector this channel does not define, so cnbc.com's concise
-     * entry substitutes fullscreenApi for it.
+     * whichever caller cares. Same fixture as the flip test above - multiChannelTiles needs a channel selector this channel does not define, so cnbc.com's concise
+     * entry substitutes standard for it.
      */
-    const result = getProfileForChannel({ profile: "apiMultiVideo", url: "https://www.cnbc.com/livestream/" });
+    const result = getProfileForChannel({ profile: "multiChannelTiles", url: "https://www.cnbc.com/livestream/" });
 
-    assert.equal(result.overriddenProfile, "apiMultiVideo", "the displaced explicit choice is reported by name");
+    assert.equal(result.overriddenProfile, "multiChannelTiles", "the displaced explicit choice is reported by name");
   });
 
   test("an explicit profile that survives resolution reports no override", () => {
 
-    // The key is absent rather than present with an undefined value, so a caller can test the field directly. fullscreenApi needs no channel selector, so the
+    // The key is absent rather than present with an undefined value, so a caller can test the field directly. standard needs no channel selector, so the
     // fallback never fires and nothing displaces the channel's choice.
-    const result = getProfileForChannel({ profile: "fullscreenApi", url: "https://www.c-span.org/live/" });
+    const result = getProfileForChannel({ profile: "standard", url: "https://www.c-span.org/live/" });
 
     assert.equal("overriddenProfile" in result, false, "no override key when the channel's choice survives resolution");
   });
@@ -380,9 +367,9 @@ describe("getProfileForChannel", () => {
      * here is a no-op on repeat. For the explicit-profile path, this fills the gap." We assert the gap-fill: an explicit profile with a URL whose domain carries a
      * dismissSelector must surface that dismissSelector in the resolved profile even though the profile itself didn't declare one.
      */
-    const result = getProfileForChannel({ profile: "fullscreenApi", url: "https://www.c-span.org/live/" });
+    const result = getProfileForChannel({ profile: "standard", url: "https://www.c-span.org/live/" });
 
-    /* c-span.org's DomainConfig declares a dismissSelector. The explicit fullscreenApi path does not invoke getProfileForUrl, so the dismissSelector arrives
+    /* c-span.org's DomainConfig declares a dismissSelector. The explicit standard path does not invoke getProfileForUrl, so the dismissSelector arrives
      * via mergeDomainProperties' re-application step. Assertion: it is present.
      */
     assert.match(result.profile.dismissSelector ?? "", /SkipButton/, "domain dismissSelector merged onto an explicitly-set profile");
@@ -405,7 +392,7 @@ describe("getProfileForChannel", () => {
 
   test("merges scrollToBottom override into channelSelection without disturbing other fields", () => {
 
-    const result = getProfileForChannel({ channelSelector: "ABC", profile: "fullscreenApi", scrollToBottom: true, url: "https://example.com" });
+    const result = getProfileForChannel({ channelSelector: "ABC", profile: "standard", scrollToBottom: true, url: "https://example.com" });
 
     assert.equal(result.profile.channelSelection.scrollToBottom, true);
   });
@@ -415,14 +402,14 @@ describe("getProfileForChannel", () => {
     /* Companion to the scrollToBottom test - same merge-loop code path, different field. Asserts that scrollSelector specifically reaches the resolved profile,
      * not just scrollToBottom.
      */
-    const result = getProfileForChannel({ channelSelector: "ABC", profile: "fullscreenApi", scrollSelector: ".my-scroller", url: "https://example.com" });
+    const result = getProfileForChannel({ channelSelector: "ABC", profile: "standard", scrollSelector: ".my-scroller", url: "https://example.com" });
 
     assert.equal(result.profile.channelSelection.scrollSelector, ".my-scroller");
   });
 
   test("merges scrollTarget channel override into the resolved channelSelection", () => {
 
-    const result = getProfileForChannel({ channelSelector: "ABC", profile: "fullscreenApi", scrollTarget: "host", url: "https://example.com" });
+    const result = getProfileForChannel({ channelSelector: "ABC", profile: "standard", scrollTarget: "host", url: "https://example.com" });
 
     assert.equal(result.profile.channelSelection.scrollTarget, "host");
   });
@@ -432,8 +419,8 @@ describe("getProfileForChannel", () => {
     /* The merge loop only runs when at least one scroll key is present on the channel. Asserting this prevents a regression where the loop unconditionally
      * builds a partial scrollOverrides object and overwrites the resolved profile's channelSelection with an empty extension.
      */
-    const baseline = getProfileForChannel({ channelSelector: "ABC", profile: "fullscreenApi", url: "https://example.com" });
-    const withoutScroll = getProfileForChannel({ channelSelector: "DEF", profile: "fullscreenApi", url: "https://example.com" });
+    const baseline = getProfileForChannel({ channelSelector: "ABC", profile: "standard", url: "https://example.com" });
+    const withoutScroll = getProfileForChannel({ channelSelector: "DEF", profile: "standard", url: "https://example.com" });
 
     /* The two resolutions differ only in channelSelector (which IS overridden); the channelSelection sub-object should retain the same shape, with no
      * scrollOverrides-injected fields appearing on either.
@@ -473,9 +460,9 @@ describe("getProfiles", () => {
     const profiles = getProfiles();
 
     // SITE_PROFILES entries become "builtin"; we check at least the well-known general profiles.
-    const keyboardFullscreen = profiles.find((p) => p.name === "keyboardFullscreen");
+    const standard = profiles.find((p) => p.name === "standard");
 
-    assert.equal(keyboardFullscreen?.source, "builtin");
+    assert.equal(standard?.source, "builtin");
   });
 });
 
@@ -492,30 +479,44 @@ describe("categorizeProfiles", () => {
       "one bucket per table entry, no more and no fewer");
   });
 
+  test("places every builtin profile in a bucket the table renders, embedded players apart from the rest of the single-channel profiles", () => {
+
+    // The builtin profiles come from getProfiles, which lists each one under its own category, so a profile left in a category no bucket holds would drop out
+    // of every surface, and the names each bucket holds are the ones the dropdown, the reference and the wizard show under its title.
+    const groups = categorizeProfiles(getProfiles().filter((profile) => (profile.source === "builtin")));
+    const names = (key: keyof typeof groups): string[] => groups[key].map((profile) => profile.name);
+
+    assert.deepEqual(names("standard"), [ "brightcove", "clickToPlay", "dynamic", "multiVideo", "standard" ], "Standard holds the in-page players");
+    assert.deepEqual(names("embedded"), [ "embeddedDynamicMultiVideo", "embeddedPlayer", "embeddedVolumeLock" ], "Embedded holds the iframe-embedded players");
+    assert.deepEqual(names("multiChannel"), [ "multiChannelThumbnails", "multiChannelTiles" ], "Multi-Channel holds the channel-selecting profiles");
+    assert.deepEqual(names("special"), ["staticPage"], "Special holds the static page");
+    assert.equal(Object.values(groups).flat().length, getProfiles().filter((profile) => (profile.source === "builtin")).length, "and no builtin is left out");
+  });
+
   test("returns a record with one bucket per ProfileCategory, all empty for an empty input", () => {
 
     // Boundary: zero-input case must still produce every category key so callers can index into the result without optional-chaining noise.
     const groups = categorizeProfiles([]);
 
-    assert.deepEqual(groups.api, []);
+    assert.deepEqual(groups.standard, []);
     assert.deepEqual(groups.custom, []);
-    assert.deepEqual(groups.keyboard, []);
+    assert.deepEqual(groups.embedded, []);
     assert.deepEqual(groups.multiChannel, []);
     assert.deepEqual(groups.special, []);
   });
 
   test("routes each profile into exactly one bucket based on its category field", () => {
 
-    const apiProfile = makeProfileInfo({ category: "api", name: "fullscreenApi" });
-    const keyboardProfile = makeProfileInfo({ category: "keyboard", name: "keyboardDynamic" });
+    const standardProfile = makeProfileInfo({ category: "standard", name: "standard" });
+    const embeddedProfile = makeProfileInfo({ category: "embedded", name: "embeddedPlayer" });
     const multiProfile = makeProfileInfo({ category: "multiChannel", name: "huluLive" });
     const specialProfile = makeProfileInfo({ category: "special", name: "staticPage" });
     const customProfile = makeProfileInfo({ category: "custom", name: "myCustom", source: "user" });
 
-    const groups = categorizeProfiles([ apiProfile, keyboardProfile, multiProfile, specialProfile, customProfile ]);
+    const groups = categorizeProfiles([ standardProfile, embeddedProfile, multiProfile, specialProfile, customProfile ]);
 
-    assert.deepEqual(groups.api, [apiProfile]);
-    assert.deepEqual(groups.keyboard, [keyboardProfile]);
+    assert.deepEqual(groups.standard, [standardProfile]);
+    assert.deepEqual(groups.embedded, [embeddedProfile]);
     assert.deepEqual(groups.multiChannel, [multiProfile]);
     assert.deepEqual(groups.special, [specialProfile]);
     assert.deepEqual(groups.custom, [customProfile]);
@@ -523,36 +524,36 @@ describe("categorizeProfiles", () => {
 
   test("preserves input order within each category bucket", () => {
 
-    const a = makeProfileInfo({ category: "api", name: "a" });
-    const b = makeProfileInfo({ category: "api", name: "b" });
-    const c = makeProfileInfo({ category: "api", name: "c" });
+    const a = makeProfileInfo({ category: "standard", name: "a" });
+    const b = makeProfileInfo({ category: "standard", name: "b" });
+    const c = makeProfileInfo({ category: "standard", name: "c" });
 
     const groups = categorizeProfiles([ c, a, b ]);
 
-    assert.deepEqual(groups.api.map((p) => p.name), [ "c", "a", "b" ], "filter is stable; insertion order survives");
+    assert.deepEqual(groups.standard.map((p) => p.name), [ "c", "a", "b" ], "filter is stable; insertion order survives");
   });
 
   test("does not drop or duplicate profiles across categories", () => {
 
     // Boundary: every input must end up in exactly one bucket. Sum of bucket sizes must equal the input length.
     const profiles = [
-      makeProfileInfo({ category: "api", name: "p1" }),
-      makeProfileInfo({ category: "api", name: "p2" }),
-      makeProfileInfo({ category: "keyboard", name: "p3" }),
+      makeProfileInfo({ category: "standard", name: "p1" }),
+      makeProfileInfo({ category: "standard", name: "p2" }),
+      makeProfileInfo({ category: "embedded", name: "p3" }),
       makeProfileInfo({ category: "multiChannel", name: "p4" }),
       makeProfileInfo({ category: "special", name: "p5" }),
       makeProfileInfo({ category: "custom", name: "p6" })
     ];
 
     const groups = categorizeProfiles(profiles);
-    const total = groups.api.length + groups.custom.length + groups.keyboard.length + groups.multiChannel.length + groups.special.length;
+    const total = groups.standard.length + groups.custom.length + groups.embedded.length + groups.multiChannel.length + groups.special.length;
 
     assert.equal(total, profiles.length, "every profile lands in exactly one bucket");
   });
 
   test("does not mutate the input array", () => {
 
-    const input = [ makeProfileInfo({ category: "api", name: "x" }), makeProfileInfo({ category: "custom", name: "y" }) ];
+    const input = [ makeProfileInfo({ category: "standard", name: "x" }), makeProfileInfo({ category: "custom", name: "y" }) ];
     const snapshot = input.slice();
 
     categorizeProfiles(input);
@@ -563,14 +564,14 @@ describe("categorizeProfiles", () => {
   test("returns fresh arrays so callers can mutate without affecting source", () => {
 
     // The buckets come from Array.prototype.filter which creates new arrays. Mutating one bucket must not bleed into another call.
-    const profiles = [makeProfileInfo({ category: "api", name: "x" })];
+    const profiles = [makeProfileInfo({ category: "standard", name: "x" })];
     const groups = categorizeProfiles(profiles);
 
-    groups.api.push(makeProfileInfo({ category: "api", name: "injected" }));
+    groups.standard.push(makeProfileInfo({ category: "standard", name: "injected" }));
 
     const groups2 = categorizeProfiles(profiles);
 
-    assert.equal(groups2.api.length, 1, "fresh call sees only the original source profile");
+    assert.equal(groups2.standard.length, 1, "fresh call sees only the original source profile");
   });
 });
 

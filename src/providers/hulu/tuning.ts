@@ -3020,23 +3020,21 @@ export const huluProvider: ProviderModule = {
 
   // Profile for Hulu Live TV which presents a guide grid of live channels. The channel list is revealed by clicking the #CHANNELS tab (listSelector), then the
   // target channel is located by matching its normalized name against the data-testid="live-guide-channel-kyber-{name}" attribute on the virtualized guide rows
-  // (binary search to scroll the target into the render window, with position-based affiliate inference). Takes the native fullscreen path: useRequestFullscreen
-  // calls the JavaScript fullscreen API the watch page's player exposes, and fullscreenSelector clicks the player's own maximize control, whose aria-label Hulu
-  // writes in uppercase...the attribute match carries the "i" flag so it reads case-insensitively. The click does more than repeat what the API call asks for: it
-  // also takes the player out of its mini-player layout, whose sizing logic would otherwise overwrite the width the capture styling sets. Requires
-  // selectReadyVideo because the page may have multiple video elements (ads, previews, main content). Every Hulu document load goes through the module's own
-  // guide entry above, which ends at the main frame's DOMContentLoaded because the SPA's documents never fire the load event, then settles the network once,
-  // bounded, and goes on to channel selection even when background requests are still pending.
+  // (binary search to scroll the target into the render window, with position-based affiliate inference). fullscreenSelector clicks the player's own maximize
+  // control before the video is styled, as the layout step it is: the click takes the player out of its mini-player layout, whose sizing logic would otherwise
+  // overwrite the width the capture styling sets. Hulu writes the control's aria-label in uppercase...the attribute match carries the "i" flag so it reads
+  // case-insensitively. Requires selectReadyVideo because the page may have multiple video elements (ads, previews, main content). Every Hulu document load goes
+  // through the module's own guide entry above, which ends at the main frame's DOMContentLoaded because the SPA's documents never fire the load event, then
+  // settles the network once, bounded, and goes on to channel selection even when background requests are still pending.
   profile: {
 
     category: "multiChannel",
     channelSelection: { listSelector: HULU_CHANNELS_TAB_SELECTOR, playSelector: "[data-testid=\"generic-tile-thumbnail\"]", strategy: "guideGrid" },
     description: "Hulu Live TV with guide grid channel selection. Set Channel Selector to the channel's internal guide name (may differ from logo).",
-    extends: "fullscreenApi",
+    extends: "standard",
     fullscreenSelector: "[aria-label=\"Maximize\" i]",
     selectReadyVideo: true,
     summary: "Hulu Live TV (guide grid, needs selector)",
-    useRequestFullscreen: true,
     waitForNetworkIdle: HULU_DOCUMENT_LOAD.readiness === "networkIdle"
   },
   profileName: "huluLive",

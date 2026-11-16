@@ -113,7 +113,7 @@ describe("the upgrade to channel sources across boots", () => {
 
     const file = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
 
-    assert.equal(file["schemaVersion"], 5);
+    assert.equal(file["schemaVersion"], 6);
     assert.equal("serviceSelections" in file, false, "the old key is gone");
     assert.equal("channelSources" in file, false, "the reset names no source");
     assert.equal("amcthrillers-sling" in file, false, "the copy is gone");
@@ -160,7 +160,7 @@ describe("the upgrade to channel sources across boots", () => {
     await writeFile(main + ".bak", JSON.stringify({ schemaVersion: 4, serviceSelections: { cnn: "cnn-yttv" } }), "utf-8");
     await bootAsTheApp();
 
-    assert.equal((await readPersistedJson(ctx, "channels.json") as { schemaVersion?: number }).schemaVersion, 5);
+    assert.equal((await readPersistedJson(ctx, "channels.json") as { schemaVersion?: number }).schemaVersion, 6);
     assert.deepEqual(resetLines(), [[ "warn", ONE_RESET_LINE ]]);
   });
 
@@ -171,7 +171,7 @@ describe("the upgrade to channel sources across boots", () => {
     await writePersistedJson(ctx, "channels.json", { mine: { name: "Mine", url: "https://example.test/mine" }, schemaVersion: 4 });
     await bootAsTheApp();
 
-    assert.equal((await readPersistedJson(ctx, "channels.json") as { schemaVersion?: number }).schemaVersion, 5, "the step ran");
+    assert.equal((await readPersistedJson(ctx, "channels.json") as { schemaVersion?: number }).schemaVersion, 6, "the step ran");
     assert.deepEqual(resetLines(), []);
   });
 
@@ -184,8 +184,8 @@ describe("the upgrade to channel sources across boots", () => {
 
     const file = await readPersistedJson(ctx, "channels.json") as { migrationsApplied?: string[]; schemaVersion?: number };
 
-    assert.equal(file.schemaVersion, 5);
-    assert.equal(file.migrationsApplied?.length, 4, "every step ran");
+    assert.equal(file.schemaVersion, 6);
+    assert.equal(file.migrationsApplied?.length, 5, "every step ran");
     assert.deepEqual(resetLines(), [[ "warn", "The upgrade to channel sources reset the service choice of 2 channels. Set your service order on the Services tab." ]]);
   });
 

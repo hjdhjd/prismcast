@@ -287,12 +287,12 @@ describe("POST /config/channels/modify - an add for a channel already on the ser
 
     await mutateProfiles((data) => {
 
-      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+      data.domains["mapped.example.test"] = { profile: "standard", service: "Mapped Service", serviceTag: "mappedservice" };
     });
 
     await mutateChannels((data) => {
 
-      data.channels["mine"] = { name: "Mine", profile: "fullscreenApi", url: "https://example.test/mine" };
+      data.channels["mine"] = { name: "Mine", profile: "standard", url: "https://example.test/mine" };
     });
 
     const { channels, message } = await postAdds(ctx, [{ action: "add", name: "Mine", serviceSlug: "mappedservice", url: "https://example.test/other" }]);

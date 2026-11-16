@@ -31,7 +31,6 @@ describe("makeProfile", () => {
     assert.equal(profile.clickSelector, null);
     assert.equal(profile.clickToPlay, false);
     assert.equal(profile.dismissSelector, null);
-    assert.equal(profile.fullscreenKey, null);
     assert.equal(profile.fullscreenSelector, null);
     assert.equal(profile.hideSelector, null);
     assert.equal(profile.lockVolumeProperties, false);
@@ -39,7 +38,6 @@ describe("makeProfile", () => {
     assert.equal(profile.needsIframeHandling, false);
     assert.equal(profile.selectReadyVideo, false);
     assert.equal(profile.staticCapture, false);
-    assert.equal(profile.useRequestFullscreen, false);
     assert.equal(profile.videoTimeout, null);
     assert.equal(profile.waitForNetworkIdle, false);
   });

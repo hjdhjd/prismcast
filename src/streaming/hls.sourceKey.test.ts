@@ -337,9 +337,9 @@ describe("initializeStream - a tune's marks name the source validation chose", (
   test("a domain mapping written during setup leaves the tune check on the service the tune read, which withholds the mark", async () => {
 
     // The profile names no service until the row's write maps it to one with no provider, so a read at success would give the mark that Sling withholds.
-    await seedSource("abc", "abc-mine", SLING_URL, "fullscreenApi");
+    await seedSource("abc", "abc-mine", SLING_URL, "standard");
 
-    await tune("abc", { duringSetup: async () => { await mapProfile("fullscreenApi"); } });
+    await tune("abc", { duringSetup: async () => { await mapProfile("standard"); } });
     await mutateProfiles((data) => { Reflect.deleteProperty(data.domains, "mapped.example.test"); });
 
     assert.equal(getDomainAuthState("sling.com"), null, "the tune on the tuned source's provider proved no login");
@@ -349,9 +349,9 @@ describe("initializeStream - a tune's marks name the source validation chose", (
 
     // The profile names no service until the row's write maps it to one with no provider, so a read at the play would find the mapped service, which is no
     // channel website, and would verify the untagged site the attempt started on.
-    await seedSource("abc", "abc-mine", "https://www.case-network.test/live", "fullscreenApi");
+    await seedSource("abc", "abc-mine", "https://www.case-network.test/live", "standard");
 
-    await tune("abc", { duringSetup: async () => { await mapProfile("fullscreenApi"); } });
+    await tune("abc", { duringSetup: async () => { await mapProfile("standard"); } });
     await mutateProfiles((data) => { Reflect.deleteProperty(data.domains, "mapped.example.test"); });
 
     const played = getHealthSnapshot().sources["abc-mine"];

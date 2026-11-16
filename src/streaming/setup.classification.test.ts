@@ -384,7 +384,7 @@ describe("setupStream - capture-infrastructure classification across each establ
 
     onHeldNavigation = (): void => { /* The load holds until its page is closed, showing no progress. */ };
 
-    const error = await settleOnMockTimers(runFailingTune({ profileOverride: "fullscreenApi", staticCapture: false }), { stepMs: 500, timers: t.mock.timers });
+    const error = await settleOnMockTimers(runFailingTune({ profileOverride: "standard", staticCapture: false }), { stepMs: 500, timers: t.mock.timers });
     const lapse = error.cause as Error;
 
     assert.equal(error.statusCode, 503, "the give-up backs the client off");

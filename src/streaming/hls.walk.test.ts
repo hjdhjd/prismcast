@@ -913,14 +913,14 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
   test("a profile override tunes the walk's first source alone", async () => {
 
-    await tune([unplayed()], { profileOverride: "fullscreenApi" });
+    await tune([unplayed()], { profileOverride: "standard" });
 
     const [attempt] = handed;
     const website = getResolvedChannel(CHANNEL);
 
     assert.equal(handed.length, 1, "a profile chosen for one source's site says nothing about another's");
     assert.ok(attempt && website, "precondition: the website was tried");
-    assert.equal(attempt.probeIdentity.stamp, buildProbeCacheStamp({ channelSelector: website.channelSelector, profile: "fullscreenApi", url: website.url }),
+    assert.equal(attempt.probeIdentity.stamp, buildProbeCacheStamp({ channelSelector: website.channelSelector, profile: "standard", url: website.url }),
       "under the probe stamp of the binding the override tunes");
   });
 
@@ -964,7 +964,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     rankPastTheWebsite(t);
     assert.deepEqual(getDemotionReasons(CHANNEL), [], "precondition: no reason holds the website back, so the ranking alone moves the walk");
 
-    await tune([unplayed()], { profileOverride: "fullscreenApi" });
+    await tune([unplayed()], { profileOverride: "standard" });
 
     assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [CHANNEL], "a profile chosen for the head's site tunes the head the user ranked first");
   });
@@ -1028,10 +1028,10 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
   test("a source that failed under its stored binding and then plays under a profile override is still tried last by the next ordinary tune", async () => {
 
-    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "fullscreenApi", "precondition: the override names another profile than the stored one");
+    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "standard", "precondition: the override names another profile than the stored one");
     failRecently(CHANNEL);
 
-    await tune(["play"], { profileOverride: "fullscreenApi" });
+    await tune(["play"], { profileOverride: "standard" });
 
     assert.equal(handed[0]?.sourceKey, CHANNEL, "precondition: the override tuned the head of the rank, which played");
     assert.equal(getRecentFailurePhrase(CHANNEL), "did not start playing", "the play under the override says nothing of the stored binding, whose failure stands");
@@ -1187,9 +1187,9 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
   test("a failure under a profile override stands for the override alone, so the next ordinary tune starts where it would have", async () => {
 
-    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "fullscreenApi", "precondition: the override names another profile than the stored one");
+    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "standard", "precondition: the override names another profile than the stored one");
 
-    await tune([unplayed()], { profileOverride: "fullscreenApi" });
+    await tune([unplayed()], { profileOverride: "standard" });
 
     assert.equal(getRecentFailurePhrase(CHANNEL), null, "the stored binding reads no failure");
     assert.equal(getHealthSnapshot().sources[CHANNEL]?.outcome, "failed", "the failure is the source's result under the override's binding");
@@ -1280,13 +1280,13 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
   test("a throw after a play under a profile override writes the played source's failure under the override's binding, which the stored binding " +
     "reads as none", async () => {
 
-    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "fullscreenApi", "precondition: the override names another profile than the stored one");
+    assert.notEqual(getResolvedChannel(CHANNEL)?.profile, "standard", "precondition: the override names another profile than the stored one");
 
-    const validation = validateChannel(CHANNEL, { profileOverride: "fullscreenApi" });
+    const validation = validateChannel(CHANNEL, { profileOverride: "standard" });
 
     assert.ok(validation.valid, "precondition: the channel validates");
 
-    await assert.rejects(initializeStream({ channelName: CHANNEL, clientAddress: null, profileOverride: "fullscreenApi", sources: validation.sources },
+    await assert.rejects(initializeStream({ channelName: CHANNEL, clientAddress: null, profileOverride: "standard", sources: validation.sources },
       throwAfterPlay([], { failure: unplayed(), played: 1 })), StreamSetupError);
 
     assert.deepEqual(handed.map(({ sourceKey }) => sourceKey), [CHANNEL], "precondition: the override tuned the website alone, which played");
@@ -2161,7 +2161,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       // A profile override tunes the head alone, and a list with no later source holds none.
       handed = [];
 
-      const overridden = await tuneStream(makeSwitchDeps([]), { profileOverride: "fullscreenApi" });
+      const overridden = await tuneStream(makeSwitchDeps([]), { profileOverride: "standard" });
 
       assert.equal(overridden.failover, null, "precondition: an override holds no later source");
       await giveUp("videoNotFound");
@@ -4524,7 +4524,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
   const SOURCES: TuneSources = [ { channel: FIRST, key: "walk-test" }, { channel: SECOND, key: "walk-test-second" } ];
 
   // The same walk with its first source on a guided profile, which navigates through the step the stream's stop signal cuts, as every provider tune does.
-  const GUIDED_SOURCES: TuneSources = [ { channel: { ...FIRST, profile: "fullscreenApi" }, key: "walk-test" }, { channel: SECOND, key: "walk-test-second" } ];
+  const GUIDED_SOURCES: TuneSources = [ { channel: { ...FIRST, profile: "standard" }, key: "walk-test" }, { channel: SECOND, key: "walk-test-second" } ];
 
   // The capture surface every establishment is handed.
   const SURFACE: PixelSize = { height: 1080, width: 1920 };
@@ -4759,7 +4759,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
     const refused: TuneSources = [{ channel: { ...FIRST, url: "ftp://first.example.test/live" }, key: "walk-test" }];
     const profiles: ResolvedSiteProfile[] = [];
 
-    await assert.rejects(initializeStream({ channelName: "walk-test", clientAddress: null, profileOverride: "fullscreenApi", sources: refused },
+    await assert.rejects(initializeStream({ channelName: "walk-test", clientAddress: null, profileOverride: "standard", sources: refused },
       { ...makeAfterSetupDeps(clock), clock, setupStream: async (options, onSourceFailed): Promise<StreamSetupResult> => {
 
         const factory = options.onTabReplacementFactory;
@@ -4772,7 +4772,7 @@ describe("completeStreamSetup - the walk over the real setup", () => {
         }) }, onSourceFailed, makeBoundary({}, []));
       } }), { constructor: StreamSetupError, statusCode: 400 });
 
-    assert.notDeepEqual(resolveProfile("fullscreenApi"), resolveProfile(FIRST.profile), "precondition: the override names a profile other than the source's own");
-    assert.deepEqual(profiles, [resolveProfile("fullscreenApi")], "the factory is handed the override's profile, once");
+    assert.notDeepEqual(resolveProfile("standard"), resolveProfile(FIRST.profile), "precondition: the override names a profile other than the source's own");
+    assert.deepEqual(profiles, [resolveProfile("standard")], "the factory is handed the override's profile, once");
   });
 });

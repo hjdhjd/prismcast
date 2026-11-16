@@ -494,13 +494,13 @@ export const yttvProvider: ProviderModule = {
   // the id of its live stream. The youtubeGrid strategy reads every channel from that data in a single evaluate round-trip into the unified cache, then resolves
   // the target channel's watch URL from that cache and navigates directly, with no scrolling, clicking, or timing workarounds needed. Uses selectReadyVideo
   // because the watch page carries video elements for the guide's live previews beside the one active stream, which is the video with readyState >= 3 that the
-  // ready selector takes. Extends fullscreenApi: the watch page's player exposes the JavaScript fullscreen API on the active video element.
+  // ready selector takes. Extends standard: the active video plays in the watch page itself.
   profile: {
 
     category: "multiChannel",
     channelSelection: { strategy: "youtubeGrid" },
     description: "YouTube TV with EPG grid channel selection. Set Channel Selector to the channel name as shown in the guide (e.g., CNN, ESPN, NBC).",
-    extends: "fullscreenApi",
+    extends: "standard",
     selectReadyVideo: true,
     summary: "YouTube TV (guide grid, needs selector)"
   },

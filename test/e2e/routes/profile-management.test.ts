@@ -19,6 +19,8 @@
  *   6. GET /config/profiles projects each profile into one summary entry: channelCount, the reverse-looked-up domains that reference it, the extends and
  *      channel-selection-strategy fields (falling back to the "default"/"inherited" sentinels when the profile declares neither), and the whole list sorted
  *      by key.
+ *   7. POST /config/profiles drops a retired flag the posted profile carries before validation, so the wizard's resave of a profile an older build wrote the
+ *      flag into saves without it rather than answering 400.
  *
  * Why bootApp instead of calling mutateProfiles directly: every route handler ships its own validation, sanitization, and merge logic ahead of the mutator
  * call, and those layers ARE under test. Calling the mutator directly would exercise the persistence layer but skip the HTTP-side logic that the UI depends
@@ -37,7 +39,7 @@ import { readFile } from "node:fs/promises";
 
 /**
  * Builds the JSON body for a POST /config/profiles request. The route handler expects `{ key, profile, domains? }`; this helper centralizes the shape so each
- * test focuses on the values being exercised rather than re-asserting the request shape on every call. fullscreenApi is the canonical builtin base profile
+ * test focuses on the values being exercised rather than re-asserting the request shape on every call. standard is the canonical builtin base profile
  * for "extends" since it's the simplest user-extensible base in src/config/sites.ts.
  * @param key - User profile key.
  * @param description - Profile description.
@@ -50,7 +52,7 @@ function makePostBody(key: string, description: string, domains?: Record<string,
 
     domains,
     key,
-    profile: { description, extends: "fullscreenApi", summary: description }
+    profile: { description, extends: "standard", summary: description }
   };
 }
 
@@ -129,6 +131,32 @@ describe("POST /config/profiles - create and update", () => {
     assert.equal(persisted.domains?.["providerref.example.test"]?.profile, "disneyNow", "the domain mapping persists its provider-profile reference");
   });
 
+  test("a POST whose profile carries each retired flag saves with every one dropped", async () => {
+
+    /* The wizard posts back every stored field it does not render, so a profile an older build wrote a retired flag into comes back carrying it on a resave. The
+     * route drops the flag before validation, so the save lands rather than answering 400, and the file holds the profile without it.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const saved = { description: "retired flags", extends: "standard", fullscreenSelector: ".maximize", summary: "retired flags" };
+
+    const response = await fetch(urlFor("/config/profiles"), {
+
+      body: JSON.stringify({ key: "retired-flags", profile: { ...saved, fullscreenKey: "f", useRequestFullscreen: true } }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST"
+    });
+
+    assert.equal(response.status, 200, "a profile carrying retired flags must save; body: " + (await response.clone().text()).slice(0, 200));
+
+    const persisted = await readPersistedJson(ctx, "profiles.json") as { profiles?: Record<string, unknown> };
+
+    assert.deepEqual(persisted.profiles?.["retired-flags"], saved, "the stored profile holds every posted field but the retired flags");
+  });
+
   test("a POST update to one profile leaves all other profile entries byte-identical on disk", async () => {
 
     /* The cross-profile isolation rule. The wizard's edit flow loads one profile, lets the user mutate it, and POSTs the result. The route handler
@@ -149,9 +177,9 @@ describe("POST /config/profiles - create and update", () => {
     // creation - the seed shape just needs to be on disk).
     await mutateProfiles((data) => {
 
-      data.profiles["profile-a"] = { description: "A", extends: "fullscreenApi", summary: "A summary" };
-      data.profiles["profile-b"] = { description: "B", extends: "fullscreenApi", summary: "B summary" };
-      data.profiles["profile-c"] = { description: "C", extends: "fullscreenApi", summary: "C summary" };
+      data.profiles["profile-a"] = { description: "A", extends: "standard", summary: "A summary" };
+      data.profiles["profile-b"] = { description: "B", extends: "standard", summary: "B summary" };
+      data.profiles["profile-c"] = { description: "C", extends: "standard", summary: "C summary" };
     });
 
     // Capture pre-update bytes for each non-targeted entry. JSON.stringify with a sorted-key replacer matches what the persistence layer produces, so this
@@ -205,8 +233,8 @@ describe("DELETE /config/profiles/:key - cascade", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["target"] = { description: "target", extends: "fullscreenApi", summary: "target" };
-      data.profiles["bystander"] = { description: "bystander", extends: "fullscreenApi", summary: "bystander" };
+      data.profiles["target"] = { description: "target", extends: "standard", summary: "target" };
+      data.profiles["bystander"] = { description: "bystander", extends: "standard", summary: "bystander" };
 
       data.domains["target-1.example.test"] = { profile: "target" };
       data.domains["target-2.example.test"] = { profile: "target" };
@@ -262,7 +290,7 @@ describe("POST /config/profiles - validation rejection", () => {
     // Seed one profile so profiles.json has on-disk content; the byte-identity check is meaningful only against non-empty state.
     await mutateProfiles((data) => {
 
-      data.profiles["seed"] = { description: "seed", extends: "fullscreenApi", summary: "seed" };
+      data.profiles["seed"] = { description: "seed", extends: "standard", summary: "seed" };
     });
 
     const beforeBytes = await readFile(ctx.dataDir + "/profiles.json", "utf-8");
@@ -349,7 +377,7 @@ describe("GET /config/profiles - list projection", () => {
      * table even though the underlying stores are correct. sendSuccess flattens the payload's data to the envelope top level, so the wire body is
      * { domains, profiles: [...], success: true } rather than a nested data object.
      *
-     * We seed two profiles that exercise both sides of the fallbacks: "zebra" declares an explicit base ("fullscreenApi") and an explicit strategy ("tileClick"),
+     * We seed two profiles that exercise both sides of the fallbacks: "zebra" declares an explicit base ("standard") and an explicit strategy ("tileClick"),
      * while "alpha" declares neither, so it must project extends "default" and strategy "inherited". The keys are chosen so insertion order (alpha seeded after
      * zebra below) is the reverse of sorted order, which makes the sort assertion meaningful. Channels and domains are seeded to distinct profiles so the
      * per-profile counts and reverse-lookups are unambiguous, plus a profile-less channel that must be counted against nobody.
@@ -362,7 +390,7 @@ describe("GET /config/profiles - list projection", () => {
     // exactly that. "alpha" deliberately omits both extends and channelSelection so its projection must fall back to the "default"/"inherited" sentinels.
     await mutateProfiles((data) => {
 
-      data.profiles["zebra"] = { channelSelection: { strategy: "tileClick" }, description: "Z", extends: "fullscreenApi", summary: "Z summary" };
+      data.profiles["zebra"] = { channelSelection: { strategy: "tileClick" }, description: "Z", extends: "standard", summary: "Z summary" };
       data.profiles["alpha"] = { description: "A", summary: "A summary" };
 
       // Reverse-lookup fixtures: one domain per profile. alpha's mapping carries service/serviceTag; zebra's omits them so the handler's `?? ""` fallback is
@@ -415,7 +443,7 @@ describe("GET /config/profiles - list projection", () => {
     // verbatim.
     assert.equal(alpha.extends, "default", "a profile with no extends must project extends: 'default'");
     assert.equal(alpha.strategy, "inherited", "a profile with no channelSelection must project strategy: 'inherited'");
-    assert.equal(zebra.extends, "fullscreenApi", "a profile with an explicit base must project that base verbatim");
+    assert.equal(zebra.extends, "standard", "a profile with an explicit base must project that base verbatim");
     assert.equal(zebra.strategy, "tileClick", "a profile with an explicit strategy must project that strategy verbatim");
 
     // Reverse-looked-up domains: exactly the mapping that references each profile, with the service/serviceTag `?? ""` fallback applied and the full raw

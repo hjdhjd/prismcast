@@ -253,7 +253,7 @@ describe("generateChannelEditor - the modified dot inside each customized row's 
 
     await mutateChannels((data) => {
 
-      data.channels["abc"] = { forceCapture: true, hdhrEnabled: false, name: "Custom ABC", profile: "fullscreenApi", tags: [ "News", "Sports" ] };
+      data.channels["abc"] = { forceCapture: true, hdhrEnabled: false, name: "Custom ABC", profile: "standard", tags: [ "News", "Sports" ] };
     });
 
     const editor = generateChannelEditor("abc", getProfiles());
@@ -458,11 +458,11 @@ describe("generateChannelRowHtml - Profile column explicit vs auto-resolved bran
 
     await initializePersistence(ctx);
 
-    // Seed a user channel that names a REAL builtin profile explicitly. "fullscreenApi" is an existing SITE_PROFILES entry, so this resolves to a real profile
+    // Seed a user channel that names a REAL builtin profile explicitly. "standard" is an existing SITE_PROFILES entry, so this resolves to a real profile
     // and exercises the explicit branch (channel.profile truthy) rather than the auto-resolved fallback.
     await mutateChannels((data) => {
 
-      data.channels["explicit-profile-channel"] = { name: "Explicit", profile: "fullscreenApi", url: "https://example.test/explicit" };
+      data.channels["explicit-profile-channel"] = { name: "Explicit", profile: "standard", url: "https://example.test/explicit" };
     });
 
     const displayRow = generateChannelRowHtml("explicit-profile-channel");
@@ -473,7 +473,7 @@ describe("generateChannelRowHtml - Profile column explicit vs auto-resolved bran
     assert.ok(profileCell, "the Profile column cell must be present in the display row");
 
     // The cell content is the profile name verbatim, closing directly with </td> - the explicit branch does not wrap it in a span.
-    assert.match(profileCell, />fullscreenApi<\/td>/, "the explicit profile name renders verbatim as the Profile cell content");
+    assert.match(profileCell, />standard<\/td>/, "the explicit profile name renders verbatim as the Profile cell content");
 
     // Distinct from the auto-resolved branch: neither the "(auto)" suffix nor the muted styling appears on an explicit assignment.
     assert.equal(profileCell.includes("(auto)"), false, "an explicit profile must not carry the (auto) marker the auto-resolved branch appends");

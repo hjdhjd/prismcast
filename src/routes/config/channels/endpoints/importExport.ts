@@ -15,6 +15,7 @@ import { hasProfilesParseError, isKnownProfile } from "../../../../config/userPr
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
+import { currentProfileName } from "../../../../config/sites.ts";
 import { getChannelSources } from "../../../../config/services.ts";
 import { route } from "../http/handler.ts";
 
@@ -81,6 +82,16 @@ export function registerImportExportRoutes(app: Express): void {
     }
 
     const importedSources = (rawSources === undefined) ? undefined : parseChannelSources(rawSources);
+
+    // A file exported under the former builtin profile names still imports: each channel's profile takes the current name of the builtin a former name names
+    // before the validator reads it.
+    for(const channel of Object.values(rawChannels)) {
+
+      if(isPlainObject(channel) && (typeof channel["profile"] === "string")) {
+
+        channel["profile"] = currentProfileName(channel["profile"]);
+      }
+    }
 
     // A channel may name any profile that exists: a builtin from any source through the single lookup, or one of the user's own. Profile existence questions go
     // through that lookup rather than the UI profile catalog, which omits the provider profiles a channel may legitimately reference.

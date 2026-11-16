@@ -361,7 +361,7 @@ export interface StreamSetupResult {
   // The resolved site profile.
   profile: ResolvedSiteProfile;
 
-  // The name of the resolved profile (e.g., "keyboardDynamic", "fullscreenApi", "default").
+  // The name of the resolved profile (e.g., "dynamic", "standard", "default").
   profileName: string;
 
   // Friendly service display name, read from the channel when one is tuned, so a profile mapped to its own service names it, and from the URL domain via DOMAIN_CONFIG

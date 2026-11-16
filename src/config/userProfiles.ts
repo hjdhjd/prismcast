@@ -3,11 +3,11 @@
  * userProfiles.ts: User profile and domain mapping persistence for PrismCast.
  */
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
+import { INTRODUCED_PROFILE_NAMES, currentProfileName, getBuiltinProfile, isProviderProfile, migrateStoredProfileName } from "./sites.ts";
 import { LOG, containsNonPrintable, formatError, isPlainObject, ownEntry } from "../utils/index.ts";
+import type { Migration, MigrationNote } from "./persistence.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
-import { getBuiltinProfile, isProviderProfile } from "./sites.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
-import type { Migration } from "./persistence.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import { createFileStore } from "./persistence.ts";
 import { getProfilesFilePath } from "./paths.ts";
@@ -28,11 +28,19 @@ import { getProfilesFilePath } from "./paths.ts";
 // v2) and service pack import to silently normalize persisted and imported profiles at the boundary where external data enters the system.
 const LEGACY_PROFILE_FLAGS: Record<string, string> = { noVideo: "staticCapture" };
 
+// Retired profile flags: fields an older build wrote into a profile that no behavior reads and validateProfile refuses. dropRetiredProfileFlags removes them
+// wherever such a profile enters the system.
+const RETIRED_PROFILE_FLAGS = [ "fullscreenKey", "useRequestFullscreen" ] as const;
+
+// Retired category keys: a category an older build let a profile declare that no bucket of the profile dropdown or the profile reference holds.
+// normalizeProfileCategories gives each such profile a current category wherever it enters the system.
+const RETIRED_PROFILE_CATEGORIES: ReadonlySet<string | undefined> = new Set([ "api", "keyboard" ]);
+
 // Valid SiteProfile behavior flag names that users can set. Metadata fields (category, description, extends, summary) and channelSelection are validated
 // separately and are not part of this flag set.
 const VALID_PROFILE_FLAGS = new Set([
-  "channelSelector", "clickSelector", "clickToPlay", "dismissSelector", "fullscreenKey", "fullscreenSelector", "hideSelector", "lockVolumeProperties",
-  "needsIframeHandling", "selectReadyVideo", "staticCapture", "useRequestFullscreen", "waitForNetworkIdle"
+  "channelSelector", "clickSelector", "clickToPlay", "dismissSelector", "fullscreenSelector", "hideSelector", "lockVolumeProperties", "needsIframeHandling",
+  "selectReadyVideo", "staticCapture", "waitForNetworkIdle"
 ]);
 
 // Generic strategies available for user profiles. Service-specific strategies are builtin implementations and cannot be used by user profiles.
@@ -103,6 +111,46 @@ export function normalizeLegacyProfileFlags(profiles: Record<string, SiteProfile
   }
 
   return changed;
+}
+
+/**
+ * Drops every retired flag from each profile in place, a no-op on repeat. Its callers are the boundaries where a profile an older build wrote enters the system,
+ * each ahead of anything that validates it: the profiles schema migration (v3) over the stored file; the service pack import, which would otherwise refuse an
+ * old pack whole; and the profile save route, where the wizard posts back every stored field it does not render, a retired flag an older build wrote back into
+ * the file among them.
+ * @param profiles - The profile records to clean.
+ */
+export function dropRetiredProfileFlags(profiles: Record<string, SiteProfile>): void {
+
+  for(const profile of Object.values(profiles)) {
+
+    for(const flag of RETIRED_PROFILE_FLAGS) {
+
+      Reflect.deleteProperty(profile, flag);
+    }
+  }
+}
+
+/**
+ * Gives each profile whose category is a retired key the category of the builtin its extends names when that is standard or embedded, and standard otherwise,
+ * in place, so the profile lands in a bucket the profile dropdown and the profile reference render. Its callers are the boundaries where a profile an older
+ * build wrote enters the system, each after the profile's extends takes the builtin's current name: the profiles schema migration (v4) over the stored file,
+ * and the service pack import.
+ * @param profiles - The profile records to normalize.
+ */
+export function normalizeProfileCategories(profiles: Record<string, SiteProfile>): void {
+
+  for(const profile of Object.values(profiles)) {
+
+    if(!RETIRED_PROFILE_CATEGORIES.has(profile.category)) {
+
+      continue;
+    }
+
+    const category = (profile.extends === undefined) ? undefined : getBuiltinProfile(profile.extends)?.category;
+
+    profile.category = ((category === "standard") || (category === "embedded")) ? category : "standard";
+  }
 }
 
 // Module-level storage for loaded user profiles and domains. Populated at startup and updated on save.
@@ -233,8 +281,11 @@ export function getUserDomains(): Record<string, DomainConfig> {
  * Version history:
  *   1 - Original. Profile flag "noVideo" still present on user profiles.
  *   2 - Renames profile flag "noVideo" -> "staticCapture" via normalizeLegacyProfileFlags.
+ *   3 - Retired fullscreen request and key flags dropped via dropRetiredProfileFlags.
+ *   4 - Current builtin profile names. Each custom profile's extends and each domain's profile take the name migrateStoredProfileName gives them, a custom profile
+ *       keyed by a current builtin name is renamed <name>-custom, and a retired category key takes a current one via normalizeProfileCategories.
  */
-const CURRENT_PROFILES_SCHEMA_VERSION = 2;
+const CURRENT_PROFILES_SCHEMA_VERSION = 4;
 
 /**
  * Compound data type for the profiles file store. Carries profile definitions, domain mappings, and the framework-managed schema metadata.
@@ -323,11 +374,76 @@ const profilesMigrations: Record<number, Migration<ProfilesFileData>> = {
 
     apply: (data: ProfilesFileData): void => {
 
-      // Rename legacy noVideo flag to staticCapture across all stored profiles. Service pack import has its own normalization at the import boundary; this
-      // migration handles the persisted file.
+      // Rename legacy noVideo flag to staticCapture across all stored profiles. The service pack import runs this rename and v3's retired-flag drop at its own
+      // import boundary; this migration handles the persisted file.
       normalizeLegacyProfileFlags(data.profiles);
     },
     description: "Rename legacy noVideo profile flag to staticCapture"
+  },
+
+  3: {
+
+    apply: (data: ProfilesFileData): void => {
+
+      dropRetiredProfileFlags(data.profiles);
+    },
+    description: "Drop the retired fullscreen request and key profile flags"
+  },
+
+  4: {
+
+    apply: (data: ProfilesFileData, notes: MigrationNote[] = []): void => {
+
+      /* A custom profile keyed by a current builtin name would be shadowed by that builtin, so it takes the name every stored reference to it takes,
+       * <name>-custom, which the channels and health steps give their references too without reading this file. When a custom profile already holds that name,
+       * the profile keeps its key behind the builtin, and the references reach the profile already holding the name. In each case stream URLs keep naming the
+       * builtin, which the rename's warning tells the user.
+       */
+      for(const name of INTRODUCED_PROFILE_NAMES) {
+
+        const profile = ownEntry(data.profiles, name);
+
+        if(!profile) {
+
+          continue;
+        }
+
+        const renamed = migrateStoredProfileName(name);
+
+        if(Object.hasOwn(data.profiles, renamed)) {
+
+          notes.push({ level: "warn", message: "The custom profile '" + name + "' keeps its name behind the builtin profile '" + name + "', because a custom " +
+            "profile named '" + renamed + "' already exists. Every channel and domain mapping naming '" + name + "' reaches '" + renamed + "'." });
+
+          continue;
+        }
+
+        data.profiles[renamed] = profile;
+        Reflect.deleteProperty(data.profiles, name);
+
+        notes.push({ level: "warn", message: "The custom profile '" + name + "' is renamed '" + renamed + "', because a builtin profile carries its name. " +
+          "Stream URLs naming '" + name + "' reach the builtin profile and should name '" + renamed + "'." });
+      }
+
+      for(const profile of Object.values(data.profiles)) {
+
+        if(profile.extends !== undefined) {
+
+          profile.extends = migrateStoredProfileName(profile.extends);
+        }
+      }
+
+      for(const domain of Object.values(data.domains)) {
+
+        if(domain.profile !== undefined) {
+
+          domain.profile = migrateStoredProfileName(domain.profile);
+        }
+      }
+
+      normalizeProfileCategories(data.profiles);
+    },
+    description: "Rename builtin profile references to the current builtin names"
   }
 };
 
@@ -462,8 +578,9 @@ export async function deleteUserProfile(key: string): Promise<void> {
  */
 export async function initializeUserProfiles(): Promise<void> {
 
-  // Read the file. Schema migrations (noVideo -> staticCapture rename) run automatically inside the file store framework via the declarative
-  // profilesMigrations registry; ensureMigrated (called by the release boot coordinator at startup) persists any upgrades to disk before this function runs.
+  // Read the file. Schema migrations (the noVideo -> staticCapture rename and the retired-flag drop) run automatically inside the file store framework via the
+  // declarative profilesMigrations registry; ensureMigrated (called by the release boot coordinator at startup) persists any upgrades to disk before this function
+  // runs.
   const result = await readProfiles();
   const capped = capDomainWaits(result.domains);
 
@@ -557,6 +674,13 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
   if(getBuiltinProfile(key)) {
 
     return "A custom profile's key must differ from every builtin profile's key.";
+  }
+
+  // A builtin's former name is reserved too, read through the former-name map's own lookup, because every stream URL and import maps that name to the builtin
+  // it became, so a custom profile under it would answer only the routes that edit it.
+  if(currentProfileName(key) !== key) {
+
+    return "A custom profile's key must differ from every builtin profile's name, current or former.";
   }
 
   return undefined;

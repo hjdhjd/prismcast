@@ -160,7 +160,7 @@ describe("profile-derived accessors", () => {
     // SITE_PROFILES entries rather than colliding with one.
     await mutateProfiles((data) => {
 
-      data.profiles["myCustomTestProfile"] = { description: "A custom user profile for testing.", extends: "fullscreenApi" };
+      data.profiles["myCustomTestProfile"] = { description: "A custom user profile for testing.", extends: "standard" };
     });
 
     await initializeUserProfiles();
@@ -224,7 +224,7 @@ describe("profile-derived accessors", () => {
     // Seed a user profile plus a domain mapping that binds the profile key to a custom serviceTag and service name.
     await mutateProfiles((data) => {
 
-      data.profiles["myProviderProfile"] = { description: "Provider profile.", extends: "fullscreenApi" };
+      data.profiles["myProviderProfile"] = { description: "Provider profile.", extends: "standard" };
       data.domains["provider.example"] = { profile: "myProviderProfile", service: "My Provider", serviceTag: "myprovider" };
     });
 
@@ -253,7 +253,7 @@ describe("profile-derived accessors", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["existingUserProfile"] = { description: "Already here.", extends: "fullscreenApi" };
+      data.profiles["existingUserProfile"] = { description: "Already here.", extends: "standard" };
     });
 
     await initializeUserProfiles();
@@ -322,15 +322,13 @@ describe("profile resolution over stored user profiles", () => {
 
     assert.equal(resolved.channelSelector, "self-wins", "the profile's own flags apply");
     assert.equal(resolved.waitForNetworkIdle, true, "every flag the profile sets applies");
-    assert.equal(resolved.useRequestFullscreen, false, "unset flags fall back to the default");
+    assert.equal(resolved.lockVolumeProperties, false, "unset flags fall back to the default");
   });
 
   test("a user profile extending a builtin resolves to the builtin's flags with the user profile's own flags on top", async () => {
 
     /* The parity check for the ordinary case: embeddedPlayer contributes needsIframeHandling, and the user profile sets that same flag to the OPPOSITE value, so
-     * the assertion proves precedence rather than mere inheritance - a merge applied in the wrong order resolves it to true here. The second flag is the option
-     * a profile turns the native Fullscreen API on through, and the user profile and embeddedPlayer both set it, so it reaches the resolved shape whichever of
-     * the two the merge takes it from.
+     * the assertion proves precedence rather than mere inheritance - a merge applied in the wrong order resolves it to true here.
      */
     await using ctx = await createIntegrationContext();
 
@@ -338,7 +336,7 @@ describe("profile resolution over stored user profiles", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["userOverBuiltin"] = { channelSelector: "user-value", extends: "embeddedPlayer", needsIframeHandling: false, useRequestFullscreen: true };
+      data.profiles["userOverBuiltin"] = { channelSelector: "user-value", extends: "embeddedPlayer", needsIframeHandling: false };
     });
 
     await initializeUserProfiles();
@@ -346,38 +344,13 @@ describe("profile resolution over stored user profiles", () => {
     const resolved = resolveProfile("userOverBuiltin");
 
     assert.equal(resolved.needsIframeHandling, false, "the user profile's value overrides the value set further up the chain");
-    assert.equal(resolved.useRequestFullscreen, true, "the flag both the user profile and the builtin set reaches the resolved shape");
     assert.equal(resolved.channelSelector, "user-value", "the user profile's own flag applies");
     assert.equal(resolved.selectReadyVideo, false, "flags no profile in the chain sets fall back to the default");
   });
 
-  test("a user profile turns the native fullscreen call on over a chain that contributes none of its own", async () => {
-
-    /* The opt-in proof the precedence case above cannot give. clickToPlayApi extends fullscreenApi and neither sets the flag that drives the native
-     * requestFullscreen call, so a resolved profile carrying it can only have taken it from the user profile. The second assertion is the control that keeps
-     * that true: should the parent chain ever start contributing the flag, it fails here rather than leaving the opt-in assertion to pass on an inherited value.
-     */
-    await using ctx = await createIntegrationContext();
-
-    await initializePersistence(ctx);
-
-    await mutateProfiles((data) => {
-
-      data.profiles["userNativeFullscreen"] = { channelSelector: "opt-in-value", extends: "clickToPlayApi", useRequestFullscreen: true };
-    });
-
-    await initializeUserProfiles();
-
-    const resolved = resolveProfile("userNativeFullscreen");
-
-    assert.equal(resolved.useRequestFullscreen, true, "the user profile's own opt-in reaches the resolved shape");
-    assert.equal(resolveProfile("clickToPlayApi").useRequestFullscreen, false, "no profile in the parent chain sets the native fullscreen flag");
-    assert.equal(resolved.channelSelector, "opt-in-value", "the user profile's own flag applies");
-  });
-
   test("a builtin chain two hops deep resolves every ancestor's flags and carries no metadata fields", async () => {
 
-    /* embeddedDynamicMultiVideo extends embeddedPlayer, which extends fullscreenApi - flags contributed at every level below the named profile except the root,
+    /* embeddedDynamicMultiVideo extends embeddedPlayer, which extends standard - flags contributed at every level below the named profile except the root,
      * and metadata carried at every level. Asserting that the metadata keys are structurally ABSENT is what catches an implementation that strips them from only the
      * last entry it merges: object spread accepts the extra properties, so flag equality alone would pass against a resolved profile still carrying a stale
      * category or extends.
@@ -389,8 +362,7 @@ describe("profile resolution over stored user profiles", () => {
 
     const resolved = resolveProfile("embeddedDynamicMultiVideo");
 
-    assert.equal(resolved.useRequestFullscreen, true, "the intermediate ancestor's native call is inherited, the root ancestor contributing no flag of its own");
-    assert.equal(resolved.needsIframeHandling, true, "the intermediate ancestor's flag is inherited");
+    assert.equal(resolved.needsIframeHandling, true, "the intermediate ancestor's flag is inherited, the root ancestor contributing no flag of its own");
     assert.equal(resolved.selectReadyVideo, true, "the named profile's own flags apply");
     assert.equal(resolved.waitForNetworkIdle, true, "every flag the named profile sets applies");
 
@@ -437,7 +409,7 @@ describe("profile resolution over stored user profiles", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["parentProfile"] = { extends: "fullscreenApi" };
+      data.profiles["parentProfile"] = { extends: "standard" };
     });
 
     await initializeUserProfiles();
@@ -473,7 +445,7 @@ describe("validateProfileKey grandfathering of keys already in the store", () =>
 
     await mutateProfiles((data) => {
 
-      data.profiles["disneyNow"] = { description: "A legacy shadowed profile.", extends: "fullscreenApi" };
+      data.profiles["disneyNow"] = { description: "A legacy shadowed profile.", extends: "standard" };
     });
 
     await initializeUserProfiles();
@@ -489,12 +461,30 @@ describe("validateProfileKey grandfathering of keys already in the store", () =>
 
     await mutateProfiles((data) => {
 
-      data.profiles["fullscreenApi"] = { description: "A legacy shadowed profile.", extends: "keyboardFullscreen" };
+      data.profiles["standard"] = { description: "A legacy shadowed profile.", extends: "standard" };
     });
 
     await initializeUserProfiles();
 
-    assert.equal(validateProfileKey("fullscreenApi", false), undefined, "a stored key that shadows a general builtin profile is accepted on edit");
+    assert.equal(validateProfileKey("standard", false), undefined, "a stored key that shadows a general builtin profile is accepted on edit");
+  });
+
+  test("a stored key under a former builtin name stays editable, while the same name is refused as a new key once the store lacks it", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateProfiles((data) => {
+
+      data.profiles["keyboardIframe"] = { description: "A hand-edited profile.", extends: "embeddedPlayer" };
+    });
+
+    await initializeUserProfiles();
+
+    assert.equal(validateProfileKey("keyboardIframe", false), undefined, "the held key is accepted on edit");
+    assert.equal(validateProfileKey("keyboardDynamic", true), "A custom profile's key must differ from every builtin profile's name, current or former.",
+      "and a former name the store does not hold is refused");
   });
 
   test("a builtin-colliding key absent from the store is rejected on both the create and the import framing", async () => {
@@ -508,7 +498,7 @@ describe("validateProfileKey grandfathering of keys already in the store", () =>
 
     await mutateProfiles((data) => {
 
-      data.profiles["unrelatedProfile"] = { extends: "fullscreenApi" };
+      data.profiles["unrelatedProfile"] = { extends: "standard" };
     });
 
     await initializeUserProfiles();

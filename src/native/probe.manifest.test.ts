@@ -1878,12 +1878,12 @@ describe("probeManifest: binding-stamped cache entries", () => {
 
   // The binding the entries in this block are probed under. Each identity below varies exactly one of its fields, which is what makes each axis a genuine
   // single-field check rather than a check that any two different bindings differ.
-  const BASE_BINDING = { channelSelector: "ABC", profile: "keyboardDynamic", url: "https://cdn.test/stamped-channel" };
+  const BASE_BINDING = { channelSelector: "ABC", profile: "dynamic", url: "https://cdn.test/stamped-channel" };
 
   const PROBING_IDENTITY: ProbeCacheIdentity = { key: CHANNEL_KEY, stamp: buildProbeCacheStamp(BASE_BINDING) };
   const CHANGED_URL: ProbeCacheIdentity = { key: CHANNEL_KEY, stamp: buildProbeCacheStamp({ ...BASE_BINDING, url: "https://cdn.test/stamped-elsewhere" }) };
   const CHANGED_SELECTOR: ProbeCacheIdentity = { key: CHANNEL_KEY, stamp: buildProbeCacheStamp({ ...BASE_BINDING, channelSelector: "XYZ" }) };
-  const CHANGED_PROFILE: ProbeCacheIdentity = { key: CHANNEL_KEY, stamp: buildProbeCacheStamp({ ...BASE_BINDING, profile: "fullscreenApi" }) };
+  const CHANGED_PROFILE: ProbeCacheIdentity = { key: CHANNEL_KEY, stamp: buildProbeCacheStamp({ ...BASE_BINDING, profile: "standard" }) };
 
   const masterUrl = "https://cdn.test/stamped-master.m3u8";
   const topVariantUrl = "https://cdn.test/stamped-top.m3u8";

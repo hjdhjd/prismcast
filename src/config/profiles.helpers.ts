@@ -27,7 +27,6 @@ export const RESOLVED_SITE_PROFILE_KEYS = declareKeysOf<ResolvedSiteProfile>()([
   "clickSelector",
   "clickToPlay",
   "dismissSelector",
-  "fullscreenKey",
   "fullscreenSelector",
   "hideSelector",
   "lockVolumeProperties",
@@ -35,15 +34,14 @@ export const RESOLVED_SITE_PROFILE_KEYS = declareKeysOf<ResolvedSiteProfile>()([
   "needsIframeHandling",
   "selectReadyVideo",
   "staticCapture",
-  "useRequestFullscreen",
   "videoTimeout",
   "waitForNetworkIdle"
 ] as const);
 
 /**
- * Constructs a ResolvedSiteProfile with all-neutral defaults (every flag off, every selector null, no fullscreen key, network-idle wait disabled, no continuous-
- * playback cap). The "channelSelection" default is { strategy: "none" } - the simplest valid strategy that satisfies the discriminated union. Tests that exercise
- * a specific strategy override via the overrides parameter.
+ * Constructs a ResolvedSiteProfile with all-neutral defaults (every flag off, every selector null, network-idle wait disabled, no continuous-playback cap). The
+ * "channelSelection" default is { strategy: "none" } - the simplest valid strategy that satisfies the discriminated union. Tests that exercise a specific
+ * strategy override via the overrides parameter.
  *
  * @param overrides - Partial fields to override the defaults.
  * @returns A ResolvedSiteProfile suitable for tests.
@@ -57,7 +55,6 @@ export function makeProfile(overrides: Partial<ResolvedSiteProfile> = {}): Resol
     clickSelector: null,
     clickToPlay: false,
     dismissSelector: null,
-    fullscreenKey: null,
     fullscreenSelector: null,
     hideSelector: null,
     lockVolumeProperties: false,
@@ -65,7 +62,6 @@ export function makeProfile(overrides: Partial<ResolvedSiteProfile> = {}): Resol
     needsIframeHandling: false,
     selectReadyVideo: false,
     staticCapture: false,
-    useRequestFullscreen: false,
     videoTimeout: null,
     waitForNetworkIdle: false,
     ...overrides

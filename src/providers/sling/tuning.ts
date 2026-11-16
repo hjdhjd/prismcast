@@ -1326,7 +1326,7 @@ export const slingProvider: ProviderModule = {
     category: "multiChannel",
     channelSelection: { strategy: "slingGrid" },
     description: "Sling TV with guide grid channel selection. Set Channel Selector to the channel's internal guide name (may differ from logo).",
-    extends: "fullscreenApi",
+    extends: "standard",
     summary: "Sling TV (guide grid, needs selector)"
   },
   profileName: "slingLive",

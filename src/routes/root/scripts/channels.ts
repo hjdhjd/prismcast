@@ -128,7 +128,7 @@ export function generateChannelsSubtabScript(): string {
     "        match.domains.map((d) => ({ config: d.config || {}, domain: d.domain, service: d.service || '', serviceTag: d.serviceTag || '' })) :",
     "        [{ config: {}, domain: '', service: '', serviceTag: '' }];",
     // Keep the full fetched profile as baseProfileFields. saveProfile starts from a copy of it and deletes only the rendered vocabulary, so unrendered profile-level
-    // fields (channelSelector, clickSelector, fullscreenKey, fullscreenSelector, staticCapture) survive an edit-resave unchanged.
+    // fields (channelSelector, clickSelector, fullscreenSelector, staticCapture) survive an edit-resave unchanged.
     "      profileWizard.state = {",
     "        baseProfile: p.extends || '', baseProfileFields: p, description: p.description || '',",
     "        domains: domains, editKey: key, editMode: true, fieldValues: fieldValues, flags: flags,",
@@ -604,8 +604,8 @@ export function generateChannelsSubtabScript(): string {
     // Save the profile to the server. Concurrent edits of the same profile resolve last-save-wins: the rebuild starts from the snapshot fetched when the wizard opened,
     // matching the server's whole-replace semantics. The profile is a copy of the full fetched profile (empty for a new one) with only the wizard's rendered vocabulary
     // deleted and re-applied, so every field the wizard does not render round-trips unchanged while a cleared rendered field is a real deletion. The server
-    // replaces the whole profile, and a field outside the SiteProfile allowlist that passes through here surfaces as an explicit validation error rather than a
-    // silent one.
+    // replaces the whole profile and drops a retired flag that passes through here, and any other field outside the SiteProfile allowlist surfaces as an explicit
+    // validation error rather than a silent one.
     "  window.saveProfile = async (andTest) => {",
     "    const s = profileWizard.state;",
     // The wizard's rendered vocabulary: every field id it renders plus the structural keys it owns. Deleting these from the base copy is what makes a cleared field a

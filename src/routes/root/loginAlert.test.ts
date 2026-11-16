@@ -199,7 +199,7 @@ describe("collectLoginAlerts", () => {
       await initializeUserChannels();
       await mutateProfiles((data) => {
 
-        data.domains["tagged-site.test"] = { profile: "fullscreenApi", service: "Tagged Site", serviceTag: "taggedsite" };
+        data.domains["tagged-site.test"] = { profile: "standard", service: "Tagged Site", serviceTag: "taggedsite" };
       });
       await mutateChannels((data) => {
 

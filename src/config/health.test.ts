@@ -4,7 +4,7 @@
  * auth, and delivered sizes) backed by debounced writes to health.json. Tests focus on the read/write contract of the public API - including a source's results and
  * the channel's tune read from them, the tri-state domain auth transitions (verified / needsLogin / unknown), the status-aware TTL exemption, and the
  * delivered-size records' own lifetime rule. The rows that read health.json read it directly, the file store framework's own behavior is exercised in
- * persistence.test.ts, and the schema migrations are exercised here for the steps over the channel records and at the integration tier
+ * persistence.test.ts, and the schema migrations are exercised here for the steps over the channel records and the source bindings and at the integration tier
  * (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
@@ -35,7 +35,7 @@ const BASE_TIME_MS = 1700000000000;
 const FLUSH_DELAY_MS = 2000;
 
 // The schema version health.ts writes, restated here because it is private to health.ts. A row writing a file at this version reads it with no migration run.
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 7;
 
 // The source a row's tune reaches, unless the row names its own.
 const SOURCE = "first-source";
@@ -2886,5 +2886,73 @@ describe("schema steps over the channel records", () => {
 
     assert.deepEqual(await persistedSource("cbs"), { binding: tuningOf(CHANNEL), domain: "cbs.com", results: [ { at: BASE_TIME_MS - 1000, outcome: "failed" },
       { at: BASE_TIME_MS, outcome: "played" } ] }, "the converted result stands beside the new one under the binding the write read");
+  });
+});
+
+describe("the schema 7 step over the source bindings", () => {
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("gives the profile each binding names its current name, a current builtin name the custom name, and leaves a binding it cannot read " +
+    "as it stands", async () => {
+
+    // Each binding is tuningOf's composition for the channel's URL and a profile, the form a v6 file holds, beside two a hand edit could leave.
+    const bound = (profile: string | undefined): string => tuningOf({ ...CHANNEL, profile });
+    const results = [{ at: BASE_TIME_MS - 1000, outcome: "played" }];
+    const bindings: Record<string, string> = {
+
+      custom: bound("my-own"),
+      former: bound("keyboardIframe"),
+      introduced: bound("multiVideo"),
+      malformed: "not a binding",
+      none: bound(undefined),
+      short: JSON.stringify([ null, "keyboardIframe" ])
+    };
+    const sources = Object.fromEntries(Object.entries(bindings).map(([ source, binding ]) => [ source, { binding, domain: "stub-health.test", results } ]));
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, loginAttempts: {}, schemaVersion: 6, sources }), "utf8");
+    await loadHealthState(null, clock);
+    await flushHealthStateNow();
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { schemaVersion: number; sources: Record<string, { binding?: string }> };
+
+    assert.equal(written.schemaVersion, CURRENT_SCHEMA_VERSION, "the write stamps the current version");
+    assert.deepEqual(Object.fromEntries(Object.entries(written.sources).map(([ source, entry ]) => [ source, entry.binding ])), {
+
+      custom: bound("my-own"),
+      former: bound("embeddedPlayer"),
+      introduced: bound("multiVideo-custom"),
+      malformed: "not a binding",
+      none: bound(undefined),
+      short: JSON.stringify([ null, "keyboardIframe" ])
+    }, "the former name reads as the binding its channel composes, byte for byte, and only the bindings the step can read change");
+  });
+
+  test("keeps a source's results under the binding its channel composes after the profile takes its current name", async () => {
+
+    const channel = { ...CHANNEL, profile: "embeddedPlayer" };
+    const recorded = { binding: tuningOf({ ...CHANNEL, profile: "keyboardIframe" }), domain: "stub-health.test", results: [{ at: BASE_TIME_MS - 1000,
+      outcome: "failed" }] };
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ deliveredSizes: {}, domains: {}, loginAttempts: {}, schemaVersion: 6, sources: { [SOURCE]: recorded } }),
+      "utf8");
+    await loadHealthState(null, clock);
+
+    markSourcePlayed(SOURCE, tuneOn("stub-health.test", SOURCE, channel), false);
+
+    assert.deepEqual(await persistedSource(SOURCE), { binding: tuningOf(channel), domain: "stub-health.test", results: [ { at: BASE_TIME_MS - 1000,
+      outcome: "failed" }, { at: BASE_TIME_MS, outcome: "played" } ] }, "the result recorded before the rename stands beside the new one");
   });
 });

@@ -17,7 +17,9 @@ describe("PROFILE_CATEGORIES", () => {
     // render a category twice.
     const keys = PROFILE_CATEGORIES.map((category) => category.key);
 
-    assert.deepEqual(keys, [ "api", "keyboard", "special", "multiChannel", "custom" ]);
+    assert.deepEqual(keys, [ "standard", "embedded", "special", "multiChannel", "custom" ]);
+    assert.deepEqual(PROFILE_CATEGORIES.map((category) => category.title), [ "Standard", "Embedded", "Special", "Multi-Channel", "Custom" ],
+      "each key's title, in the same order");
     assert.equal(new Set(keys).size, keys.length, "every category key appears exactly once");
   });
 

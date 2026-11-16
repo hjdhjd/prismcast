@@ -20,6 +20,7 @@ import { createFileStore } from "./persistence.ts";
 import fs from "node:fs";
 import { getChannelsFilePath } from "./paths.ts";
 import { isDeepStrictEqual } from "node:util";
+import { migrateStoredProfileName } from "./sites.ts";
 
 const { promises: fsPromises } = fs;
 
@@ -146,8 +147,10 @@ export function getChannelsParseErrorMessage(): string | undefined {
  *   4 - Provable duplicates removed. The v3 -> v4 migration removes each user-keyed variant that tunes exactly as another entry of its channel, and moves a selection
  *       naming it to the entry that stays.
  *   5 - Channel sources. The v4 -> v5 migration resets every service selection, which channelSources replaces, with one warning naming the count.
+ *   6 - Current builtin profile names. The v5 -> v6 migration gives each stored profile the name migrateStoredProfileName gives it, then removes each user-keyed
+ *       variant that tunes exactly as another entry of its channel, as v4 does, and moves the channel's source choices naming it to the entry that stays.
  */
-const CURRENT_CHANNELS_SCHEMA_VERSION = 5;
+const CURRENT_CHANNELS_SCHEMA_VERSION = 6;
 
 /**
  * Compound data type for the channels file store. Carries channel entries alongside the metadata keys that are stored in the same JSON file. The framework
@@ -301,8 +304,8 @@ export function applySourceOrder(data: ChannelsFileData, canonicalKey: string, w
   data.channelSources[canonicalKey] = readSourceOrderWrite(ownEntry(data.channelSources, canonicalKey), write);
 }
 
-// Rebuilds a channel's stored choice over a draft through a mapping of its source keys, the choice going when it is left holding nothing.
-function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, mapKey: (sourceKey: string) => string | undefined): void {
+// Rebuilds a channel's stored choice over a draft, the choice going when the rebuild leaves it holding nothing.
+function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, rebuild: (choice: Readonly<ChannelSourceChoice>) => Nullable<ChannelSourceChoice>): void {
 
   const choice = ownEntry(data.channelSources, canonicalKey);
 
@@ -311,7 +314,7 @@ function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, mapKey: (
     return;
   }
 
-  const mapped = mapChoiceSources(choice, mapKey);
+  const mapped = rebuild(choice);
 
   if(mapped) {
 
@@ -330,7 +333,7 @@ function mapStoredChoice(data: ChannelsFileData, canonicalKey: string, mapKey: (
  */
 export function dropSourceNames(data: ChannelsFileData, canonicalKey: string, names: readonly string[]): void {
 
-  mapStoredChoice(data, canonicalKey, (sourceKey) => (names.includes(sourceKey) ? undefined : sourceKey));
+  mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, (sourceKey) => (names.includes(sourceKey) ? undefined : sourceKey)));
 }
 
 /**
@@ -363,7 +366,7 @@ export function renamedAnchors(anchors: Readonly<Record<string, boolean>>, renam
  */
 export function renameSourceNames(data: ChannelsFileData, canonicalKey: string, renames: ReadonlyMap<string, string>): void {
 
-  mapStoredChoice(data, canonicalKey, (sourceKey) => renames.get(sourceKey) ?? sourceKey);
+  mapStoredChoice(data, canonicalKey, (choice) => mapChoiceSources(choice, (sourceKey) => renames.get(sourceKey) ?? sourceKey));
 }
 
 /**
@@ -1275,7 +1278,7 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
           }
         }
 
-        notes.push({ level: "info", message: "Removed the duplicate channel variant '" + removed + "', which tunes exactly as '" + kept + "'." });
+        notes.push(duplicateVariantNote({ kept, removed }));
       }
     },
     description: "Remove duplicate channel variants and repoint their selections"
@@ -1296,6 +1299,54 @@ const channelsMigrations: Record<number, Migration<ChannelsFileData>> = {
       }
     },
     description: "Reset every channel's service selection to the new source order"
+  },
+  6: {
+
+    apply: (data: ChannelsFileData, notes: MigrationNote[] = []): void => {
+
+      // Every stored profile, on a user channel, a delta over a catalog channel or a variant, takes the name it carries under the current builtin names.
+      for(const channel of Object.values(data.channels)) {
+
+        if(typeof channel.profile === "string") {
+
+          channel.profile = migrateStoredProfileName(channel.profile);
+        }
+      }
+
+      /* Variants whose profiles named different former names of one builtin tune exactly alike once renamed, so the duplicates step runs again over the renamed map,
+       * removing every provable duplicate as v4 does. A channel's source choices live in channelSources at this version, and the service selections v4 repointed are
+       * empty since v5, so the channel's choice moves from the removed key to the kept one, each field on its own, because one choice can name the removed key in
+       * one field and the kept key in another. In the sources put first, the ones switched off and the anchors, the removed key takes the kept key's name where that
+       * field does not already name the kept key, and leaves the field where it does, so the kept key's own place and anchor stand. The removed variant tunes as
+       * the kept one does, so a kept key the move leaves first and also switched off stays first, the place the user gave that tuning.
+       */
+      for(const duplicate of collectDuplicateVariants(data.channels)) {
+
+        const { canonicalKey, kept, removed } = duplicate;
+        const repointKey = (sourceKey: string, fieldKeys: readonly string[]): string[] => ((sourceKey !== removed) ? [sourceKey] :
+          (fieldKeys.includes(kept) ? [] : [kept]));
+        const repoint = (fieldKeys: readonly string[] = []): string[] => fieldKeys.flatMap((sourceKey) => repointKey(sourceKey, fieldKeys));
+
+        Reflect.deleteProperty(data.channels, removed);
+        mapStoredChoice(data, canonicalKey, (choice) => {
+
+          const anchors = Object.entries(choice.anchors ?? {});
+          const anchorKeys = anchors.map(([sourceKey]) => sourceKey);
+          const first = repoint(choice.first);
+
+          return mapChoiceSources({
+
+            ...choice,
+            anchors: Object.fromEntries(anchors.flatMap(([ sourceKey, anchored ]) => repointKey(sourceKey, anchorKeys).map((key) => [ key, anchored ] as const))),
+            first,
+            off: repoint(choice.off).filter((sourceKey) => (sourceKey !== kept) || !first.includes(kept))
+          });
+        });
+
+        notes.push(duplicateVariantNote(duplicate));
+      }
+    },
+    description: "Rename stored profiles to the current builtin names and remove the variants that leaves duplicated"
   }
 };
 
@@ -1737,7 +1788,8 @@ function collectLegacyVariantStamps(channels: StoredChannelMap): string[] {
 }
 
 /**
- * A stored variant the channels schema step removes, with what it needs to report the removal and move a selection naming it.
+ * A stored variant a duplicates step of the channels schema, v4 or v6, removes, with what it needs to report the removal and move a selection or a source choice
+ * naming it.
  */
 interface DuplicateVariant {
 
@@ -1816,6 +1868,16 @@ function collectDuplicateVariants(channels: StoredChannelMap): DuplicateVariant[
   }
 
   return duplicates;
+}
+
+/**
+ * The line a duplicates step writes about one variant it removed.
+ * @param duplicate - The removed variant and the entry it duplicates.
+ * @returns The note.
+ */
+function duplicateVariantNote({ kept, removed }: Pick<DuplicateVariant, "kept" | "removed">): MigrationNote {
+
+  return { level: "info", message: "Removed the duplicate channel variant '" + removed + "', which tunes exactly as '" + kept + "'." };
 }
 
 /**

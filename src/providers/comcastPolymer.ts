@@ -1299,13 +1299,13 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     // Profile for Comcast Polymer SPA live channels. The channelmap API at xtvapi.cloudtv.comcast.net returns the complete channel lineup. Tuning uses in-page SPA
     // channel switching: after the guide page loads the Polymer SPA, the strategy calls `_watchChannelEventHandler(null, { channel })` on the `TV-APP` element to
-    // switch channels in ~2-3 seconds without page navigation. Extends fullscreenApi: the player page exposes the JavaScript fullscreen API.
+    // switch channels in ~2-3 seconds without page navigation. Extends standard: the video plays in the player page itself.
     profile: {
 
       category: "multiChannel",
       channelSelection: { strategy: config.strategyName },
       description: config.profileDescription,
-      extends: "fullscreenApi",
+      extends: "standard",
       summary: config.profileSummary
     },
     profileName: config.profileName,

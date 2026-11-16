@@ -76,7 +76,7 @@ describe("POST /config/channels - create user channel", () => {
      */
     await mutateProfiles((data) => {
 
-      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+      data.domains["mapped.example.test"] = { profile: "standard", service: "Mapped Service", serviceTag: "mappedservice" };
     });
 
     setServiceOrder(["hulu"]);
@@ -85,7 +85,7 @@ describe("POST /config/channels - create user channel", () => {
 
       const response = await fetch(urlFor("/config/channels"), {
 
-        body: JSON.stringify(makeFormBody({ key: "profile-bound", name: "Profile Bound", profile: "fullscreenApi", url: "https://unmapped.example.test/watch" })),
+        body: JSON.stringify(makeFormBody({ key: "profile-bound", name: "Profile Bound", profile: "standard", url: "https://unmapped.example.test/watch" })),
         headers: { "content-type": "application/json" },
         method: "POST"
       });
@@ -117,6 +117,25 @@ describe("POST /config/channels - create user channel", () => {
     });
 
     assert.equal(response.status, 400, "creation without a key should reject with 400");
+  });
+
+  test("refuses a profile under a former builtin name and writes nothing, because an edit stores the name as typed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const response = await fetch(urlFor("/config/channels"), {
+
+      body: JSON.stringify(makeFormBody({ key: "former-name", name: "Former Name", profile: "keyboardIframe", url: "https://example.test/former" })),
+      headers: { "content-type": "application/json" },
+      method: "POST"
+    });
+
+    assert.equal(response.status, 400, "the former name is refused");
+    assert.match(await response.text(), /The profile must be a builtin or custom profile\./, "as a profile no builtin or custom profile carries");
+    await assert.rejects(readPersistedJson(ctx, "channels.json"), { code: "ENOENT" }, "and no channels file is written");
   });
 });
 

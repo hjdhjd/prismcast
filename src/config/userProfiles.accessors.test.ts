@@ -29,7 +29,7 @@ describe("getUserProfiles", () => {
      */
     const a = getUserProfiles();
 
-    (a as Record<string, unknown>)["__test-injected-key"] = { extends: "fullscreenApi" };
+    (a as Record<string, unknown>)["__test-injected-key"] = { extends: "standard" };
 
     const b = getUserProfiles();
 
@@ -51,7 +51,7 @@ describe("getUserDomains", () => {
 
     const a = getUserDomains();
 
-    (a as Record<string, unknown>)["injected.example"] = { profile: "fullscreenApi" };
+    (a as Record<string, unknown>)["injected.example"] = { profile: "standard" };
 
     const b = getUserDomains();
 
@@ -87,12 +87,12 @@ describe("getUserProfile", () => {
 
       await mutateProfiles((data) => {
 
-        data.profiles["held-profile"] = { extends: "fullscreenApi" };
+        data.profiles["held-profile"] = { extends: "standard" };
       });
 
       const held = getUserProfile("held-profile");
 
-      assert.deepEqual(held, { extends: "fullscreenApi" }, "a held profile answers its stored entry");
+      assert.deepEqual(held, { extends: "standard" }, "a held profile answers its stored entry");
       assert.equal(held, getUserProfiles()["held-profile"], "the entry is the object the store holds");
     } finally {
 

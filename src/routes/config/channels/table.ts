@@ -224,7 +224,7 @@ export function generateProfileDropdown(id: string, selectedProfile: string, pro
 
   if(showHint) {
 
-    lines.push("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If video doesn't play or fullscreen fails, " +
+    lines.push("<div class=\"hint\">Autodetect uses predefined profiles for known sites. If the video doesn't play or doesn't fill the picture, " +
       "try experimenting with different profiles. ");
     lines.push("<a href=\"#\" data-click-action=\"" + ACTIONS.toggleProfileReference + "\" data-click-prevent-default>View profile reference</a></div>");
   }
@@ -251,7 +251,7 @@ function generateProfileReference(profiles: ProfileInfo[]): string {
     ACTIONS.toggleProfileReference + "\">\u2715</button>");
   lines.push("</div>");
   lines.push("<p class=\"reference-intro\">Profiles configure how PrismCast interacts with different video players. Autodetect uses predefined " +
-    "profiles for known sites. If video doesn't play or fullscreen fails, use this reference to experiment with different profiles.</p>");
+    "profiles for known sites. If the video doesn't play or doesn't fill the picture, use this reference to experiment with different profiles.</p>");
 
   // One block per category, in the table's display order, each rendering the table's own title and description. An empty category renders nothing.
   for(const category of PROFILE_CATEGORIES) {
@@ -284,7 +284,7 @@ function generateProfileReference(profiles: ProfileInfo[]): string {
       lines.push("<p class=\"category-desc\">Predefined channels already have Channel Selector values set. For custom channels, the value depends on the " +
         "profile's strategy type:</p>");
       lines.push("<dl class=\"profile-list\">");
-      lines.push("<dt>apiMultiVideo, disneyPlus, keyboardDynamicMultiVideo (element selector)</dt>");
+      lines.push("<dt>disneyPlus, multiChannelThumbnails, multiChannelTiles (element selector)</dt>");
       lines.push("<dd>These profiles use a <code>matchSelector</code> CSS template to find the channel element. The default pattern matches image URLs: " +
         "right-click the channel's image on the site \u2192 Inspect Element \u2192 find the &lt;img&gt; tag \u2192 copy a unique portion " +
         "of the <code>src</code> URL that identifies the channel (e.g., \"espn\" from a URL containing \"poster_linear_espn_none\"). " +

@@ -1586,7 +1586,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await mutateProfiles((data) => {
 
-      data.domains["www." + account] = { profile: "fullscreenApi", service: "Case Account", serviceTag: "caseaccount" };
+      data.domains["www." + account] = { profile: "standard", service: "Case Account", serviceTag: "caseaccount" };
     });
 
     try {

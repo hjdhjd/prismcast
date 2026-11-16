@@ -542,7 +542,7 @@ export const spectrumProvider: ProviderModule = {
     category: "multiChannel",
     channelSelection: { strategy: "spectrumGrid" },
     description: "Spectrum TV with guide grid channel selection. Set Channel Selector to the channel name (e.g., ESPN, CNN, NBC).",
-    extends: "fullscreenApi",
+    extends: "standard",
     summary: "Spectrum TV (guide grid, needs selector)"
   },
   profileName: "spectrum",

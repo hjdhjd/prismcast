@@ -196,7 +196,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateProfiles((data) => {
 
-      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+      data.domains["mapped.example.test"] = { profile: "standard", service: "Mapped Service", serviceTag: "mappedservice" };
     });
   }
 
@@ -223,13 +223,13 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateChannels((data) => {
 
-      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+      data.channels["abc"] = { profile: "standard", url: OVERLAP_URL };
     });
 
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string; url?: string } | undefined>;
 
     assert.equal(persisted["abc"]?.url, OVERLAP_URL, "the override keeps its URL");
-    assert.equal(persisted["abc"].profile, "fullscreenApi", "the override keeps its profile");
+    assert.equal(persisted["abc"].profile, "standard", "the override keeps its profile");
     assert.equal("abc-hulu" in persisted, false, "no binding moves to the sibling on the domain");
     assert.equal(getChannelSources()["abc"], undefined, "nothing is named first");
     assert.equal(getServiceTagForChannel("abc"), "mappedservice", "the override reads its own service");
@@ -244,7 +244,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateChannels((data) => {
 
-      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+      data.channels["abc"] = { profile: "standard", url: OVERLAP_URL };
     });
 
     const entries = getServiceGroup("abc")?.variants ?? [];
@@ -276,7 +276,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateChannels((data) => {
 
-      data.channels[key] = { profile: "fullscreenApi", url };
+      data.channels[key] = { profile: "standard", url };
     });
 
     assert.deepEqual(getServiceGroup(key)?.variants.map((entry) => ({ custom: entry.custom, key: entry.key })),
@@ -294,7 +294,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateChannels((data) => {
 
-      data.channels[key] = { profile: "fullscreenApi", url };
+      data.channels[key] = { profile: "standard", url };
     });
 
     assert.equal(getServiceGroup(key), undefined, "the channel keeps its one entry");
@@ -325,7 +325,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
     await initializePersistence(ctx);
     await mapProfileToOwnService();
 
-    const seeded = { abc: { profile: "fullscreenApi", url: OVERLAP_URL }, schemaVersion: 5 };
+    const seeded = { abc: { profile: "standard", url: OVERLAP_URL }, schemaVersion: 6 };
 
     await writePersistedJson(ctx, "channels.json", seeded);
 
@@ -348,7 +348,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
     const { urlFor } = await bootApp(ctx);
     const response = await fetch(urlFor("/config/channels/abc"), {
 
-      body: JSON.stringify({ name: "ABC", sources: [{ key: "abc", profile: "fullscreenApi", url: OVERLAP_URL }] }),
+      body: JSON.stringify({ name: "ABC", sources: [{ key: "abc", profile: "standard", url: OVERLAP_URL }] }),
       headers: { "content-type": "application/json" },
       method: "PUT"
     });
@@ -358,7 +358,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string; url?: string } | undefined>;
 
     assert.equal(persisted["abc"]?.url, OVERLAP_URL, "the override keeps its URL");
-    assert.equal(persisted["abc"].profile, "fullscreenApi", "the override keeps its profile");
+    assert.equal(persisted["abc"].profile, "standard", "the override keeps its profile");
     assert.equal("abc-hulu" in persisted, false, "no binding moves to the sibling on the domain");
   });
 
@@ -372,8 +372,8 @@ describe("the overlap heal chooses the sibling on the override's own service", (
     // abc-hulu sorts first and shares the domain, and only abc-mine, a user's variant carrying the profile, reads the override's service.
     await mutateChannels((data) => {
 
-      data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "Own Spelling", profile: "fullscreenApi", url: "https://www.hulu.com/watch/abc-own" };
-      data.channels["abc"] = { profile: "fullscreenApi", url: OVERLAP_URL };
+      data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "Own Spelling", profile: "standard", url: "https://www.hulu.com/watch/abc-own" };
+      data.channels["abc"] = { profile: "standard", url: OVERLAP_URL };
     });
 
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { url?: string } | undefined>;
@@ -392,7 +392,7 @@ describe("the overlap heal chooses the sibling on the override's own service", (
 
     await mutateChannels((data) => {
 
-      data.channels["abc-hulu"] = { profile: "fullscreenApi" };
+      data.channels["abc-hulu"] = { profile: "standard" };
       data.channels["abc"] = { url: OVERLAP_URL };
     });
 

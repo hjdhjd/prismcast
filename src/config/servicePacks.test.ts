@@ -1,14 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * servicePacks.test.ts: Unit tests for the service-pack import/export module. The pure parseServicePack pipeline does heavy validation and sanitization;
- * tests cover the version gate, missing-field detection, channel sub-validation, and the legacy flag normalization that runs before profile validation.
+ * tests cover the version gate, missing-field detection, channel sub-validation, and the legacy flag normalization, the retired-flag drop, and the readings of
+ * former builtin profile names and retired categories that run before profile validation.
  * exportServicePack is also exercised against the loaded user-profile state - which in unit tests is empty - so the test focuses on the null-return contract.
- * One group stands up the channel and profile stores on a temporary data directory, where a pack's held keys are read against what the stores hold.
+ * One group stands up the channel and profile stores on a temporary data directory, where a pack's held keys are read against what the stores hold and a
+ * refused pack leaves the profile store as it was.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { countNewKeys, exportServicePack, parseServicePack } from "./servicePacks.ts";
+import { getUserProfiles, initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";
 import { initializeUserChannels, mutateChannels } from "./userChannels.ts";
-import { initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "./paths.ts";
@@ -39,35 +41,35 @@ describe("parseServicePack", () => {
 
   test("rejects missing name field", () => {
 
-    const result = parseServicePack({ profiles: { p: { extends: "fullscreenApi" } }, version: 1 });
+    const result = parseServicePack({ profiles: { p: { extends: "standard" } }, version: 1 });
 
     assert.deepEqual(result.errors, ["A service pack must have a name."]);
   });
 
   test("rejects empty name field", () => {
 
-    const result = parseServicePack({ name: "   ", profiles: { p: { extends: "fullscreenApi" } }, version: 1 });
+    const result = parseServicePack({ name: "   ", profiles: { p: { extends: "standard" } }, version: 1 });
 
     assert.deepEqual(result.errors, ["A service pack must have a name."]);
   });
 
   test("rejects missing version field", () => {
 
-    const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } } });
+    const result = parseServicePack({ name: "test", profiles: { p: { extends: "standard" } } });
 
     assert.deepEqual(result.errors, ["A service pack's version must be an integer."]);
   });
 
   test("rejects non-integer version field", () => {
 
-    const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } }, version: 1.5 });
+    const result = parseServicePack({ name: "test", profiles: { p: { extends: "standard" } }, version: 1.5 });
 
     assert.deepEqual(result.errors, ["A service pack's version must be an integer."]);
   });
 
   test("rejects unsupported version (newer than CURRENT_VERSION)", () => {
 
-    const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } }, version: 999 });
+    const result = parseServicePack({ name: "test", profiles: { p: { extends: "standard" } }, version: 999 });
 
     assert.deepEqual(result.errors, ["A service pack's version must be at most 1."]);
   });
@@ -88,7 +90,7 @@ describe("parseServicePack", () => {
 
   test("accepts a minimal valid pack", () => {
 
-    const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } }, version: 1 });
+    const result = parseServicePack({ name: "test", profiles: { p: { extends: "standard" } }, version: 1 });
 
     assert.deepEqual(result.errors, []);
     assert.ok(result.pack, "parseServicePack should return a pack on the success path");
@@ -104,7 +106,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi", noVideo: true } as Record<string, unknown>
+        p: { extends: "standard", noVideo: true } as Record<string, unknown>
       },
       version: 1
     });
@@ -112,6 +114,79 @@ describe("parseServicePack", () => {
     assert.deepEqual(result.errors, []);
     assert.equal((result.pack?.profiles["p"] as Record<string, unknown>)["staticCapture"], true);
     assert.equal("noVideo" in (result.pack?.profiles["p"] ?? {}), false);
+  });
+
+  test("takes a pack whose profile carries each retired flag, with every one dropped before validation", () => {
+
+    // An export copies its stored profile verbatim, so a pack an older build wrote can carry a retired flag, which validation would refuse the whole pack over.
+    const result = parseServicePack({
+
+      name: "test",
+      profiles: {
+
+        p: { extends: "standard", fullscreenKey: "f", fullscreenSelector: ".maximize", useRequestFullscreen: true } as Record<string, unknown>
+      },
+      version: 1
+    });
+
+    assert.deepEqual(result.errors, [], "the pack validates");
+    assert.deepEqual(result.pack?.profiles["p"], { extends: "standard", fullscreenSelector: ".maximize" },
+      "with every retired flag gone and every other field kept");
+  });
+
+  test("takes a pack naming former builtin profile names in a profile's extends, a domain and a channel, each read as the current name", () => {
+
+    // A pack an older build exported carries the builtin names of its day, which validation would refuse the whole pack over.
+    const result = parseServicePack({
+
+      channels: { mine: { name: "Mine", profile: "keyboardDynamic", url: "https://www.example.test/live" } },
+      domains: { "custom-site.example": { profile: "keyboardIframe" } },
+      name: "test",
+      profiles: { p: { extends: "fullscreenApi" } },
+      version: 1
+    });
+
+    assert.deepEqual(result.errors, [], "the pack validates");
+    assert.ok(result.pack, "and parses to a pack");
+    assert.equal(result.pack.profiles["p"]?.extends, "standard", "the profile extends the current name");
+    assert.equal(result.pack.domains?.["custom-site.example"]?.profile, "embeddedPlayer", "the domain names the current name");
+    assert.equal(result.pack.channels?.["mine"]?.profile, "dynamic", "and so does the channel");
+  });
+
+  test("renames a pack's custom profile held under a current builtin name, the pack's domains and channels naming it following it", () => {
+
+    const result = parseServicePack({
+
+      channels: { builtin: { name: "Builtin", profile: "dynamic", url: "https://www.example.test/b" }, mine: { name: "Mine", profile: "standard",
+        url: "https://www.example.test/live" } },
+      domains: { "custom-site.example": { profile: "standard" } },
+      name: "test",
+      profiles: { standard: { extends: "keyboardMultiVideo" } },
+      version: 1
+    });
+
+    assert.deepEqual(result.errors, [], "the pack validates");
+    assert.ok(result.pack, "and parses to a pack");
+    assert.deepEqual(Object.keys(result.pack.profiles), ["standard-custom"], "the custom profile takes its custom name");
+    assert.equal(result.pack.profiles["standard-custom"]?.extends, "multiVideo", "and extends the current name");
+    assert.equal(result.pack.domains?.["custom-site.example"]?.profile, "standard-custom", "the domain naming it follows it");
+    assert.equal(result.pack.channels?.["mine"]?.profile, "standard-custom", "and so does the channel");
+    assert.equal(result.pack.channels["builtin"]?.profile, "dynamic", "while a channel naming a builtin the pack holds no profile under keeps the builtin");
+  });
+
+  test("gives a pack profile in a retired category the category of the builtin it extends", () => {
+
+    const result = parseServicePack({
+
+      name: "test",
+      profiles: { framed: { category: "api", extends: "keyboardIframe" }, plain: { category: "keyboard", extends: "fullscreenApi" } },
+      version: 1
+    });
+
+    assert.deepEqual(result.errors, [], "the pack validates");
+    assert.ok(result.pack, "and parses to a pack");
+    assert.equal(result.pack.profiles["framed"]?.category, "embedded", "an embedded builtin's category");
+    assert.equal(result.pack.profiles["plain"]?.category, "standard", "and a standard builtin's");
   });
 
   test("includes domains in the pack when valid", () => {
@@ -125,7 +200,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -145,7 +220,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -164,7 +239,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -186,7 +261,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -208,7 +283,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -238,7 +313,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -262,7 +337,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     }, { skipChannels: true });
@@ -286,7 +361,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -312,7 +387,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     }, { skipChannels: true });
@@ -336,7 +411,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -361,7 +436,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -394,7 +469,7 @@ describe("parseServicePack", () => {
       name: "test",
       profiles: {
 
-        p: { extends: "fullscreenApi" }
+        p: { extends: "standard" }
       },
       version: 1
     });
@@ -434,7 +509,7 @@ describe("parseServicePack", () => {
 
     for(const key of [ "__proto__", "My_Channel" ]) {
 
-      const result = parseServicePack({ channels: Object.fromEntries([[ key, { ...channel } ]]), name: "test", profiles: { p: { extends: "fullscreenApi" } },
+      const result = parseServicePack({ channels: Object.fromEntries([[ key, { ...channel } ]]), name: "test", profiles: { p: { extends: "standard" } },
         version: 1 });
 
       assert.equal(result.pack, undefined, key + " refuses the pack");
@@ -478,15 +553,32 @@ describe("parseServicePack over held stores (temporary data directory)", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles[profileKey] = { extends: "fullscreenApi" };
+      data.profiles[profileKey] = { extends: "standard" };
     });
 
     const result = parseServicePack({ channels: Object.fromEntries([[ channelKey, { name: "Legacy", url: "https://example.com/legacy" } ]]), name: "test",
-      profiles: Object.fromEntries([[ profileKey, { extends: "fullscreenApi" } ]]), version: 1 });
+      profiles: Object.fromEntries([[ profileKey, { extends: "standard" } ]]), version: 1 });
 
     assert.deepEqual(result.errors, [], "the pack parses");
     assert.ok(result.pack?.channels?.[channelKey], "the held channel key is kept");
     assert.ok(result.pack.profiles[profileKey], "the held profile key is kept");
+  });
+
+  test("refuses a pack holding a current builtin name beside its custom name whole, leaving the store as it was", async () => {
+
+    // The pack's own standard-custom holds the custom name, so its standard keeps its key, which validation refuses as a builtin's, and the store's own
+    // standard-custom, which the pack's profiles would otherwise reach, stands.
+    await mutateProfiles((data) => {
+
+      data.profiles["standard-custom"] = { extends: "dynamic" };
+    });
+
+    const result = parseServicePack({ name: "test", profiles: { standard: { extends: "multiVideo" }, "standard-custom": { extends: "clickToPlay" } }, version: 1 });
+
+    assert.equal(result.pack, undefined, "the pack is refused whole");
+    assert.deepEqual(result.errors, ["Profile 'standard': A custom profile's key must differ from every builtin profile's key."],
+      "over the profile left under the builtin's name");
+    assert.deepEqual(getUserProfiles(), { "standard-custom": { extends: "dynamic" } }, "and the store holds what it held");
   });
 });
 

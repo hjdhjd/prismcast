@@ -285,7 +285,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
 
     "<h4>User-Defined Service Profiles</h4>",
     "<p>You can add support for streaming sites that PrismCast does not have builtin support for. The <a href=\"#channels/custom-profiles\">Custom Profiles tab</a> ",
-    "includes a step-by-step wizard that guides you through creating a custom site profile &mdash; defining how to enter fullscreen, handle iframes, ",
+    "includes a step-by-step wizard that guides you through creating a custom site profile &mdash; defining how to find the video, handle iframes, ",
     "and interact with the player. You can also export your profiles as <strong>service packs</strong> to share with other PrismCast users, and ",
     "import packs that others have created.</p>",
 

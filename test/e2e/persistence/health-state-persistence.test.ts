@@ -326,7 +326,7 @@ describe("loadHealthState - a v4 file's channel records, across a restart", () =
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { channels?: unknown; schemaVersion: number;
       sources: Record<string, unknown>; };
 
-    assert.equal(persisted.schemaVersion, 6, "stamped with the current version");
+    assert.equal(persisted.schemaVersion, 7, "stamped with the current version");
     assert.equal(persisted.channels, undefined, "with no channel record left");
     assert.deepEqual(persisted.sources["upgraded-channel-hulu"], { domain: "upgraded.test", results: [{ at: now, outcome: "played" }] },
       "and the result in its place");
@@ -364,11 +364,11 @@ describe("health schema migration matrix", () => {
     }
   });
 
-  test("the first flush after a v1 read persists the current shape: entry-valued domains, the delivered-size and login attempt maps, schemaVersion 6, and the " +
+  test("the first flush after a v1 read persists the current shape: entry-valued domains, the delivered-size and login attempt maps, schemaVersion 7, and the " +
     "audit trail", async () => {
 
     /* The migrations run in memory at read time; persistence happens on the next write. We load a v1 file, flush, and read the raw file back: domains must be
-     * entry-shaped, the delivered-size and login attempt maps present, schemaVersion stamped 6, and migrationsApplied must carry each migration's description, in
+     * entry-shaped, the delivered-size and login attempt maps present, schemaVersion stamped 7, and migrationsApplied must carry each migration's description, in
      * the order the steps ran (the beforeWrite hook emits it once non-empty).
      */
     await using ctx = await createIntegrationContext();
@@ -391,13 +391,14 @@ describe("health schema migration matrix", () => {
     assert.deepEqual(persisted.domains["readback.test"], { status: "verified", timestamp: now }, "on-disk domain value is entry-shaped after the migration flush");
     assert.deepEqual(persisted.deliveredSizes, {}, "the delivered-size map is written, empty for a file that predates it");
     assert.deepEqual(persisted.loginAttempts, {}, "and so is the login attempt map");
-    assert.equal(persisted.schemaVersion, 6, "schemaVersion stamped to 6");
-    assert.equal(persisted.migrationsApplied?.length, 5, "the trail holds five migrations");
+    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
+    assert.equal(persisted.migrationsApplied?.length, 6, "the trail holds every migration");
     assert.ok(persisted.migrationsApplied[0]?.includes("domain auth"), "the domain auth migration first");
     assert.ok(persisted.migrationsApplied[1]?.includes("delivered-size"), "then the delivered-size migration");
     assert.ok(persisted.migrationsApplied[2]?.includes("name no source"), "then the step that drops records naming no source");
     assert.ok(persisted.migrationsApplied[3]?.includes("result of the source"), "then the step that keeps each record as a result");
     assert.ok(persisted.migrationsApplied[4]?.includes("login attempt"), "then the login attempt migration");
+    assert.ok(persisted.migrationsApplied[5]?.includes("source binding"), "then the step that renames the profile each source binding names");
   });
 
   test("a v3 file's record naming no source is dropped at load and absent from the first flush, while one naming its source stands throughout", async () => {
@@ -431,7 +432,7 @@ describe("health schema migration matrix", () => {
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { schemaVersion: number; sources: Record<string, unknown> };
 
     assert.deepEqual(Object.keys(persisted.sources), ["named-channel"], "the flush writes the map without the dropped record");
-    assert.equal(persisted.schemaVersion, 6, "stamped with the current version");
+    assert.equal(persisted.schemaVersion, 7, "stamped with the current version");
   });
 
   test("a v2 file takes only the steps past its own and keeps each domain status and the needsLogin TTL exemption at load", async () => {
@@ -442,8 +443,8 @@ describe("health schema migration matrix", () => {
      * entry too.
      *
      * The seeded file carries no audit trail, like a file first written at schema version 2, so the trail the flush writes back holds exactly the migrations
-     * this load applied: the delivered-size migration, the source steps and then the login attempt one, where a runner that misread the stamp would add the
-     * domain auth conversion ahead of them.
+     * this load applied: the delivered-size migration, the source steps, the login attempt one and the binding step, where a runner that misread the stamp
+     * would add the domain auth conversion ahead of them.
      */
     await using ctx = await createIntegrationContext();
 
@@ -473,15 +474,16 @@ describe("health schema migration matrix", () => {
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { migrationsApplied?: string[]; schemaVersion: number };
 
-    assert.equal(persisted.schemaVersion, 6, "schemaVersion stamped to 6");
-    assert.equal(persisted.migrationsApplied?.length, 4, "the trail holds the steps past version 2, so the domain auth conversion did not run on a version-2 file");
+    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
+    assert.equal(persisted.migrationsApplied?.length, 5, "the trail holds the steps past version 2, so the domain auth conversion did not run on a version-2 file");
     assert.ok(persisted.migrationsApplied[0]?.includes("delivered-size"), "the first is the delivered-size one");
     assert.ok(persisted.migrationsApplied[1]?.includes("name no source"), "then the step that drops records naming no source");
     assert.ok(persisted.migrationsApplied[2]?.includes("result of the source"), "then the step that keeps each record as a result of its source");
-    assert.ok(persisted.migrationsApplied[3]?.includes("login attempt"), "and then the login attempt one");
+    assert.ok(persisted.migrationsApplied[3]?.includes("login attempt"), "then the login attempt one");
+    assert.ok(persisted.migrationsApplied[4]?.includes("source binding"), "and then the source binding step");
   });
 
-  test("a v5 file takes the login attempt migration alone and writes an empty login attempt map", async () => {
+  test("a v5 file takes the login attempt migration and the steps after it alone, and writes an empty login attempt map", async () => {
 
     // The seeded file carries no audit trail, so the trail the flush writes back holds exactly the migrations this load applied.
     await using ctx = await createIntegrationContext();
@@ -498,8 +500,9 @@ describe("health schema migration matrix", () => {
     };
 
     assert.deepEqual(persisted.loginAttempts, {}, "the login attempt map is written, empty for a file that predates it");
-    assert.equal(persisted.schemaVersion, 6, "schemaVersion stamped to 6");
-    assert.deepEqual(persisted.migrationsApplied, ["Add the automatic login attempt map"], "and the trail holds the login attempt migration alone");
+    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
+    assert.deepEqual(persisted.migrationsApplied, [ "Add the automatic login attempt map", "Rename the profile each source binding names to the current builtin name" ],
+      "and the trail holds the login attempt migration and the steps after it alone");
   });
 
   test("a v2-stamped file holding mixed bare-number and entry values loads both (tolerance for writes from an older binary)", async () => {

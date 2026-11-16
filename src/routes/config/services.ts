@@ -8,8 +8,8 @@ import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../i
 import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, readTextField, sanitizeString, sanitizeStringFields,
   stringifySorted } from "../../utils/index.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
-import { deleteUserProfile, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, validateDomain, validateProfile,
-  validateProfileKey } from "../../config/userProfiles.ts";
+import { deleteUserProfile, dropRetiredProfileFlags, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, validateDomain,
+  validateProfile, validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
 import { generateServicesLink, generateServicesPanel } from "./channels/servicesPanel.ts";
@@ -301,11 +301,11 @@ export function generateProfileWizardModal(): string {
   // Serialize profile groups as JSON for the wizard JavaScript. Each entry has name, description, and summary.
   const profileData = {
 
-    api: groups.api.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
     custom: groups.custom.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
-    keyboard: groups.keyboard.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
+    embedded: groups.embedded.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
     multiChannel: groups.multiChannel.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
-    special: groups.special.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary }))
+    special: groups.special.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary })),
+    standard: groups.standard.filter(include).map((p) => ({ description: p.description, name: p.name, summary: p.summary }))
   };
 
   // Server-side registries for the wizard. Strategies define user-configurable channel selection approaches (service-specific strategies like foxGrid, slingGrid,
@@ -356,7 +356,6 @@ export function generateProfileWizardModal(): string {
     { description: "Click an element to start playback.", id: "clickToPlay", label: "Click to play", type: "boolean" },
     { description: "Video is embedded in an iframe.", id: "needsIframeHandling", label: "Needs iframe handling", type: "boolean" },
     { description: "Wait for network to settle before capture.", id: "waitForNetworkIdle", label: "Wait for network idle", type: "boolean" },
-    { description: "Force JavaScript requestFullscreen() API.", id: "useRequestFullscreen", label: "Use request fullscreen", type: "boolean" },
     { hint: "Overlay elements to hide during capture.", id: "hideSelector", label: "Hide Selector (CSS)", placeholder: "e.g., .overlay, .ad-banner", type: "text" },
     { hint: "A CSS selector for a site modal to dismiss automatically while tuning. Save & Test checks it, and a malformed selector is disabled at runtime with a " +
       "logged warning.", id: "dismissSelector", label: "Dismiss Selector (CSS)", placeholder: "e.g., .watch-live-modal", type: "text" }
@@ -543,6 +542,10 @@ export function setupProfileRoutes(app: Express): void {
 
         return;
       }
+
+      // The wizard posts back every stored field it does not render, so a retired flag an older build wrote into the file comes back with the profile. It is
+      // dropped here, as the migration and the pack import drop it, rather than refusing the save over a field nothing reads.
+      dropRetiredProfileFlags({ [key]: profile });
 
       // Validate the profile content: extends must reference a builtin profile, strategy must be recognized and generic, all flags must be valid SiteProfile fields.
       const profileErrors = validateProfile(key, profile);

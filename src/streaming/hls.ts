@@ -50,6 +50,7 @@ import { attemptNativeStreaming } from "../native/index.ts";
 import { clearPendingRecovery } from "./recovery.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
+import { currentProfileName } from "../config/sites.ts";
 import { registerClient } from "./clients.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { suppressPageAudio } from "../browser/video.ts";
@@ -202,6 +203,38 @@ export function readFallbackOff(value: unknown): boolean | undefined {
   return (text === "off") ? true : undefined;
 }
 
+// The former builtin profile names a stream request has named in this process, each warned about once.
+const warnedFormerProfileNames = new Set<string>();
+
+/**
+ * Reads a stream request's profile override, as every request's text field reads, so a value that is not text reads as no override. A former builtin profile
+ * name answers the current name of the builtin it names, warning once per name for the life of the process, so a saved stream URL keeps tuning the profile it
+ * named, and the play key and the health binding read the current name. Every other name answers as it is, a current builtin name reaching that builtin.
+ * @param value - The request's profile query field.
+ * @returns The profile override, or undefined when the request names none.
+ */
+function readProfileOverride(value: unknown): string | undefined {
+
+  const named = readTextField(value);
+
+  if(named === "") {
+
+    return undefined;
+  }
+
+  const current = currentProfileName(named);
+
+  if((current !== named) && !warnedFormerProfileNames.has(named)) {
+
+    warnedFormerProfileNames.add(named);
+
+    LOG.warn("A stream URL names the former profile name '%s'. Update the URL to name '%s', because former profile names stop resolving in a future release.",
+      named, current);
+  }
+
+  return current;
+}
+
 /**
  * Reads what a stream request asks of its tune, answering a fallback option that holds any value but off with a 400, so a client that asked for something no tune
  * does hears so rather than playing as if it had not asked.
@@ -220,7 +253,7 @@ export function readTuneRequest(req: Request, res: Response): TuneRequest | unde
     return undefined;
   }
 
-  return { fallbackOff, profileOverride: req.query["profile"] as string | undefined };
+  return { fallbackOff, profileOverride: readProfileOverride(req.query["profile"]) };
 }
 
 /**
@@ -743,11 +776,12 @@ export async function handlePlayStream(req: Request, res: Response): Promise<voi
 
   const clickSelector = req.query["clickSelector"] as string | undefined;
   const clickToPlay = req.query["clickToPlay"] === "true";
-  const profileOverride = req.query["profile"] as string | undefined;
+  const profileOverride = readProfileOverride(req.query["profile"]);
   const selector = req.query["selector"] as string | undefined;
 
   // Generate a deterministic synthetic key from the trimmed URL, profile, selector, clickToPlay, and clickSelector. Including these ensures that the same URL with
-  // different options produces separate streams. The newline delimiter is safe since URLs cannot contain literal newlines.
+  // different options produces separate streams. The profile is the current name readProfileOverride answers, so a former builtin name and its current name share
+  // one stream. The newline delimiter is safe since URLs cannot contain literal newlines.
   const channelName = "play-" + createHash("sha256").update(
     url + "\n" + (profileOverride ?? "") + "\n" + (selector ?? "") + "\n" + (clickToPlay ? "1" : "") + "\n" + (clickSelector ?? "")
   ).digest("hex").slice(0, 8);

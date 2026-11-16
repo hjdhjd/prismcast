@@ -47,7 +47,7 @@ import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 /**
- * Seeds a one-profile / one-domain / one-channel fixture and returns the seeded keys for cross-reference. fullscreenApi is the canonical user-extensible base
+ * Seeds a one-profile / one-domain / one-channel fixture and returns the seeded keys for cross-reference. standard is the canonical user-extensible base
  * profile; myservice.example.test does not collide with any builtin site row under src/providers/ so validateDomain accepts it.
  * @returns The seeded fixture's keys.
  */
@@ -59,7 +59,7 @@ async function seedFixture(): Promise<{ channelKey: string; domainKey: string; p
 
   await mutateProfiles((data) => {
 
-    data.profiles[profileKey] = { description: "pack test profile", extends: "fullscreenApi", summary: "pack test" };
+    data.profiles[profileKey] = { description: "pack test profile", extends: "standard", summary: "pack test" };
     data.domains[domainKey] = { profile: profileKey, service: "MyService", serviceTag: "myservice" };
   });
 
@@ -180,8 +180,8 @@ describe("service pack import - merge contract on dirty state", () => {
     // State A: seed and export.
     await mutateProfiles((data) => {
 
-      data.profiles["shared"] = { description: "version A", extends: "fullscreenApi", summary: "shared from A" };
-      data.profiles["a-only"] = { description: "a only", extends: "fullscreenApi", summary: "a only" };
+      data.profiles["shared"] = { description: "version A", extends: "standard", summary: "shared from A" };
+      data.profiles["a-only"] = { description: "a only", extends: "standard", summary: "a only" };
     });
 
     await mutateChannels((data) => {
@@ -211,8 +211,8 @@ describe("service pack import - merge contract on dirty state", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["shared"] = { description: "version B", extends: "fullscreenApi", summary: "shared from B" };
-      data.profiles["b-only"] = { description: "b only", extends: "fullscreenApi", summary: "b only" };
+      data.profiles["shared"] = { description: "version B", extends: "standard", summary: "shared from B" };
+      data.profiles["b-only"] = { description: "b only", extends: "standard", summary: "b only" };
     });
 
     await mutateChannels((data) => {
@@ -277,7 +277,7 @@ describe("service pack import - validation rejection", () => {
     const malformedPack = {
 
       name: "Malformed Pack",
-      profiles: { "test-profile": { description: "test", extends: "fullscreenApi" } },
+      profiles: { "test-profile": { description: "test", extends: "standard" } },
       version: 999
     };
 
@@ -323,7 +323,7 @@ describe("service pack import - a failed profile save", () => {
 
     const response = await fetch(urlFor("/config/profiles/import"), {
 
-      body: JSON.stringify({ name: "Save Failure Pack", profiles: { "save-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      body: JSON.stringify({ name: "Save Failure Pack", profiles: { "save-failure": { extends: "standard" } }, version: 1 }),
       headers: { "Content-Type": "application/json" },
       method: "POST"
     });
@@ -354,7 +354,7 @@ describe("service pack import - a failed profile save", () => {
 
     const response = await fetch(urlFor("/config/profiles/import"), {
 
-      body: JSON.stringify({ name: "Read Failure Pack", profiles: { "read-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      body: JSON.stringify({ name: "Read Failure Pack", profiles: { "read-failure": { extends: "standard" } }, version: 1 }),
       headers: { "Content-Type": "application/json" },
       method: "POST"
     });
@@ -386,7 +386,7 @@ describe("service pack import - a failed profile save", () => {
     const unsubscribe = subscribeToLogs((entry) => { logged.push(entry); });
     const response = await fetch(urlFor("/config/profiles/import"), {
 
-      body: JSON.stringify({ name: "Write Failure Pack", profiles: { "write-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      body: JSON.stringify({ name: "Write Failure Pack", profiles: { "write-failure": { extends: "standard" } }, version: 1 }),
       headers: { "Content-Type": "application/json" },
       method: "POST"
     }).finally(unsubscribe);
@@ -526,7 +526,7 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
 
       channels: { "abc-copy": { canonicalKey: "abc", channelSelector: catalog.channelSelector, url: catalog.url } },
       name: "copy-pack",
-      profiles: { "copy-test-profile": { extends: "fullscreenApi" } },
+      profiles: { "copy-test-profile": { extends: "standard" } },
       version: 1
     });
 
@@ -553,7 +553,7 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
       },
       domains: { "imported-skip-test.example": { profile: "skip-test-profile" } },
       name: "skip-channels-pack",
-      profiles: { "skip-test-profile": { extends: "fullscreenApi" } },
+      profiles: { "skip-test-profile": { extends: "standard" } },
       version: 1
     }, { skipChannels: true });
 
@@ -576,7 +576,7 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
     const summary = await importServicePack({
 
       name: "profiles-only-pack",
-      profiles: { "profiles-only": { extends: "fullscreenApi" } },
+      profiles: { "profiles-only": { extends: "standard" } },
       version: 1
     });
 

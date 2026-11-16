@@ -67,7 +67,7 @@ function makeIdentity(key: string,
 describe("buildProbeCacheStamp", () => {
 
   // The binding every comparison in this block varies one field of. Written as a full projection so each single-field variation below is a genuine one-field change.
-  const BASE_BINDING = { channelSelector: "ABC", profile: "keyboardDynamic", url: "https://cdn.test/channel" };
+  const BASE_BINDING = { channelSelector: "ABC", profile: "dynamic", url: "https://cdn.test/channel" };
 
   test("produces byte-equal stamps for equal binding projections", () => {
 
@@ -89,7 +89,7 @@ describe("buildProbeCacheStamp", () => {
 
   test("produces a different stamp when the profile changes", () => {
 
-    assert.notEqual(buildProbeCacheStamp(BASE_BINDING), buildProbeCacheStamp({ ...BASE_BINDING, profile: "fullscreenApi" }), "profile participates");
+    assert.notEqual(buildProbeCacheStamp(BASE_BINDING), buildProbeCacheStamp({ ...BASE_BINDING, profile: "standard" }), "profile participates");
   });
 
   test("leaves a member whose value is undefined out of the stamp entirely", () => {
@@ -109,9 +109,9 @@ describe("buildProbeCacheStamp", () => {
     // The serializer sorts keys at every depth, so a caller cannot change a stamp by writing the same binding in a different order. The reversed literal is the
     // fixture here, which is why it opts out of the alphabetical-keys rule rather than being written in the order the rule wants.
     /* eslint-disable-next-line sort-keys -- the reversed key order is the fixture; sorting it would leave the test comparing two identically-ordered literals. */
-    const reversed = buildProbeCacheStamp({ url: "https://cdn.test/channel", profile: "keyboardDynamic", channelSelector: "ABC" });
+    const reversed = buildProbeCacheStamp({ url: "https://cdn.test/channel", profile: "dynamic", channelSelector: "ABC" });
 
-    assert.equal(buildProbeCacheStamp({ channelSelector: "ABC", profile: "keyboardDynamic", url: "https://cdn.test/channel" }), reversed,
+    assert.equal(buildProbeCacheStamp({ channelSelector: "ABC", profile: "dynamic", url: "https://cdn.test/channel" }), reversed,
       "property order does not affect the stamp");
   });
 });

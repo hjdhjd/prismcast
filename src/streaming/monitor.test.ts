@@ -4071,13 +4071,12 @@ async function startSteadyMonitor(options: { clock: TestClock; id: number; onTab
 
 describe("monitorPlaybackHealth: the reinforcement's warnings", () => {
 
-  test("checks the fill on every steady tick and re-applies the styling, on a profile that carries the fullscreen request as on any other", async (t) => {
+  test("checks the fill on every steady tick and re-applies the styling", async (t) => {
 
-    // The steady gate is the reinforcement's whole gate, so a profile's fullscreen fields hold no tick's check off.
     const lines = captureStylingLines(t);
     const clock = new TestClock();
     const { fake, verifies } = makeSteadyPage(clock, { fills: (index: number): boolean => (index === 2) });
-    const handle = await startSteadyMonitor({ clock, id: 9550, page: fake.page, profile: { useRequestFullscreen: true } });
+    const handle = await startSteadyMonitor({ clock, id: 9550, page: fake.page });
 
     await runTicks(clock, 3);
 

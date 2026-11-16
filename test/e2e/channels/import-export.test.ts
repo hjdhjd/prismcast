@@ -161,12 +161,12 @@ describe("the export's source choices and user variants", () => {
 
     await mutateProfiles((data) => {
 
-      data.domains["mapped.example.test"] = { profile: "fullscreenApi", service: "Mapped Service", serviceTag: "mappedservice" };
+      data.domains["mapped.example.test"] = { profile: "standard", service: "Mapped Service", serviceTag: "mappedservice" };
     });
     await mutateChannels((data) => {
 
       data.channels["mine"] = { name: "Mine", url: "https://example.test/mine" };
-      data.channels["mine-my"] = { canonicalKey: "mine", channelSelector: "Own Spelling", profile: "fullscreenApi", url: VARIANT_URL };
+      data.channels["mine-my"] = { canonicalKey: "mine", channelSelector: "Own Spelling", profile: "standard", url: VARIANT_URL };
     });
 
     const app = await bootApp(ctx);
@@ -183,7 +183,7 @@ describe("the export's source choices and user variants", () => {
 
     const after = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string } | undefined>;
 
-    assert.equal(after["mine-my"]?.profile, "fullscreenApi", "the stored variant keeps its profile");
+    assert.equal(after["mine-my"]?.profile, "standard", "the stored variant keeps its profile");
     assert.equal(getServiceTagForChannel("mine-my"), "mappedservice", "so it reads the service the profile puts it on");
   });
 
@@ -477,7 +477,7 @@ describe("an export of a store naming a profile", () => {
     const channels = {
 
       abc: { channelSelector: "Own ABC", profile: CUSTOM_PROFILE, url: "https://abc.com/own" },
-      "abc-own": { canonicalKey: "abc", channelSelector: "Own ABC", profile: "fullscreenApi", url: HULU_URL },
+      "abc-own": { canonicalKey: "abc", channelSelector: "Own ABC", profile: "standard", url: HULU_URL },
       mine: { ...USER_CHANNEL, profile: CUSTOM_PROFILE },
       "mine-my": { canonicalKey: "mine", channelSelector: "Own Spelling", profile: CUSTOM_PROFILE, url: HULU_URL }
     };
@@ -603,6 +603,27 @@ describe("POST /config/channels/import", () => {
 
     assert.ok("imported-a" in persisted, "imported-a should be on disk");
     assert.ok("imported-b" in persisted, "imported-b should be on disk");
+  });
+
+  test("imports a file naming a former builtin profile name, storing the builtin's current name", async () => {
+
+    // A channels export taken before the builtin profiles took their current names carries the former names, which the validator would refuse the whole file over.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { body, status } = await postJson(await bootApp(ctx), "/config/channels/import", {
+
+      "imported-a": { name: "A", profile: "keyboardIframe", url: "https://example.test/a" },
+      "imported-b": { name: "B", profile: "dynamic", url: "https://example.test/b" }
+    });
+
+    assert.equal(status, 200, "the import succeeds: " + JSON.stringify(body));
+
+    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, { profile?: string } | undefined>;
+
+    assert.equal(persisted["imported-a"]?.profile, "embeddedPlayer", "the former name is stored as the current one");
+    assert.equal(persisted["imported-b"]?.profile, "dynamic", "and a current name as it stands");
   });
 
   test("rejects an invalid payload (missing required fields) with 400", async () => {

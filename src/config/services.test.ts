@@ -152,7 +152,7 @@ describe("getSiteAskPages", () => {
 
         await mutateProfiles((data) => {
 
-          data.domains["www.fox.com"] = { profile: "fullscreenApi", service: "Mapped Fox" };
+          data.domains["www.fox.com"] = { profile: "standard", service: "Mapped Fox" };
         });
 
         assert.equal(getDomainConfig("https://www.fox.com/live/channels")?.service, "Mapped Fox", "precondition: the domain lookup answers the user mapping");
@@ -206,8 +206,8 @@ describe("isChannelWebsite", () => {
 
         await mutateProfiles((data) => {
 
-          data.domains["www.mapped-network.test"] = { profile: "fullscreenApi", service: "Mapped Network", serviceTag: "mappednetwork" };
-          data.domains["www.unmapped-network.test"] = { profile: "fullscreenApi", service: "Unmapped Network" };
+          data.domains["www.mapped-network.test"] = { profile: "standard", service: "Mapped Network", serviceTag: "mappednetwork" };
+          data.domains["www.unmapped-network.test"] = { profile: "standard", service: "Unmapped Network" };
         });
 
         assert.equal(isChannelWebsite({ url: "https://www.mapped-network.test/live" }), false, "a mapping's tag is a service of its own");
@@ -634,7 +634,7 @@ describe("isSameService", () => {
 
   test("a profile no user domain maps to a service leaves the URL's domain to answer", () => {
 
-    assert.equal(isSameService({ profile: "fullscreenApi", url: "https://www.hulu.com/live" }, { url: "https://www.hulu.com/live" }), true);
+    assert.equal(isSameService({ profile: "standard", url: "https://www.hulu.com/live" }, { url: "https://www.hulu.com/live" }), true);
   });
 });
 

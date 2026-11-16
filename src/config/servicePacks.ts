@@ -3,8 +3,10 @@
  * servicePacks.ts: Service pack import/export logic for PrismCast.
  */
 import type { ChannelMap, DomainConfig, ProfilesValidationResult, ServicePack, SiteProfile } from "../types/index.ts";
+import { INTRODUCED_PROFILE_NAMES, currentProfileName, migrateStoredProfileName } from "./sites.ts";
+import { dropRetiredProfileFlags, getUserDomains, getUserProfiles, mutateProfiles, normalizeLegacyProfileFlags, normalizeProfileCategories,
+  validateImportedProfiles } from "./userProfiles.ts";
 import { getChannelListing, isUserChannel, mutateChannels, validateChannelKey, validateChannelUrl } from "./userChannels.ts";
-import { getUserDomains, getUserProfiles, mutateProfiles, normalizeLegacyProfileFlags, validateImportedProfiles } from "./userProfiles.ts";
 import { isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 
 /* Service packs bundle a profile, domain mapping(s), and optionally channels into a single JSON file for distribution. On import, the contents are validated
@@ -68,6 +70,57 @@ export interface ImportSuccess {
 }
 
 /**
+ * Brings the profile names a pack carries to the current builtin names, in place, before anything validates them. A custom profile the pack holds under a
+ * current builtin name would be refused as a builtin's key, so it takes the name a store's schema step gives such a profile, <name>-custom, and the pack's
+ * domain mappings and channels that name it follow it; a pack that already holds that name keeps the profile under its own, which validation then refuses.
+ * Every profile's extends, domain mapping's profile and channel's profile then takes the current name of the builtin a former name names. The rename reads
+ * each reference as the pack wrote it, because a former name maps onto the current builtin name a pack profile may hold, and a reference mapped first could
+ * not be told from one naming that profile.
+ * @param raw - The raw pack, its profiles already checked to be a JSON object.
+ */
+function translatePackProfileNames(raw: Record<string, unknown>): void {
+
+  const profiles = raw["profiles"] as Record<string, unknown>;
+  const renames = new Map<string, string>();
+
+  for(const name of INTRODUCED_PROFILE_NAMES) {
+
+    const renamed = migrateStoredProfileName(name);
+
+    if(Object.hasOwn(profiles, name) && !Object.hasOwn(profiles, renamed)) {
+
+      profiles[renamed] = profiles[name];
+      Reflect.deleteProperty(profiles, name);
+      renames.set(name, renamed);
+    }
+  }
+
+  for(const profile of Object.values(profiles)) {
+
+    if(isPlainObject(profile) && (typeof profile["extends"] === "string")) {
+
+      profile["extends"] = currentProfileName(profile["extends"]);
+    }
+  }
+
+  for(const references of [ raw["domains"], raw["channels"] ]) {
+
+    if(!isPlainObject(references)) {
+
+      continue;
+    }
+
+    for(const reference of Object.values(references)) {
+
+      if(isPlainObject(reference) && (typeof reference["profile"] === "string")) {
+
+        reference["profile"] = currentProfileName(renames.get(reference["profile"]) ?? reference["profile"]);
+      }
+    }
+  }
+}
+
+/**
  * Parses and validates a raw service pack import. Checks the version field, validates profiles and domains via the userProfiles validation functions, validates
  * channel structure (each channel requires 'name' and 'url'), and sanitizes the pack name and channel string fields to strip non-printable characters.
  * @param data - The raw JSON data to parse.
@@ -114,10 +167,15 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
     return { errors };
   }
 
-  // Normalize legacy profile field names before validation so that old service packs with renamed fields (e.g., noVideo -> staticCapture) pass validation cleanly.
+  // Normalize legacy profile field names, drop retired flags, and bring profile names and categories to the current builtin names and categories before
+  // validation, so that an old service pack carrying a renamed field (e.g., noVideo -> staticCapture), a retired one, or a former builtin profile name passes
+  // validation cleanly rather than being refused whole.
   const rawProfiles = raw["profiles"] as Record<string, SiteProfile>;
 
   normalizeLegacyProfileFlags(rawProfiles);
+  dropRetiredProfileFlags(rawProfiles);
+  translatePackProfileNames(raw);
+  normalizeProfileCategories(rawProfiles);
 
   // Validate the profiles and domains using the shared validation pipeline.
   const validationResult: ProfilesValidationResult = validateImportedProfiles({

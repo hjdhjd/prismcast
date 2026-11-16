@@ -2,15 +2,16 @@
  *
  * health.ts: Source health, domain authentication, and delivered-size state persistence for PrismCast.
  */
+import { DELTA_ELIGIBLE_BINDING_KEYS, SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
 import { LOG, isPlainObject, runOutsideStreamContext } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk } from "../types/index.ts";
-import { SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
+import { migrateStoredProfileName } from "./sites.ts";
 import { tuningOf } from "./channelIdentity.ts";
 
 /* This module tracks these kinds of observed state, each with a lifetime rule of its own:
@@ -671,8 +672,10 @@ const pruneExpiredEntries = (): void => {
  *       per-channel records, each of which becomes a result of the source it names.
  *   6 - Automatic login attempt records. A top-level loginAttempts map holds a record per auth domain for each automatic login attempt a confirmed login check
  *       has not yet followed.
+ *   7 - Current builtin profile names. The profile each source's binding names takes the name migrateStoredProfileName gives it, so the source keeps its results
+ *       and delivery under the binding its channel composes under the current names.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 6;
+const CURRENT_HEALTH_SCHEMA_VERSION = 7;
 
 /**
  * Reads a v4 channel record as the result it becomes on the source it names, or null when the record cannot say where or when its tune ended: a source, domain or
@@ -787,6 +790,50 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       (data as Partial<HealthState>).loginAttempts ??= {};
     },
     description: "Add the automatic login attempt map"
+  },
+
+  7: {
+
+    apply: (data: HealthState): void => {
+
+      /* A binding is tuningOf's JSON array of the binding fields in DELTA_ELIGIBLE_BINDING_KEYS order, so the profile is found at that field's place in an array of
+       * that length, and the array is written back with JSON.stringify, which composes the bytes tuningOf composes. The values are read as unknown, because the load
+       * adopts each entry after the steps run, and a binding that does not parse as that array stays as it is.
+       */
+      const profileIndex = DELTA_ELIGIBLE_BINDING_KEYS.indexOf("profile");
+
+      for(const entry of Object.values(data.sources) as unknown[]) {
+
+        if(!isPlainObject(entry) || (typeof entry["binding"] !== "string")) {
+
+          continue;
+        }
+
+        let fields: unknown = null;
+
+        try {
+
+          fields = JSON.parse(entry["binding"]);
+        } catch {
+
+          // A binding that does not parse stays as it is, and the check below passes over it.
+        }
+
+        if(!Array.isArray(fields) || (fields.length !== DELTA_ELIGIBLE_BINDING_KEYS.length)) {
+
+          continue;
+        }
+
+        const profile: unknown = fields[profileIndex];
+
+        if(typeof profile === "string") {
+
+          fields[profileIndex] = migrateStoredProfileName(profile);
+          entry["binding"] = JSON.stringify(fields);
+        }
+      }
+    },
+    description: "Rename the profile each source binding names to the current builtin name"
   }
 };
 

@@ -224,8 +224,8 @@ describe("generateProfileWizardModal", () => {
 
   test("field registry includes every user-configurable boolean flag", () => {
 
-    // The flags step exposes selectReadyVideo, lockVolumeProperties, clickToPlay, needsIframeHandling, waitForNetworkIdle, useRequestFullscreen. Lock
-    // them all so renaming or removing any of them fails this test.
+    // The flags step exposes selectReadyVideo, lockVolumeProperties, clickToPlay, needsIframeHandling, waitForNetworkIdle. Lock them all so renaming or
+    // removing any of them fails this test, and hold the retired fullscreen request flag absent, since a checkbox for it would change nothing.
     const html = generateProfileWizardModal();
 
     assert.match(html, /"id":"selectReadyVideo"/, "selectReadyVideo flag");
@@ -233,7 +233,7 @@ describe("generateProfileWizardModal", () => {
     assert.match(html, /"id":"clickToPlay"/, "clickToPlay flag");
     assert.match(html, /"id":"needsIframeHandling"/, "needsIframeHandling flag");
     assert.match(html, /"id":"waitForNetworkIdle"/, "waitForNetworkIdle flag");
-    assert.match(html, /"id":"useRequestFullscreen"/, "useRequestFullscreen flag");
+    assert.doesNotMatch(html, /"id":"useRequestFullscreen"/, "the retired useRequestFullscreen flag is not offered");
   });
 
   test("embedded profile data filters to source=builtin only", () => {
@@ -243,8 +243,8 @@ describe("generateProfileWizardModal", () => {
     // empty.
     const html = generateProfileWizardModal();
 
-    assert.match(html, /"api":\[/, "api category present in embedded JSON");
-    assert.match(html, /"keyboard":\[/, "keyboard category present");
+    assert.match(html, /"standard":\[/, "standard category present in embedded JSON");
+    assert.match(html, /"embedded":\[/, "embedded category present");
     assert.match(html, /"multiChannel":\[/, "multiChannel category present");
     assert.match(html, /"special":\[/, "special category present");
     assert.match(html, /"custom":\[/, "custom category present");
@@ -299,7 +299,7 @@ describe("generateProfileWizardModal", () => {
     for(const field of fields) {
 
       const value = (field.type === "boolean") ? true : "x";
-      const errors = validateProfile("wizard-subset-test", { extends: "fullscreenApi", [field.id]: value });
+      const errors = validateProfile("wizard-subset-test", { extends: "standard", [field.id]: value });
 
       assert.deepEqual(errors, [], "wizard field '" + field.id + "' must be a valid SiteProfile field");
     }
@@ -498,7 +498,7 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
 
     setupProfileRoutes(app as never);
 
-    const save = await invoke("post", "/config/profiles", { body: { key: 7, profile: { extends: "fullscreenApi" } } });
+    const save = await invoke("post", "/config/profiles", { body: { key: 7, profile: { extends: "standard" } } });
 
     assert.equal(save.statusCode, 400, "the save answers 400");
     assert.deepEqual(save.body, { error: "Profile key is required.", success: false });
@@ -562,7 +562,7 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     setupProfileRoutes(app as never);
 
     const mapping = { dismissSelector: "  .cookie-banner\u200B  ", profile: "  no-such-profile\uFEFF  ", service: "  Example TV\u200B  " };
-    const body = { domains: { "example.test": mapping }, key: "myprofile", profile: { extends: "fullscreenApi" } };
+    const body = { domains: { "example.test": mapping }, key: "myprofile", profile: { extends: "standard" } };
     const result = await invoke("post", "/config/profiles", { body });
 
     assert.equal(result.statusCode, 400, "the row stops at domain validation, after the sanitizing");
@@ -579,7 +579,7 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
 
     setupProfileRoutes(app as never);
 
-    const result = await invoke("post", "/config/profiles", { body: { key: "myprofile", profile: [{ extends: "fullscreenApi" }] } });
+    const result = await invoke("post", "/config/profiles", { body: { key: "myprofile", profile: [{ extends: "standard" }] } });
 
     assert.equal(result.statusCode, 400);
     assert.deepEqual(result.body, { error: "Profile definition is required.", success: false });
@@ -588,15 +588,15 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
   // The sanitize sweep assigns into each object it is handed, so each part of the save that must be an object answers its own sentence when it is not one.
   for(const [ description, body, sentence ] of [
 
-    [ "a channel selection that is text", { key: "myprofile", profile: { channelSelection: "tileClick", extends: "fullscreenApi" } },
+    [ "a channel selection that is text", { key: "myprofile", profile: { channelSelection: "tileClick", extends: "standard" } },
       "A profile's channel selection must be a JSON object." ],
-    [ "a channel selection that is a list", { key: "myprofile", profile: { channelSelection: ["tileClick"], extends: "fullscreenApi" } },
+    [ "a channel selection that is a list", { key: "myprofile", profile: { channelSelection: ["tileClick"], extends: "standard" } },
       "A profile's channel selection must be a JSON object." ],
-    [ "domain mappings that are text", { domains: "example.test", key: "myprofile", profile: { extends: "fullscreenApi" } }, "Domain mappings must be a JSON object." ],
-    [ "domain mappings that are a number", { domains: 5, key: "myprofile", profile: { extends: "fullscreenApi" } }, "Domain mappings must be a JSON object." ],
-    [ "a mapping that is null", { domains: { "example.test": null }, key: "myprofile", profile: { extends: "fullscreenApi" } },
+    [ "domain mappings that are text", { domains: "example.test", key: "myprofile", profile: { extends: "standard" } }, "Domain mappings must be a JSON object." ],
+    [ "domain mappings that are a number", { domains: 5, key: "myprofile", profile: { extends: "standard" } }, "Domain mappings must be a JSON object." ],
+    [ "a mapping that is null", { domains: { "example.test": null }, key: "myprofile", profile: { extends: "standard" } },
       "Domain 'example.test': The mapping must be a JSON object." ],
-    [ "a mapping that is a number", { domains: { "example.test": 5 }, key: "myprofile", profile: { extends: "fullscreenApi" } },
+    [ "a mapping that is a number", { domains: { "example.test": 5 }, key: "myprofile", profile: { extends: "standard" } },
       "Domain 'example.test': The mapping must be a JSON object." ]
   ] as const) {
 
@@ -655,7 +655,7 @@ describe("setupProfileRoutes and generateCustomProfilesPanel over a profile stor
 
     setupProfileRoutes(app as never);
 
-    const result = await invoke("post", "/config/profiles", { body: { key: "toString", profile: { extends: "fullscreenApi", selectReadyVideo: true } } });
+    const result = await invoke("post", "/config/profiles", { body: { key: "toString", profile: { extends: "standard", selectReadyVideo: true } } });
 
     assert.equal(result.statusCode, 200, "the save succeeds: " + JSON.stringify(result.body));
     assert.equal((result.body as { message: string }).message, "Profile 'toString' created successfully.");
@@ -668,7 +668,7 @@ describe("setupProfileRoutes and generateCustomProfilesPanel over a profile stor
     await mutateProfiles((data) => {
 
       data.domains["example.com"] = { profile: "toString" };
-      data.profiles["myService"] = { extends: "fullscreenApi" };
+      data.profiles["myService"] = { extends: "standard" };
     });
 
     const html = generateCustomProfilesPanel();
@@ -683,14 +683,14 @@ describe("setupProfileRoutes and generateCustomProfilesPanel over a profile stor
 
     await mutateProfiles((data) => {
 
-      data.profiles[key] = { extends: "fullscreenApi" };
+      data.profiles[key] = { extends: "standard" };
     });
 
     const { app, invoke } = makeExpressStub();
 
     setupProfileRoutes(app as never);
 
-    const result = await invoke("post", "/config/profiles", { body: { key, profile: { extends: "fullscreenApi", selectReadyVideo: true } } });
+    const result = await invoke("post", "/config/profiles", { body: { key, profile: { extends: "standard", selectReadyVideo: true } } });
 
     assert.equal(result.statusCode, 200, "the save succeeds: " + JSON.stringify(result.body));
     assert.equal((result.body as { message: string }).message, "Profile 'My_Profile' updated successfully.");
@@ -706,7 +706,7 @@ describe("setupProfileRoutes and generateCustomProfilesPanel over a profile stor
 
       await mutateProfiles((data) => {
 
-        data.profiles["myService"] = { extends: "fullscreenApi" };
+        data.profiles["myService"] = { extends: "standard" };
       });
 
       const { app, routes } = makeExpressStub();

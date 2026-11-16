@@ -396,14 +396,6 @@ describe("ensureFullscreen", () => {
     assert.equal(clock.pending, 0, "and nothing is left armed");
   });
 
-  test("asks for no fullscreen, types no key and clicks no point on a profile that carries a fullscreen key and the fullscreen request", async () => {
-
-    // The capture never asks the browser for native fullscreen, so those profile fields reach no step: the styling alone fills the viewport.
-    const { timeline } = await runFullscreen({ profile: { fullscreenKey: "f", useRequestFullscreen: true } });
-
-    assert.deepEqual(timeline, [ "styles", "verify" ], "no request, keystroke or mouse click reaches the page");
-  });
-
   test("lowers the video, clicks the button, and settles on the clock before the styling raises the video again", async () => {
 
     /* The click changes the player's layout after it returns, so the ladder settles on its own clock before it raises and measures the video, and the raise that

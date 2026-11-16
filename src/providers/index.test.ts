@@ -8,17 +8,18 @@
  * state key. The registry is held to list the folders' records in the coordinator's provider order, each module naming its record by identity, and then
  * the rows in their table's order, each id once; its lookup by id to answer nothing for an id no record holds; and its lookup by state key to answer each
  * key's records in the list's order and nothing for a key no record holds. The coordinator's lookup by a record's id is held to answer the module naming
- * that record, and nothing for a row's id or an id no record holds.
+ * that record, and nothing for a row's id or an id no record holds. With every provider module registered, the startup validation of the builtin profiles,
+ * the site rows and the catalog channels is held to pass.
  */
 import { SIGN_INS, getSignIn, getSignInsForStateKey } from "./index.ts";
 import { describe, test } from "node:test";
+import { getDomainConfig, validateProfiles } from "../config/profiles.ts";
 import { getProviderBySlug, getProviderForSignIn, getProviderSlugs } from "../browser/channelSelection.ts";
 import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";
 import type { SignIn } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { extractDomain } from "../utils/index.ts";
-import { getDomainConfig } from "../config/profiles.ts";
 import { readFiosSessionExpiry } from "./fios/signIn.ts";
 
 // Every record a provider's folder declares as its file declares it, each field written out, in the coordinator's provider order.
@@ -165,5 +166,15 @@ describe("the module naming a sign-in record", () => {
 
     assert.equal(getProviderForSignIn("no-such-sign-in"), undefined, "an id no record holds");
     assert.equal(getProviderForSignIn(""), undefined, "and the empty id");
+  });
+});
+
+describe("the builtin profiles with every provider module registered", () => {
+
+  test("each builtin and provider profile's extends, each site row and each catalog channel names a profile that resolves, so startup validation passes", () => {
+
+    // Importing the coordinator registers every provider module's profile, as the running server's import graph does, and the user store is empty in this
+    // process, so the startup validation reads the builtin tables alone and throws on any name among them that resolves to no profile.
+    assert.doesNotThrow(() => validateProfiles(), "the builtin profiles, the site rows and the catalog channels all resolve");
   });
 });

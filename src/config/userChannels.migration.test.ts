@@ -1,14 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * userChannels.migration.test.ts: Tests for collectLegacyVariantStamps (the classifier behind the schemaVersion 2 migration, channelsMigrations[2]),
- * collectDuplicateVariants (the classifier behind the schemaVersion 4 migration, channelsMigrations[4]) and end-to-end regression scenarios tying directly to
- * user-reported bugs.
+ * collectDuplicateVariants (the classifier behind the schemaVersion 4 migration, channelsMigrations[4], and again behind the schemaVersion 6 one), the apply of
+ * the later steps, and end-to-end regression scenarios tying directly to user-reported bugs.
  *
  * The migration classifier prevents data loss from over-eager stamping. Tests here lock in the contract: stamp shape-compatible legacy
  * variants (safe to normalize as variants), leave user standalones alone (would lose per-variant identity if misclassified). Regression tests lock in
  * end-to-end guarantees: a hyphenated user standalone survives the migration untouched, and a canonical identity edit propagates to every resolved variant.
  */
-import type { CanonicalChannel, StoredChannelMap } from "../types/index.ts";
+import type { CanonicalChannel, ChannelSourceChoice, StoredChannelMap } from "../types/index.ts";
 import { describe, test } from "node:test";
 import { makeChannelsData, normalize } from "./userChannels.helpers.ts";
 import type { ChannelsFileData } from "./userChannels.ts";
@@ -594,5 +594,113 @@ describe("channelsMigrations.5 (apply): the reset of every service selection", (
     channelsMigrations[5]?.apply(data);
 
     assert.deepEqual(data.legacySelections, {});
+  });
+});
+
+describe("channelsMigrations.6 (apply): the current builtin profile names", () => {
+
+  const COPY_URL = "https://example.test/copy";
+  const OWN_URL = "https://example.test/own";
+
+  /**
+   * Builds the envelope of a channel whose stored variants differ only by the former and the current name of one builtin, the later one named by the channel's choice.
+   * @param choice - The channel's source choice.
+   * @returns The channels file data.
+   */
+  function makeMergedPair(choice: ChannelSourceChoice): ChannelsFileData {
+
+    return makeChannelsData({
+
+      own: { name: "Own", url: OWN_URL },
+      "own-a": { canonicalKey: "own", profile: "embeddedPlayer", url: COPY_URL },
+      "own-b": { canonicalKey: "own", profile: "keyboardIframe", url: COPY_URL }
+    }, { channelSources: { own: choice }, schemaVersion: 5 });
+  }
+
+  test("gives every stored profile its current name, on a user channel, a delta over a catalog channel and a variant", () => {
+
+    const data = makeChannelsData({
+
+      abc: { profile: "keyboardDynamic" },
+      mine: { name: "Mine", profile: "fullscreenApi", url: OWN_URL },
+      "mine-a": { canonicalKey: "mine", profile: "apiMultiVideo", url: COPY_URL },
+      plain: { name: "Plain", profile: null, url: "https://example.test/plain" },
+      saved: { name: "Saved", profile: "my-own", url: "https://example.test/saved" }
+    }, { schemaVersion: 5 });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.deepEqual([ data.channels["abc"]?.profile, data.channels["mine"]?.profile, data.channels["mine-a"]?.profile ],
+      [ "dynamic", "standard", "multiChannelTiles" ], "each former name takes the builtin's current name");
+    assert.equal(data.channels["plain"]?.profile, null, "an explicit autodetect stays");
+    assert.equal(data.channels["saved"]?.profile, "my-own", "and a custom profile's name stays");
+  });
+
+  test("gives a stored current builtin name the custom name, whichever custom profile holds it", () => {
+
+    // A channel file written under the former names could name such a profile only as a custom one, which the profiles step names <name>-custom, or which
+    // already holds that name when the step leaves the custom profile behind the builtin.
+    const data = makeChannelsData({ mine: { name: "Mine", profile: "multiVideo", url: OWN_URL } }, { schemaVersion: 5 });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.equal(data.channels["mine"]?.profile, "multiVideo-custom");
+  });
+
+  test("removes the variant the merge leaves duplicated, moving the choice naming it to the variant that stays, with one note", () => {
+
+    const data = makeMergedPair({ anchors: { "own-b": true }, first: ["own-b"] });
+    const notes: MigrationNote[] = [];
+
+    channelsMigrations[6]?.apply(data, notes);
+
+    assert.deepEqual(Object.keys(data.channels).toSorted(), [ "own", "own-a" ], "the later of the equal variants goes");
+    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true }, first: ["own-a"] } }, "and its place and anchor pass to the one that stays");
+    assert.deepEqual(notes, [{ level: "info", message: "Removed the duplicate channel variant 'own-b', which tunes exactly as 'own-a'." }]);
+  });
+
+  test("takes the removed variant out of a choice that already names the variant that stays", () => {
+
+    const data = makeMergedPair({ anchors: { "own-a": false, "own-b": true }, first: [ "own-b", "own-a" ], off: ["own-b"] });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": false }, first: ["own-a"] } }, "the kept variant keeps its own place and anchor");
+  });
+
+  test("moves the removed variant's place to the variant that stays in a field that does not name it, though another field does", () => {
+
+    const data = makeMergedPair({ anchors: { "own-a": true }, first: ["own-b"] });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true }, first: ["own-a"] } }, "the first place passes beside the kept variant's own anchor");
+  });
+
+  test("keeps the variant that stays first and takes it out of the switched-off sources when the move would name it in each", () => {
+
+    const data = makeMergedPair({ first: ["own-b"], off: ["own-a"] });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.deepEqual(data.channelSources, { own: { first: ["own-a"] } }, "the place the user gave that tuning wins over the switch");
+  });
+
+  test("keeps the anchor of the variant that stays when the removed variant holds one too", () => {
+
+    const data = makeMergedPair({ anchors: { "own-a": true, "own-b": false } });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.deepEqual(data.channelSources, { own: { anchors: { "own-a": true } } }, "the removed variant's anchor leaves");
+  });
+
+  test("applies with no notes list", () => {
+
+    const data = makeMergedPair({ first: ["own-b"] });
+
+    channelsMigrations[6]?.apply(data);
+
+    assert.equal("own-b" in data.channels, false);
   });
 });

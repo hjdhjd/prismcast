@@ -24,7 +24,7 @@ import { DOMAIN_CONFIG } from "../providers/index.ts";
  * 2. Apply parent profile properties (if extends is set).
  * 3. Apply current profile properties (overriding parent).
  *
- * This allows profiles like "keyboardDynamicMultiVideo" to inherit the network idle wait from "keyboardDynamic" and add their own multi-video selection on top,
+ * This allows profiles like "multiChannelThumbnails" to inherit the network idle wait from "dynamic" and add their own multi-video selection on top,
  * building up the complete set of behavior flags through the inheritance chain.
  */
 
@@ -518,10 +518,10 @@ export function categorizeProfiles(profiles: readonly ProfileInfo[]): Record<Pro
 
   return {
 
-    api: profiles.filter((p) => (p.category === "api")),
     custom: profiles.filter((p) => (p.category === "custom")),
-    keyboard: profiles.filter((p) => (p.category === "keyboard")),
+    embedded: profiles.filter((p) => (p.category === "embedded")),
     multiChannel: profiles.filter((p) => (p.category === "multiChannel")),
-    special: profiles.filter((p) => (p.category === "special"))
+    special: profiles.filter((p) => (p.category === "special")),
+    standard: profiles.filter((p) => (p.category === "standard"))
   };
 }

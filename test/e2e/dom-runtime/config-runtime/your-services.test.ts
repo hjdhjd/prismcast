@@ -525,7 +525,7 @@ describe("the Services tab as the server serves it", () => {
     await using ctx = await setupConfigRuntime();
 
     const profile = { domains: { "count.example.test": { profile: "count-test", service: "CountService", serviceTag: "countservice" } }, key: "count-test",
-      profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+      profile: { description: "A profile.", extends: "standard", summary: "A profile." } };
     const countOf = (tag: string): string | undefined => new RegExp("data-tag=\"" + tag + "\".*?<span class=\"service-count\">([^<]*)</span>")
       .exec(generateServiceList({ idPrefix: "count", order: offeredServiceOrder() }))?.[1];
 
@@ -2993,7 +2993,7 @@ describe("a profile write on an open page", () => {
     await using ctx = await setupPageScripts();
 
     const profile = { domains: { "myservice.example.test": { profile: "follow-test", service: "MyService", serviceTag: "myservice" } }, key: "follow-test",
-      profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+      profile: { description: "A profile.", extends: "standard", summary: "A profile." } };
 
     await mutateChannels((data) => {
 
@@ -3042,7 +3042,7 @@ describe("one save queue for every write that places the Services panel", () => 
 
   // A profile a row writes, its route's answer placing the Services panel, and the request that deletes it.
   const QUEUE_PROFILE = { domains: { "queue.example.test": { profile: "queue-test", service: "QueueService", serviceTag: "queueservice" } }, key: "queue-test",
-    profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+    profile: { description: "A profile.", extends: "standard", summary: "A profile." } };
   const QUEUE_PROFILE_DELETE: HeldRequest = { method: "DELETE", urlEnd: "/config/profiles/queue-test" };
 
   /**

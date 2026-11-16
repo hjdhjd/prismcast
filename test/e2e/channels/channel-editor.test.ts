@@ -1117,7 +1117,7 @@ describe("PUT /config/channels/:key - a custom source", () => {
 
     await mutateProfiles((data) => {
 
-      data.profiles["myMappedProfile"] = { description: "A mapped profile.", extends: "fullscreenApi" };
+      data.profiles["myMappedProfile"] = { description: "A mapped profile.", extends: "standard" };
       data.domains["mapped.example.test"] = { profile: "myMappedProfile", service: "Mapped Service", serviceTag: "mappedservice" };
     });
   };

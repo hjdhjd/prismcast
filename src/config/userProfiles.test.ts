@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * userProfiles.test.ts: Unit tests for the validation predicates of the user profiles and domain mappings module - normalizeLegacyProfileFlags,
- * validateProfileKey, validateProfile, validateDomain, validateImportedProfiles - and readProfiles, the parse of the profiles file, on a
- * temporary data directory. Snapshot accessors live in userProfiles.accessors.test.ts; persistence orchestrators (initializeUserProfiles, mutateProfiles)
- * are exercised at the integration tier in test/e2e/persistence/profiles.test.ts.
+ * dropRetiredProfileFlags, normalizeProfileCategories, validateProfileKey, validateProfile, validateDomain, validateImportedProfiles - and readProfiles, the
+ * parse and schema migration of the profiles file, on a temporary data directory. Snapshot accessors live in userProfiles.accessors.test.ts; persistence
+ * orchestrators (initializeUserProfiles, mutateProfiles) are exercised at the integration tier in test/e2e/persistence/profiles.test.ts.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { dropRetiredProfileFlags, normalizeLegacyProfileFlags, normalizeProfileCategories, readProfiles, validateDomain, validateImportedProfiles,
+  validateProfile, validateProfileKey } from "./userProfiles.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { normalizeLegacyProfileFlags, readProfiles, validateDomain, validateImportedProfiles, validateProfile, validateProfileKey } from "./userProfiles.ts";
 import { LOG } from "../utils/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import type { SiteProfile } from "../types/index.ts";
@@ -24,7 +25,7 @@ describe("normalizeLegacyProfileFlags", () => {
     const profiles: Record<string, SiteProfile> = {
 
       // Cast to permissive shape so we can write the legacy flag.
-      myProfile: { extends: "fullscreenApi", noVideo: true } as unknown as SiteProfile
+      myProfile: { extends: "standard", noVideo: true } as unknown as SiteProfile
     };
     const changed = normalizeLegacyProfileFlags(profiles);
 
@@ -37,7 +38,7 @@ describe("normalizeLegacyProfileFlags", () => {
 
     const profiles: Record<string, SiteProfile> = {
 
-      myProfile: { extends: "fullscreenApi", noVideo: true, staticCapture: false } as unknown as SiteProfile
+      myProfile: { extends: "standard", noVideo: true, staticCapture: false } as unknown as SiteProfile
     };
 
     normalizeLegacyProfileFlags(profiles);
@@ -51,7 +52,7 @@ describe("normalizeLegacyProfileFlags", () => {
 
     const profiles: Record<string, SiteProfile> = {
 
-      myProfile: { extends: "fullscreenApi", staticCapture: true }
+      myProfile: { extends: "standard", staticCapture: true }
     };
 
     const changed = normalizeLegacyProfileFlags(profiles);
@@ -66,13 +67,89 @@ describe("normalizeLegacyProfileFlags", () => {
      */
     const profiles: Record<string, SiteProfile> = {
 
-      myProfile: { extends: "fullscreenApi", noVideo: false } as unknown as SiteProfile
+      myProfile: { extends: "standard", noVideo: false } as unknown as SiteProfile
     };
     const changed = normalizeLegacyProfileFlags(profiles);
 
     assert.equal(changed, true, "function reports the rename happened even with a falsy legacy value");
     assert.equal((profiles["myProfile"] as Record<string, unknown>)["staticCapture"], false, "false value carried over verbatim");
     assert.equal("noVideo" in profiles["myProfile"]!, false, "legacy field removed");
+  });
+});
+
+describe("dropRetiredProfileFlags", () => {
+
+  // A profile for each shape the drop meets, each beside a field the drop keeps: holding the retired key, holding the retired request flag, holding the key
+  // and the request flag together, and holding neither, the last carrying fullscreenSelector, which stays a flag.
+  const makeShapes = (): Record<string, SiteProfile> => ({
+
+    both: { extends: "embeddedPlayer", fullscreenKey: "f", needsIframeHandling: true, useRequestFullscreen: true } as unknown as SiteProfile,
+    key: { extends: "standard", fullscreenKey: "f", selectReadyVideo: true } as unknown as SiteProfile,
+    neither: { extends: "standard", fullscreenSelector: ".maximize" },
+    request: { extends: "standard", lockVolumeProperties: true, useRequestFullscreen: true } as unknown as SiteProfile
+  });
+
+  // What each shape keeps once the drop has run.
+  const cleaned: Record<string, SiteProfile> = {
+
+    both: { extends: "embeddedPlayer", needsIframeHandling: true },
+    key: { extends: "standard", selectReadyVideo: true },
+    neither: { extends: "standard", fullscreenSelector: ".maximize" },
+    request: { extends: "standard", lockVolumeProperties: true }
+  };
+
+  test("drops each retired flag from a profile holding it, every one from a profile holding them together, and leaves one holding neither as it was", () => {
+
+    const profiles = makeShapes();
+
+    dropRetiredProfileFlags(profiles);
+
+    assert.deepEqual(profiles, cleaned);
+  });
+
+  test("leaves a profile it already cleaned as it is when called again", () => {
+
+    const profiles = makeShapes();
+
+    dropRetiredProfileFlags(profiles);
+    dropRetiredProfileFlags(profiles);
+
+    assert.deepEqual(profiles, cleaned);
+  });
+});
+
+describe("normalizeProfileCategories", () => {
+
+  test("gives a retired category key the category of the builtin the profile extends, standard or embedded, and standard otherwise", () => {
+
+    // Each profile's extends already carries the builtin's current name, as each caller leaves it before this runs.
+    const profiles = {
+
+      embedded: { category: "api", extends: "embeddedVolumeLock" },
+      multiChannel: { category: "keyboard", extends: "multiChannelTiles" },
+      standard: { category: "keyboard", extends: "dynamic" },
+      unextended: { category: "api" }
+    } as unknown as Record<string, SiteProfile>;
+
+    normalizeProfileCategories(profiles);
+
+    assert.deepEqual(Object.fromEntries(Object.entries(profiles).map(([ key, profile ]) => [ key, profile.category ])),
+      { embedded: "embedded", multiChannel: "standard", standard: "standard", unextended: "standard" });
+  });
+
+  test("leaves every current category, and a profile with none, as it is", () => {
+
+    const profiles: Record<string, SiteProfile> = {
+
+      custom: { category: "custom", extends: "embeddedPlayer" },
+      none: { extends: "embeddedPlayer" },
+      special: { category: "special", extends: "standard" }
+    };
+    const before = structuredClone(profiles);
+
+    normalizeProfileCategories(profiles);
+
+    assert.deepEqual(profiles, before);
   });
 });
 
@@ -121,8 +198,17 @@ describe("validateProfileKey", () => {
      * also the assertion against gating the builtin check on the isNew flag: an implementation that only reserved builtin names while creating would let an import
      * introduce a shadowed key here.
      */
-    assert.equal(validateProfileKey("keyboardFullscreen", false), "A custom profile's key must differ from every builtin profile's key.");
-    assert.equal(validateProfileKey("fullscreenApi", false), "A custom profile's key must differ from every builtin profile's key.");
+    assert.equal(validateProfileKey("standard", false), "A custom profile's key must differ from every builtin profile's key.");
+    assert.equal(validateProfileKey("embeddedPlayer", false), "A custom profile's key must differ from every builtin profile's key.");
+  });
+
+  test("rejects a new key that is a builtin profile's former name, read through the former-name map", () => {
+
+    // Every stream URL and import maps a former name to the builtin it became, so a custom profile created under one would answer only the routes that edit it.
+    assert.equal(validateProfileKey("keyboardIframe", true), "A custom profile's key must differ from every builtin profile's name, current or former.");
+    assert.equal(validateProfileKey("fullscreenApi", false), "A custom profile's key must differ from every builtin profile's name, current or former.",
+      "the import framing as well");
+    assert.equal(validateProfileKey("constructor", true), undefined, "and a name the map holds only through its prototype stays free");
   });
 
   test("rejects a key that collides with a provider profile", () => {
@@ -139,7 +225,7 @@ describe("validateProfileKey", () => {
      * process outlives the test, so the name below is deliberately synthetic and used by no other suite - registering a real provider name here would collide
      * with the static-table guard in registerProviderModuleProfile.
      */
-    registerProviderModuleProfile("syntheticProviderProfileForKeyValidation", { description: "Registered by this test only.", extends: "fullscreenApi" });
+    registerProviderModuleProfile("syntheticProviderProfileForKeyValidation", { description: "Registered by this test only.", extends: "standard" });
 
     assert.equal(validateProfileKey("syntheticProviderProfileForKeyValidation", true), "A custom profile's key must differ from every builtin profile's key.");
   });
@@ -173,7 +259,7 @@ describe("validateProfile", () => {
 
   test("accepts valid profile extending a general builtin", () => {
 
-    const errors = validateProfile("test", { extends: "fullscreenApi" });
+    const errors = validateProfile("test", { extends: "standard" });
 
     assert.equal(errors.length, 0);
   });
@@ -191,7 +277,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { strategy: "wonky-strategy" as never },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -204,7 +290,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { strategy: "guideGrid" as never },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -216,7 +302,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { strategy: "tileClick" },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -228,7 +314,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { strategy: "thumbnailRow" },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -240,7 +326,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { strategy: "none" },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -253,7 +339,7 @@ describe("validateProfile", () => {
     const profile = {
 
       bogusFlag: true,
-      extends: "fullscreenApi",
+      extends: "standard",
       otherFlag: 1
     } as unknown as SiteProfile;
     const errors = validateProfile("test", profile);
@@ -269,17 +355,27 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       clickToPlay: true,
-      extends: "fullscreenApi",
+      extends: "standard",
       lockVolumeProperties: true,
       needsIframeHandling: true,
       selectReadyVideo: true,
       staticCapture: false,
-      useRequestFullscreen: true,
       waitForNetworkIdle: true
     };
     const errors = validateProfile("test", profile);
 
     assert.equal(errors.length, 0);
+  });
+
+  test("refuses each retired fullscreen flag as a flag PrismCast does not support", () => {
+
+    // The retired flags are dropped wherever a stored, imported or posted profile enters, so the refusal is what any path that skipped the drop would meet.
+    const profile = { extends: "standard", fullscreenKey: "f", useRequestFullscreen: true } as unknown as SiteProfile;
+
+    assert.deepEqual(validateProfile("test", profile), [
+      "Profile 'test', flag 'fullscreenKey': A flag must be one of the site profile flags PrismCast supports.",
+      "Profile 'test', flag 'useRequestFullscreen': A flag must be one of the site profile flags PrismCast supports."
+    ]);
   });
 
   test("accepts a strategy from STRATEGIES_REQUIRING_MATCH_SELECTOR when matchSelector is supplied (combination boundary)", () => {
@@ -290,7 +386,7 @@ describe("validateProfile", () => {
     const profile: SiteProfile = {
 
       channelSelection: { matchSelector: ".my-tile", strategy: "tileClick" },
-      extends: "fullscreenApi"
+      extends: "standard"
     };
     const errors = validateProfile("test", profile);
 
@@ -521,7 +617,7 @@ describe("validateImportedProfiles", () => {
 
       profiles: {
 
-        myProfile: { extends: "fullscreenApi", staticCapture: true }
+        myProfile: { extends: "standard", staticCapture: true }
       }
     });
 
@@ -536,7 +632,7 @@ describe("validateImportedProfiles", () => {
       profiles: {
 
         bad: { extends: "not-a-real-profile" },
-        good: { extends: "fullscreenApi" }
+        good: { extends: "standard" }
       }
     });
 
@@ -548,10 +644,10 @@ describe("validateImportedProfiles", () => {
 
   test("an imported profile whose key a builtin profile already uses is refused naming the profile once", () => {
 
-    const result = validateImportedProfiles({ profiles: { fullscreenApi: { extends: "keyboardFullscreen" } } });
+    const result = validateImportedProfiles({ profiles: { standard: { extends: "standard" } } });
 
     assert.equal(result.valid, false);
-    assert.deepEqual(result.errors, ["Profile 'fullscreenApi': A custom profile's key must differ from every builtin profile's key."]);
+    assert.deepEqual(result.errors, ["Profile 'standard': A custom profile's key must differ from every builtin profile's key."]);
   });
 
   test("rejects domain with hostname that collides with builtin", () => {
@@ -581,7 +677,7 @@ describe("validateImportedProfiles", () => {
       },
       profiles: {
 
-        newCustomProfile: { extends: "fullscreenApi" }
+        newCustomProfile: { extends: "standard" }
       }
     });
 
@@ -663,8 +759,8 @@ describe("validateImportedProfiles field-type guards", () => {
       profiles: {
 
         bad: { extends: "not-a-real-profile" },
-        goodOne: { extends: "fullscreenApi" },
-        goodTwo: { extends: "keyboardFullscreen" }
+        goodOne: { extends: "standard" },
+        goodTwo: { extends: "standard" }
       }
     });
 
@@ -677,7 +773,7 @@ describe("validateImportedProfiles field-type guards", () => {
   });
 });
 
-describe("readProfiles - a profile named __proto__ in the profiles file (temporary data directory)", () => {
+describe("readProfiles (temporary data directory)", () => {
 
   let dir: string;
 
@@ -697,7 +793,7 @@ describe("readProfiles - a profile named __proto__ in the profiles file (tempora
 
     // Object.fromEntries makes __proto__ an own key, so the stringified file carries it as JSON.parse reads it from disk.
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const profiles = Object.fromEntries([ [ "__proto__", { extends: "fullscreenApi" } ], [ "kept", { extends: "fullscreenApi" } ] ]);
+    const profiles = Object.fromEntries([ [ "__proto__", { extends: "standard" } ], [ "kept", { extends: "standard" } ] ]);
 
     await writeFile(path.join(dir, "profiles.json"), JSON.stringify({ profiles, schemaVersion: 2 }));
 
@@ -708,5 +804,76 @@ describe("readProfiles - a profile named __proto__ in the profiles file (tempora
     assert.equal(warn.mock.callCount(), 1, "the loader warns once");
     assert.equal(warn.mock.calls[0]?.arguments[0], "PrismCast skips the %s named __proto__ in the profiles file, because that name cannot be a %s key.");
     assert.deepEqual(warn.mock.calls[0].arguments.slice(1), [ "profile", "profile" ], "the warning names the profile store's entries");
+  });
+
+  test("migrates a v2 file through v3, dropping each retired flag from every stored profile and keeping every other field", async () => {
+
+    // A file an older build wrote holds the retired flags at schema 2, under the builtin names of its day. The read runs the v3 step in memory, the same step
+    // the release boot persists, and the v4 step after it gives the extends its current name.
+    const profiles = {
+
+      both: { extends: "embeddedPlayer", fullscreenKey: "f", needsIframeHandling: true, useRequestFullscreen: true },
+      kept: { extends: "fullscreenApi", fullscreenSelector: ".maximize" }
+    };
+
+    await writeFile(path.join(dir, "profiles.json"), JSON.stringify({ profiles, schemaVersion: 2 }));
+
+    const result = await readProfiles();
+
+    assert.equal(result.parseError, false, "precondition: the file parses");
+    assert.deepEqual(result.profiles, { both: { extends: "embeddedPlayer", needsIframeHandling: true }, kept: { extends: "standard", fullscreenSelector: ".maximize" } },
+      "each retired flag is gone, and every other field stands");
+  });
+
+  test("migrates a v3 file to v4: each extends and domain profile takes its current name, a custom key under a current builtin name is renamed, and " +
+    "categories move", async () => {
+
+    // A file an older build wrote names builtins by their former names, holds a custom profile under a current builtin name with a hand-edited profile
+    // extending it, and declares retired category keys. The read runs the v4 step in memory, the same step the release boot persists.
+    const profiles = {
+
+      mine: { category: "api", extends: "keyboardIframe", needsIframeHandling: true },
+      own: { extends: "standard" },
+      standard: { category: "keyboard", extends: "keyboardMultiVideo" }
+    };
+    const domains = {
+
+      "a.example.test": { profile: "standard" },
+      "b.example.test": { profile: "keyboardDynamicMultiVideo" },
+      "c.example.test": { profile: "mine" }
+    };
+
+    await writeFile(path.join(dir, "profiles.json"), JSON.stringify({ domains, profiles, schemaVersion: 3 }));
+
+    const result = await readProfiles();
+
+    assert.deepEqual(result.profiles, {
+
+      mine: { category: "embedded", extends: "embeddedPlayer", needsIframeHandling: true },
+      own: { extends: "standard-custom" },
+      "standard-custom": { category: "standard", extends: "multiVideo" }
+    }, "the custom profile a builtin shadows takes its custom name, each extends names the current builtin or that custom name, and each category is a current one");
+    assert.deepEqual(result.domains, {
+
+      "a.example.test": { profile: "standard-custom" },
+      "b.example.test": { profile: "multiChannelThumbnails" },
+      "c.example.test": { profile: "mine" }
+    }, "a domain naming the renamed custom profile follows it, one naming a former builtin name takes the current one, and another stays");
+  });
+
+  test("keeps a custom profile behind the builtin when its custom name is taken, every reference reaching the profile that holds the name", async () => {
+
+    const profiles = {
+
+      dynamic: { extends: "fullscreenApi" },
+      "dynamic-custom": { extends: "keyboardDynamic" }
+    };
+
+    await writeFile(path.join(dir, "profiles.json"), JSON.stringify({ domains: { "a.example.test": { profile: "dynamic" } }, profiles, schemaVersion: 3 }));
+
+    const result = await readProfiles();
+
+    assert.deepEqual(result.profiles, { dynamic: { extends: "standard" }, "dynamic-custom": { extends: "dynamic" } }, "each profile keeps its key");
+    assert.deepEqual(result.domains, { "a.example.test": { profile: "dynamic-custom" } }, "and the domain reaches the profile already holding the custom name");
   });
 });

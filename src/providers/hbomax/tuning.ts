@@ -375,13 +375,13 @@ export const hboProvider: ProviderModule = {
 
   // Profile for HBO Max live channels (play.hbomax.com/channels). The /channels hub contains an "Everything You Love From HBO" rail showing the current live linear
   // channels (e.g., HBO, HBO Hits) as tiles. The hboGrid strategy reads the rail for the watch URL matching the channelSelector name and navigates to it. Extends
-  // fullscreenApi: the watch page's player exposes the JavaScript fullscreen API.
+  // standard: the video plays in the watch page itself.
   profile: {
 
     category: "multiChannel",
     channelSelection: { strategy: "hboGrid" },
     description: "HBO Max with live channel rail selection. Set Channel Selector to the channel name (e.g., HBO, HBO Hits).",
-    extends: "fullscreenApi",
+    extends: "standard",
     summary: "HBO Max (live channels, needs selector)",
     waitForNetworkIdle: HBO_DOCUMENT_LOAD.readiness === "networkIdle"
   },

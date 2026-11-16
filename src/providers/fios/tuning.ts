@@ -876,14 +876,14 @@ export const fiosProvider: ProviderModule = {
   noDirectTuneOptimization: true,
 
   // Profile for Fios TV (tv.verizon.com/watch/guide). The guide's lineup comes from the application's store, and a tune clicks the channel's current program in the
-  // guide and Watch now on its card, after which the player covers the viewport. Extends fullscreenApi: the player exposes the JavaScript fullscreen API on its
-  // video element. Its pages load the plain way everywhere, because the strategy's prepare hook readies each page before it loads.
+  // guide and Watch now on its card, after which the player covers the viewport. Extends standard: the video plays in the player page itself. Its pages load
+  // the plain way everywhere, because the strategy's prepare hook readies each page before it loads.
   profile: {
 
     category: "multiChannel",
     channelSelection: { strategy: "fiosGuide" },
     description: "Verizon Fios TV with guide-based channel selection. Set Channel Selector to the call sign as the guide shows it (e.g., CNN, FOXNEWS, ESPN).",
-    extends: "fullscreenApi",
+    extends: "standard",
     summary: "Fios TV (guide, needs selector)"
   },
   profileName: "fiosTV",

@@ -914,7 +914,7 @@ describe("automatic login - the fire's gates", () => {
     // user's saved mapping would, and leaves with the row.
     await mutateProfiles((data) => {
 
-      data.domains["www." + DOMAIN] = { loginUrl: mappedPage, profile: "fullscreenApi" };
+      data.domains["www." + DOMAIN] = { loginUrl: mappedPage, profile: "standard" };
     });
 
     try {

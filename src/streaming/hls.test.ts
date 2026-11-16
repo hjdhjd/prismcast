@@ -3,8 +3,9 @@
  * hls.test.ts: Unit tests for the HLS request handler module. The file covers the validation and response helpers (validateChannel, sendValidationError), the
  * capacity predicate (hasStreamCapacity), the capture pipeline label and the native quality suffix the "Streaming..." log line carries
  * (formatCapturePipelineLabel, formatNativeQuality), the segment route over registered entries (handleHLSSegment), buildResumeContinuity including a row over a
- * live segmenter, the setup-failure description and response (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure
- * (handleHLSPlaylist with handleSetupFailure). The browser-bound entry points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome
+ * live segmenter, the setup-failure description and response (describeSetupFailure, sendSetupFailure), the playlist wait's answer to a setup failure
+ * (handleHLSPlaylist with handleSetupFailure), and the profile override a stream request names, through readTuneRequest and handlePlayStream's play key, the
+ * play request answered before any tune can start. The browser-bound entry points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome
  * browser with the capture extension, and an Express runtime, to exercise as written, so they are left out here.
  *
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
@@ -16,7 +17,8 @@ import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, classifyTuneFailure } from "./setup.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
-  handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, readFallbackOff, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+  handleHLSPlaylist, handleHLSSegment, handlePlayStream, handleSetupFailure, hasStreamCapacity, readFallbackOff, readTuneRequest, sendSetupFailure,
+  sendValidationError, validateChannel } from "./hls.ts";
 import { buildServiceGroups, getResolvedChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
 import { capturingLog, makeBox } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
@@ -42,6 +44,7 @@ import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
+import { createHash } from "node:crypto";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -171,7 +174,7 @@ describe("validateChannel", () => {
 
     try {
 
-      const overridden = validateChannel("cnn", { profileOverride: "fullscreenApi" });
+      const overridden = validateChannel("cnn", { profileOverride: "standard" });
 
       assert.equal(overridden.valid, true);
       assert.deepEqual(overridden.sources.map((source) => source.key), ["cnn"], "a profile chosen for one source's site tries that source alone");
@@ -271,6 +274,90 @@ describe("readFallbackOff", () => {
       [ "on", undefined ], [ "false", undefined ] ] as const) {
 
       assert.equal(readFallbackOff(value), expected, "the option " + JSON.stringify(value));
+    }
+  });
+});
+
+describe("the profile override a stream request names", () => {
+
+  // The warning a stream URL naming a former builtin profile name draws. Each row names a former name no other row in this process names, because the warning
+  // is given once per name for the life of the process.
+  const FORMER_NAME_WARNING = "A stream URL names the former profile name '%s'. Update the URL to name '%s', because former profile names stop resolving in a " +
+    "future release.";
+
+  /**
+   * Reads the profile override a channel stream request names, as the HLS playlist route and the MPEG-TS route each read it.
+   * @param profile - The request's profile query field.
+   * @returns The override the tune takes.
+   */
+  function overrideOf(profile: unknown): string | undefined {
+
+    return readTuneRequest(makeReqRes({ query: { profile } as unknown as Record<string, string> }).req, makeReqRes().res)?.profileOverride;
+  }
+
+  // The lines the former-name warning wrote, each as the former name and the current one it names.
+  const formerNameWarnings = (warn: ReturnType<typeof mock.method>): unknown[][] => warn.mock.calls.filter((call) => call.arguments[0] === FORMER_NAME_WARNING)
+    .map((call) => call.arguments.slice(1));
+
+  test("a channel stream request's former builtin name takes the current one, with one warning however often a URL names it", (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    assert.equal(overrideOf("keyboardMultiVideo"), "multiVideo", "the former name reaches the builtin it became");
+    assert.equal(overrideOf("keyboardMultiVideo"), "multiVideo", "on every request");
+    assert.deepEqual(formerNameWarnings(warn), [[ "keyboardMultiVideo", "multiVideo" ]], "and the URL draws one warning naming the former name and the current one");
+  });
+
+  test("a current builtin name reaches that builtin, and an inherited name passes through, each with no warning", (t) => {
+
+    // A stream URL cannot say whether it meant a custom profile the stored-data rename moved, so a current builtin name always reaches the builtin.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    assert.equal(overrideOf("dynamic"), "dynamic", "the current name names the builtin");
+    assert.equal(overrideOf("toString"), "toString", "an inherited name reads no entry of the former-name map");
+    assert.deepEqual(formerNameWarnings(warn), [], "and neither draws the warning");
+  });
+
+  test("a profile field that is empty or not text reads as no override", () => {
+
+    assert.equal(overrideOf(undefined), undefined, "no field");
+    assert.equal(overrideOf(""), undefined, "an empty one");
+    assert.equal(overrideOf([ "dynamic", "standard" ]), undefined, "and a repeated one");
+  });
+
+  test("a play request naming a former builtin name and one naming its current name share one stream", async (t) => {
+
+    /* The play key hashes the request's options, the profile among them, so the key a request naming the current name derives is restated here and given a
+     * stream: a request naming the former name reaches it only when its profile was read as the current name before the hash. The URL's scheme is one the play
+     * route refuses, so a request whose key finds no stream answers 400 before anything is reserved, and no tune can start.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const url = "ftp://play-key.invalid/stream";
+    const key = "play-" + createHash("sha256").update(url + "\nmultiChannelTiles\n\n\n").digest("hex").slice(0, 8);
+
+    // Plays the URL under the given profile and answers each redirect the request drew.
+    const play = async (profile: string): Promise<unknown[][]> => {
+
+      const { req, res } = makeReqRes({ query: { profile, url } });
+      const redirect = mock.fn((_status: number, _path: string): undefined => undefined);
+
+      Object.assign(res, { redirect });
+
+      await handlePlayStream(req, res);
+
+      return redirect.mock.calls.map((call) => call.arguments);
+    };
+
+    setChannelStreamId(key, 9491);
+
+    try {
+
+      assert.deepEqual(await play("multiChannelTiles"), [[ 302, "/hls/" + key + "/stream.m3u8" ]], "precondition: the current name reaches the stream");
+      assert.deepEqual(await play("apiMultiVideo"), [[ 302, "/hls/" + key + "/stream.m3u8" ]], "the former name reaches the same stream");
+      assert.deepEqual(formerNameWarnings(warn), [[ "apiMultiVideo", "multiChannelTiles" ]], "and draws its warning");
+    } finally {
+
+      deleteChannelStreamId(key);
     }
   });
 });

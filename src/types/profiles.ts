@@ -83,12 +83,12 @@ export interface ChannelSelectionConfig {
 }
 
 /* Site profiles define behavior patterns for different streaming site implementations. Television network streaming sites vary widely in their player
- * implementations: some use keyboard shortcuts for fullscreen, others require the JavaScript Fullscreen API; some embed video in iframes, others place it directly
- * in the page; some auto-mute videos and fight attempts to unmute them. The profile system captures these behavioral differences as configuration rather than
- * code, making it easy to add support for new sites by defining their characteristics.
+ * implementations: some embed video in iframes, others place it directly in the page; some hold several videos at once; some auto-mute videos and fight attempts
+ * to unmute them. The profile system captures these behavioral differences as configuration rather than code, making it easy to add support for new sites by
+ * defining their characteristics.
  *
  * Profiles support inheritance via the "extends" field, allowing common patterns to be defined once and reused. For example, the "brightcove" profile in
- * config/sites.ts extends the "fullscreenApi" base profile and only overrides the flags Brightcove players need on top of it.
+ * config/sites.ts extends the "standard" base profile and only overrides the flags Brightcove players need on top of it.
  */
 
 /**
@@ -112,10 +112,10 @@ export interface ProfileCategoryInfo {
 
 /**
  * Every profile category, in the order the profile dropdown, the profile reference, and the custom-profile wizard all display them. Categories group profiles
- * by the native fullscreen mechanism their sites' players support, and by special characteristics:
+ * by where PrismCast finds their sites' video, and by special characteristics:
  *
- * - "api": players that expose the JavaScript fullscreen API, including the embedded iframe and click-to-play variants.
- * - "keyboard": players that toggle fullscreen with a keyboard shortcut, typically the 'f' key.
+ * - "standard": players whose video plays in the page itself, including the click-to-play, network-wait and multi-video variants.
+ * - "embedded": players embedded in an iframe, whose video PrismCast finds by searching the page's frames.
  * - "special": special-purpose profiles like static page capture.
  * - "multiChannel": profiles that need a channel selector for tile or thumbnail-based channel selection.
  * - "custom": user-defined profiles created via the profile builder wizard or imported from service packs.
@@ -126,13 +126,13 @@ export interface ProfileCategoryInfo {
 export const PROFILE_CATEGORIES = [
   {
 
-    description: "For single-channel sites whose player exposes JavaScript's requestFullscreen() API.", key: "api", requiresSelector: false,
-    title: "Fullscreen API"
+    description: "For single-channel sites whose video plays in the page itself. PrismCast starts the video and styles it to fill the picture.", key: "standard",
+    requiresSelector: false, title: "Standard"
   },
   {
 
-    description: "For single-channel sites whose player toggles fullscreen with the 'f' key.", key: "keyboard", requiresSelector: false,
-    title: "Keyboard Fullscreen"
+    description: "For single-channel sites whose player is embedded in an iframe. PrismCast finds the video inside the frame and styles it to fill the picture.",
+    key: "embedded", requiresSelector: false, title: "Embedded"
   },
   {
 
@@ -200,14 +200,9 @@ export interface SiteProfile {
   // to description if not provided.
   summary?: string;
 
-  // Keyboard key to press for fullscreen mode. Most video players use "f" for fullscreen. When set, the stream handler types this key through the page's keyboard
-  // after playback begins, and only while nothing in the tab is fullscreen, since common players toggle fullscreen on their key. Set to null to disable keyboard
-  // fullscreen and rely on CSS-based fullscreen styling instead.
-  fullscreenKey?: Nullable<string>;
-
-  // CSS selector for a fullscreen button element to click. When set, this button is clicked before the keypress and the API call. This is useful for sites that
-  // have a native fullscreen button in their player UI (e.g., a "MAXIMIZE" button). The element is verified to exist before clicking, so toggle buttons that
-  // disappear after activation are handled gracefully.
+  // CSS selector for a player control to click before the video is styled to fill the capture, for a player whose own layout would otherwise fight the styling
+  // (e.g., a "MAXIMIZE" button that takes the player out of a mini-player layout). The video is lowered out of the top layer for the click so the control
+  // receives it, and the element is verified to exist before clicking, so toggle buttons that disappear after activation are handled gracefully.
   fullscreenSelector?: Nullable<string>;
 
   // CSS selector for site-specific overlay elements to hide during capture. When set, a persistent stylesheet is injected into the page that applies
@@ -233,11 +228,6 @@ export interface SiteProfile {
   // Whether this is a static page captured as visual content rather than a video player. When true, the stream handler navigates to the page directly and skips
   // video element detection, playback initialization, and health monitoring. Used for weather displays, information dashboards, and similar non-player pages.
   staticCapture?: boolean;
-
-  // Whether to request the video's fullscreen through the JavaScript Fullscreen API, calling video.requestFullscreen() in the tune's native sequence after any
-  // fullscreen button and key the profile carries. When true, the playback monitor also restores that fullscreen when it is lost. This is more reliable than keyboard
-  // shortcuts on some sites but may trigger browser permission prompts or be blocked by site CSP policies.
-  useRequestFullscreen?: boolean;
 
   // Whether to wait for network idle during page navigation. When true, a load ends at the main frame's own DOMContentLoaded and then waits, bounded, for the
   // network to settle (at most SETTLE_CONCURRENCY requests in flight for SETTLE_IDLE_MS, navigation.ts's approximation of Chrome's network-almost-idle, the
@@ -267,10 +257,7 @@ export interface ResolvedSiteProfile {
   // CSS selector for an intermittent modal to dismiss after page load, or null if not applicable.
   dismissSelector: Nullable<string>;
 
-  // Keyboard key for fullscreen, or null to use CSS-based fullscreen.
-  fullscreenKey: Nullable<string>;
-
-  // CSS selector for a fullscreen button to click, or null if not applicable.
+  // CSS selector for a player control to click before the video is styled, or null if not applicable.
   fullscreenSelector: Nullable<string>;
 
   // CSS selector for overlay elements to hide during capture, or null if not applicable.
@@ -293,9 +280,6 @@ export interface ResolvedSiteProfile {
   // Whether this is a static page captured as visual content rather than a video player.
   staticCapture: boolean;
 
-  // Whether to use the JavaScript Fullscreen API.
-  useRequestFullscreen: boolean;
-
   // Per-domain video timeout in milliseconds, or null to use the global CONFIG.streaming.videoTimeout.
   videoTimeout: Nullable<number>;
 
@@ -316,7 +300,7 @@ export interface ProfileResolutionResult {
   // The fully-resolved site profile with all flags having concrete values.
   profile: ResolvedSiteProfile;
 
-  // The name of the matched profile (e.g., "keyboardDynamic", "fullscreenApi", "default").
+  // The name of the matched profile (e.g., "dynamic", "standard", "default").
   profileName: string;
 }
 
@@ -358,7 +342,7 @@ export interface DomainConfig {
   maxContinuousPlayback?: number;
 
   // Site profile name for automatic profile detection. When a URL matches this domain, the specified profile is used to configure site-specific behavior
-  // (fullscreen method, iframe handling, etc.). Omit for domains that only need a display name.
+  // (iframe handling, video selection, etc.). Omit for domains that only need a display name.
   profile?: string;
 
   // Friendly service name shown in the Sources cell, the service list, and labels. When set, this name is used instead of the raw domain string (e.g.,
