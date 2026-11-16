@@ -14,9 +14,8 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { answerListSaves, failHeld, holdRequests, installFetchSpy, installHoldRig, installSettleRig, pointerEvent, readGlides, releaseHeld, routeFetch, rowTop, runSettle,
-  settleTimers, settled, setupConfigRuntime, setupPageScripts } =
-  await import("./config-runtime.helpers.ts");
+const { answerListSaves, failHeld, heldRequestCount, holdRequests, installFetchSpy, installHoldRig, installSettleRig, pointerEvent, readGlides, releaseHeld, routeFetch,
+  rowTop, runSettle, settleTimers, settled, setupConfigRuntime, setupPageScripts } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } = await import("../../../../src/routes/root/scripts/rowLanding.ts");
 const { ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
@@ -33,9 +32,20 @@ const { postJson } = await import("../../../helpers/integration.helpers.ts");
 const SAVE: HeldRequest = { method: "POST", urlEnd: "/config/service-order" };
 const SAVES_SEEN = "window.harnessHeldCounts['POST /config/service-order']";
 
+// The requests an anchor, the automatic-ranking switch, a reset and its Undo make.
+const ANCHOR: HeldRequest = { method: "POST", urlEnd: "/config/service-anchors" };
+const RANKING: HeldRequest = { method: "POST", urlEnd: "/config/automatic-ranking" };
+const RESET_SAVE: HeldRequest = { method: "POST", urlEnd: "/config/channels/reset-sources" };
+const UNDO_SAVE: HeldRequest = { method: "POST", urlEnd: "/config/channels/restore-sources" };
+
 // What a move's save says once it lands, and what a check's does.
 const MOVE_TOAST = "Your order is saved. New tunes follow it, and running streams stay as they are.";
 const CHECK_TOAST = "Your services are saved. Reload the playlist in Channels DVR to see this change.";
+
+// The automatic-ranking switch, the Reset button and a toast's Undo, each as a script expression or a selector.
+const SWITCH = one("#automatic-ranking");
+const RESET = "[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]";
+const UNDO = "document.querySelector('#toast-container .toast-action')";
 
 /**
  * A selector under the Services tab's section, as a script literal, so a row never reads a list another surface renders.
@@ -148,6 +158,175 @@ function pickUp(ctx: DisposableDomTestContext, tag: string, y: number): void {
 }
 
 /**
+ * Reads the tag of the row a hold has lifted.
+ * @param ctx - The page, with the holding rig installed.
+ * @returns The tag, or null with no row held.
+ */
+function heldRow(ctx: DisposableDomTestContext): null | string {
+
+  return ctx.evaluate("document.querySelector('.service-row-lifted')?.getAttribute('data-tag') ?? null") as null | string;
+}
+
+/**
+ * Marks a row of the page's panel, so a row can read whether a new panel has taken its place.
+ * @param ctx - The page.
+ */
+function markPanel(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate(one(".service-row[data-tag=\"direct\"]") + ".setAttribute('data-harness-old', '1');");
+}
+
+/**
+ * Reads whether the marked panel still stands.
+ * @param ctx - The page.
+ * @returns Whether it does.
+ */
+function panelStands(ctx: DisposableDomTestContext): boolean {
+
+  return ctx.evaluate("document.querySelector('[data-harness-old]') !== null") as boolean;
+}
+
+/**
+ * The script expression reaching a row's anchor toggle.
+ * @param tag - The row's service tag.
+ * @returns The expression.
+ */
+function toggle(tag: string): string {
+
+  return one(".service-row[data-tag=\"" + tag + "\"] [data-service-control=\"anchor\"]");
+}
+
+/**
+ * Anchors or releases a row's service with the focus on its toggle, through the page's delegated dispatcher, as a click on a real box leaves it.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @param anchored - Whether the toggle ends anchored.
+ */
+function setAnchor(ctx: DisposableDomTestContext, tag: string, anchored: boolean): void {
+
+  ctx.evaluate("(() => { const box = " + toggle(tag) + "; box.focus(); box.checked = " + String(anchored) + "; " +
+    "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+}
+
+/**
+ * Reads whether each row's toggle reads anchored.
+ * @param ctx - The page.
+ * @param tags - The rows' service tags.
+ * @returns Each toggle's state, in the order of the tags given.
+ */
+function anchoredOnPage(ctx: DisposableDomTestContext, tags: readonly string[]): boolean[] {
+
+  return tags.map((tag) => ctx.evaluate(toggle(tag) + ".checked") as boolean);
+}
+
+/**
+ * Reads the name a row gives its service, which an anchor's toast says.
+ * @param ctx - The page.
+ * @param tag - The row's service tag.
+ * @returns The name.
+ */
+function nameOf(ctx: DisposableDomTestContext, tag: string): string {
+
+  return ctx.evaluate(one(".service-row[data-tag=\"" + tag + "\"]") + ".getAttribute('data-name')") as string;
+}
+
+/**
+ * Turns the automatic-ranking switch on or off with the focus on it, through the page's delegated dispatcher, as a click on a real box leaves it.
+ * @param ctx - The page.
+ * @param checked - Whether the switch ends on.
+ */
+function setSwitch(ctx: DisposableDomTestContext, checked: boolean): void {
+
+  ctx.evaluate("(() => { const box = " + SWITCH + "; box.focus(); box.checked = " + String(checked) + "; " +
+    "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+}
+
+/**
+ * Runs a row on a page served with a list saved, releasing each service the row left anchored and turning automatic ranking off at its end while the list still
+ * stands.
+ * @param list - Composes the list from the offered tags.
+ * @param body - The row, given the page and the offered tags.
+ */
+async function withAnchors(list: (tags: [ string, string, string, ...string[] ]) => readonly string[],
+  body: (ctx: DisposableDomTestContext, tags: [ string, string, string, ...string[] ]) => Promise<void>): Promise<void> {
+
+  await withSavedList(list, async (ctx, tags) => {
+
+    try {
+
+      await body(ctx, tags);
+    } finally {
+
+      for(const service of [...configModule.CONFIG.channels.anchoredServices]) {
+
+        // eslint-disable-next-line no-await-in-loop -- each release lands before the next, so the list the store keeps reads every one of them.
+        await postJson(ctx, "/config/service-anchors", { anchored: false, service });
+      }
+
+      await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+    }
+  });
+}
+
+/**
+ * Dispatches what a reload or a closed tab dispatches.
+ * @param ctx - The page.
+ */
+function hidePage(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
+}
+
+/**
+ * Installs what a row reading the requests themselves needs: the settle rig, the fetch spy and a stub answering each save with the list it was sent.
+ * @param ctx - The page.
+ */
+function spyOnSaves(ctx: DisposableDomTestContext): void {
+
+  installSettleRig(ctx);
+  installFetchSpy(ctx);
+  answerListSaves(ctx);
+}
+
+/**
+ * Reads the requests the fetch spy holds that went on a request outliving the page, in the order they went.
+ * @param ctx - The page, with the fetch spy installed.
+ * @returns Each request's route and body.
+ */
+function keptAlive(ctx: DisposableDomTestContext): { body: unknown; url: string }[] {
+
+  return (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter(({ keepalive }) => keepalive === true)
+    .map(({ body, url }) => ({ body: JSON.parse(body ?? "{}") as unknown, url }));
+}
+
+/**
+ * Gives a channel an order of its own through the route's own answer, which shows the count card and its Reset.
+ * @param ctx - The page.
+ */
+async function giveOwnOrder(ctx: DisposableDomTestContext): Promise<void> {
+
+  ctx.evaluate("fetch('/config/channels/abc/sources', { body: JSON.stringify({ off: ['abc'] }), headers: { 'Content-Type': 'application/json' }, " +
+    "method: 'PUT' }).then((answer) => answer.json()).then((answer) => { window.channelTable.applyPatch(answer.patch); });");
+  await ctx.flushAsync();
+}
+
+/**
+ * Hands the page's service pack import a pack, with the Custom Profiles subtab showing, since a modal in a hidden subtab holds nothing. The picker's file arrives
+ * through the input the page creates, so this holds that input and hands it the pack.
+ * @param ctx - The page, with the channels script run.
+ * @param pack - The pack's text.
+ */
+async function pickPack(ctx: DisposableDomTestContext, pack: string): Promise<void> {
+
+  ctx.evaluate("document.getElementById('panel-channels').classList.add('active'); window.switchChannelsSubtab('custom-profiles', false);");
+  ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
+    "if(name === 'input') window.harnessInput = element; return element; }; window.startServiceImport(); document.createElement = create; })();");
+  ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: [ new File([" + JSON.stringify(pack) + "], 'pack.json', " +
+    "{ type: 'application/json' }) ] }); window.harnessInput.onchange();");
+  await ctx.flushAsync();
+}
+
+/**
  * Reads the list saves the fetch spy holds, in the order they went.
  * @param ctx - The page, with the fetch spy installed.
  * @returns Each save's list and whether it goes on a request that outlives the page.
@@ -188,9 +367,11 @@ function offeredTags(ctx: DisposableDomTestContext): [ string, string, string, .
  * none.
  * @param list - Composes the list from the offered tags.
  * @param body - The row, given the page and the offered tags.
+ * @param open - Boots the row's page, the configuration script alone by default.
  */
 async function withSavedList(list: (tags: [ string, string, string, ...string[] ]) => readonly string[],
-  body: (ctx: DisposableDomTestContext, tags: [ string, string, string, ...string[] ]) => Promise<void> | void): Promise<void> {
+  body: (ctx: DisposableDomTestContext, tags: [ string, string, string, ...string[] ]) => Promise<void> | void,
+  open: () => Promise<DisposableDomTestContext> = async () => setupConfigRuntime()): Promise<void> {
 
   await using saving = await setupConfigRuntime();
 
@@ -198,7 +379,7 @@ async function withSavedList(list: (tags: [ string, string, string, ...string[] 
 
   await postJson(saving, "/config/service-order", { services: list(tags) });
 
-  await using ctx = await setupConfigRuntime();
+  await using ctx = await open();
 
   try {
 
@@ -1664,32 +1845,6 @@ describe("the record and the save", () => {
 describe("a change on the tab settles before it saves", () => {
 
   /**
-   * Reads the tag of the row a hold has lifted.
-   * @param ctx - The page, with the holding rig installed.
-   * @returns The tag, or null with no row held.
-   */
-  const heldRow = (ctx: DisposableDomTestContext): null | string => {
-
-    return ctx.evaluate("document.querySelector('.service-row-lifted')?.getAttribute('data-tag') ?? null") as null | string;
-  };
-
-  /**
-   * Marks a row of the page's panel, so a row can read whether a new panel has replaced it.
-   * @param ctx - The page.
-   */
-  const markPanel = (ctx: DisposableDomTestContext): void => {
-
-    ctx.evaluate(one(".service-row[data-tag=\"direct\"]") + ".setAttribute('data-harness-old', '1');");
-  };
-
-  /**
-   * Reads whether the marked panel still stands.
-   * @param ctx - The page.
-   * @returns Whether it does.
-   */
-  const panelStands = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.querySelector('[data-harness-old]') !== null") as boolean;
-
-  /**
    * Makes a move the page saves with the answer held, on the rigs a hold reads.
    * @param ctx - The page, served with the list direct, first, second, third.
    * @param tag - The row that moves up a place.
@@ -1706,26 +1861,6 @@ describe("a change on the tab settles before it saves", () => {
     assert.equal(ctx.evaluate(SAVES_SEEN), 1, "precondition: the save is out");
 
     markPanel(ctx);
-  };
-
-  /**
-   * Dispatches what a reload or a closed tab dispatches.
-   * @param ctx - The page.
-   */
-  const hidePage = (ctx: DisposableDomTestContext): void => {
-
-    ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
-  };
-
-  /**
-   * Installs what a row reading the requests themselves needs: the settle rig, the fetch spy and a stub answering each save with the list it was sent.
-   * @param ctx - The page.
-   */
-  const spyOnSaves = (ctx: DisposableDomTestContext): void => {
-
-    installSettleRig(ctx);
-    installFetchSpy(ctx);
-    answerListSaves(ctx);
   };
 
   test("a burst of moves and ticks sends one request once the list stands still, and shows one toast, what the strongest change asks", async () => {
@@ -1944,6 +2079,7 @@ describe("a change on the tab settles before it saves", () => {
 
       assert.equal(settleTimers(ctx), 0, "the timer goes");
       assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second, third ], "the rows go back to the list last accepted");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save your services: The request failed.", type: "error" }], "and the list says why once");
 
       runSettle(ctx);
       await ctx.flushAsync();
@@ -2182,19 +2318,10 @@ describe("a change on the tab settles before it saves", () => {
 
 describe("the automatic-ranking switch", () => {
 
-  // The request the switch makes, its box as a script expression, and the hint the card shows with a list saved.
-  const RANKING: HeldRequest = { method: "POST", urlEnd: "/config/automatic-ranking" };
+  // How many requests of the switch the held-answer harness has seen, and the hint the card shows with a list saved.
   const RANKING_SEEN = "window.harnessHeldCounts['POST /config/automatic-ranking']";
-  const SWITCH = one("#automatic-ranking");
   const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
     "channel can turn this on or off for itself in its editor. Anchor a service to keep it where this list puts it on every channel.";
-
-  // Turns the switch on or off with the focus on it, through the page's delegated dispatcher, as a click on a real box leaves it.
-  const setSwitch = (ctx: DisposableDomTestContext, checked: boolean): void => {
-
-    ctx.evaluate("(() => { const box = " + SWITCH + "; box.focus(); box.checked = " + String(checked) + "; " +
-      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
-  };
 
   // What the switch's card says: its heading, its hint and the switch's label.
   interface CardWords {
@@ -2372,55 +2499,12 @@ describe("the automatic-ranking switch", () => {
 
 describe("the service anchors", () => {
 
-  // The request an anchor makes, how many of it the held-answer harness has seen, and the request the ranking switch makes.
-  const ANCHOR: HeldRequest = { method: "POST", urlEnd: "/config/service-anchors" };
+  // How many requests of an anchor the held-answer harness has seen.
   const ANCHORS_SEEN = "window.harnessHeldCounts['POST /config/service-anchors']";
-  const RANKING: HeldRequest = { method: "POST", urlEnd: "/config/automatic-ranking" };
-
-  // A row's anchor toggle, as a script expression.
-  const toggle = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] [data-service-control=\"anchor\"]");
-
-  // Anchors or releases a row's service with the focus on its toggle, through the page's delegated dispatcher, as a click on a real box leaves it.
-  const setAnchor = (ctx: DisposableDomTestContext, tag: string, anchored: boolean): void => {
-
-    ctx.evaluate("(() => { const box = " + toggle(tag) + "; box.focus(); box.checked = " + String(anchored) + "; " +
-      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
-  };
-
-  // Reads whether each row's toggle reads anchored, in the order of the tags given.
-  const anchoredOnPage = (ctx: DisposableDomTestContext, tags: readonly string[]): boolean[] => tags.map((tag) => ctx.evaluate(toggle(tag) + ".checked") as boolean);
 
   // Reads whether a row's toggle shows, by the display the stylesheet gives it.
   const showsToggle = (ctx: DisposableDomTestContext, tag: string): boolean => ctx.evaluate("getComputedStyle(" + toggle(tag) + ".closest('.anchor-toggle')).display") !==
     "none";
-
-  // Reads the name a row gives its service, which a landing's toast says.
-  const nameOf = (ctx: DisposableDomTestContext, tag: string): string => ctx.evaluate(one(".service-row[data-tag=\"" + tag + "\"]") + ".getAttribute('data-name')") as
-    string;
-
-  /**
-   * Runs a row on a page served with a list saved, releasing each service the row left anchored at its end while the list still stands.
-   * @param list - Composes the list from the offered tags.
-   * @param body - The row, given the page and the offered tags.
-   */
-  const withAnchors = async (list: (tags: [ string, string, string, ...string[] ]) => readonly string[],
-    body: (ctx: DisposableDomTestContext, tags: [ string, string, string, ...string[] ]) => Promise<void>): Promise<void> => {
-
-    await withSavedList(list, async (ctx, tags) => {
-
-      try {
-
-        await body(ctx, tags);
-      } finally {
-
-        for(const service of [...configModule.CONFIG.channels.anchoredServices]) {
-
-          // eslint-disable-next-line no-await-in-loop -- each release lands before the next, so the list the store keeps reads every one of them.
-          await postJson(ctx, "/config/service-anchors", { anchored: false, service });
-        }
-      }
-    });
-  };
 
   test("with a list saved each row carries its toggle, anchored as the server holds it and out of sight in Other Services, and other lists carry none", async () => {
 
@@ -2530,7 +2614,7 @@ describe("the service anchors", () => {
       toast: "Failed to save the service anchor: The request failed." }
   ]) {
 
-    test("a toggle " + outcome + " says why once and drops its own waiting change, while another service's waiting change goes and its landing places the panel",
+    test("a toggle " + outcome + " says why once, sends no change waiting behind it, its own or another service's, and puts back the panel last accepted",
       async () => {
 
         await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
@@ -2543,19 +2627,10 @@ describe("the service anchors", () => {
           ctx.evaluate(one(".service-list-ranked") + ".setAttribute('data-harness-old', '1');");
           await release(ctx);
 
-          assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "the other service's waiting change goes");
-          assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), true, "the panel stays held while that save is out");
-          assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, true ], "so the toggles stand as the user left them");
-          assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }], "the failure says why once");
-
-          await releaseHeld(ctx, ANCHOR);
-
-          assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "the failed service's own waiting change never goes");
-          assert.equal(ctx.evaluate(one("[data-harness-old]")), null, "the landing places its panel");
-          assert.ok(configModule.CONFIG.channels.anchoredServices.includes(second), "the server holds the change that went");
-          assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ first, second ].map((tag) => configModule.CONFIG.channels.anchoredServices.includes(tag)),
-            "and the panel reads each anchor as the server holds it");
-          assert.deepEqual(settled(ctx).toasts, [ { text: toast, type: "error" }, { text: nameOf(ctx, second) + " is anchored.", type: "success" } ]);
+          assert.equal(ctx.evaluate(ANCHORS_SEEN), 1, "no waiting change goes");
+          assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure places the panel last accepted");
+          assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, false ], "which reads each anchor as that panel holds it");
+          assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }], "the failure says why once, for every change of its kind");
         });
       });
   }
@@ -2609,11 +2684,8 @@ describe("the service anchors", () => {
 
       ctx.evaluate("window.dispatchEvent(new Event('pagehide'));");
 
-      const sent = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter(({ keepalive }) => keepalive === true)
-        .map(({ body, url }) => ({ body: JSON.parse(body ?? "{}") as unknown, url }));
-
-      assert.deepEqual(sent, [ { body: { enabled: false }, url: "/config/automatic-ranking" },
-        { body: { anchored: true, service: second }, url: "/config/service-anchors" } ], "the changes waiting behind the saves out go, and no save out goes again");
+      assert.deepEqual(keptAlive(ctx), [ { body: { anchored: true, service: second }, url: "/config/service-anchors" },
+        { body: { enabled: false }, url: "/config/automatic-ranking" } ], "the waiting changes go in the queue's order, the newest per key, and no save out goes again");
     });
   });
 
@@ -2646,9 +2718,6 @@ describe("the service anchors", () => {
 
 describe("the count card and its reset", () => {
 
-  const RESET = "[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]";
-  const UNDO = "document.querySelector('#toast-container .toast-action')";
-
   test("the card is hidden at zero, and a patch's count shows it, words it, and hides it again", async () => {
 
     await using ctx = await setupConfigRuntime();
@@ -2678,9 +2747,7 @@ describe("the count card and its reset", () => {
     await using ctx = await setupConfigRuntime();
 
     // A switch made through the route's own answer shows the card, and a spy on the page's timers reads what the toast arms.
-    ctx.evaluate("fetch('/config/channels/abc/sources', { body: JSON.stringify({ off: ['abc'] }), headers: { 'Content-Type': 'application/json' }, " +
-      "method: 'PUT' }).then((answer) => answer.json()).then((answer) => { window.channelTable.applyPatch(answer.patch); });");
-    await ctx.flushAsync();
+    await giveOwnOrder(ctx);
     ctx.evaluate("(() => { const arm = window.setTimeout; window.harnessDelays = []; window.setTimeout = (callback, delay) => { window.harnessDelays.push(delay); " +
       "return arm(callback, delay); }; })();");
 
@@ -2775,14 +2842,7 @@ describe("a profile write on an open page", () => {
     assert.ok(!(ctx.evaluate(row + ".textContent") as string).includes("MyService"), "the patch holds every listed channel's row, this one with the service gone");
     assert.ok(!rowsIn(ctx, "other").includes("myservice"), "the panel offers no service the delete took");
 
-    // A modal in a hidden subtab holds nothing, so the row opens the subtab holding this one. The picker's file arrives through the input the page creates, so the row
-    // holds that input and hands it the pack.
-    ctx.evaluate("document.getElementById('panel-channels').classList.add('active'); window.switchChannelsSubtab('custom-profiles', false);");
-    ctx.evaluate("(() => { const create = document.createElement.bind(document); document.createElement = (name) => { const element = create(name); " +
-      "if(name === 'input') window.harnessInput = element; return element; }; window.startServiceImport(); document.createElement = create; })();");
-    ctx.evaluate("Object.defineProperty(window.harnessInput, 'files', { value: [ new File([" + JSON.stringify(pack) + "], 'pack.json', " +
-      "{ type: 'application/json' }) ] }); window.harnessInput.onchange();");
-    await ctx.flushAsync();
+    await pickPack(ctx, pack);
 
     assert.equal(ctx.evaluate("window.modalDialog._served === document.getElementById('import-modal')"), true, "precondition: the import's modal is the served one");
 
@@ -2795,5 +2855,993 @@ describe("a profile write on an open page", () => {
     assert.ok(rowsIn(ctx, "other").includes("myservice"), "the panel offers the service the pack brought");
     assert.equal(ctx.evaluate(one(".service-row[data-tag=\"myservice\"] .provider-display") + ".getAttribute('data-processed')"), "1",
       "the placed panel takes the icon pass");
+  });
+});
+
+describe("one save queue for every write that places the Services panel", () => {
+
+  // The Setup Wizard's Next, and the ranked rows of its list, as script expressions.
+  const WIZARD_NEXT = "document.querySelector('#setup-modal [data-wizard-role=\"next\"]')";
+  const WIZARD_LIST = "Array.from(document.querySelectorAll('#setup-service-list .service-list-ranked .service-row'), (row) => row.getAttribute('data-tag'))";
+
+  // The upgrade prompt's Save, its error line and the prompt itself, as script expressions.
+  const PROMPT_SAVE = "document.querySelector('#services-prompt [data-click-action=\"" + ACTIONS.saveServicesPrompt + "\"]')";
+  const PROMPT_ERROR = "document.getElementById('services-prompt-error')";
+  const PROMPT = "document.getElementById('services-prompt')";
+
+  // A profile a row writes, its route's answer placing the Services panel, and the request that deletes it.
+  const QUEUE_PROFILE = { domains: { "queue.example.test": { profile: "queue-test", service: "QueueService", serviceTag: "queueservice" } }, key: "queue-test",
+    profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+  const QUEUE_PROFILE_DELETE: HeldRequest = { method: "DELETE", urlEnd: "/config/profiles/queue-test" };
+
+  /**
+   * Makes a move the page saves with its answer held, the held-answer harness and the settle rig installed.
+   * @param ctx - The page.
+   * @param tag - The row that moves up a place.
+   */
+  const moveOut = async (ctx: DisposableDomTestContext, tag: string): Promise<void> => {
+
+    press(ctx, tag, "up");
+    runSettle(ctx);
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the list save is out");
+  };
+
+  /**
+   * Opens the Setup Wizard on the list last accepted and checks one more service in it.
+   * @param ctx - The page.
+   * @param tag - The service the wizard's list takes on.
+   * @returns The wizard's list, the one its Next saves.
+   */
+  const openWizardWith = (ctx: DisposableDomTestContext, tag: string): string[] => {
+
+    ctx.evaluate("window.openSetupWizard(); document.querySelector('#setup-service-list .service-row[data-tag=" + JSON.stringify(tag) + "] .service-box').click();");
+
+    return ctx.evaluateJson(WIZARD_LIST) as string[];
+  };
+
+  /**
+   * Runs a row on a page serving the upgrade prompt, with a list a reload left in session storage whose save is out as the page opens, its answer held. The list
+   * saved and the prompt's state are cleared at the row's end.
+   * @param body - The row, given the page and the prompt's list, which differs from the rescued one.
+   */
+  const withPromptBehindRescue = async (body: (ctx: DisposableDomTestContext, promptList: string[]) => Promise<void>): Promise<void> => {
+
+    await using probe = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(probe);
+
+    configModule.CONFIG.channels.serviceOrder = [ "direct", first, second ];
+    configModule.CONFIG.channels.servicesUpgrade = "prompt";
+
+    try {
+
+      await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+
+        page.evaluate("document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true'); sessionStorage.setItem('unsentServiceOrder', " +
+          "JSON.stringify({ at: Date.now(), changes: ['move'], services: " + JSON.stringify([ "direct", second ]) + " }));");
+        holdRequests(page, [SAVE]);
+      } });
+
+      const promptList = ctx.evaluateJson("Array.from(document.querySelectorAll('#services-prompt .service-list-ranked .service-row'), (row) => " +
+        "row.getAttribute('data-tag'))") as string[];
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the rescued list is out");
+      assert.notDeepEqual(promptList, [ "direct", second ], "precondition: the prompt's list differs from the rescued one");
+
+      await body(ctx, promptList);
+    } finally {
+
+      configModule.CONFIG.channels.serviceOrder = [];
+      configModule.CONFIG.channels.servicesUpgrade = "done";
+      setServiceOrder([]);
+    }
+  };
+
+  test("an anchor made while a list save is out sends nothing until that save lands, then goes, and the panel placed is the last landing's", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      await moveOut(ctx, second);
+      setAnchor(ctx, first, true);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, ANCHOR), 0, "the anchor waits for the list's answer");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, ANCHOR), 1, "the list's landing sends the anchor");
+      assert.equal(panelStands(ctx), true, "and holds its panel, drawn before the anchor was saved");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [true], "so the toggle stays as the user left it");
+
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.equal(panelStands(ctx), false, "the anchor's landing places its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [true], "and the anchor");
+    });
+  });
+
+  test("the switch pressed while an anchor's save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    await withAnchors(([first]) => [ "direct", first ], async (ctx, [first]) => {
+
+      holdRequests(ctx, [ ANCHOR, RANKING ]);
+      setAnchor(ctx, first, true);
+      setSwitch(ctx, true);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, RANKING), 0, "the switch waits for the anchor's answer");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.equal(heldRequestCount(ctx, RANKING), 1, "the anchor's landing sends the switch");
+      assert.equal(panelStands(ctx), true, "and holds its panel");
+      assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "so the switch stays as the user left it");
+
+      await releaseHeld(ctx, RANKING);
+
+      assert.equal(panelStands(ctx), false, "the switch's landing places its panel");
+      assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "which holds the switch on");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [true], "and the anchor");
+    });
+  });
+
+  test("a list settled while an anchor's save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      setAnchor(ctx, first, true);
+      press(ctx, second, "up");
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 0, "the list waits for the anchor's answer");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "the anchor's landing sends the list");
+      assert.equal(panelStands(ctx), true, "and holds its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "so the rows stay as the user left them");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "the list's landing places its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [true], "and the anchor saved ahead of it");
+    });
+  });
+
+  test("a reset pressed while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+      await moveOut(ctx, second);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, RESET_SAVE), 0, "the reset waits for the list's answer");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, RESET_SAVE), 1, "the list's landing sends the reset");
+      assert.equal(panelStands(ctx), true, "and holds its panel");
+
+      await releaseHeld(ctx, RESET_SAVE);
+
+      assert.equal(panelStands(ctx), false, "the reset's landing places its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "drawn after the list's move");
+      assert.deepEqual(settled(ctx).toasts.map(({ type }) => type), [ "success", "success" ], "and each landing says what it saved");
+    });
+  });
+
+  test("an Undo pressed while a list save is out waits for that landing, then puts the channels back", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second ]) => {
+
+      try {
+
+        await giveOwnOrder(ctx);
+        clickIn(ctx, RESET);
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(UNDO + ".textContent"), "Undo", "precondition: the reset offers Undo");
+
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, UNDO_SAVE ]);
+        await moveOut(ctx, second);
+        ctx.evaluate(UNDO + ".click();");
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, UNDO_SAVE), 0, "the Undo waits for the list's answer");
+
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, UNDO_SAVE), 1, "the list's landing sends it");
+
+        await releaseHeld(ctx, UNDO_SAVE);
+
+        assert.equal(settled(ctx).toasts.at(-1)?.text, "1 channel has its own order again.");
+        assert.equal(ctx.evaluate("document.getElementById('own-order-card').hidden"), false, "the card comes back");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+      }
+    });
+  });
+
+  test("a check and an anchor draining together each say what they saved, the check first with its playlist hint, then the anchor", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, , third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      setBox(ctx, third, true);
+      runSettle(ctx);
+      setAnchor(ctx, first, true);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, ANCHOR), 0, "precondition: the anchor waits behind the list");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: CHECK_TOAST, type: "success" }], "the list's landing says what the list saved, the anchor still to go");
+
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.deepEqual(settled(ctx).toasts, [ { text: CHECK_TOAST, type: "success" }, { text: nameOf(ctx, first) + " is anchored.", type: "success" } ],
+        "and the anchor's landing says what it saved");
+    });
+  });
+
+  test("with no list saved, a check made while a reset is out saves nothing, and Save My Order then waits for the reset", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    try {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, RESET_SAVE), 1, "precondition: the reset is out");
+
+      setBox(ctx, first, true);
+
+      assert.equal(settleTimers(ctx), 0, "the check settles nothing, since no list save is out or waiting");
+
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 0, "Save My Order waits for the reset's answer");
+
+      await releaseHeld(ctx, RESET_SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "and goes once it lands");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), [ "direct", first ], "the first list is the one the user saved");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  /* A list save that does not go through ends the anchors and the switch waiting behind it, each anchor a change of one kind: the refusal answers in its own
+   * sentence, and a request that fails answers the held stub's error.
+   */
+  for(const { outcome, release, toast } of [
+    { outcome: "fails", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE),
+      toast: "Failed to save your services: The request failed." },
+    { outcome: "is refused", release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE),
+      toast: UNKNOWN_SERVICE_MESSAGE }
+  ]) {
+
+    test("a list save that " + outcome + " with anchors and the switch waiting sends none of them, each kind says once that it failed, and the panel last " +
+      "accepted goes back", async () => {
+
+      await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, ANCHOR, RANKING ]);
+        await moveOut(ctx, second);
+        setAnchor(ctx, first, true);
+        setAnchor(ctx, second, true);
+        setSwitch(ctx, true);
+        await ctx.flushAsync();
+
+        assert.deepEqual([ heldRequestCount(ctx, ANCHOR), heldRequestCount(ctx, RANKING) ], [ 0, 0 ], "precondition: the anchors and the switch wait behind the list");
+
+        markPanel(ctx);
+        await release(ctx);
+
+        assert.deepEqual([ heldRequestCount(ctx, SAVE), heldRequestCount(ctx, ANCHOR), heldRequestCount(ctx, RANKING) ], [ 1, 0, 0 ], "nothing waiting goes");
+        assert.deepEqual(settled(ctx).toasts, [ { text: toast, type: "error" }, { text: "Failed to save the service anchor: An earlier save failed.", type: "error" },
+          { text: "Failed to save automatic ranking: An earlier save failed.", type: "error" } ], "the save says why, then each kind it discarded says it failed, once");
+        assert.equal(panelStands(ctx), false, "the panel last accepted goes back");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "with the list it holds");
+        assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, false ], "each anchor as the server holds it, none having gone");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "and the switch off, as the server holds it");
+      });
+    });
+  }
+
+  test("a list save out past its time limit fails in the list's words, and the anchor waiting behind it never goes", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      // The list's request never answers, and ends only when its signal does, as a hung request does.
+      ctx.evaluate("(() => { const pass = window.fetch; window.fetch = (url, options) => (url === '/config/service-order') ? new Promise((resolve, reject) => { " +
+        "options.signal?.addEventListener('abort', () => { reject(options.signal.reason); }); }) : pass(url, options); })();");
+      installSettleRig(ctx);
+      holdRequests(ctx, [ANCHOR]);
+      press(ctx, second, "up");
+      runSettle(ctx);
+      setAnchor(ctx, first, true);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, ANCHOR), 0, "precondition: the anchor waits behind the list");
+      assert.deepEqual(ctx.runTimeLimits(), [10000], "the list's request went with its ten-second limit");
+
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save your services: signal timed out", type: "error" },
+        { text: "Failed to save the service anchor: An earlier save failed.", type: "error" } ], "the limit fails it as a failed request, which ends the anchor too");
+      assert.equal(heldRequestCount(ctx, ANCHOR), 0, "so the anchor never goes");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [false], "and the panel put back reads it as the server holds it");
+    });
+  });
+
+  test("a landing that throws while it applies its answer is reported as that throw, with no failed save shown, and the queue goes on", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      await moveOut(ctx, second);
+      setAnchor(ctx, first, true);
+      await ctx.flushAsync();
+      ctx.evaluate("(() => { const draw = window.processServiceDisplays; window.harnessErrors = []; console.error = (message) => { " +
+        "window.harnessErrors.push(String(message)); }; window.processServiceDisplays = () => { window.processServiceDisplays = draw; " +
+        "throw new Error('The icon pass failed.'); }; })();");
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(settled(ctx).toasts.filter(({ type }) => type === "error"), [], "no failed save shows");
+      assert.deepEqual(ctx.evaluateJson("window.harnessErrors"), ["The outcome of a save failed to apply."], "the throw is reported as itself");
+      assert.equal(heldRequestCount(ctx, ANCHOR), 1, "and the anchor goes");
+
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "whose landing places a panel holding the list as moved");
+      assert.deepEqual(anchoredOnPage(ctx, [first]), [true], "and the anchor");
+    });
+  });
+
+  test("a reset's Undo takes the focus only while the focus stands on Reset or on nothing, so a reset landing late leaves the user's control focused", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      const lastUndo = "Array.from(document.querySelectorAll('#toast-container .toast-action')).at(-1)";
+      const pressReset = (): void => {
+
+        ctx.evaluate("(() => { const reset = " + one(RESET) + "; reset.focus(); reset.click(); })();");
+      };
+
+      try {
+
+        await giveOwnOrder(ctx);
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+        await moveOut(ctx, second);
+        pressReset();
+        ctx.evaluate(control(first, "grip") + ".focus();");
+        await releaseHeld(ctx, SAVE);
+        await releaseHeld(ctx, RESET_SAVE);
+
+        assert.equal(ctx.evaluate(lastUndo + ".textContent"), "Undo", "precondition: the reset offers Undo");
+        assert.equal(focused(ctx, first, "grip"), true, "a reset landing after the user moved on leaves the focus where the user put it");
+
+        ctx.evaluate(lastUndo + ".click();");
+        await ctx.flushAsync();
+        pressReset();
+        await releaseHeld(ctx, RESET_SAVE);
+
+        assert.equal(ctx.evaluate("document.activeElement === " + lastUndo), true, "a reset landing with the focus still on Reset moves it to Undo");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+      }
+    });
+  });
+
+  test("a profile delete made while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, QUEUE_PROFILE_DELETE ]);
+      await moveOut(ctx, second);
+      ctx.evaluate("window.confirm = () => true; window.deleteUserProfile('queue-test');");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, QUEUE_PROFILE_DELETE), 0, "the delete waits for the list's answer");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, QUEUE_PROFILE_DELETE), 1, "the list's landing sends it");
+      assert.equal(panelStands(ctx), true, "and holds its panel");
+
+      await releaseHeld(ctx, QUEUE_PROFILE_DELETE);
+
+      assert.equal(panelStands(ctx), false, "the delete's landing places the Services panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "drawn after the list's move");
+      assert.equal(settled(ctx).toasts.at(-1)?.type, "success", "and says the profile went");
+    }, async () => setupPageScripts());
+  });
+
+  test("the setup wizard's list save made while a tab list save is out waits for that landing, then goes, and the server ends on the wizard's list", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      await moveOut(ctx, second);
+
+      const wizardList = openWizardWith(ctx, third);
+
+      ctx.evaluate(WIZARD_NEXT + ".click();");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "the wizard's save waits for the tab's answer");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 2, "the tab's landing sends it");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), wizardList, "the server ends on the wizard's list");
+      assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), true, "and the wizard goes on to its login step");
+    }, async () => setupPageScripts());
+  });
+
+  test("a tab list still settling at the setup wizard's Next goes out first, so the wizard's list is the one the server ends on", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second, third ]) => {
+
+      spyOnSaves(ctx);
+      press(ctx, second, "up");
+
+      const wizardList = openWizardWith(ctx, third);
+
+      ctx.evaluate(WIZARD_NEXT + ".click();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [ [ "direct", second, first ], wizardList ], "the settling list goes first, then the wizard's");
+      assert.equal(settleTimers(ctx), 0, "with its timer cleared");
+    }, async () => setupPageScripts());
+  });
+
+  test("the upgrade prompt's save made while the rescued list's save is out waits for that landing, then goes, and the server ends on the prompt's list", async () => {
+
+    await withPromptBehindRescue(async (ctx, promptList) => {
+
+      ctx.evaluate(PROMPT_SAVE + ".click();");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "the prompt's save waits for the rescued list's answer");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 2, "the rescued list's landing sends it");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
+      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+    });
+  });
+
+  test("the page going with a list and an anchor waiting posts each once, in the queue's order, on requests that outlive it", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      installFetchSpy(ctx);
+      holdRequests(ctx, [ANCHOR]);
+      setAnchor(ctx, first, true);
+      press(ctx, second, "up");
+      runSettle(ctx);
+      setAnchor(ctx, second, true);
+      await ctx.flushAsync();
+      hidePage(ctx);
+      hidePage(ctx);
+
+      assert.deepEqual(keptAlive(ctx), [ { body: { services: [ "direct", second, first ] }, url: "/config/service-order" },
+        { body: { anchored: true, service: second }, url: "/config/service-anchors" } ], "each waiting save goes once, and the page going again sends none of them");
+    });
+  });
+
+  test("an anchor's failure with another service's anchor and a settling list behind it sends neither, says the anchor's failure once and the list's once, and " +
+    "puts the rows back", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      setAnchor(ctx, first, true);
+      setAnchor(ctx, second, true);
+      press(ctx, second, "up");
+      await ctx.flushAsync();
+
+      assert.deepEqual([ heldRequestCount(ctx, ANCHOR), settleTimers(ctx) ], [ 1, 1 ], "precondition: an anchor is out, another waits, and a list settles");
+
+      await failHeld(ctx, ANCHOR);
+
+      assert.equal(settleTimers(ctx), 0, "the settling list goes with its timer");
+
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.deepEqual([ heldRequestCount(ctx, ANCHOR), heldRequestCount(ctx, SAVE) ], [ 1, 0 ], "and nothing behind the failure goes");
+      assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save the service anchor: The request failed.", type: "error" },
+        { text: "Failed to save your services: An earlier save failed.", type: "error" } ], "the anchors say their failure once, and the list says its own");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the rows go back to the panel last accepted");
+      assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, false ], "and each anchor with them");
+    });
+  });
+
+  test("a switch's failure met during a held row keeps the panel it puts back for the hold's end, which places the switch as that panel holds it", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [first]) => {
+
+      installHoldRig(ctx);
+      holdRequests(ctx, [RANKING]);
+      setSwitch(ctx, true);
+      await ctx.flushAsync();
+      pickUp(ctx, first, rowTop(1));
+      markPanel(ctx);
+      await failHeld(ctx, RANKING);
+
+      assert.equal(heldRow(ctx), first, "the row stays held");
+      assert.equal(panelStands(ctx), true, "the rows stand");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save automatic ranking: The request failed.", type: "error" }], "the failure says why at once");
+
+      pointerEvent(ctx, "pointerup", rowTop(1));
+
+      assert.equal(panelStands(ctx), false, "the hold's end places the panel");
+      assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "whose switch reads off");
+    });
+  });
+
+  test("the setup wizard's save discarded behind a failed save shows the wizard's reason on its step, and its Next saves again", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      await moveOut(ctx, second);
+
+      const wizardList = openWizardWith(ctx, third);
+
+      ctx.evaluate(WIZARD_NEXT + ".click();");
+      await ctx.flushAsync();
+      await failHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "the wizard's save never goes");
+      assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), ["Failed to save your services: The request failed."], "the tab's save says why");
+      assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services.", "the step shows the wizard's reason");
+      assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), false, "and the wizard stays on it");
+
+      ctx.evaluate(WIZARD_NEXT + ".click();");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 2, "a second Next saves again");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), wizardList, "and the server ends on the wizard's list");
+      assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), true, "with the wizard on its login step");
+    }, async () => setupPageScripts());
+  });
+
+  test("the upgrade prompt's save discarded behind a failed save shows its reason in the prompt, and Save saves again", async () => {
+
+    await withPromptBehindRescue(async (ctx, promptList) => {
+
+      ctx.evaluate(PROMPT_SAVE + ".click();");
+      await ctx.flushAsync();
+      await failHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "the prompt's save never goes");
+      assert.equal(ctx.evaluate(PROMPT_ERROR + ".textContent"), "Failed to save your services: An earlier save failed.", "the prompt says why");
+      assert.notEqual(ctx.evaluate(PROMPT + ".style.display"), "none", "and stays open");
+
+      ctx.evaluate(PROMPT_SAVE + ".click();");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 2, "a second Save saves again");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
+      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+    });
+  });
+
+  test("a prompt save waiting when a kept page's unload sends it shows nothing, and the restored prompt answers again", async () => {
+
+    await withPromptBehindRescue(async (ctx, promptList) => {
+
+      ctx.evaluate(PROMPT_SAVE + ".click();");
+      await ctx.flushAsync();
+      ctx.evaluate("window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 2, "the page going sends the prompt's save");
+      assert.equal(ctx.evaluate(PROMPT_ERROR + ".style.display"), "none", "the prompt shows nothing");
+
+      ctx.evaluate(PROMPT_SAVE + ".click();");
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(heldRequestCount(ctx, SAVE), 3, "a Save on the restored page goes once the rescued list lands");
+
+      await releaseHeld(ctx, SAVE);
+
+      assert.deepEqual(getServiceOrder(), promptList, "the server ends on the prompt's list");
+      assert.equal(ctx.evaluate(PROMPT + ".style.display"), "none", "and the prompt closes");
+    });
+  });
+
+  test("a reset discarded behind a failed save never goes, and says so in its own words", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second ]) => {
+
+      try {
+
+        await giveOwnOrder(ctx);
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+        await moveOut(ctx, second);
+        clickIn(ctx, RESET);
+        await ctx.flushAsync();
+        await failHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, RESET_SAVE), 0, "the reset never goes");
+        assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save your services: The request failed.", type: "error" },
+          { text: "Failed to reset the channel orders: An earlier save failed.", type: "error" } ], "the list says why, and the reset says it failed");
+        assert.equal(ctx.evaluate(UNDO + " !== null"), false, "offering no Undo");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+      }
+    });
+  });
+
+  test("with no list saved, a first list's landing held for a reset that is refused is placed by the refusal's put-back", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+      setBox(ctx, first, true);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "precondition: the first list's landing is held for the reset");
+
+      await releaseHeld(ctx, RESET_SAVE, "The reset was refused.");
+
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), false, "the refusal places the saved list's panel, which offers no Save My Order");
+      assert.equal(ctx.evaluate(SWITCH + ".disabled"), false, "and enables the switch");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first ], "its rows the list the server holds");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved, a refused reset leaves the arrangement the rows hold, which no save has carried yet", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [first] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      setBox(ctx, first, true);
+
+      assert.equal(rowsIn(ctx, "ranked").includes(first), true, "precondition: the check stands in the rows");
+
+      holdRequests(ctx, [RESET_SAVE]);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+      await releaseHeld(ctx, RESET_SAVE, "The reset was refused.");
+
+      assert.deepEqual(settled(ctx).toasts.map(({ type }) => type), ["error"], "the refusal says why");
+      assert.equal(rowsIn(ctx, "ranked").includes(first), true, "and the rows keep the arrangement");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+    }
+  });
+
+  test("a reset and the setup wizard's save discarded behind one failed save each say so, the reset in a toast and the wizard on its step", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {
+
+      try {
+
+        await giveOwnOrder(ctx);
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+        await moveOut(ctx, second);
+        clickIn(ctx, RESET);
+        await ctx.flushAsync();
+        openWizardWith(ctx, third);
+        ctx.evaluate(WIZARD_NEXT + ".click();");
+        await ctx.flushAsync();
+        await failHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, RESET_SAVE), 0, "the reset never goes");
+        assert.equal(heldRequestCount(ctx, SAVE), 1, "nor does the wizard's save");
+        assert.deepEqual(settled(ctx).toasts.map(({ text }) => text), [ "Failed to save your services: The request failed.",
+          "Failed to reset the channel orders: An earlier save failed." ], "the list says why, and the reset says it failed");
+        assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), "Failed to save your services.", "and the step shows the wizard's reason");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+      }
+    }, async () => setupPageScripts());
+  });
+
+  test("with a list saved, a list's landing held for a reset that is refused is placed by the refusal's put-back", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      try {
+
+        await giveOwnOrder(ctx);
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+        await moveOut(ctx, second);
+        clickIn(ctx, RESET);
+        await ctx.flushAsync();
+        markPanel(ctx);
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(panelStands(ctx), true, "precondition: the list's landing is held for the reset");
+
+        await releaseHeld(ctx, RESET_SAVE, "The reset was refused.");
+
+        assert.equal(panelStands(ctx), false, "the refusal places the list's panel");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+      }
+    });
+  });
+
+  test("a last landing that throws before it places its panel leaves the queue's drain to place the panel an earlier landing held", async () => {
+
+    await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+
+      // The anchor's answer throws as its landing reads the panel it carries, so that landing places nothing.
+      ctx.evaluate("(() => { const pass = window.fetch; window.fetch = (url, options) => (url === '/config/service-anchors') ? pass(url, options).then(() => " +
+        "({ json: () => Promise.resolve({ get panelHtml() { throw new Error('The answer is unreadable.'); }, success: true }), ok: true })) : " +
+        "pass(url, options); window.harnessErrors = []; console.error = (message) => { window.harnessErrors.push(String(message)); }; })();");
+      await moveOut(ctx, second);
+      setAnchor(ctx, first, true);
+      await ctx.flushAsync();
+      markPanel(ctx);
+      await releaseHeld(ctx, SAVE);
+
+      assert.equal((ctx.evaluateJson("window.harnessErrors") as string[]).length, 1, "precondition: the anchor's landing threw");
+      assert.equal(panelStands(ctx), false, "the drain places the list's panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
+    });
+  });
+
+  test("the switch turned on and back off while it waits behind a list save sends its newest choice, whose failure leaves the box as the server holds it",
+    async () => {
+
+      await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second ]) => {
+
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, RANKING ]);
+        await moveOut(ctx, second);
+        setSwitch(ctx, true);
+        setSwitch(ctx, false);
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, RANKING), 0, "precondition: the switch waits behind the list");
+
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, RANKING), 1, "the list's landing sends the switch");
+        assert.equal(configModule.CONFIG.channels.automaticRanking, false, "with its newest choice, off");
+
+        await failHeld(ctx, RANKING);
+
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "the failure leaves the box off, as the server holds it");
+        assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Failed to save automatic ranking: The request failed.", type: "error" });
+      });
+    });
+
+  for(const { outcome, reason, release } of [
+    { outcome: "fails", reason: "Failed to save your services.", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE) },
+    { outcome: "is refused", reason: UNKNOWN_SERVICE_MESSAGE,
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE) }
+  ]) {
+
+    test("the setup wizard's save that " + outcome + " through the queue shows its reason on the step, and the wizard stays on it", async () => {
+
+      await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , , third ]) => {
+
+        holdRequests(ctx, [SAVE]);
+        openWizardWith(ctx, third);
+        ctx.evaluate(WIZARD_NEXT + ".click();");
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the wizard's save is out");
+
+        await release(ctx);
+
+        assert.equal(ctx.evaluate("document.getElementById('setup-error').textContent"), reason, "the step shows the reason");
+        assert.equal(ctx.evaluate("document.getElementById('setup-service-list').hidden"), false, "and the wizard stays on it");
+      }, async () => setupPageScripts());
+    });
+  }
+
+  test("an anchor's landing with a list waiting and another settling behind it says what it saved at once", async () => {
+
+    await withAnchors(([ first, second, third ]) => [ "direct", first, second, third ], async (ctx, [ first, , third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, ANCHOR ]);
+      setAnchor(ctx, first, true);
+      press(ctx, third, "up");
+      runSettle(ctx);
+      press(ctx, third, "up");
+      await ctx.flushAsync();
+
+      assert.deepEqual([ heldRequestCount(ctx, SAVE), settleTimers(ctx) ], [ 0, 1 ], "precondition: a list waits behind the anchor, and another settles");
+
+      await releaseHeld(ctx, ANCHOR);
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, first) + " is anchored.", type: "success" }], "the anchor's landing says what it saved");
+    });
+  });
+
+  test("a profile save made while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    const profileSave: HeldRequest = { method: "POST", urlEnd: "/config/profiles" };
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      try {
+
+        await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+        ctx.evaluate("window.editUserProfile('queue-test');");
+        await ctx.flushAsync();
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, profileSave ]);
+        await moveOut(ctx, second);
+        ctx.evaluate("window.saveProfile(false);");
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, profileSave), 0, "the profile save waits for the list's answer");
+
+        markPanel(ctx);
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, profileSave), 1, "the list's landing sends it");
+        assert.equal(panelStands(ctx), true, "and holds its panel");
+
+        await releaseHeld(ctx, profileSave);
+
+        assert.equal(panelStands(ctx), false, "the profile save's landing places the Services panel");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "drawn after the list's move");
+      } finally {
+
+        await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
+      }
+    }, async () => setupPageScripts());
+  });
+
+  test("a pack import made while a list save is out waits for that landing, then goes, and its own landing places the panel", async () => {
+
+    const importSave: HeldRequest = { method: "POST", urlEnd: "/config/profiles/import" };
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      try {
+
+        await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+
+        const pack = await (await fetch(ctx.urlFor("/config/profiles/export?profile=queue-test"))).text();
+
+        await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, importSave ]);
+        await moveOut(ctx, second);
+        await pickPack(ctx, pack);
+        ctx.evaluate("window.executeImport();");
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, importSave), 0, "the import waits for the list's answer");
+
+        markPanel(ctx);
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(heldRequestCount(ctx, importSave), 1, "the list's landing sends it");
+        assert.equal(panelStands(ctx), true, "and holds its panel");
+
+        await releaseHeld(ctx, importSave);
+
+        assert.equal(panelStands(ctx), false, "the import's landing places the Services panel");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "drawn after the list's move");
+        assert.equal(settled(ctx).toasts.at(-1)?.type, "success", "and says what it imported");
+      } finally {
+
+        await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
+      }
+    }, async () => setupPageScripts());
+  });
+
+  test("the page going with a list save out leaves that save's changes beside the settling list's for the page a reload brings", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      setBox(ctx, third, true);
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the check's save is out");
+
+      press(ctx, second, "up");
+      hidePage(ctx);
+
+      const left = JSON.parse(ctx.evaluate("sessionStorage.getItem('unsentServiceOrder')") as string) as { changes: string[] };
+
+      assert.deepEqual(left.changes.toSorted(), [ "check", "move" ], "the list left carries the check out with the move settling");
+
+      // The save out and the request the page going sent are held, so each lands before the page is closed under it.
+      await releaseHeld(ctx, SAVE);
+    });
   });
 });

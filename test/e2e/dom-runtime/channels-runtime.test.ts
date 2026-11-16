@@ -429,6 +429,19 @@ describe("channels.ts: window.deleteUserProfile", () => {
     assert.equal(call.url, "/config/profiles/my%2Fprofile", "key must be URL-encoded so route matching is deterministic");
     assert.equal(call.method, "DELETE");
   });
+
+  test("with no configuration script on the page, reads an answer carrying no success of true as a refusal, as the save queue reads one", async () => {
+
+    // An answer that is no envelope at all carries no success of true, so it is a refusal, said in the delete's own words, and nothing of it lands.
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate("window.confirm = () => true; window.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve(null) });");
+    ctx.evaluate("window.deleteUserProfile('myProfile')");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => toast.firstChild.textContent)"),
+      ["Failed to delete profile: Unknown error."]);
+  });
 });
 
 describe("channels.ts: window.editUserProfile", () => {

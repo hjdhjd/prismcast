@@ -10,8 +10,9 @@
  *   2. Boot the production-shaped Express app on an ephemeral port (bootApp). This is the same listener the real client would talk to - fetch calls from
  *      the synthetic DOM hit real production routes, persisting state to the temp data dir.
  *   3. Fetch the served HTML from the bootApp at the requested path.
- *   4. Construct a happy-dom Window with disableJavaScriptEvaluation: true and every timeout's delay capped at zero, intervals keeping theirs. The Window's URL
- *      is pointed at the bootApp listener so relative-URL fetch calls from the emitted scripts resolve against the production server.
+ *   4. Construct a happy-dom Window with disableJavaScriptEvaluation: true and every timeout's delay capped at zero, intervals keeping theirs, and with a
+ *      stand-in for AbortSignal.timeout whose signals end only when a row runs them out through runTimeLimits(). The Window's URL is pointed at the bootApp
+ *      listener so relative-URL fetch calls from the emitted scripts resolve against the production server.
  *   5. Load the served HTML into the Window. With script evaluation disabled, the parser creates <script> elements but does not execute them; the harness
  *      extracts the inline bodies into an array indexed in document order.
  *   6. Tests opt in to which scripts to run via runScripts(predicate) or evaluate(code). This is deliberate: the emitted scripts have side-effecting init
@@ -170,6 +171,14 @@ export interface DomTestContext {
    * @returns Array of the indices of executed scripts.
    */
   runScripts(predicate: (script: ExtractedScript, index: number) => boolean): number[];
+
+  /**
+   * Runs out every time limit the page has asked AbortSignal.timeout for and not yet run out, ending each signal with the TimeoutError the real limit ends it
+   * with. The page's timers are capped at zero, so the Window's own AbortSignal.timeout would end every limited request at once; the context plants a stand-in
+   * whose signals stay quiet until a row calls this, as installSettleRig plants the settle timer.
+   * @returns The delay each limit run out was asked for, in the order the page asked.
+   */
+  runTimeLimits(): number[];
 }
 
 /** Disposable variant. Returned by createDomTestContext; bind via `await using` for structural cleanup. */
@@ -248,6 +257,19 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
   // current document tree in one call. With disableJavaScriptEvaluation: true, scripts are parsed but not executed, leaving us free to extract their bodies.
   window.document.write(html);
 
+  // The page's time limits, each the controller behind the signal the stand-in handed out and the delay it was asked for, until runTimeLimits ends them. A
+  // stand-in replaces the static on this Window's own AbortSignal alone, so the page still calls AbortSignal.timeout as it does in a browser.
+  let timeLimits: { controller: AbortController; ms: number }[] = [];
+
+  Object.defineProperty(window.AbortSignal, "timeout", { configurable: true, value: (ms: number): AbortSignal => {
+
+    const controller = new window.AbortController() as unknown as AbortController;
+
+    timeLimits.push({ controller, ms });
+
+    return controller.signal;
+  } });
+
   // Extract inline <script> bodies in document order. We index sequentially regardless of whether a script has src= - the unindexed src-only scripts are
   // dropped, which is correct for PrismCast (every emitted script is inline). If a future change introduces external scripts the harness would gain a
   // separate field for them.
@@ -316,6 +338,19 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
       }
 
       return ran;
+    },
+    runTimeLimits(): number[] {
+
+      const due = timeLimits;
+
+      timeLimits = [];
+
+      for(const { controller } of due) {
+
+        controller.abort(new window.DOMException("signal timed out", "TimeoutError"));
+      }
+
+      return due.map(({ ms }) => ms);
     },
     scripts,
     urlFor: booted.urlFor,

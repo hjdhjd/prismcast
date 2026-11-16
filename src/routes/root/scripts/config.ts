@@ -1766,23 +1766,19 @@ export function generateConfigSubtabScript(): string {
     "  let acceptedServicesPanel = servicesSection.innerHTML;",
     "  let isPanelHeld = false;",
 
-    // Each control of the tab that saves as it changes, which createImmediateSave registers, and whether any of them has a save out.
-    "  const immediateSaves = [];",
-    "  const isImmediateSaveOut = () => immediateSaves.some((saving) => saving.isOut());",
-
     /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, with a grip whose row has left the
      * ranked list its box, or the control of the same id, which the automatic-ranking switch is. A focus on a control the new panel does not hold, Save My Order or
      * Reset among them, goes to the list's first enabled control rather than falling to the page. Each row glides from where the row of its tag stood on screen, so
      * a save landing inside a glide carries it on from there, and a row standing where it stood draws nothing. The caller runs the icon pass, once it has placed
      * everything its answer carries.
      *
-     * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held, a list is settling or waiting, or a control's
-     * immediate save is out, the html only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the
-     * hold's end, or the failure of the save that held it, places the accepted one.
+     * New rows would end a hold the user has begun or undo a change the server has not seen, so while a row is held, a list is settling, or a save is out or
+     * waiting, the html only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the save
+     * queue places the accepted one as it drains, or the hold's end does.
      */
     "  function placeServicesPanel(html) {",
     "    acceptedServicesPanel = html;",
-    "    isPanelHeld = isRowHeld || Boolean(settlingOrder || orderSave?.next) || isImmediateSaveOut();",
+    "    isPanelHeld = isRowHeld || Boolean(settlingOrder) || isSavePending();",
     "    if(isPanelHeld) return;",
     "    const active = servicesSection.contains(document.activeElement) ? document.activeElement : null;",
     "    const tag = active?.closest('.service-row')?.getAttribute('data-tag');",
@@ -1834,8 +1830,90 @@ export function generateConfigSubtabScript(): string {
     // How long the Services tab's list stands unchanged before it saves.
     "  const ORDER_SETTLE_MS = 750;",
 
-    // The save out, if any: the kinds of change it and those queued behind it cover, and the newest list waiting for it to land.
-    "  let orderSave = null;",
+    // How long a save of the queue below may stay out before it fails as a failed request does, so one hung save cannot hold every later write of the tab. A
+    // save the server took after its limit ended it reads as failed until the next landing's panel shows what the server holds.
+    "  const SAVE_TIME_LIMIT_MS = 10000;",
+
+    /* Every write whose answer places the Services panel goes through this one queue, one request at a time. Each route draws its panel and its patch right after
+     * its own write, so requests out together could land in any order and leave the page on whichever answer landed last, a panel or a row drawn before a write
+     * the page had already sent. One at a time, each answer is drawn after every write ahead of it, so each landing applies its record and its patch as it lands,
+     * and the queue places a panel drawn after them all once nothing is out or waiting.
+     *
+     * The queue alone reads whether a save went through: an answer whose success is true lands, any other answer is a refusal, and a request that fails, one its
+     * time limit ended among them, is a failure. An entry carries the request it makes, given the options of its turn, what its landing does, what its refusal
+     * says and what its failed request says, and its promise resolves once that has run, once the queue has discarded it, or once the page going has sent it.
+     * A kind that merges finds its own waiting entry and changes it in place, so a newer value keeps the place of the one it replaces. An entry saving the list
+     * itself sends a settling list first, so no list the tab still holds goes out after the one it saves. The queue moves on however applying an outcome ends,
+     * and a throw while applying one is reported as itself, because the save it answers has settled.
+     *
+     * A save that does not go through ends everything behind it, because the changes waiting were made on a tab showing that save as done, and which of them
+     * still stands on what the server holds is not the page's to tell: nothing waiting is sent, a settling list is dropped with its timer, and where the tab
+     * showed a change ahead of the server it goes back to the panel last accepted, which holds every control as the server last answered it. The save says
+     * why, and then each kind it discarded says once, through its own failed-request words, that an earlier save failed. An entry that merges with nothing
+     * always says so itself, because its caller's surface waits on it.
+     */
+    "  let waitingSaves = [];",
+    "  let outSave = null;",
+    "  const isSavePending = () => Boolean(outSave) || (waitingSaves.length > 0);",
+    "  const isListSavePending = () => [ outSave, ...waitingSaves ].some((entry) => entry?.kind === 'list');",
+    "  const waitingSaveOf = (kind, key) => waitingSaves.find((entry) => (entry.kind === kind) && ((key === undefined) || (entry.key === key)));",
+    "  const dropWaitingSave = (dropped) => { waitingSaves = waitingSaves.filter((entry) => entry !== dropped); };",
+
+    "  async function queueSave(entry) {",
+    "    if(entry.savesList) sendSettlingOrder();",
+    "    const landing = Promise.withResolvers();",
+    "    waitingSaves.push(Object.assign(entry, { resolveLanding: landing.resolve }));",
+    "    void sendNextSave();",
+    "    return landing.promise;",
+    "  }",
+    "  window.queueServicesSave = queueSave;",
+
+    "  async function sendNextSave() {",
+    "    if(outSave || (waitingSaves.length === 0)) return;",
+    "    const entry = waitingSaves.shift();",
+    "    outSave = entry;",
+    "    let outcome;",
+    "    try { outcome = { answer: await entry.post({ signal: AbortSignal.timeout(SAVE_TIME_LIMIT_MS) }) }; }",
+    "    catch(error) { outcome = { error }; }",
+    "    outSave = null;",
+    "    if(outcome.answer?.success === true) {",
+    "      applyOutcome(() => entry.land(outcome.answer));",
+    "      entry.resolveLanding();",
+    "      if(!isSavePending()) releaseServicesPanel();",
+    "    } else {",
+    "      endSavesBehind(entry, outcome);",
+    "    }",
+    "    void sendNextSave();",
+    "  }",
+
+    "  function applyOutcome(apply) {",
+    "    try { apply(); }",
+    "    catch(err) { console.error('The outcome of a save failed to apply.', err); }",
+    "  }",
+
+    // End the queue behind a save that did not go through, as the comment above the queue states. Every entry behind it leaves the queue before any failure
+    // runs, so the put-back that ends this finds nothing waiting to hold the panel for. The put-back runs only when the save, or something it discarded, was a
+    // change the tab shows ahead of the server: a list, a control or a settling list. Any other failure only releases a panel a hold kept, because with no list
+    // saved the rows may hold an arrangement no save has carried yet, and a put-back would discard it.
+    "  function endSavesBehind(entry, outcome) {",
+    "    const discarded = waitingSaves;",
+    "    const isListSettling = Boolean(settlingOrder);",
+    "    waitingSaves = [];",
+    "    dropSettlingOrder();",
+    "    applyOutcome(() => ('error' in outcome) ? entry.fail(outcome.error) : entry.refuse(outcome.answer));",
+    "    entry.resolveLanding();",
+    "    const reason = new Error('An earlier save failed.');",
+    "    const spoken = new Set([entry.kind]);",
+    "    for(const behind of discarded) {",
+    "      if(!behind.kind || !spoken.has(behind.kind)) applyOutcome(() => behind.fail(reason));",
+    "      spoken.add(behind.kind);",
+    "      behind.resolveLanding();",
+    "    }",
+    "    if(isListSettling && !spoken.has('list')) applyOutcome(() => failServiceOrder(reason));",
+    "    if(!entry.kind && !isListSettling && !discarded.some((behind) => behind.kind)) return releaseServicesPanel();",
+    "    placeServicesPanel(acceptedServicesPanel);",
+    "    processServiceDisplays();",
+    "  }",
 
     // The list a change on the Services tab made, until it settles: the newest list, the kinds of change it covers and its timer. A held row holds that timer off.
     "  let settlingOrder = null;",
@@ -1869,85 +1947,81 @@ export function generateConfigSubtabScript(): string {
     "    saveServiceOrder(services, changes);",
     "  }",
 
-    /* Save the service list, one request at a time, because a press outrunning an answer could otherwise end the list on whichever request landed last. A list sent while
-     * a save is out replaces whatever waits behind it, so only the newest list goes next, however many lists a request is out for. A save that lands while another
-     * waits or a list is settling applies its record and its patch, whose rows the next answer does not repeat, and holds its panel and its toast, because placing it
-     * would undo what the user has done since: only the last landing places, restoring the focus by tag, and it says what the whole run asks of the user.
+    /* Save the service list through the save queue, because a press outrunning an answer could otherwise end the list, or the panel, on whichever request landed
+     * last. A list sent while one waits replaces the waiting list in its place, so only the newest list goes next, however many saves are out ahead of it, and the
+     * kinds of change it covers gather on it. A landing applies its record and its patch, and while a list waits behind it or one is settling, its changes go on
+     * to that list and its toast waits, so the last landing of the run says what its strongest change asks of the user. The panel is the queue's to place, and so
+     * is a save that does not go through: the list says why, and the queue puts back the panel last accepted, so the next change starts from that list rather
+     * than carrying the one that failed. During a hold that panel waits for the hold's end, and a drop in that hold is a new change, composed from what the rows
+     * show.
      */
     "  function saveServiceOrder(services, changes) {",
-    "    if(orderSave) {",
-    "      for(const change of changes) orderSave.changes.add(change);",
-    "      orderSave.next = services;",
+    "    const waiting = waitingSaveOf('list');",
+    "    if(waiting) {",
+    "      for(const change of changes) waiting.changes.add(change);",
+    "      waiting.services = services;",
     "      return;",
     "    }",
-    "    orderSave = { changes: new Set(changes), next: null };",
-    "    void sendServiceOrder(services);",
+    "    const entry = {",
+    "      changes: new Set(changes),",
+    "      fail: failServiceOrder,",
+    "      kind: 'list',",
+    "      land: (result) => landServiceOrder(entry.changes, result),",
+    "      post: (options) => postServiceOrder(entry.services, options),",
+    "      refuse: (result) => { showToast(extractErrorMessage(result, 'Failed to save your services.'), 'error'); },",
+    "      services",
+    "    };",
+    "    void queueSave(entry);",
     "  }",
 
-    "  function postServiceOrder(services, { keepalive = false } = {}) {",
+    "  function postServiceOrder(services, options) {",
     "    return fetch('/config/service-order', {",
     "      body: JSON.stringify({ services }),",
     "      headers: { 'Content-Type': 'application/json' },",
-    "      keepalive,",
-    "      method: 'POST'",
+    "      method: 'POST',",
+    "      ...options",
     "    }).then((r) => r.json());",
     "  }",
 
-    "  async function sendServiceOrder(services) {",
-    "    try {",
-    "      const result = await postServiceOrder(services);",
-    "      if(result.success) {",
-    "        landServiceOrder(result);",
-    "        return;",
-    "      }",
-    "      failServiceOrder(extractErrorMessage(result, 'Failed to save your services.'));",
-    "    } catch(err) {",
-    "      console.error('The service list failed to save.', err);",
-    "      failServiceOrder('Failed to save your services: ' + err.message);",
-    "    }",
-    "  }",
-
-    "  function landServiceOrder(result) {",
+    "  function landServiceOrder(changes, result) {",
     "    applySavedServiceOrder(result);",
-    "    const { changes, next } = orderSave;",
-    "    if(next) {",
-    "      orderSave.next = null;",
-    "      void sendServiceOrder(next);",
-    "      return;",
-    "    }",
-    "    orderSave = null;",
-    "    if(settlingOrder) {",
-    "      for(const change of changes) settlingOrder.changes.add(change);",
+    "    const carrier = waitingSaveOf('list') ?? settlingOrder;",
+    "    if(carrier) {",
+    "      for(const change of changes) carrier.changes.add(change);",
     "      return;",
     "    }",
     "    showToast(ORDER_SAVE_TOASTS.get(Array.from(ORDER_SAVE_TOASTS.keys()).find((change) => changes.has(change))), 'success');",
     "    if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "  }",
 
-    // A save the server refuses, or one whose request fails, shows why and puts back the panel of the list last accepted, so the next change starts from that list rather
-    // than carrying the one that failed. Whatever waited behind it or was settling was composed on top of that change, so it goes too. During a hold the panel waits for
-    // the hold's end, and a drop in that hold is a new change, composed from what the rows show.
-    "  function failServiceOrder(message) {",
-    "    orderSave = null;",
-    "    dropSettlingOrder();",
-    "    placeServicesPanel(acceptedServicesPanel);",
-    "    processServiceDisplays();",
-    "    showToast(message, 'error');",
+    // What a list save whose request fails says: its own failure, or the failure of a list the queue discarded behind an earlier one, a settling list among them.
+    "  function failServiceOrder(err) {",
+    "    console.error('The service list failed to save.', err);",
+    "    showToast('Failed to save your services: ' + err.message, 'error');",
     "  }",
 
-    /* A reload or a closed tab takes the timer and the waiting list with the page, so the newest list not yet sent goes on a request that outlives the page. A reload
-     * serves the next page before that request leaves, so that page can show the old order, and a change made there would overwrite this one. The list is also left in
-     * session storage for it, which saves the list if it is recent and differs from what it shows, so its own landing places the rows. A page the browser keeps to
-     * restore still holds the list, and a closed tab has no next page, so neither reads the entry. Each change waiting behind a control's immediate save goes on such
-     * a request as well.
+    /* A reload or a closed tab takes the timer and the queue with the page, so each waiting save goes out once on a request that outlives the page, in the queue's
+     * order, and leaves the queue as it goes, so a page the browser keeps to restore sends none of them again. A request the browser refuses, as one past its budget
+     * for such requests, is let go, since no page is left to say so. The newest list not yet sent, a settling one ahead of a waiting one, goes in the waiting list's
+     * place, or last with none waiting. A reload serves the next page before those requests leave, so that page can show the old order, and a change made there
+     * would overwrite this one. The list is also left in session storage for it, which saves the list if it is recent and differs from what it shows, so its own
+     * landing places the rows. A page the browser keeps to restore still holds its settling list, and a closed tab has no next page, so neither reads the entry.
+     * Each entry sent here resolves its landing with no answer run, so a caller waiting on one answers again on a page the browser restores, the Setup Wizard by
+     * moving to its next step.
      */
     "  window.addEventListener('pagehide', (event) => {",
-    "    for(const saving of immediateSaves) saving.sendWaiting();",
-    "    const services = settlingOrder?.services ?? orderSave?.next;",
-    "    if(!services) return;",
-    "    void postServiceOrder(services, { keepalive: true });",
-    "    if(event.persisted) return;",
-    "    const changes = [ ...(settlingOrder?.changes ?? []), ...(orderSave?.changes ?? []) ];",
+    "    const waitingList = waitingSaveOf('list');",
+    "    const services = settlingOrder?.services ?? waitingList?.services;",
+    "    const sendList = (options) => postServiceOrder(services, options);",
+    "    const sent = waitingSaves;",
+    "    const posts = sent.map((entry) => (entry === waitingList) ? sendList : entry.post);",
+    "    waitingSaves = [];",
+    "    if(services && !waitingList) posts.push(sendList);",
+    "    for(const post of posts) post({ keepalive: true }).catch(() => {});",
+    "    for(const entry of sent) entry.resolveLanding();",
+    "    if(!services || event.persisted) return;",
+    "    const listSaves = [ outSave, waitingList ].filter((entry) => entry?.kind === 'list');",
+    "    const changes = [ ...(settlingOrder?.changes ?? []), ...listSaves.flatMap((entry) => Array.from(entry.changes)) ];",
     "    try { sessionStorage.setItem('unsentServiceOrder', JSON.stringify({ at: Date.now(), changes, services })); }",
     "    catch(e) {}",
     "  });",
@@ -1970,12 +2044,13 @@ export function generateConfigSubtabScript(): string {
     "    notice.querySelector('.service-leave-text').textContent = label;",
     "  }",
 
-    // The Services tab's list. With no list saved a change saves nothing and recounts the notice, until Save My Order is pressed. Once that save is out the answer's
-    // panel is coming, and it would discard a change made while it waits, so such a change settles behind it as any other does. A press stops a settling list's timer
-    // and the hold's end starts it again, and with nothing settling or out, a control's immediate save among them, that end places the panel the hold kept waiting.
+    // The Services tab's list. With no list saved a change saves nothing and recounts the notice, until Save My Order is pressed. Once that save is out or waiting the
+    // answer's panel is coming, and it would discard a change made meanwhile, so such a change settles behind it as any other does, while any other save out, a reset
+    // among them, leaves the list unsaved. A press stops a settling list's timer and the hold's end starts it again, and with nothing settling and no save out or
+    // waiting, that end places the panel the hold kept waiting.
     "  const servicesList = createServiceList(servicesSection, {",
     "    onChange: (change, services) => {",
-    "      if((savedServiceOrder.length === 0) && !orderSave) {",
+    "      if((savedServiceOrder.length === 0) && !isListSavePending()) {",
     "        recountLeaveNotice(servicesSection, services);",
     "        return;",
     "      }",
@@ -1987,14 +2062,15 @@ export function generateConfigSubtabScript(): string {
     "        runSettleTimer();",
     "        return;",
     "      }",
-    "      if(!isHeld && !orderSave && !isImmediateSaveOut()) releaseServicesPanel();",
+    "      if(!isHeld && !isSavePending()) releaseServicesPanel();",
     "    }",
     "  });",
 
     /* The upgrade prompt, on the page only while it is owed. Its list saves nothing until Save My Order, so a change only recounts its notice. Save lands as any list
      * save does and closes the prompt, and a refusal or a failed request stays and says why, for the user to answer again. Keep closes it either way, as skipping the
      * setup wizard does, because a close the server never took only means the next visit asks again. One answer goes out at a time, so a second press never lands a
-     * second toast.
+     * second toast, and the prompt is answerable again once its save's landing resolves: a save that does not go through has said why by then, and a save the
+     * page going sent shows nothing. Save goes through the save queue as the list it saves, behind any list the tab still holds.
      */
     "  const servicesPrompt = document.getElementById('services-prompt');",
     "  const promptList = servicesPrompt ? createServiceList(servicesPrompt, { onChange: (change, services) => recountLeaveNotice(servicesPrompt, services) }) : null;",
@@ -2005,24 +2081,27 @@ export function generateConfigSubtabScript(): string {
     "    promptAnswering = true;",
     "    const error = document.getElementById('services-prompt-error');",
     "    error.style.display = 'none';",
-    "    let message;",
-    "    try {",
-    "      const result = await postServiceOrder(promptList.order());",
-    "      if(result.success) {",
+    "    const services = promptList.order();",
+    "    const showError = (message) => {",
+    "      error.textContent = message;",
+    "      error.style.display = 'block';",
+    "    };",
+    "    await queueSave({",
+    "      fail: (err) => {",
+    "        console.error('The service list failed to save.', err);",
+    "        showError('Failed to save your services: ' + err.message);",
+    "      },",
+    "      land: (result) => {",
     "        window.modalDialog.close(servicesPrompt);",
     "        applySavedServiceOrder(result);",
     "        showToast(ORDER_SAVE_TOASTS.get('first'), 'success');",
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
-    "        return;",
-    "      }",
-    "      message = extractErrorMessage(result, 'Failed to save your services.');",
-    "    } catch(err) {",
-    "      console.error('The service list failed to save.', err);",
-    "      message = 'Failed to save your services: ' + err.message;",
-    "    }",
+    "      },",
+    "      post: (options) => postServiceOrder(services, options),",
+    "      refuse: (result) => { showError(extractErrorMessage(result, 'Failed to save your services.')); },",
+    "      savesList: true",
+    "    });",
     "    promptAnswering = false;",
-    "    error.textContent = message;",
-    "    error.style.display = 'block';",
     "  }",
 
     "  async function keepCurrentSetup() {",
@@ -2035,143 +2114,115 @@ export function generateConfigSubtabScript(): string {
     "    if(result?.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "  }",
 
-    // Put the channels a reset cleared back as they were. The list is untouched, and the answer's panel and patch are what moved.
-    "  async function restoreSourceOrders(channelSources) {",
-    "    try {",
-    "      const r = await fetch('/config/channels/restore-sources', {",
+    // Put the channels a reset cleared back as they were, through the save queue. The list is untouched, and the answer's panel and patch are what moved.
+    "  function restoreSourceOrders(channelSources) {",
+    "    void queueSave({",
+    "      fail: (err) => {",
+    "        console.error('The channel orders failed to restore.', err);",
+    "        showToast('Failed to restore the channel orders: ' + err.message, 'error');",
+    "      },",
+    "      land: (result) => {",
+    "        applySavedServiceOrder(result);",
+    "        showToast(result.message, 'success');",
+    "      },",
+    "      post: (options) => fetch('/config/channels/restore-sources', {",
     "        body: JSON.stringify({ channelSources }),",
     "        headers: { 'Content-Type': 'application/json' },",
-    "        method: 'POST'",
-    "      });",
-    "      const result = await r.json();",
-    "      if(!result.success) {",
-    "        showToast(extractErrorMessage(result, 'Failed to restore the channel orders.'), 'error');",
-    "        return;",
-    "      }",
-    "      applySavedServiceOrder(result);",
-    "      showToast(result.message, 'success');",
-    "    } catch(err) {",
-    "      console.error('The channel orders failed to restore.', err);",
-    "      showToast('Failed to restore the channel orders: ' + err.message, 'error');",
-    "    }",
+    "        method: 'POST',",
+    "        ...options",
+    "      }).then((r) => r.json()),",
+    "      refuse: (result) => { showToast(extractErrorMessage(result, 'Failed to restore the channel orders.'), 'error'); }",
+    "    });",
     "  }",
 
-    // Clear every channel's own order, offering to put them back for as long as the toast shows. The page is the only place that knows an Undo was asked, so what each
-    // channel held lives in this closure and dies with the toast. The Undo takes the focus, since the button that started this has gone with its card.
-    "  async function resetSourceOrders() {",
-    "    try {",
-    "      const r = await fetch('/config/channels/reset-sources', { method: 'POST' });",
-    "      const result = await r.json();",
-    "      if(!result.success) {",
-    "        showToast(extractErrorMessage(result, 'Failed to reset the channel orders.'), 'error');",
-    "        return;",
-    "      }",
-    "      applySavedServiceOrder(result);",
-    "      const undo = (result.count > 0) ? { label: 'Undo', onclick: () => { void restoreSourceOrders(result.previous); } } : undefined;",
-    "      showToast(result.message, 'success', 10000, undo)?.querySelector('.toast-action')?.focus();",
-    "    } catch(err) {",
-    "      console.error('The channel orders failed to reset.', err);",
-    "      showToast('Failed to reset the channel orders: ' + err.message, 'error');",
-    "    }",
-    "  }",
-
-    /* A control of the tab that saves as it changes: the automatic-ranking switch, and each service's anchor. Its saves go one request at a time, as the list's do,
-     * because answers landing out of order would leave a control on whichever landed last. A change made while a save is out waits behind it, the newest per
-     * control alone, and goes once that save lands unless the server already holds it. A landing with a change waiting behind it records its panel and applies its
-     * patch, the panel held while the next save is out, since placing it would put a control back under the user's hand, so only the last landing places a panel
-     * and says what it saved. A refusal or a failed request says why and puts its control back, once, and the change waiting behind it on that control goes with
-     * it, because it was composed on top of the change that failed, while a change waiting on another control still goes in turn, the save out keeping the panel
-     * held until the last landing places one. While a save is out it holds the panel any other answer brings, and a page going sends each waiting change on a
-     * request that outlives it.
-     *
-     * Each control gives the route it posts to, the body a change posts, what a landing says, how a failure puts the control back, and the words a failure opens
-     * with.
+    /* Clear every channel's own order through the save queue, offering to put them back for as long as the toast shows. The page is the only place that knows an
+     * Undo was asked, so what each channel held lives in this closure and dies with the toast. The Undo takes the focus, since the button that started this goes
+     * with its card, but only while the focus still stands on that button or on nothing: a reset waiting behind another save lands later, and by then the user may
+     * be on another control. The focus is read before the answer's panel is placed, because placing it moves a focus off the button to the list.
      */
-    "  function createImmediateSave({ body, fail, failure, landed, url }) {",
-    "    const waiting = new Map();",
-    "    let out = false;",
-    "    const post = (key, value, keepalive = false) => fetch(url, {",
+    "  function resetSourceOrders() {",
+    "    void queueSave({",
+    "      fail: (err) => {",
+    "        console.error('The channel orders failed to reset.', err);",
+    "        showToast('Failed to reset the channel orders: ' + err.message, 'error');",
+    "      },",
+    "      land: (result) => {",
+    "        const focus = document.activeElement;",
+    "        const isFocusFree = !focus || (focus === document.body) || focus.matches('[data-click-action=\"" + ACTIONS.resetSourceOrders + "\"]');",
+    "        applySavedServiceOrder(result);",
+    "        const undo = (result.count > 0) ? { label: 'Undo', onclick: () => { restoreSourceOrders(result.previous); } } : undefined;",
+    "        const toast = showToast(result.message, 'success', 10000, undo);",
+    "        if(isFocusFree) toast?.querySelector('.toast-action')?.focus();",
+    "      },",
+    "      post: (options) => fetch('/config/channels/reset-sources', { method: 'POST', ...options }).then((r) => r.json()),",
+    "      refuse: (result) => { showToast(extractErrorMessage(result, 'Failed to reset the channel orders.'), 'error'); }",
+    "    });",
+    "  }",
+
+    /* A control of the tab that saves as it changes: the automatic-ranking switch, and each service's anchor. Its saves go through the save queue, as the list's
+     * do, because answers landing out of order would leave a control, or the panel, on whichever landed last. A change made while any save is out or waiting waits
+     * in the queue, the newest per key replacing its waiting one in its place, and a waiting change the server already holds once a save of its key lands is
+     * dropped. A landing with a change of its control still waiting behind it applies its record and its patch and says nothing, so the control's last landing says
+     * what it saved, and the queue places the panel once nothing is out or waiting. A refusal or a failed request says why, and the queue's rule for a save that
+     * does not go through does the rest: nothing waiting behind it goes, and the panel last accepted goes back, which puts the control back to what the server
+     * last answered. Entries of one control are told apart from every other kind by the route it posts to.
+     *
+     * Each control gives the route it posts to, the body a change posts, what a landing says, and the words a failure opens with.
+     */
+    "  function createImmediateSave({ body, failure, landed, url }) {",
+    "    const post = (key, value, options) => fetch(url, {",
     "      body: JSON.stringify(body(key, value)),",
     "      headers: { 'Content-Type': 'application/json' },",
-    "      keepalive,",
-    "      method: 'POST'",
+    "      method: 'POST',",
+    "      ...options",
     "    }).then((r) => r.json());",
 
-    "    async function send(key, value) {",
-    "      out = true;",
-    "      let message;",
-    "      try {",
-    "        const result = await post(key, value);",
-    "        if(result.success) {",
-    "          if(waiting.get(key) === value) waiting.delete(key);",
-    "          const [next] = waiting;",
-    "          if(next) {",
-    "            waiting.delete(next[0]);",
-    "            applySavedServiceOrder(result);",
-    "            void send(...next);",
-    "            return;",
-    "          }",
-    "          out = false;",
-    "          applySavedServiceOrder(result);",
-    "          showToast(landed(key, result), 'success');",
-    "          if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
-    "          return;",
-    "        }",
-    "        message = extractErrorMessage(result, failure + '.');",
-    "      } catch(err) {",
-    "        console.error(failure + '.', err);",
-    "        message = failure + ': ' + err.message;",
-    "      }",
-    "      waiting.delete(key);",
-    "      const [next] = waiting;",
-    "      out = Boolean(next);",
-    "      fail(value);",
-    "      showToast(message, 'error');",
-    "      if(next) {",
-    "        waiting.delete(next[0]);",
-    "        void send(...next);",
-    "      }",
+    "    function landSave(key, value, result) {",
+    "      const waiting = waitingSaveOf(url, key);",
+    "      if(waiting?.value === value) dropWaitingSave(waiting);",
+    "      applySavedServiceOrder(result);",
+    "      if(waitingSaveOf(url)) return;",
+    "      showToast(landed(key, result), 'success');",
+    "      if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "    }",
 
-    "    const saving = {",
-    "      isOut: () => out,",
+    "    return {",
     "      save: (key, value) => {",
-    "        if(out) {",
-    "          waiting.set(key, value);",
+    "        const waiting = waitingSaveOf(url, key);",
+    "        if(waiting) {",
+    "          waiting.value = value;",
     "          return;",
     "        }",
-    "        void send(key, value);",
-    "      },",
-    "      sendWaiting: () => {",
-    "        for(const [ key, value ] of waiting) void post(key, value, true);",
+    "        const entry = {",
+    "          fail: (err) => {",
+    "            console.error(failure + '.', err);",
+    "            showToast(failure + ': ' + err.message, 'error');",
+    "          },",
+    "          key,",
+    "          kind: url,",
+    "          land: (result) => landSave(key, entry.value, result),",
+    "          post: (options) => post(key, entry.value, options),",
+    "          refuse: (result) => { showToast(extractErrorMessage(result, failure + '.'), 'error'); },",
+    "          value",
+    "        };",
+    "        void queueSave(entry);",
     "      }",
     "    };",
-    "    immediateSaves.push(saving);",
-    "    return saving;",
     "  }",
 
-    // The automatic-ranking switch. A failure puts the box back to the choice last accepted, which is the other one, because a save only goes for a choice that
-    // differs from it, after placing any panel the save held.
+    // The automatic-ranking switch. A save that does not go through leaves the box to the panel the queue puts back, which holds the choice the server last
+    // answered with, whatever the change that failed asked for.
     "  const rankingSave = createImmediateSave({",
     "    body: (key, enabled) => ({ enabled }),",
-    "    fail: (enabled) => {",
-    "      releaseServicesPanel();",
-    "      const box = document.getElementById('automatic-ranking');",
-    "      if(box) box.checked = !enabled;",
-    "    },",
     "    failure: 'Failed to save automatic ranking',",
     "    landed: (key, result) => result.enabled ? 'Automatic ranking is on.' : 'Automatic ranking is off.',",
     "    url: '/config/automatic-ranking'",
     "  });",
 
-    // Each service's anchor, keyed by its tag. A failure puts back the panel last accepted, as a list save's does, which takes every anchor back to what the server
-    // holds, and while another service's save goes out behind it, that save's landing places the panel instead. A landing names the service by its row.
+    // Each service's anchor, keyed by its tag. A save that does not go through leaves every anchor to the panel the queue puts back, which reads each as the server
+    // last answered it. A landing names the service by its row.
     "  const anchorSave = createImmediateSave({",
     "    body: (service, anchored) => ({ anchored, service }),",
-    "    fail: () => {",
-    "      placeServicesPanel(acceptedServicesPanel);",
-    "      processServiceDisplays();",
-    "    },",
     "    failure: 'Failed to save the service anchor',",
     "    landed: (service, result) => {",
     "      const row = Array.from(servicesSection.querySelectorAll('.service-row')).find((next) => next.getAttribute('data-tag') === service);",
@@ -2705,7 +2756,7 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.resetAllToDefaults + "', () => resetAllToDefaults());",
     "  window.registerAction('" + ACTIONS.resetChannelField + "', (target) => resetChannelField(target.dataset.fieldId));",
     "  window.registerAction('" + ACTIONS.resetSetting + "', (target) => resetSetting(target.dataset.settingPath));",
-    "  window.registerAction('" + ACTIONS.resetSourceOrders + "', () => { void resetSourceOrders(); });",
+    "  window.registerAction('" + ACTIONS.resetSourceOrders + "', () => resetSourceOrders());",
     "  window.registerAction('" + ACTIONS.resetSourceRows + "', (target) => resetSourceRows(target));",
     "  window.registerAction('" + ACTIONS.resetTabToDefaults + "', (target) => resetTabToDefaults(target.dataset.tab));",
     "  window.registerAction('" + ACTIONS.revertChannel + "', (target) => revertChannel(target.dataset.channelKey));",
@@ -2715,7 +2766,7 @@ export function generateConfigSubtabScript(): string {
     "    sendSettlingOrder();",
     "    saveServiceOrder(servicesList.order(), ['first']);",
     "  });",
-    "  window.registerAction('" + ACTIONS.saveServicesPrompt + "', () => { void saveServicesPrompt(); });",
+    "  window.registerAction('" + ACTIONS.saveServicesPrompt + "', () => saveServicesPrompt());",
     "  window.registerAction('" + ACTIONS.selectServicePill + "', (target) => selectServicePill(target));",
     "  window.registerAction('" + ACTIONS.showAddChannelForm + "', () => { document.getElementById('add-channel-form').style.display = 'block'; });",
     "  window.registerAction('" + ACTIONS.showEditForm + "', (target) => showEditForm(target.dataset.channelKey));",
