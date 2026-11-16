@@ -3681,6 +3681,362 @@ describe("one save queue for every write that places the Services panel", () => 
     }
   });
 
+  /* With no list saved, a first Save My Order that does not go through leaves the rows as the user arranged them, because the panel last accepted is the one served
+   * with no list. The refusal answers UNKNOWN_SERVICE_MESSAGE, and a request that fails answers the held stub's error.
+   */
+  for(const { outcome, release, toast } of [
+    { outcome: "fails", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, SAVE),
+      toast: "Failed to save your services: The request failed." },
+    { outcome: "is refused", release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, SAVE, UNKNOWN_SERVICE_MESSAGE),
+      toast: UNKNOWN_SERVICE_MESSAGE }
+  ]) {
+
+    test("with no list saved, a first Save My Order that " + outcome + " says why once and leaves the ticks and the order in the rows with Save My Order offered, " +
+      "and a second press saves that list", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const [ first, second ] = offeredTags(ctx);
+
+      try {
+
+        setBox(ctx, first, true);
+        setBox(ctx, second, true);
+        press(ctx, second, "up");
+        holdRequests(ctx, [SAVE]);
+        clickIn(ctx, ".services-save");
+        await ctx.flushAsync();
+
+        assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the first save is out");
+
+        await release(ctx);
+
+        assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }], "the save says why, once");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "the rows keep the ticks and the order");
+        assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order still offered");
+        assert.deepEqual(ctx.evaluateJson("window.readSavedServiceOrder()"), [], "and the record still reads not chosen");
+
+        installFetchSpy(ctx);
+        answerListSaves(ctx);
+        clickIn(ctx, ".services-save");
+        await ctx.flushAsync();
+
+        assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "a second press saves the list the rows hold");
+      } finally {
+
+        await postJson(ctx, "/config/service-order", { services: [] });
+      }
+    });
+  }
+
+  test("with no list saved, a change made while the first Save My Order is out stays in the rows and the notice after the save fails, and the second press saves it",
+    async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const [ first, second ] = offeredTags(ctx);
+      const notice = (): string => ctx.evaluate(one(".service-leave-text") + ".textContent") as string;
+
+      // The notice counts from sets the row plants, as the notice's own rows do, so its words tell a recount for the rows from one taken before the change.
+      const sets = [ { count: 2, tags: [first] }, { count: 1, tags: [second] }, { count: 1, tags: [ "direct", first ] } ];
+
+      try {
+
+        ctx.evaluate(one(".service-leave-notice") + ".setAttribute('data-channel-tag-sets', " + JSON.stringify(JSON.stringify(sets)) + ");");
+        installSettleRig(ctx);
+        holdRequests(ctx, [SAVE]);
+        setBox(ctx, first, true);
+        clickIn(ctx, ".services-save");
+        await ctx.flushAsync();
+        setBox(ctx, second, true);
+
+        assert.equal(settleTimers(ctx), 1, "precondition: the change settles behind the first save");
+
+        await failHeld(ctx, SAVE);
+
+        assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save your services: The request failed.", type: "error" }], "the save says why, once");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the change made while the save was out stays in the rows");
+        assert.equal(notice(), "Every channel stays in your playlist and lineup with this list.", "and the notice counts what those rows leave out");
+
+        installFetchSpy(ctx);
+        answerListSaves(ctx);
+        clickIn(ctx, ".services-save");
+        await ctx.flushAsync();
+
+        assert.deepEqual(savedLists(ctx), [[ "direct", first, second ]], "the second press saves the list holding that change");
+      } finally {
+
+        await postJson(ctx, "/config/service-order", { services: [] });
+      }
+    });
+
+  test("with no list saved, a change settled into a list waiting behind the first Save My Order stays in the rows after that save fails", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [SAVE]);
+      setBox(ctx, first, true);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+      setBox(ctx, second, true);
+      runSettle(ctx);
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 1, "precondition: the settled list waits behind the first save");
+
+      await failHeld(ctx, SAVE);
+
+      assert.equal(settled(ctx).toasts.length, 1, "the failure says why once");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the rows keep the change");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+    } finally {
+
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved, a refused reset with the first Save My Order waiting behind it leaves the arrangement in the rows, and that save never goes", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+      setBox(ctx, first, true);
+      setBox(ctx, second, true);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, SAVE), 0, "precondition: the first save waits behind the reset");
+
+      await releaseHeld(ctx, RESET_SAVE, "The reset was refused.");
+
+      assert.equal(heldRequestCount(ctx, SAVE), 0, "the first save never goes");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the rows keep the arrangement");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved, a reset that lands places its panel around the ticks and the order the rows hold, and Save My Order saves them", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      setBox(ctx, first, true);
+      setBox(ctx, second, true);
+      press(ctx, second, "up");
+      markPanel(ctx);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.equal(panelStands(ctx), false, "the reset's landing places its panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "around the ticks and the order the rows held");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+
+      installFetchSpy(ctx);
+      answerListSaves(ctx);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "and Save My Order saves that list");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved and no change made, a reset that lands shows the arrangement its panel carries, a login recorded since among it", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const signedIn = rowsIn(ctx, "other").find((tag) => getProviderBySlug(tag));
+
+    assert.ok(signedIn !== undefined, "precondition: the catalog offers a provider service the page has not ranked");
+
+    try {
+
+      await giveOwnOrder(ctx);
+      markDomainAuth(getProviderBySlug(signedIn)!.signIn.stateKey);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), offeredServiceOrder(), "the rows take the panel's arrangement");
+      assert.equal(rowsIn(ctx, "ranked").includes(signedIn), true, "which ranks the service whose login was recorded");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+    }
+  });
+
+  test("with no list saved, a profile save that lands shows the profile's new service and keeps the ticks the rows hold", async () => {
+
+    await using ctx = await setupPageScripts();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+      ctx.evaluate("window.editUserProfile('queue-test');");
+      await ctx.flushAsync();
+      setBox(ctx, first, true);
+      setBox(ctx, second, true);
+
+      assert.equal(rowsIn(ctx, "other").includes("queueservice"), false, "precondition: the page's rows predate the profile's service");
+
+      ctx.evaluate("window.saveProfile(false);");
+      await ctx.flushAsync();
+
+      assert.equal(rowsIn(ctx, "other").includes("queueservice"), true, "the profile save's panel lands, with its new service offered");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "around the ticks the rows held");
+    } finally {
+
+      await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved, a first Save My Order that fails after a reset landed ahead of it places the reset's panel and keeps the ticks and the order", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await giveOwnOrder(ctx);
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+      clickIn(ctx, RESET);
+      await ctx.flushAsync();
+      setBox(ctx, first, true);
+      setBox(ctx, second, true);
+      press(ctx, second, "up");
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+      markPanel(ctx);
+      await releaseHeld(ctx, RESET_SAVE);
+
+      assert.equal(panelStands(ctx), true, "precondition: the reset's panel is held for the first save");
+
+      await failHeld(ctx, SAVE);
+
+      assert.equal(panelStands(ctx), false, "the failure places the reset's panel");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "under the ticks and the order the rows held");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+
+      installFetchSpy(ctx);
+      answerListSaves(ctx);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+
+      assert.deepEqual(savedLists(ctx), [[ "direct", second, first ]], "and a second press saves that list");
+    } finally {
+
+      await postJson(ctx, "/config/channels/reset-sources", {});
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
+  test("with no list saved, a first Save My Order that fails while a row is held leaves a reset's waiting panel for the hold's end, which places it and keeps the ticks",
+    async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const [ first, second ] = offeredTags(ctx);
+
+      try {
+
+        await giveOwnOrder(ctx);
+        installSettleRig(ctx);
+        installHoldRig(ctx);
+        holdRequests(ctx, [ SAVE, RESET_SAVE ]);
+        clickIn(ctx, RESET);
+        await ctx.flushAsync();
+        setBox(ctx, first, true);
+        setBox(ctx, second, true);
+        clickIn(ctx, ".services-save");
+        await ctx.flushAsync();
+        markPanel(ctx);
+        await releaseHeld(ctx, RESET_SAVE);
+        pickUp(ctx, first, rowTop(1));
+        await failHeld(ctx, SAVE);
+
+        assert.equal(panelStands(ctx), true, "precondition: the held row keeps the reset's panel waiting past the failure");
+
+        pointerEvent(ctx, "pointerup", rowTop(1));
+        await ctx.flushAsync();
+
+        assert.equal(panelStands(ctx), false, "the hold's end places the reset's panel");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "under the ticks the rows held");
+        assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+      } finally {
+
+        await postJson(ctx, "/config/channels/reset-sources", {});
+        await postJson(ctx, "/config/service-order", { services: [] });
+      }
+    });
+
+  test("with no list saved, a first Save My Order that fails after a profile save landed ahead of it shows the profile's new service and keeps the ticks", async () => {
+
+    const profileSave: HeldRequest = { method: "POST", urlEnd: "/config/profiles" };
+
+    await using ctx = await setupPageScripts();
+
+    const [ first, second ] = offeredTags(ctx);
+
+    try {
+
+      await postJson(ctx, "/config/profiles", QUEUE_PROFILE);
+      ctx.evaluate("window.editUserProfile('queue-test');");
+      await ctx.flushAsync();
+
+      assert.equal(rowsIn(ctx, "other").includes("queueservice"), false, "precondition: the page's rows predate the profile's service");
+
+      installSettleRig(ctx);
+      holdRequests(ctx, [ SAVE, profileSave ]);
+      ctx.evaluate("window.saveProfile(false);");
+      await ctx.flushAsync();
+      setBox(ctx, first, true);
+      setBox(ctx, second, true);
+      clickIn(ctx, ".services-save");
+      await ctx.flushAsync();
+      await releaseHeld(ctx, profileSave);
+
+      assert.equal(rowsIn(ctx, "other").includes("queueservice"), false, "precondition: the profile save's panel is held for the first save");
+
+      await failHeld(ctx, SAVE);
+
+      assert.equal(rowsIn(ctx, "other").includes("queueservice"), true, "the failure places the profile save's panel, with its new service offered");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "under the ticks the rows held");
+      assert.equal(ctx.evaluate(one(".services-save") + " !== null"), true, "with Save My Order offered");
+    } finally {
+
+      await fetch(ctx.urlFor("/config/profiles/queue-test"), { method: "DELETE" });
+      await postJson(ctx, "/config/service-order", { services: [] });
+    }
+  });
+
   test("a reset and the setup wizard's save discarded behind one failed save each say so, the reset in a toast and the wizard on its step", async () => {
 
     await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ , second, third ]) => {

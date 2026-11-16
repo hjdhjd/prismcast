@@ -1760,11 +1760,14 @@ export function generateConfigSubtabScript(): string {
      * saves. An empty record is the list a user has not chosen.
      */
     "  const servicesSection = document.querySelector('#channels-subtab-services .section');",
-    "  let savedServiceOrder = JSON.parse(servicesSection.querySelector('[data-service-order]').getAttribute('data-service-order'));",
+    "  const readPanelOrder = () => JSON.parse(servicesSection.querySelector('[data-service-order]').getAttribute('data-service-order'));",
+    "  let savedServiceOrder = readPanelOrder();",
 
-    // The panel the server last answered, which a save that does not land puts back, and whether the rows are standing in its place until it can be placed.
+    // The panel the server last answered, which a save that does not land puts back once a list is saved, whether the rows are standing in its place until it
+    // can be placed, and whether the rows hold ticks or an order the user made while no list is saved, which no save has carried.
     "  let acceptedServicesPanel = servicesSection.innerHTML;",
     "  let isPanelHeld = false;",
+    "  let hasUnsavedArrangement = false;",
 
     /* Place a panel the server rendered and keep the focus on the control it was on: the same control of the same service, with a grip whose row has left the
      * ranked list its box, or the control of the same id, which the automatic-ranking switch is. A focus on a control the new panel does not hold, Save My Order or
@@ -1776,6 +1779,12 @@ export function generateConfigSubtabScript(): string {
      * waiting, the html only becomes the accepted panel and the rows stand. With a landing to come that landing places its own panel, and with none the save
      * queue places the accepted one as it drains, or the hold's end does.
      *
+     * While no list is saved, a panel that itself carries none lands around the ticks and the order the user has made: the new rows take the arrangement the
+     * rows held before the focus and the glide read them, and the notice recounts for it. A reset, an Undo or a profile write therefore brings what it changed
+     * and leaves an arrangement only Save My Order can save, however its panel comes to be placed, at its landing, at a hold's end or after a save that failed.
+     * Rows the user has not touched take the panel's own arrangement, which follows the logins the server has recorded since, and a panel carrying a list ends
+     * the unsaved arrangement, because the server then holds the list to show.
+     *
      * A panel carries the own-order count of its own render, which a panel a hold kept, or one put back after a failed save, can carry behind a count the page has
      * applied since, so the channel table writes the newest count over it as it lands.
      */
@@ -1783,12 +1792,15 @@ export function generateConfigSubtabScript(): string {
     "    acceptedServicesPanel = html;",
     "    isPanelHeld = isRowHeld || Boolean(settlingOrder) || isSavePending();",
     "    if(isPanelHeld) return;",
+    "    const kept = hasUnsavedArrangement ? servicesList.order() : null;",
     "    const active = servicesSection.contains(document.activeElement) ? document.activeElement : null;",
     "    const tag = active?.closest('.service-row')?.getAttribute('data-tag');",
     "    const control = active?.getAttribute('data-service-control');",
     "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    servicesSection.innerHTML = html;",
+    "    hasUnsavedArrangement &&= (readPanelOrder().length === 0);",
+    "    if(hasUnsavedArrangement) { servicesList.show(kept); recountLeaveNotice(servicesSection, servicesList.order()); }",
     "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
     "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
@@ -1852,10 +1864,10 @@ export function generateConfigSubtabScript(): string {
      * and a throw while applying one is reported as itself, because the save it answers has settled.
      *
      * A save that does not go through ends everything behind it, because the changes waiting were made on a tab showing that save as done, and which of them
-     * still stands on what the server holds is not the page's to tell: nothing waiting is sent, a settling list is dropped with its timer, and where the tab
-     * showed a change ahead of the server it goes back to the panel last accepted, which holds every control as the server last answered it. The save says
-     * why, and then each kind it discarded says once, through its own failed-request words, that an earlier save failed. An entry that merges with nothing
-     * always says so itself, because its caller's surface waits on it.
+     * still stands on what the server holds is not the page's to tell: nothing waiting is sent, a settling list is dropped with its timer, and once a list is
+     * saved, where the tab showed a change ahead of the server it goes back to the panel last accepted, which holds every control as the server last answered
+     * it. The save says why, and then each kind it discarded says once, through its own failed-request words, that an earlier save failed. An entry that
+     * merges with nothing always says so itself, because its caller's surface waits on it.
      */
     "  let waitingSaves = [];",
     "  let outSave = null;",
@@ -1897,9 +1909,12 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     // End the queue behind a save that did not go through, as the comment above the queue states. Every entry behind it leaves the queue before any failure
-    // runs, so the put-back that ends this finds nothing waiting to hold the panel for. The put-back runs only when the save, or something it discarded, was a
-    // change the tab shows ahead of the server: a list, a control or a settling list. Any other failure only releases a panel a hold kept, because with no list
-    // saved the rows may hold an arrangement no save has carried yet, and a put-back would discard it.
+    // runs, so the put-back that ends this finds nothing waiting to hold the panel for. The put-back runs only once a list is saved, and only when the save, or
+    // something it discarded, was a change the tab shows ahead of the server: a list, a control or a settling list. Every other failure only releases a panel a
+    // hold kept, for one reason: the panel last accepted then holds nothing the rows should go back to, because a failure carrying no change leaves them on the
+    // list the server holds, and while no list is saved the server holds none, so a put-back could only discard an arrangement no save has carried, the one a
+    // failed first save sent among them. A panel an earlier landing left waiting for the failed save still lands at that release, around the arrangement, as
+    // any panel placed while no list is saved does.
     "  function endSavesBehind(entry, outcome) {",
     "    const discarded = waitingSaves;",
     "    const isListSettling = Boolean(settlingOrder);",
@@ -1915,7 +1930,7 @@ export function generateConfigSubtabScript(): string {
     "      behind.resolveLanding();",
     "    }",
     "    if(isListSettling && !spoken.has('list')) applyOutcome(() => failServiceOrder(reason));",
-    "    if(!entry.kind && !isListSettling && !discarded.some((behind) => behind.kind)) return releaseServicesPanel();",
+    "    if((savedServiceOrder.length === 0) || (!entry.kind && !isListSettling && !discarded.some((behind) => behind.kind))) return releaseServicesPanel();",
     "    placeServicesPanel(acceptedServicesPanel);",
     "    processServiceDisplays();",
     "  }",
@@ -1956,9 +1971,9 @@ export function generateConfigSubtabScript(): string {
      * last. A list sent while one waits replaces the waiting list in its place, so only the newest list goes next, however many saves are out ahead of it, and the
      * kinds of change it covers gather on it. A landing applies its record and its patch, and while a list waits behind it or one is settling, its changes go on
      * to that list and its toast waits, so the last landing of the run says what its strongest change asks of the user. The panel is the queue's to place, and so
-     * is a save that does not go through: the list says why, and the queue puts back the panel last accepted, so the next change starts from that list rather
-     * than carrying the one that failed. During a hold that panel waits for the hold's end, and a drop in that hold is a new change, composed from what the rows
-     * show.
+     * is a save that does not go through: the list says why, and once a list is saved the queue puts back the panel last accepted, so the next change starts from
+     * that list rather than carrying the one that failed, while with none saved the rows keep their arrangement for Save My Order to send again. During a hold
+     * that panel waits for the hold's end, and a drop in that hold is a new change, composed from what the rows show.
      */
     "  function saveServiceOrder(services, changes) {",
     "    const waiting = waitingSaveOf('list');",
@@ -2051,13 +2066,15 @@ export function generateConfigSubtabScript(): string {
 
     // The Services tab's list. With no list saved a change saves nothing and recounts the notice, until Save My Order is pressed. Once that save is out or waiting the
     // answer's panel is coming, and it would discard a change made meanwhile, so such a change settles behind it as any other does, while any other save out, a reset
-    // among them, leaves the list unsaved. A press stops a settling list's timer and the hold's end starts it again, and with nothing settling and no save out or
+    // among them, leaves the list unsaved. A change settling behind that first save still recounts the notice, because a save that fails leaves the rows, that
+    // change among them, under the notice. A press stops a settling list's timer and the hold's end starts it again, and with nothing settling and no save out or
     // waiting, that end places the panel the hold kept waiting.
     "  const servicesList = createServiceList(servicesSection, {",
     "    onChange: (change, services) => {",
-    "      if((savedServiceOrder.length === 0) && !isListSavePending()) {",
+    "      if(savedServiceOrder.length === 0) {",
+    "        hasUnsavedArrangement = true;",
     "        recountLeaveNotice(servicesSection, services);",
-    "        return;",
+    "        if(!isListSavePending()) return;",
     "      }",
     "      settleServiceOrder(services, change);",
     "    },",
