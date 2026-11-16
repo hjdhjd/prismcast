@@ -655,6 +655,35 @@ describe("lockVolumeProperties", () => {
     assert.deepEqual(stub.calls[0]?.args, ["selectFirstVideo"], "selector type forwarded");
   });
 
+  test("holds the video unmuted at full volume from its install on, whatever the page writes after", async () => {
+
+    /* A player can mute the video between PrismCast's unmute and the lock, so the install writes the locked state onto the element itself, every later write
+     * lands on that state, and a read answers the element's real state rather than a fixed one, which is what lets the playback monitor see a mute at all.
+     */
+    const callback = await captureCallback<(type: string) => void>((context) => lockVolumeProperties(context, "selectFirstVideo"));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const element = elementOf(window, "v");
+      const video = element as unknown as HTMLVideoElement;
+      const real = (name: "muted" | "volume"): unknown => Object.getOwnPropertyDescriptor(window.HTMLMediaElement.prototype, name)?.get?.call(video);
+
+      seedVideoSelector(window, element);
+      video.muted = true;
+      video.volume = 0.5;
+
+      callback("selectFirstVideo");
+
+      assert.deepEqual([ real("muted"), real("volume") ], [ false, 1 ], "the install unmutes the element itself at full volume");
+
+      video.muted = true;
+      video.volume = 0.2;
+
+      assert.deepEqual([ real("muted"), real("volume") ], [ false, 1 ], "a later mute or volume change lands on the locked state");
+      assert.deepEqual([ video.muted, video.volume ], [ false, 1 ], "and a read answers the element's real state");
+    });
+  });
+
   test("absorbs evaluate errors silently (the warn-and-continue contract)", async () => {
 
     // Negative test: lockVolumeProperties is non-critical to stream function. Errors are logged at warn level but the helper resolves normally so the caller can

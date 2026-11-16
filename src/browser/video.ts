@@ -1048,8 +1048,10 @@ export async function applyVideoStyles(context: Frame | Page, selectorType: Vide
  * Locks the volume properties on the video element to prevent the site's JavaScript from muting our stream. Some sites (like France24) aggressively mute videos
  * or lower volume in response to various events. They may reset volume on play, on focus, on visibility change, or on a timer.
  *
- * This function uses Object.defineProperty to intercept property access, making it impossible for site JavaScript to change muted or volume values. The property
- * descriptors are set to configurable: true so the browser can still access the underlying values for playback.
+ * This function uses Object.defineProperty to hold the element unmuted at full volume. Installing the lock writes that state through the element's own accessors,
+ * because a player can mute the video between PrismCast's unmute and the lock, and every later write, the site's and PrismCast's alike, lands on that state
+ * again. The overrides read the element's real state rather than a fixed answer, so the playback monitor sees what the capture hears. The property descriptors
+ * are set to configurable: true so the browser can still access the underlying values for playback.
  *
  * The function is safe to call more than once - a __volumeLocked flag on the video element prevents applying the lock multiple times.
  * @param context - The frame or page containing the video element.
@@ -1070,31 +1072,45 @@ export async function lockVolumeProperties(context: Frame | Page, selectorType: 
         return;
       }
 
-      // Override the muted property to always return false and ignore attempts to set it. This prevents site JavaScript from muting the video.
+      // The element's own accessors, which the overrides below read and write through.
+      const muted = Object.getOwnPropertyDescriptor(window.HTMLMediaElement.prototype, "muted");
+      const volume = Object.getOwnPropertyDescriptor(window.HTMLMediaElement.prototype, "volume");
+
+      // Writes the locked state, unmuted at full volume, onto the element itself.
+      const hold = (): void => {
+
+        muted?.set?.call(video, false);
+        volume?.set?.call(video, 1);
+      };
+
+      // The install writes the locked state at once, because a player that muted the video before the lock ran would otherwise stay muted behind it.
+      hold();
+
+      // Override the muted property so every write, a mute included, lands on the locked state, while a read answers the element's real state.
       Object.defineProperty(video, "muted", {
 
         configurable: true,
         get: function(): boolean {
 
-          return false;
+          return Boolean(muted?.get?.call(video));
         },
         set: function(): void {
 
-          // Ignore attempts to mute. The setter does nothing, so any code setting video.muted = true has no effect.
+          hold();
         }
       });
 
-      // Override the volume property to always return 1 (full volume) and ignore attempts to change it.
+      // Override the volume property the same way, so every volume change lands on full volume.
       Object.defineProperty(video, "volume", {
 
         configurable: true,
         get: function(): number {
 
-          return 1;
+          return Number(volume?.get?.call(video));
         },
         set: function(): void {
 
-          // Ignore attempts to change volume. The setter does nothing, so any code setting video.volume = 0.5 has no effect.
+          hold();
         }
       });
 
