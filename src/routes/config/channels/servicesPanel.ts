@@ -43,15 +43,51 @@ const RANKING_HINT = "PrismCast orders each channel's sources by how reliably th
 const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
 
 /**
- * The visible channels holding one set of service tags, which is what the leave notice recounts from as boxes change.
+ * The channels holding one set of service tags: the visible ones for the leave notice, which recounts from them as boxes change, and the enabled ones for each row's
+ * channel count.
  */
 export interface ChannelTagSet {
 
-  // How many visible channels hold this set.
+  // How many of those channels hold this set.
   readonly count: number;
 
   // The tags the service list ranks those channels' sources under, each source not switched off counting.
   readonly tags: readonly string[];
+}
+
+/**
+ * Reads the channels a caller counts by the set of service tags each holds, the one pass the leave notice and each row's channel count read. The notice counts the
+ * visible channels, because it says what a list takes out of the playlist. A row counts every enabled channel, because a saved list hides the channels held only by
+ * services it leaves off, which are the very ones a row in Other Services is read for.
+ * @param listing - The channel listing.
+ * @param isCounted - Which of its channels count.
+ * @returns Each set of tags with how many counted channels hold it.
+ */
+function readChannelTagSets(listing: readonly ChannelListingEntry[], isCounted: (entry: ChannelListingEntry) => boolean): ChannelTagSet[] {
+
+  const sets = new Map<string, { count: number; tags: string[] }>();
+
+  for(const entry of listing) {
+
+    if(!isCounted(entry)) {
+
+      continue;
+    }
+
+    const tags = getChannelServiceTags(entry.key).toSorted();
+    const id = tags.join("\n");
+    const set = sets.get(id);
+
+    if(set) {
+
+      set.count++;
+    } else {
+
+      sets.set(id, { count: 1, tags });
+    }
+  }
+
+  return Array.from(sets.values());
 }
 
 /**
@@ -85,16 +121,18 @@ export function offeredServiceOrder(): string[] {
  * box still takes it off the list.
  * @param options - The row's options.
  * @param options.anchored - Whether the service is anchored, absent on a surface that offers no anchor.
+ * @param options.channels - How many enabled channels hold a source on the service that is not switched off.
  * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
  * @param options.info - What the service list knows of the service, absent for a tag it does not know.
  * @param options.rank - The row's rank, absent for a row in Other Services.
  * @param options.tag - The service tag.
  * @returns The row's HTML.
  */
-function renderServiceRow({ anchored, idPrefix, info, rank, tag }: { anchored?: boolean; idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined;
-  rank?: number; tag: string;
+function renderServiceRow({ anchored, channels, idPrefix, info, rank, tag }: { anchored?: boolean; channels: number; idPrefix: string;
+  info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
 }): string {
 
+  const channelCount = (channels === 0) ? "No channels" : String(channels) + ((channels === 1) ? " channel" : " channels");
   const name = info?.displayName ?? tag;
   const safeName = escapeHtml(name);
   const id = escapeHtml(idPrefix + "-" + tag);
@@ -118,6 +156,10 @@ function renderServiceRow({ anchored, idPrefix, info, rank, tag }: { anchored?: 
     ...(isDirect ? ["<span class=\"service-note\">" + escapeHtml(DIRECT_NOTE) + "</span>"] : []),
     "</label>",
 
+    // How many enabled channels the service carries, whatever the saved list leaves out, so a row in Other Services says what the service holds before its box is
+    // checked. A channel several services carry counts on each of them.
+    "<span class=\"service-count\">" + channelCount + "</span>",
+
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
     ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
     "</li>"
@@ -131,18 +173,30 @@ function renderServiceRow({ anchored, idPrefix, info, rank, tag }: { anchored?: 
  * @param options - The list's options.
  * @param options.idPrefix - What each box's id starts with.
  * @param options.isAnchored - Reads whether a service is anchored, absent on a surface that offers no anchor.
+ * @param options.listing - The channel listing each row's channel count reads, which a caller already holding one passes.
  * @param options.order - The service tags to rank.
  * @returns The list's HTML.
  */
-export function generateServiceList({ idPrefix, isAnchored, order }: { readonly idPrefix: string; readonly isAnchored?: (tag: string) => boolean;
-  readonly order: readonly string[];
+export function generateServiceList({ idPrefix, isAnchored, listing = getChannelListing(), order }: { readonly idPrefix: string;
+  readonly isAnchored?: (tag: string) => boolean; readonly listing?: readonly ChannelListingEntry[]; readonly order: readonly string[];
 }): string {
+
+  const channels = new Map<string, number>();
+
+  for(const { count, tags } of readChannelTagSets(listing, ({ enabled }) => enabled)) {
+
+    for(const tag of tags) {
+
+      channels.set(tag, (channels.get(tag) ?? 0) + count);
+    }
+  }
 
   const infoByTag = getServiceMeta();
   const ranked = order.includes("direct") ? order : [ "direct", ...order ];
-  const rows = ranked.map((tag, index) => renderServiceRow({ anchored: isAnchored?.(tag), idPrefix, info: infoByTag.get(tag), rank: index + 1, tag }));
-  const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag))
-    .map((info) => renderServiceRow({ anchored: isAnchored?.(info.tag), idPrefix, info, tag: info.tag }));
+  const row = (tag: string, rank?: number): string => renderServiceRow({ anchored: isAnchored?.(tag), channels: channels.get(tag) ?? 0, idPrefix,
+    info: infoByTag.get(tag), rank, tag });
+  const rows = ranked.map((tag, index) => row(tag, index + 1));
+  const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map(({ tag }) => row(tag));
 
   return [
     "<ol class=\"service-list-ranked\">" + rows.join("") + "</ol>",
@@ -215,29 +269,7 @@ export function generateLeaveNotice({ listing = getChannelListing(), order = off
   readonly order?: readonly string[];
 } = {}): string {
 
-  const sets = new Map<string, { count: number; tags: string[] }>();
-
-  for(const entry of listing) {
-
-    if(!isVisibleChannel(entry)) {
-
-      continue;
-    }
-
-    const tags = getChannelServiceTags(entry.key).toSorted();
-    const id = tags.join("\n");
-    const set = sets.get(id);
-
-    if(set) {
-
-      set.count++;
-    } else {
-
-      sets.set(id, { count: 1, tags });
-    }
-  }
-
-  const tagSets = Array.from(sets.values());
+  const tagSets = readChannelTagSets(listing, isVisibleChannel);
   const label = leaveNoticeLabel({ chosen: getServiceOrder().length > 0, services: order, sets: tagSets });
 
   return "<p class=\"service-leave-notice\" role=\"status\" data-channel-tag-sets=\"" + escapeHtml(JSON.stringify(tagSets)) + "\"" + ((label === "") ? " hidden" : "") +
@@ -400,6 +432,7 @@ export function generateUpgradePromptModal(): string {
   }
 
   const chosen = getServiceOrder().length > 0;
+  const listing = getChannelListing();
   const order = offeredServiceOrder();
 
   return generateWizardModal({
@@ -412,8 +445,8 @@ export function generateUpgradePromptModal(): string {
       "<p class=\"services-intro\">Any service choices you had set for individual channels were reset so you can set this up with the new order in view.</p>",
       "<p class=\"service-list-hint\">" + (chosen ? "These are the services you had selected, with Channel Website first and the rest alphabetical." :
         NOT_CHOSEN_LIST_NOTE) + "</p>",
-      generateServiceList({ idPrefix: "prompt", order }),
-      generateLeaveNotice({ order }),
+      generateServiceList({ idPrefix: "prompt", listing, order }),
+      generateLeaveNotice({ listing, order }),
       "<p class=\"service-list-hint\">" + (chosen ?
         "Keeping your current setup keeps the services and order shown when this opened. You can change them any time on the Services tab." :
         "Keeping your current setup changes nothing: every channel stays in your playlist and lineup and tunes as it does today, without falling back to another " +
@@ -459,7 +492,7 @@ export function generateServicesPanel(): string {
     ] : []),
 
     // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes.
-    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), order }),
+    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), listing, order }),
     ...(notSaved ? [
       generateLeaveNotice({ listing, order }),
       "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"

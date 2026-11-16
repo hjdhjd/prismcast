@@ -883,6 +883,7 @@ export function generateLandingPageStyles(): string {
     ".service-grip:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
     ".service-row-lifted .service-grip { cursor: grabbing; }",
     ".service-rank { flex-shrink: 0; width: 22px; font-size: 13px; font-weight: 600; text-align: right; color: var(--text-secondary); }",
+    ".service-count { flex-shrink: 0; font-size: 12px; white-space: nowrap; color: var(--text-muted); }",
     ".service-box { flex-shrink: 0; width: 18px; height: 18px; margin: 0; }",
 
     // The anchor toggle, on a ranked service row and on a source row. Its box lies over the icon, so the box takes the press and the focus while the icon shows the

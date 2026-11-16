@@ -520,6 +520,54 @@ describe("the Services tab as the server serves it", () => {
     }
   });
 
+  test("each row says how many enabled channels its service carries, none, one or several, a saved list that hides them changing nothing", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const profile = { domains: { "count.example.test": { profile: "count-test", service: "CountService", serviceTag: "countservice" } }, key: "count-test",
+      profile: { description: "A profile.", extends: "fullscreenApi", summary: "A profile." } };
+    const countOf = (tag: string): string | undefined => new RegExp("data-tag=\"" + tag + "\".*?<span class=\"service-count\">([^<]*)</span>")
+      .exec(generateServiceList({ idPrefix: "count", order: offeredServiceOrder() }))?.[1];
+
+    try {
+
+      await postJson(ctx, "/config/profiles", profile);
+
+      assert.equal(countOf("countservice"), "No channels", "a service no channel holds a source on says so");
+
+      await mutateChannels((data) => {
+
+        data.channels["count-one"] = { name: "Count One", url: "https://count.example.test/one" };
+      });
+
+      assert.equal(countOf("countservice"), "1 channel", "one channel reads in the singular");
+
+      await mutateChannels((data) => {
+
+        data.channels["count-two"] = { name: "Count Two", url: "https://count.example.test/two" };
+      });
+
+      assert.equal(countOf("countservice"), "2 channels", "and several in the plural");
+
+      setServiceOrder(["direct"]);
+
+      assert.equal(countOf("countservice"), "2 channels", "a saved list leaving the service off hides its channels and still counts them on its row");
+
+      const list = generateServiceList({ idPrefix: "count", order: offeredServiceOrder() });
+
+      assert.equal(list.split("class=\"service-count\"").length, list.split("class=\"service-row\"").length, "every row carries its count, ranked or not");
+    } finally {
+
+      setServiceOrder([]);
+      await mutateChannels((data) => {
+
+        delete data.channels["count-one"];
+        delete data.channels["count-two"];
+      });
+      await fetch(ctx.urlFor("/config/profiles/count-test"), { method: "DELETE" });
+    }
+  });
+
   test("the examples are the visible channels with the longest order, ties by name, each naming its walk, and with no list the head alone", async () => {
 
     await withSavedList((tags) => [ "direct", ...tags ], (ctx) => {
