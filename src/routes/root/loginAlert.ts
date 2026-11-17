@@ -17,6 +17,7 @@ import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
 import { readListedDomainChannels } from "../../config/userChannels.ts";
+import { resolveSiteIcon } from "../../config/profiles.ts";
 import { serviceDisplaySpan } from "../components.ts";
 
 /* The login alert names each service the user needs to log in to again: a sign-in record, a provider's or a row's, whose state key the health store reads as
@@ -78,7 +79,7 @@ interface ServiceDisplay {
   // then shows the name alone.
   readonly domain?: string;
 
-  // The icon the service declares, which the page tries before the icons its domain derives; absent when it declares none.
+  // The icon the service or the site declares, which the page tries before the icons its domain derives; absent when it declares none.
   readonly iconUrl?: string;
 
   // The name the alert shows: the service's Service Setup name, or its sign-in record's name when the service list has none.
@@ -249,7 +250,9 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
       if(listed.has(domain)) {
 
-        entries.push({ ...asked, domain, name: getServiceDisplayName("https://" + domain + "/") });
+        const page = "https://" + domain + "/";
+
+        entries.push({ ...asked, domain, iconUrl: resolveSiteIcon(page), name: getServiceDisplayName(page) });
       }
 
       continue;

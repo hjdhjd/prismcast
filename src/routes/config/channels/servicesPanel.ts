@@ -8,7 +8,7 @@
  * list's icons.
  */
 import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources } from "../../../config/services.ts";
+  getSourceLabel, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources, resolveSourceIcon } from "../../../config/services.ts";
 import { generateAnchorToggle, generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
@@ -380,9 +380,10 @@ function renderSourceLoginRow({ canonicalKey, info, source }: { canonicalKey: st
   const target = getSignIn(source.tag) ? "data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(source.tag) + "\"" :
     "data-click-action=\"" + ACTIONS.startSourceLogin + "\" data-url=\"" + escapeHtml(getResolvedChannel(source.key)?.url ?? "") + "\"";
   const buttonClass = (status === "verified") ? "btn-secondary" : "btn-primary";
+  const icon = resolveSourceIcon(source.key, info);
 
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
-    serviceDisplaySpan(source.label, info?.domain ?? getAuthDomainForChannel(source.key), info?.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
+    serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
     "\">" + SOURCE_LOGIN_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
     " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-channel-key=\"" + escapeHtml(canonicalKey) + "\" data-click-close-dropdown " + target +
     ">" + ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";

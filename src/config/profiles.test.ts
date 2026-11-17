@@ -9,9 +9,10 @@
  * bucket in input order, and fresh arrays that leave the input untouched.
  */
 import { categorizeProfiles, getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveLoginPage, resolveProfile,
-  validateProfiles } from "./profiles.ts";
+  resolveSiteIcon, validateProfiles } from "./profiles.ts";
 import { describe, test } from "node:test";
 import { DEFAULT_SITE_PROFILE } from "./sites.ts";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import { PROFILE_CATEGORIES } from "../types/index.ts";
 import type { ProfileInfo } from "./profiles.ts";
 import assert from "node:assert/strict";
@@ -213,6 +214,80 @@ describe("resolveLoginPage", () => {
         await mutateProfiles((data) => {
 
           Reflect.deleteProperty(data.domains, "www.hulu.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+});
+
+describe("resolveSiteIcon", () => {
+
+  test("answers the icon a builtin row declares for the URL's domain", () => {
+
+    const iconUrl = DOMAIN_CONFIG["nbc.com"]?.iconUrl;
+
+    assert.ok(iconUrl, "precondition: NBC's site row declares an icon");
+    assert.equal(resolveSiteIcon("https://www.nbc.com/live"), iconUrl);
+  });
+
+  test("answers no icon when the URL's row declares none, and when no row matches", () => {
+
+    assert.equal(DOMAIN_CONFIG["espn.com"]?.iconUrl, undefined, "precondition: ESPN's site row declares no icon");
+    assert.equal(resolveSiteIcon("https://www.espn.com/watch"), undefined, "a row with no icon leaves the page to derive one");
+    assert.equal(resolveSiteIcon("https://example.example/live"), undefined, "and so does a URL no row matches");
+  });
+
+  test("answers a user mapping's own icon ahead of the builtin row's, and on a site no builtin row knows", async () => {
+
+    // The mappings land through the user profile store on a data directory of their own, as a user's saved mappings would, and leave with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.nbc.com"] = { iconUrl: "https://www.nbc.com/mapped-icon.png", profile: "dynamic" };
+          data.domains["example.example"] = { iconUrl: "https://example.example/icon.png", profile: "staticPage" };
+        });
+
+        assert.equal(resolveSiteIcon("https://www.nbc.com/live"), "https://www.nbc.com/mapped-icon.png", "the mapping's own icon wins");
+        assert.equal(resolveSiteIcon("https://example.example/live"), "https://example.example/icon.png", "and a site of the user's own carries its mapping's icon");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.nbc.com");
+          Reflect.deleteProperty(data.domains, "example.example");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+
+  test("answers the builtin row's icon under a user mapping that declares none", async () => {
+
+    // The mapping lands through the user profile store on a data directory of its own, as a user's saved mapping would, and leaves with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.nbc.com"] = { profile: "standard", service: "Mapped NBC" };
+        });
+
+        assert.equal(getDomainConfig("https://www.nbc.com/live")?.service, "Mapped NBC", "the domain lookup answers the user mapping");
+        assert.equal(resolveSiteIcon("https://www.nbc.com/live"), DOMAIN_CONFIG["nbc.com"]?.iconUrl, "while the icon is the builtin row's");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.nbc.com");
         });
         initializeDataDir(os.tmpdir());
       }

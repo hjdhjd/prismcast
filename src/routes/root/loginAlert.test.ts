@@ -174,13 +174,14 @@ describe("collectLoginAlerts", () => {
     assert.deepEqual(collectLoginAlerts(), []);
   });
 
-  test("lists a site no provider owns whose domain needs login while a channel lists a source there, named and drawn by its domain", () => {
+  test("lists a site no provider owns whose domain needs login while a channel lists a source there, named by its domain and drawn by its site row's icon", () => {
 
     // USA Network's channel website carries no provider, and catalog channels list their own site there under Channel Website, which every list enables.
     markDomainAuthRequired(SITE_DOMAIN);
     setServiceOrder(["hulu"]);
 
-    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, name: "USA Network" }], "the site is named by its domain's service name");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
+      "the site is named by its domain's service name and drawn by the icon its site row declares");
   });
 
   test("omits a site no record holds once no channel lists a source on its domain under a tag the running list enables", () => {
@@ -211,7 +212,8 @@ describe("collectLoginAlerts", () => {
         markDomainAuthRequired("tagged-site.test");
         setServiceOrder([ "hulu", "taggedsite" ]);
 
-        assert.deepEqual(collectLoginAlerts(), [{ domain: "tagged-site.test", name: "Tagged Site" }], "the site is named while the list enables its tag");
+        assert.deepEqual(collectLoginAlerts(), [{ domain: "tagged-site.test", iconUrl: undefined, name: "Tagged Site" }],
+          "the site is named while the list enables its tag, with no icon a mapping declares");
 
         setServiceOrder(["hulu"]);
 
@@ -259,7 +261,7 @@ describe("collectLoginAlerts", () => {
 
     markDomainAuthRequired(SITE_DOMAIN, "zipCode");
 
-    assert.deepEqual(collectLoginAlerts(), [{ ask: "zipCode", domain: SITE_DOMAIN, name: "USA Network" }]);
+    assert.deepEqual(collectLoginAlerts(), [{ ask: "zipCode", domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }]);
   });
 });
 
@@ -752,7 +754,8 @@ describe("an automatic login's stop", () => {
 
     markDomainAuthRequired(SITE_DOMAIN);
 
-    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, name: "USA Network" }], "and its flag's row carries no stop");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
+      "and its flag's row carries no stop");
   });
 });
 

@@ -8,5 +8,6 @@ import { directvSignIn } from "./signIn.ts";
 // The builtin site rows whose service is DirecTV Stream, which the providers' registry composes into the builtin site table.
 export const directvSites: Readonly<Record<string, BuiltinDomainConfig>> = {
 
-  "stream.directv.com": { loginUrl: directvSignIn.startPage, profile: "directvStream", service: "DirecTV Stream", serviceTag: "directv" }
+  "stream.directv.com": { iconUrl: "https://stream.directv.com/favicon.ico", loginUrl: directvSignIn.startPage, profile: "directvStream", service: "DirecTV Stream",
+    serviceTag: "directv" }
 };

@@ -15,7 +15,7 @@ import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildService
   getServiceOrder, getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
   hasPredefinedSuffix, isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceAnchored,
   isServiceTagEnabled, isServiceVariant, isSourceAnchored, listChannelSources, mutateServiceAnchor, mutateServiceOrder, placeAnchored, rankListedSources,
-  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, resolveSourceIcon, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
   wouldBeCustomSource } from "./services.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } from "../types/index.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
@@ -26,6 +26,7 @@ import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDeli
 import { recordSourceFailure, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import type { ChannelsFileData } from "./userChannels.ts";
 import type { ConfigStore } from "./index.ts";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { SourceRead } from "./health.ts";
@@ -490,6 +491,34 @@ describe("getAuthDomainForChannel", () => {
   test("returns empty string for an unknown channel key", () => {
 
     assert.equal(getAuthDomainForChannel("definitely-not-a-real-channel"), "");
+  });
+});
+
+describe("resolveSourceIcon", () => {
+
+  test("draws a channel's own website from its channel's domain and the icon that site's row declares", () => {
+
+    // The abc key is ABC's own website, a source whose service, Channel Website, carries no domain or icon of its own.
+    const domain = getAuthDomainForChannel("abc");
+    const iconUrl = DOMAIN_CONFIG["abc.com"]?.iconUrl;
+
+    assert.equal(domain, "abc.com", "precondition: the abc key is ABC's own website");
+    assert.ok(iconUrl, "precondition: ABC's site row declares an icon");
+    assert.deepEqual(resolveSourceIcon("abc", {}), { domain, iconUrl }, "a service carrying neither takes the channel's domain and its site's icon");
+    assert.deepEqual(resolveSourceIcon("abc"), { domain, iconUrl }, "and so does a source whose service the list does not carry");
+  });
+
+  test("keeps the domain and icon a service carries, and reads the site's icon only where the service carries none", () => {
+
+    assert.deepEqual(resolveSourceIcon("abc", { domain: "service.example", iconUrl: "https://service.example/icon.png" }),
+      { domain: "service.example", iconUrl: "https://service.example/icon.png" }, "a service's own domain and icon win");
+    assert.deepEqual(resolveSourceIcon("abc", { domain: "service.example" }), { domain: "service.example", iconUrl: DOMAIN_CONFIG["abc.com"]?.iconUrl },
+      "a service with no icon of its own takes the source site's");
+  });
+
+  test("answers an empty domain and no icon for a key no channel holds", () => {
+
+    assert.deepEqual(resolveSourceIcon("definitely-not-a-real-channel"), { domain: "", iconUrl: undefined });
   });
 });
 

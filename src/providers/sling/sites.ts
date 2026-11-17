@@ -8,8 +8,8 @@ import { slingSignIn } from "./signIn.ts";
 // The builtin site rows whose service is Sling TV, which the providers' registry composes into the builtin site table.
 export const slingSites: Readonly<Record<string, BuiltinDomainConfig>> = {
 
-  "sling.com": { profile: "embeddedVolumeLock", service: "Sling TV" },
-  "watch.sling.com": { loginUrl: slingSignIn.startPage, profile: "slingLive",
+  "sling.com": { iconUrl: "https://www.sling.com/favicon.ico", profile: "embeddedVolumeLock", service: "Sling TV" },
+  "watch.sling.com": { iconUrl: "https://www.sling.com/favicon.ico", loginUrl: slingSignIn.startPage, profile: "slingLive",
     profilePicker: { dontAsk: { confirm: "[data-testid=\"global-modal-content-group-button-0\"] button", control: "[data-testid=\"profile-preference-button\"]",
       label: "Don't Ask Again" }, kind: "route", lock: ["/modal"], path: "/switch_user_profile", tile: "[data-testid=\"SwitchUserProfilesIcons-0-userIcon-icon\"]" },
     service: "Sling TV", serviceTag: "sling" }

@@ -9,51 +9,50 @@ import type { BuiltinDomainConfig } from "../types/index.ts";
  */
 export const SITE_ROWS: Readonly<Record<string, BuiltinDomainConfig>> = {
 
-  "abc.com": { profile: "multiVideo", service: "ABC.com" },
+  "abc.com": { iconUrl: "https://abc.com/favicon.ico", profile: "multiVideo", service: "ABC.com" },
   "aetv.com": { profile: "standard", service: "A&E" },
   "c-span.org": { dismissSelector: ".videoAdUiSkipButtonExperimentalText", profile: "brightcove", service: "C-SPAN.org" },
   "cbs.com": { dismissSelector: "#mvpd__getstarted", profile: "embeddedPlayer", service: "CBS.com" },
   "cnbc.com": { profile: "standard", service: "CNBC.com" },
   // CNN.com renders a Piano subscription offer into a fixed bar at the bottom of the page that stacks above the fullscreened video, so hideSelector keeps it out
   // of the capture. The bar's close control sits inside a cross-origin checkout iframe, which a synthetic dismissal click cannot reach.
-  "cnn.com": { hideSelector: "#piano-bottom-bar", profile: "standard", service: "CNN.com" },
-  "disneynow.com": { profile: "disneyNow", service: "DisneyNOW" },
+  "cnn.com": { hideSelector: "#piano-bottom-bar", iconUrl: "https://www.cnn.com/media/sites/cnn/apple-touch-icon.png", profile: "standard", service: "CNN.com" },
+  "disneynow.com": { iconUrl: "https://cdn1.edgedatg.com/aws/disneynow/prod/images/favicon/apple-touch-icon.png", profile: "disneyNow", service: "DisneyNOW" },
   // Disney+'s profile selection screen lists its profiles as list items, each holding one button, and the first profile's list item comes first in the
   // document (measured 2026-11-13), so the tile's first match is the first profile's button.
-  "disneyplus.com": { iconUrl: "https://static-assets.bamgrid.com/product/disneyplus/favicons/apple-touch-icon-aurora.d3af81fe0571b495a3c80ff8c3d0c8e7.png",
-    profile: "disneyPlus", profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/profiles/select", tile: "[role=\"listitem\"] button" },
-    service: "Disney+", serviceTag: "disneyplus" },
+  "disneyplus.com": { iconUrl: "https://www.disneyplus.com/apple-touch-icon.png", profile: "disneyPlus",
+    profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/profiles/select", tile: "[role=\"listitem\"] button" }, service: "Disney+", serviceTag: "disneyplus" },
   "espn.com": { profile: "multiVideo", service: "ESPN.com" },
-  "foodnetwork.com": { profile: "standard", service: "Food Network" },
+  "foodnetwork.com": { iconUrl: "https://www.foodnetwork.com/favicon.ico", profile: "standard", service: "Food Network" },
   "foxbusiness.com": { profile: "embeddedDynamicMultiVideo", service: "Fox Business" },
   "foxnews.com": { profile: "embeddedDynamicMultiVideo", service: "Fox News" },
   "foxsports.com": { profile: "standard", service: "Fox Sports" },
-  "france24.com": { profile: "embeddedVolumeLock", service: "France 24" },
-  "freeform.com": { profile: "standard", service: "Freeform" },
-  "fyi.tv": { profile: "standard", service: "FYI" },
+  "france24.com": { iconUrl: "https://www.france24.com/favicon.ico", profile: "embeddedVolumeLock", service: "France 24" },
+  "freeform.com": { iconUrl: "https://www.freeform.com/favicon.ico", profile: "standard", service: "Freeform" },
+  // fyi.tv redirects into A&E's site, which serves FYI's icon among its network assets.
+  "fyi.tv": { iconUrl: "https://www.aetv.com/assets/images/fyi/apple-touch-icon.png", profile: "standard", service: "FYI" },
   "golfchannel.com": { profile: "standard", service: "Golf Channel" },
   "history.com": { profile: "standard", service: "History.com" },
-  "lakeshorepbs.org": { profile: "embeddedPlayer", service: "Lakeshore PBS" },
-  "ms.now": { profile: "dynamic", service: "MS NOW" },
+  "lakeshorepbs.org": { iconUrl: "https://video.lakeshorepbs.org/favicons/favicon-180x180.png", profile: "embeddedPlayer", service: "Lakeshore PBS" },
+  "ms.now": { iconUrl: "https://www.ms.now/wp-content/uploads/2025/10/cropped-msnow-logo-favicon.webp?w=180", profile: "dynamic", service: "MS NOW" },
   "mylifetime.com": { profile: "standard", service: "Lifetime" },
   "nationalgeographic.com": { profile: "multiChannelThumbnails", service: "Nat Geo" },
   "nba.com": { profile: "standard", service: "NBA.com" },
   // NBC.com enforces a session limit that cuts the stream after roughly four continuous hours of playback, so maxContinuousPlayback (measured in hours) drives a
   // proactive page reload just before that cap is reached.
-  "nbc.com": { maxContinuousPlayback: 4, profile: "dynamic", service: "NBC.com" },
+  "nbc.com": { iconUrl: "https://www.nbc.com/generetic/images/apple-touch-icon.png", maxContinuousPlayback: 4, profile: "dynamic", service: "NBC.com" },
   "paramountplus.com": { dismissSelector: ".ppp-watch", iconUrl: "https://www.paramountplus.com/assets/images/pplus_App_Icon-Blue-144x144.png",
     profile: "standard", profilePicker: { kind: "route", lock: ["/user-profile/enter-pin"], path: "/user-profile/whos-watching",
       tile: ".vds-interactive-avatar" }, service: "Paramount+", serviceTag: "paramountplus" },
-  "starz.com": { profile: "standard", service: "Starz" },
-  "tbs.com": { profile: "standard", service: "TBS.com" },
-  "tntdrama.com": { profile: "standard", service: "TNT" },
-  "trutv.com": { profile: "standard", service: "truTV" },
+  "starz.com": { iconUrl: "https://www.starz.com/assets/starz/images/favicon.ico", profile: "standard", service: "Starz" },
+  "tbs.com": { iconUrl: "https://www.tbs.com/favicon.ico", profile: "standard", service: "TBS.com" },
+  "tntdrama.com": { iconUrl: "https://www.tntdrama.com/favicon.ico", profile: "standard", service: "TNT" },
+  "trutv.com": { iconUrl: "https://www.trutv.com/favicon.ico", profile: "standard", service: "truTV" },
   "usanetwork.com": { channelWebsite: true, iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
     profile: "multiChannelThumbnails", service: "USA Network", serviceTag: "usa" },
-  "vh1.com": { profile: "standard", service: "VH1.com" },
-  "watchhallmarktv.com": { profile: "standard", service: "Hallmark" },
-  "weatherscan.net": { profile: "staticPage", service: "Weatherscan" },
-  "windy.com": { profile: "staticPage", service: "Windy" },
-  "wttw.com": { profile: "standard", service: "WTTW" },
-  "youtube.com": { profile: "dynamic", service: "YouTube" }
+  "vh1.com": { iconUrl: "https://www.vh1.com/favicon.ico", profile: "standard", service: "VH1.com" },
+  "weatherscan.net": { iconUrl: "https://weatherscan.net/favicons/apple-touch-icon.png", profile: "staticPage", service: "Weatherscan" },
+  "windy.com": { iconUrl: "https://www.windy.com/img/favicon.png", profile: "staticPage", service: "Windy" },
+  "wttw.com": { iconUrl: "https://video.wttw.com/favicons/favicon-180x180.png", profile: "standard", service: "WTTW" },
+  "youtube.com": { iconUrl: "https://m.youtube.com/static/apple-touch-icon-180x180-precomposed.png", profile: "dynamic", service: "YouTube" }
 };

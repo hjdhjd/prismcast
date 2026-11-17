@@ -10,9 +10,9 @@ import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel }
 import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_FILTER, ICON_HEALTH, ICON_LINK, ICON_LOGIN, ICON_MANAGE,
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
-import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap,
+import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap,
   getServiceMeta, getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant,
-  resolveSourceRead } from "../../../config/services.ts";
+  resolveSourceIcon, resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
@@ -929,7 +929,6 @@ export function channelHealthSentence({ availability, record }: { readonly avail
  * icon reads its service's, and a source no service's domain speaks for, a channel website or a URL the user entered, draws its own URL's domain. A channel with nothing
  * to walk says so in the first source's place.
  * @param options - The cell's options.
- * @param options.authDomain - The domain of the channel's first source.
  * @param options.channel - The channel as the listing resolves it, which names a channel with no group's one source.
  * @param options.key - The channel key.
  * @param options.ranked - Whether automatic ranking ordered the walk.
@@ -938,7 +937,7 @@ export function channelHealthSentence({ availability, record }: { readonly avail
  * @param options.walk - The sources the next tune walks.
  * @returns The cell's button.
  */
-function generateSourcesCell({ authDomain, channel, key, ranked, safeName, serviceMeta, walk }: { readonly authDomain: string; readonly channel: ResolvedChannel;
+function generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }: { readonly channel: ResolvedChannel;
   readonly key: string; readonly ranked: boolean; readonly safeName: string; readonly serviceMeta: ServiceMeta; readonly walk: readonly string[];
 }): string {
 
@@ -949,9 +948,9 @@ function generateSourcesCell({ authDomain, channel, key, ranked, safeName, servi
 
   if(first) {
 
-    const meta = serviceMeta.get(getServiceTagForChannel(first.key));
+    const icon = resolveSourceIcon(first.key, serviceMeta.get(getServiceTagForChannel(first.key)));
 
-    parts.push(serviceDisplaySpan(first.label, meta?.domain ?? authDomain, meta?.iconUrl));
+    parts.push(serviceDisplaySpan(first.label, icon.domain, icon.iconUrl));
   } else {
 
     parts.push("<em class=\"no-provider-label\">No available sources</em>");
@@ -963,9 +962,9 @@ function generateSourcesCell({ authDomain, channel, key, ranked, safeName, servi
 
     const icons = rest.slice(0, SOURCE_ICON_COUNT).map(({ key: sourceKey, label }) => {
 
-      const meta = serviceMeta.get(getServiceTagForChannel(sourceKey));
+      const icon = resolveSourceIcon(sourceKey, serviceMeta.get(getServiceTagForChannel(sourceKey)));
 
-      return serviceDisplaySpan(label, meta?.domain ?? getAuthDomainForChannel(sourceKey), meta?.iconUrl, false, true);
+      return serviceDisplaySpan(label, icon.domain, icon.iconUrl, false, true);
     });
     const hidden = rest.slice(SOURCE_ICON_COUNT).map(({ label }) => label);
     const count = (hidden.length > 0) ? "<span class=\"sources-cell-more\" title=\"" + escapeHtml(hidden.join(", ")) + "\">+" + String(hidden.length) + "</span>" : "";
@@ -1014,9 +1013,6 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // row pays for it.
   const { first, ranked, walk } = readTuneWalk(key);
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
-
-  // The domain of the first source the next tune tries, which the Sources cell's first icon reads.
-  const authDomain = getAuthDomainForChannel(walk[0] ?? key);
 
   // The record the login and health icons describe, the source the channel last tuned.
   const record = readChannelRecord(key);
@@ -1069,7 +1065,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   // Sources column: what the next tune tries, in the button that opens the channel's sources. The sort value is the label of the head of the channel's rank, the row's
   // own read, so the row ranks once, and a channel with nothing to walk hands none.
   displayLines.push("<td data-sort-value=\"" + escapeHtml(getSourcesSortKey(channel, (walk.length > 0) ? first : undefined)) + "\">" +
-    generateSourcesCell({ authDomain, channel, key, ranked, safeName, serviceMeta, walk }) + "</td>");
+    generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }) + "</td>");
 
   // Optional columns: Number, HDHR, Station ID, Profile, Selector - every optional column except Tags is rendered here individually; Tags is rendered
   // separately below because it needs dropdown/portal markup. All are always rendered here; visibility is controlled by CSS classes on the table element.

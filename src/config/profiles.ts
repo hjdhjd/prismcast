@@ -171,6 +171,17 @@ export function resolveLoginPage(url: string): string {
 }
 
 /**
+ * Resolves the icon a site declares: the iconUrl of the first entry matchDomainConfigs answers that declares one. Like resolveLoginPage, it reads past an entry
+ * that names no icon, so a user mapping with no icon of its own leaves the builtin row's icon in place, and a mapping with its own wins.
+ * @param url - A page on the site.
+ * @returns The site's icon URL, or undefined when no entry declares one and the page derives the icon from the domain.
+ */
+export function resolveSiteIcon(url: string): string | undefined {
+
+  return matchDomainConfigs(url).find((config) => Boolean(config.iconUrl))?.iconUrl;
+}
+
+/**
  * Resolves the site profile for a given URL by looking it up in DOMAIN_CONFIG via getDomainConfig(), which tries the full hostname first for subdomain-specific
  * overrides before falling back to the concise domain. Falls back to the default profile if no matching domain is found or the matching domain has no profile
  * configured.

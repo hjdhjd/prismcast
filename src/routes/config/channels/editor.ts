@@ -9,10 +9,10 @@
 import type { ChannelListingEntry, Nullable } from "../../../types/index.ts";
 import type { DemotionReason, RankInputs, RankKey, ServiceMeta, SourceRow } from "../../../config/services.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS } from "../../../config/demotion.ts";
-import { NEW_CUSTOM_SOURCE, compareRankedSources, getAuthDomainForChannel, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
+import { NEW_CUSTOM_SOURCE, compareRankedSources, getChannelAvailability, getChannelServiceLabel, getChannelSource, getDefaultSourceRows,
   getDemotionReasons, getRecentFailurePhrase, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel, getSourceRows, getStreamLimitReading,
   getUnlistedSources, hasOwnOrder, hasPredefinedSuffix, isAutomaticRanking, isServiceAnchored, isSourceAnchored, listChannelSources, placeAnchored, readRankedInputs,
-  readTuneWalk } from "../../../config/services.ts";
+  readTuneWalk, resolveSourceIcon } from "../../../config/services.ts";
 import type { SourceBand, SourceDelivery } from "../../../config/health.ts";
 import { channelHealthSentence, generateChannelFieldGroups, generateChannelSelectorField, generateProfileDropdown, generateTextField, readChannelRecord,
   resolveChannelRowInputs } from "./table.ts";
@@ -524,7 +524,7 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
     "\" data-hours=\"" + String(ranking.hours) + "\">" + escapeHtml(rankingDetail({ anchored: anchor.anchored, band: ranking.band, failures: ranking.failures,
     hours: ranking.hours, service: anchor.service })) + "</span>" : "";
   const details = [ escapeHtml(own.join(" ")), words, escapeHtml(ranking?.move ?? "") ].filter((part) => (part !== ""));
-  const info = serviceMeta.get(source.tag);
+  const icon = resolveSourceIcon(source.key, serviceMeta.get(source.tag));
   const settingsId = "edit-settings-" + safeKey;
 
   return [
@@ -540,7 +540,7 @@ function generateSourceRow({ anchor, canonicalKey, channelName, defaultRank, has
     "<input type=\"checkbox\" class=\"service-box\" name=\"on\" value=\"" + safeKey + "\" aria-label=\"Use " + safeLabel + " for " + escapeHtml(channelName) + "\"" +
       (source.off ? "" : " checked") + " data-change-action=\"" + ACTIONS.toggleSource + "\">",
     "<div class=\"source-row-text\"><div class=\"source-row-name\">",
-    serviceDisplaySpan(source.label, info?.domain ?? getAuthDomainForChannel(source.key), info?.iconUrl, true),
+    serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true),
     ...((chip.label === source.label) ? [] : [generateBadge(chip.label, { variant: chip.variant })]),
     ...chipReasons.map((reason) => generateBadge(DEMOTION_CHIPS[reason].label, { variant: DEMOTION_CHIPS[reason].variant })),
     ...((ranking && (ranking.band !== "healthy")) ? [generateBadge(BAND_CHIPS[ranking.band], { variant: "restart" })] : []),

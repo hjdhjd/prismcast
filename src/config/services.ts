@@ -10,13 +10,13 @@ import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
 import type { SourceBand, SourceDelivery, SourceRead } from "./health.ts";
 import { getDomainAuthState, readSourceBand, readSourceDelivery } from "./health.ts";
+import { getDomainConfig, resolveSiteIcon } from "./profiles.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { StreamLimitReading } from "./demotion.ts";
-import { getDomainConfig } from "./profiles.ts";
 import { isDeepStrictEqual } from "node:util";
 import { pixelArea } from "../types/index.ts";
 import { registerConfigChangeHandler } from "./reactivity.ts";
@@ -207,6 +207,21 @@ export function getAuthDomainForChannel(key: string): string {
   }
 
   return extractDomain(channel.url);
+}
+
+/**
+ * Resolves the domain and icon a source's service display draws from. A service that carries its own domain and icon keeps them, and a source whose service
+ * carries none, a channel's own website above all, takes its channel's domain and the icon its site entry declares, so the page tries that icon before the
+ * ones the domain derives.
+ * @param key - The source's channel key.
+ * @param service - The domain and icon the service list carries for the source's service, absent when it lists none.
+ * @returns The domain, empty when the channel or its URL cannot be resolved, and the icon URL, absent when neither the service nor the site declares one.
+ */
+export function resolveSourceIcon(key: string, service?: { readonly domain?: string; readonly iconUrl?: string }): { domain: string; iconUrl?: string } {
+
+  const url = resolveLookupChannel(key)?.url;
+
+  return { domain: service?.domain ?? (url ? extractDomain(url) : ""), iconUrl: service?.iconUrl ?? (url ? resolveSiteIcon(url) : undefined) };
 }
 
 /**

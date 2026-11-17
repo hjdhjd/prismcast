@@ -24,7 +24,7 @@ import { flushHealthStateNow, loadHealthState, markDomainAuth, markDomainAuthReq
   recordSourceDelivery } from "../../../src/config/health.ts";
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { getAuthDomainForChannel, getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
-  setServiceOrder } from "../../../src/config/services.ts";
+  resolveSourceIcon, setServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import { DOMAIN_CONFIG } from "../../../src/providers/index.ts";
@@ -319,12 +319,13 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
   // cnn's Sources cell as its row renders it.
   const cnnCell = (): string => /<button type="button" class="sources-cell"[\s\S]*?<\/button>/.exec(generateChannelRowHtml("cnn"))?.[0] ?? "";
 
-  // A source's icon as the cell draws it: its service's icon alone, read as the first source's is, its own URL's domain where its service has none.
+  // A source's icon as the cell draws it: its service's icon alone, read as the first source's is, its own URL's domain and its site row's icon where its service
+  // has none.
   const iconOf = (sourceKey: string): string => {
 
-    const meta = getServiceMeta().get(getServiceTagForChannel(sourceKey));
+    const { domain, iconUrl } = resolveSourceIcon(sourceKey, getServiceMeta().get(getServiceTagForChannel(sourceKey)));
 
-    return serviceDisplaySpan(getSourceLabel(sourceKey) ?? "", meta?.domain ?? getAuthDomainForChannel(sourceKey), meta?.iconUrl, false, true);
+    return serviceDisplaySpan(getSourceLabel(sourceKey) ?? "", domain, iconUrl, false, true);
   };
 
   test("the sources after the first follow a joiner as their services' icons in walk order up to the run's length, then a count titled with the rest", async () => {
@@ -354,8 +355,12 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
       "the joiner, a full run of icons in walk order, the count titled with the rest, and the badge after the run");
       assert.ok(html.includes("aria-label=\"Sources for CNN: " + labels.map((label) => escapeHtml(label)).join(", ") + "\""), "the label names every source");
       assert.equal(getServiceMeta().get(getServiceTagForChannel("cnn"))?.domain, undefined, "precondition: Channel Website has no domain of its own");
-      assert.ok(html.includes(" data-domain=\"" + getAuthDomainForChannel("cnn") + "\" data-logo-only>" + escapeHtml(labels[2] ?? "") + "</span>"),
-        "so the website's icon draws its own URL's domain");
+
+      const websiteIcon = escapeHtml(DOMAIN_CONFIG[getAuthDomainForChannel("cnn")]?.iconUrl ?? "");
+
+      assert.ok(websiteIcon, "precondition: the website's site row declares an icon");
+      assert.ok(html.includes(" data-domain=\"" + getAuthDomainForChannel("cnn") + "\" data-icon-url=\"" + websiteIcon + "\" data-logo-only>" +
+        escapeHtml(labels[2] ?? "") + "</span>"), "so the website's icon draws its own URL's domain and the icon its site row declares");
     } finally {
 
       setServiceOrder([]);
