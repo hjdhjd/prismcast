@@ -331,8 +331,9 @@ async function restartService(ctx: ServiceContext, generator: ServiceGenerator, 
 
     try {
 
-      // install() re-registers and starts the service on every platform (launchd load -w, systemctl enable+start, Windows Register+Start-ScheduledTask), so the
-      // regeneration path needs no separate start() call; the success message below reflects a service that install() has already brought up.
+      // install() re-registers and starts the service on every platform (launchd unload then load -w, systemctl enable then restart, Register-ScheduledTask then
+      // Start-ScheduledTask on Windows), so the regeneration path needs no separate start() call; the success message below reflects a service that install() has
+      // already brought up.
       await generator.install(ctx.buildServiceDefinition());
     } catch(error) {
 

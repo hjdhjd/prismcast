@@ -13,7 +13,7 @@ import { getServiceGenerator } from "./generators.ts";
 
 describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
-  test("install: ensures directories, writes a plist, and loads via launchctl", async () => {
+  test("install: ensures directories, writes a plist, and reloads it via launchctl", async () => {
 
     const installPath = "/Users/test/Library/LaunchAgents/com.prismcast.plist";
     const installDir = "/Users/test/Library/LaunchAgents";
@@ -21,7 +21,8 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-        "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
+        "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" },
+        "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
       }),
       platform: "darwin",
       serviceFileDirectory: installDir,
@@ -52,17 +53,48 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
     assert.match(written.content, /<key>RunAtLoad<\/key>\s*<true\/>/, "RunAtLoad set");
     assert.match(written.content, /<key>KeepAlive<\/key>\s*<true\/>/, "KeepAlive set");
 
-    // launchctl load -w was invoked.
-    const execCalls = calls.filter((c) => c.method === "execFile");
-    const firstExec = firstOf(execCalls, "execFile call");
+    // The ProcessType pair sits at the top-level dict's indentation, so it configures the job rather than an environment variable.
+    assert.match(written.content, /^ {2}<key>ProcessType<\/key>\n {2}<string>Interactive<\/string>$/m, "ProcessType set to Interactive in the top-level dict");
 
-    assert.deepEqual(firstExec.args, [ "launchctl", "load", "-w", installPath ]);
+    // The unload runs ahead of the load, so a reinstall replaces a definition already loaded with the plist just written.
+    const sequence = calls.filter((c) => c.method === "execFile").map((c) => c.args);
+
+    assert.deepEqual(sequence, [
+      [ "launchctl", "unload", installPath ],
+      [ "launchctl", "load", "-w", installPath ]
+    ]);
   });
 
-  test("install: falls back to unload+load on initial load failure (reinstall scenario)", async () => {
+  test("install: loads the plist when the unload fails because no definition is loaded (first install)", async () => {
 
-    // The first load throws (already loaded), so the generator unloads and retries. Here the retry is configured to fail as well, exercising the
-    // runAndSurfaceStderr error path so the install rejects with "launchctl load failed".
+    // A first install has nothing loaded, so launchctl unload fails. The install ignores that failure, the load succeeds, and the install resolves.
+    const installPath = "/Users/test/Library/LaunchAgents/com.prismcast.plist";
+    const { calls, io } = makeFakeIO({
+
+      execFile: execFileFromMap({
+
+        "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" },
+        "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { shouldThrow: true }
+      }),
+      platform: "darwin",
+      serviceFilePath: installPath
+    });
+
+    await assert.doesNotReject(() => getServiceGenerator(io)?.install(definitionFixture()) ?? Promise.resolve());
+
+    const sequence = calls.filter((c) => c.method === "execFile").map((c) => c.args);
+
+    assert.deepEqual(sequence, [
+      [ "launchctl", "unload", installPath ],
+      [ "launchctl", "load", "-w", installPath ]
+    ]);
+  });
+
+  test("install: rejects with \"launchctl load failed\" when the load fails", async () => {
+
+    /* The load is keyed shouldThrow. runAndSurfaceStderr reads .stderr off the thrown Error, falling back to error.message when it is empty, attaches the original
+     * Error as the rethrown error's .cause, and surfaces it as "launchctl load failed: <message>", which the assertion below matches. The load runs once.
+     */
     const installPath = "/Users/test/Library/LaunchAgents/com.prismcast.plist";
     const { calls, io } = makeFakeIO({
 
@@ -74,22 +106,40 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
       platform: "darwin",
       serviceFilePath: installPath
     });
-    const generator = getServiceGenerator(io);
 
-    /* The retry path wraps the second load in runAndSurfaceStderr, which reads .stderr off the thrown Error itself (falling back to error.message when absent) and
-     * attaches the original Error as the rethrown error's .cause. The retried load rejects because the fake is keyed shouldThrow, so runAndSurfaceStderr surfaces it
-     * as "launchctl load failed: <message>", which the assertion below matches.
-     */
-    await assert.rejects(() => generator?.install(definitionFixture()) ?? Promise.resolve(), /launchctl load failed/);
+    await assert.rejects(() => getServiceGenerator(io)?.install(definitionFixture()) ?? Promise.resolve(), /^Error: launchctl load failed: /);
 
-    // Verify the unload happened between the two load attempts.
-    const execCalls = calls.filter((c) => c.method === "execFile");
-    const sequence = execCalls.map((c) => c.args.slice(0, 2).join(" "));
+    const sequence = calls.filter((c) => c.method === "execFile").map((c) => c.args.slice(0, 2).join(" "));
 
     assert.deepEqual(sequence, [
-      "launchctl load",
       "launchctl unload",
       "launchctl load"
+    ]);
+  });
+
+  test("start: unloads, loads and starts the service, in that order", async () => {
+
+    const installPath = "/Users/test/Library/LaunchAgents/com.prismcast.plist";
+    const { calls, io } = makeFakeIO({
+
+      execFile: execFileFromMap({
+
+        "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" },
+        "launchctl start com.github.hjdhjd.prismcast": { stdout: "" },
+        "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
+      }),
+      platform: "darwin",
+      serviceFilePath: installPath
+    });
+
+    await getServiceGenerator(io)?.start();
+
+    const sequence = calls.filter((c) => c.method === "execFile").map((c) => c.args);
+
+    assert.deepEqual(sequence, [
+      [ "launchctl", "unload", installPath ],
+      [ "launchctl", "load", "-w", installPath ],
+      [ "launchctl", "start", "com.github.hjdhjd.prismcast" ]
     ]);
   });
 

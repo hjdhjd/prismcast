@@ -29,6 +29,7 @@ import path from "node:path";
  * Key features of the generated services:
  * - Auto-start at user login (user-level service, no root or UAC required).
  * - Auto-restart on crash (KeepAlive/Restart=always/RestartOnFailure).
+ * - Normal scheduling priority (launchd ProcessType Interactive, Task Scheduler priority 4). systemd applies no throttle to a user unit, so the unit sets none.
  * - PRISMCAST_SERVICE=1 environment variable for service detection.
  * - Stdout/stderr capture to the data directory (launchd StandardOutPath/StandardErrorPath, Windows Start-Process stream redirection). Linux defers to the systemd
  *   journal, which is the native logging surface on that platform.
@@ -196,6 +197,8 @@ async function fileExists(io: GeneratorIO, filePath: string): Promise<boolean> {
 /* Generates a launchd property list (plist) file for macOS. The plist is installed to ~/Library/LaunchAgents/ and configured with:
  * - RunAtLoad: Start when user logs in.
  * - KeepAlive: Restart automatically if the process exits.
+ * - ProcessType: Interactive runs the job free of launchd's default CPU and I/O throttling, which would otherwise reach every process the service starts,
+ *   Chrome's capture among them.
  * - StandardOutPath/StandardErrorPath: Capture stdout/stderr to the data directory.
  */
 
@@ -245,6 +248,9 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
       "  <key>KeepAlive</key>",
       "  <true/>",
       "",
+      "  <key>ProcessType</key>",
+      "  <string>Interactive</string>",
+      "",
       "  <key>StandardOutPath</key>",
       "  <string>" + escapeXml(path.join(definition.logsDir, "service-stdout.log")) + "</string>",
       "",
@@ -254,6 +260,25 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
       "</plist>",
       ""
     ].join("\n");
+  }
+
+  /**
+   * Loads the service file into launchd, unloading any definition already loaded first. A `launchctl load -w` of a job that is already loaded (after a crash, an
+   * upgrade or on a reinstall) leaves the loaded definition in effect and still exits 0, so without the unload the freshly written file would never take effect
+   * and nothing would report it. The unload fails when nothing is loaded, as on a first install or after a stop, so its failure is ignored.
+   * @param installPath - The absolute path to the plist.
+   */
+  async function reloadServiceFile(installPath: string): Promise<void> {
+
+    try {
+
+      await io.execFile("launchctl", [ "unload", installPath ]);
+    } catch {
+
+      // Ignore - may not be loaded.
+    }
+
+    await runAndSurfaceStderr("launchctl load failed", async () => io.execFile("launchctl", [ "load", "-w", installPath ]));
   }
 
   return {
@@ -270,22 +295,8 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
       // Write the plist.
       await io.writeFile(installPath, generatePlist(definition));
 
-      // Load the service with launchctl. If load fails because the definition is already loaded (common on reinstall), unload first then reload.
-      try {
-
-        await io.execFile("launchctl", [ "load", "-w", installPath ]);
-      } catch {
-
-        try {
-
-          await io.execFile("launchctl", [ "unload", installPath ]);
-        } catch {
-
-          // Ignore unload errors.
-        }
-
-        await runAndSurfaceStderr("launchctl load failed", async () => io.execFile("launchctl", [ "load", "-w", installPath ]));
-      }
+      // Install also serves reinstallation, so the plist is loaded through the reload that replaces any definition already loaded.
+      await reloadServiceFile(installPath);
     },
 
     async isInstalled(): Promise<boolean> {
@@ -322,19 +333,7 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
 
     async start(): Promise<void> {
 
-      const installPath = io.getServiceFilePath();
-
-      // Unload first: `launchctl load -w` is a no-op when the definition is already loaded (e.g., after a crash or upgrade), so skipping this step would leave
-      // the previously loaded definition in effect instead of the freshly written one.
-      try {
-
-        await io.execFile("launchctl", [ "unload", installPath ]);
-      } catch {
-
-        // Ignore - may not be loaded.
-      }
-
-      await runAndSurfaceStderr("launchctl load failed", async () => io.execFile("launchctl", [ "load", "-w", installPath ]));
+      await reloadServiceFile(io.getServiceFilePath());
       await runAndSurfaceStderr("launchctl start failed", async () => io.execFile("launchctl", [ "start", SERVICE_ID ]));
     },
 
@@ -694,8 +693,8 @@ function makePowerShellInvoker(io: GeneratorIO): (scriptBody: string, args?: str
  * The trigger fires at user logon. The principal runs the task as the current user with Interactive logon and Limited (LeastPrivilege) run level, mirroring the
  * user-scoped semantics of launchd user agents and systemd --user units. On workgroup machines where USERDOMAIN is not set, we fall back to COMPUTERNAME.
  *
- * Settings express unlimited execution time (PT0S), battery-friendly behavior, ignore-new-instance policy, and automatic restart on failure (3 attempts, 1-minute
- * interval).
+ * Settings express unlimited execution time (PT0S), battery-friendly behavior, ignore-new-instance policy, automatic restart on failure, and normal priority (4) in
+ * place of Task Scheduler's below-normal default (7), which every process the task starts would inherit, node and Chrome among them.
  */
 const WINDOWS_REGISTER_SCRIPT = [
   "param($TaskName, $Launcher, $ServerPid, $LauncherPid)",
@@ -709,7 +708,7 @@ const WINDOWS_REGISTER_SCRIPT = [
   "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArg",
   "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId",
   "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) " +
-    "-MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)",
+    "-MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 4",
   "$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited",
   "Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null"
 ].join("\n");
