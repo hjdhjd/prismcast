@@ -802,6 +802,12 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
     errors.push("Domain '" + domain + "': hideSelector must be a non-empty string.");
   }
 
+  // iconUrl must be an http or https address if specified, because the page draws it as an image source.
+  if((config.iconUrl !== undefined) && ((typeof config.iconUrl !== "string") || ![ "http:", "https:" ].includes(URL.parse(config.iconUrl)?.protocol ?? ""))) {
+
+    errors.push("Domain '" + domain + "': iconUrl must be an http or https address.");
+  }
+
   // profile must reference an existing profile if specified. Mapping a domain to a provider profile is coherent - the builtin DOMAIN_CONFIG entries do exactly
   // that - so the caller's predicate decides, and it asks the single builtin lookup rather than reading any one table.
   if(config.profile && !isKnownProfile(config.profile)) {

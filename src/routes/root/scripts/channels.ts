@@ -122,11 +122,12 @@ export function generateChannelsSubtabScript(): string {
     "        if(wf.type === 'boolean') { if(p[wf.id]) flags[wf.id] = true; }",
     "        else if(p[wf.id]) { fieldValues[wf.id] = p[wf.id]; }",
     "      }",
-    // Each domain row keeps its full raw config so every domain-level field the wizard does not render survives a resave; service and serviceTag drive the
-    // rendered inputs.
+    // Each domain row keeps its full raw config so every domain-level field the wizard does not render survives a resave; iconUrl, service and serviceTag drive
+    // the rendered inputs.
     "      const domains = (match.domains && match.domains.length > 0) ?",
-    "        match.domains.map((d) => ({ config: d.config || {}, domain: d.domain, service: d.service || '', serviceTag: d.serviceTag || '' })) :",
-    "        [{ config: {}, domain: '', service: '', serviceTag: '' }];",
+    "        match.domains.map((d) => ({ config: d.config || {}, domain: d.domain, iconUrl: d.iconUrl || '', service: d.service || '',",
+    "          serviceTag: d.serviceTag || '' })) :",
+    "        [{ config: {}, domain: '', iconUrl: '', service: '', serviceTag: '' }];",
     // Keep the full fetched profile as baseProfileFields. saveProfile starts from a copy of it and deletes only the rendered vocabulary, so unrendered profile-level
     // fields (channelSelector, clickSelector, fullscreenSelector, staticCapture) survive an edit-resave unchanged.
     "      profileWizard.state = {",
@@ -439,6 +440,11 @@ export function generateChannelsSubtabScript(): string {
     "        html += '<input type=\"text\" class=\"provider-tag-input\" value=\"' + escapeHtml(d.serviceTag) + '\" placeholder=\"auto-generated\">';",
     "        html += '<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>';",
     "        html += '</div>';",
+    "        html += '<div class=\"field-group\">';",
+    "        html += '<label class=\"wizard-label\">Icon Address <span style=\"color: var(--text-muted);\">(optional)</span></label>';",
+    "        html += '<input type=\"text\" class=\"icon-url-input\" value=\"' + escapeHtml(d.iconUrl) + '\" placeholder=\"e.g., https://example.com/icon.png\">';",
+    "        html += '<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>';",
+    "        html += '</div>';",
     "        html += '</div>';",
     "      }",
     "      html += '<button type=\"button\" class=\"wizard-add-domain\" id=\"wizard-add-domain-btn\">+ Add another domain</button>';",
@@ -541,6 +547,7 @@ export function generateChannelsSubtabScript(): string {
     "      const domInput = row.querySelector('.domain-input');",
     "      const provInput = row.querySelector('.provider-input');",
     "      const tagInput = row.querySelector('.provider-tag-input');",
+    "      const iconInput = row.querySelector('.icon-url-input');",
     "      if(domInput) domInput.addEventListener('input', function() { s.domains[idx].domain = this.value; });",
     "      if(provInput) provInput.addEventListener('input', function() {",
     "        s.domains[idx].service = this.value;",
@@ -549,6 +556,7 @@ export function generateChannelsSubtabScript(): string {
     "        if(tagInput) tagInput.value = tag;",
     "      });",
     "      if(tagInput) tagInput.addEventListener('input', function() { s.domains[idx].serviceTag = this.value; });",
+    "      if(iconInput) iconInput.addEventListener('input', function() { s.domains[idx].iconUrl = this.value; });",
     "    }",
 
     // Step 5: description textarea.
@@ -589,7 +597,7 @@ export function generateChannelsSubtabScript(): string {
     "  window.openWizard = (opener) => {",
     "    profileWizard.state = {",
     "      baseProfile: '', baseProfileFields: {}, description: '',",
-    "      domains: [{ config: {}, domain: '', service: '', serviceTag: '' }], editKey: null, editMode: false,",
+    "      domains: [{ config: {}, domain: '', iconUrl: '', service: '', serviceTag: '' }], editKey: null, editMode: false,",
     "      fieldValues: {}, flags: {}, profileName: '', strategy: 'none', strategyFields: {}",
     "    };",
     "    profileWizard.open({ opener, title: 'New Service Profile' });",
@@ -597,7 +605,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Add another domain row to step 4 and re-render.
     "  function addWizardDomain() {",
-    "    profileWizard.state.domains.push({ config: {}, domain: '', service: '', serviceTag: '' });",
+    "    profileWizard.state.domains.push({ config: {}, domain: '', iconUrl: '', service: '', serviceTag: '' });",
     "    renderProfileStep(profileWizard.getStep());",
     "  }",
 
@@ -639,7 +647,7 @@ export function generateChannelsSubtabScript(): string {
     "      else { const tv = (s.fieldValues[f.id] || '').trim(); if(tv) profile[f.id] = tv; }",
     "    }",
     "    if(s.description) profile.description = s.description;",
-    // Each domain entry preserves its full raw config (unrendered fields survive), then re-applies the profile key and the rendered service/serviceTag - deleting
+    // Each domain entry preserves its full raw config (unrendered fields survive), then re-applies the profile key and the rendered iconUrl/service/serviceTag - deleting
     // them when the inputs are cleared. A row whose domain string was edited carries its config to the new domain key (rename semantics).
     "    const domains = {};",
     "    for(const d of s.domains) {",
@@ -648,6 +656,7 @@ export function generateChannelsSubtabScript(): string {
     "        entry.profile = s.profileName;",
     "        if(d.service.trim()) entry.service = d.service.trim(); else delete entry.service;",
     "        if(d.serviceTag.trim()) entry.serviceTag = d.serviceTag.trim(); else delete entry.serviceTag;",
+    "        if(d.iconUrl.trim()) entry.iconUrl = d.iconUrl.trim(); else delete entry.iconUrl;",
     "        domains[d.domain.trim()] = entry;",
     "      }",
     "    }",

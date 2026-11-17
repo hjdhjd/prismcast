@@ -541,6 +541,17 @@ describe("validateDomain", () => {
     assert.ok(errors.some((e) => e.includes("hideSelector must be a non-empty string")));
   });
 
+  test("accepts an http or https iconUrl and rejects any other value, since the page draws it as an image source", () => {
+
+    assert.deepEqual(validateDomain("custom-site.example", { iconUrl: "https://custom-site.example/icon.png" }, noKnownProfiles), [], "an https address passes");
+
+    for(const iconUrl of [ "", "javascript:alert(1)", "not a url", 42 as unknown as string ]) {
+
+      assert.ok(validateDomain("custom-site.example", { iconUrl }, noKnownProfiles).some((e) => e.includes("iconUrl must be an http or https address")),
+        JSON.stringify(iconUrl) + " is refused");
+    }
+  });
+
   test("rejects a non-string dismissSelector (defensive against hand-edited JSON)", () => {
 
     const errors = validateDomain("custom-site.example", { dismissSelector: 42 as unknown as string }, noKnownProfiles);

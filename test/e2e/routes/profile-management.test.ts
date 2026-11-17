@@ -450,10 +450,10 @@ describe("GET /config/profiles - list projection", () => {
     // DomainConfig carried as config (the wizard round-trips unrendered domain-level fields from it). The bystander mapping for a non-existent profile must
     // appear in neither array.
     assert.deepEqual(alpha.domains,
-      [{ config: { profile: "alpha", service: "AlphaTV", serviceTag: "alpha" }, domain: "a1.example.test", service: "AlphaTV", serviceTag: "alpha" }],
+      [{ config: { profile: "alpha", service: "AlphaTV", serviceTag: "alpha" }, domain: "a1.example.test", iconUrl: "", service: "AlphaTV", serviceTag: "alpha" }],
       "alpha's domains must be exactly its one mapping with service/serviceTag preserved");
-    assert.deepEqual(zebra.domains, [{ config: { profile: "zebra" }, domain: "z1.example.test", service: "", serviceTag: "" }],
-      "zebra's domains must carry the '' fallback for the absent service/serviceTag fields");
+    assert.deepEqual(zebra.domains, [{ config: { profile: "zebra" }, domain: "z1.example.test", iconUrl: "", service: "", serviceTag: "" }],
+      "zebra's domains must carry the '' fallback for the absent iconUrl/service/serviceTag fields");
   });
 });
 

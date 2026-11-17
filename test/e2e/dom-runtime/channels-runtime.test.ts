@@ -186,10 +186,10 @@ async function seedProfileWizardEdit(ctx: DisposableDomTestContext, spec: {
   profile: Record<string, unknown>;
 }): Promise<void> {
 
-  /* Mirror the real GET /config/profiles projection: each per-profile domain row carries the full raw DomainConfig under `config`, with service and serviceTag also
-   * surfaced flat. Callers may pass `config` directly (to seed unrendered domain-level fields for a round-trip test) or the flat service/serviceTag (a convenience
-   * that builds the config). extraDomains seeds the top-level domains record - which the wizard must NOT consult - so a cross-profile scoping test can prove the
-   * save never pulls another profile's domains in.
+  /* Mirror the real GET /config/profiles projection: each per-profile domain row carries the full raw DomainConfig under `config`, with iconUrl, service and
+   * serviceTag also surfaced flat. Callers may pass `config` directly (to seed unrendered domain-level fields for a round-trip test) or the flat
+   * service/serviceTag (a convenience that builds the config). extraDomains seeds the top-level domains record - which the wizard must NOT consult - so a
+   * cross-profile scoping test can prove the save never pulls another profile's domains in.
    */
   const projectedDomains = (spec.domains ?? []).map((d) => {
 
@@ -208,7 +208,7 @@ async function seedProfileWizardEdit(ctx: DisposableDomTestContext, spec: {
       }
     }
 
-    return { config, domain: d.domain, service: config["service"] ?? "", serviceTag: config["serviceTag"] ?? "" };
+    return { config, domain: d.domain, iconUrl: config["iconUrl"] ?? "", service: config["service"] ?? "", serviceTag: config["serviceTag"] ?? "" };
   });
 
   const payload = JSON.stringify({
@@ -648,6 +648,49 @@ describe("channels.ts: window.saveProfile", () => {
 
     assert.equal(getDisplay(ctx, "wizard-modal"), "flex", "wizard must remain open on save failure");
     assert.equal(ctx.document.getElementById("wizard-error")?.textContent, "Conflict.");
+  });
+
+  test("shows a domain's icon address on the domain step, saves the address typed there, and drops it once cleared", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    // Opens the wizard on a profile whose domain carries an icon address and advances to the domain step (step 1 -> 2 -> 3 -> 4), draining the controller's
+    // async validate/advance queue after each click. A successful save closes the wizard, so each save opens it afresh.
+    const openDomainStep = async (): Promise<void> => {
+
+      await seedProfileWizardEdit(ctx, {
+
+        domains: [{ config: { iconUrl: "https://icon.test/old.png", profile: "iconed", service: "Iconed" }, domain: "icon.test" }],
+        key: "iconed",
+        profile: { extends: "default" }
+      });
+
+      for(let step = 1; step < 4; step++) {
+
+        clickWizardNext(ctx, "wizard-modal");
+        // eslint-disable-next-line no-await-in-loop
+        await ctx.flushAsync();
+      }
+    };
+    const saveWithIcon = async (value: string): Promise<unknown> => {
+
+      await openDomainStep();
+      ctx.evaluate("const ii = document.querySelector('.wizard-domain-row .icon-url-input'); ii.value = " + JSON.stringify(value) +
+        "; ii.dispatchEvent(new Event('input', { bubbles: true }));");
+      installFetchSpy(ctx, { success: true });
+      ctx.evaluate("window.saveProfile(false)");
+      await ctx.flushAsync();
+
+      const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+      return (JSON.parse(calls.at(-1)?.body ?? "{}") as { domains: Record<string, Record<string, unknown>> }).domains["icon.test"]?.["iconUrl"];
+    };
+
+    await openDomainStep();
+    assert.equal(ctx.evaluate("document.querySelector('.wizard-domain-row .icon-url-input')?.value"), "https://icon.test/old.png",
+      "the domain step shows the saved address");
+    assert.equal(await saveWithIcon(" https://icon.test/new.png "), "https://icon.test/new.png", "the address typed there is saved, trimmed");
+    assert.equal(await saveWithIcon(""), undefined, "and a cleared field saves no address");
   });
 
   test("round-trips unrendered profile, channelSelection, and domain fields while a cleared rendered field is deleted", async () => {
