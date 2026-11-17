@@ -3,8 +3,8 @@
  * table.ts: Channel table rendering for the PrismCast configuration interface.
  */
 import { CHANNEL_KEY_PATTERN, TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
-  getChannelLogo, getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
-  isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, tagsMatch } from "../../../config/userChannels.ts";
+  getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
+  isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
 import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
 import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_FILTER, ICON_HEALTH, ICON_LINK, ICON_LOGIN, ICON_MANAGE,
@@ -1056,7 +1056,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
 
   displayLines.push("<tr id=\"display-row-" + escapedKey + "\"" + rowClassAttr + rowTitleAttr + channelTagsAttr + ">");
   displayLines.push("<td class=\"ch-key\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "key")) + "\">" + escapedKey + "</td>");
-  const channelLogoUrl = getChannelLogo(key) ?? "";
+  const channelLogoUrl = resolveChannelLogo(key) ?? "";
   const logoAttr = channelLogoUrl ? " data-logo=\"" + escapeHtml(channelLogoUrl) + "\"" : "";
 
   displayLines.push("<td data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "name")) + "\"" + logoAttr +

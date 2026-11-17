@@ -26,7 +26,7 @@ import { clearSourceFailure, noteStreamEnded, noteStreamEstablished, recordSourc
 import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSiteIcon, projectSourceAttempts } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
-import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
+import { getAllChannels, isPredefinedChannelDisabled, resolveChannelLogo } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
 import { getAuthDomainForChannel, getResolvedChannel, getServiceMeta, getServiceTagForChannel, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
@@ -4360,7 +4360,7 @@ export async function completeStreamSetup(options: CompleteStreamSetupOptions, d
         captureCodec: streamCodec,
         channelName: channel?.name ?? null,
         hardwareAccelerated: captureHwAccel,
-        logoUrl: getChannelLogo(channelName) ?? "",
+        logoUrl: resolveChannelLogo(channelName) ?? "",
         numericStreamId,
         serviceName: setup.serviceName,
         sourceAttempts: projectSourceAttempts(options.entry.sourceAttempts),

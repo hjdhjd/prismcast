@@ -7,8 +7,8 @@ import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable } from "../types/index.ts";
 import { LOG, formatError, formatProseDuration, normalizeClientAddress, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
-import { clearChannelLogos, getAllChannels, getChannelListing, getChannelLogo, getChannelStationId, setChannelLogo,
-  setChannelLogos } from "../config/userChannels.ts";
+import { clearChannelLogos, getAllChannels, getChannelListing, getChannelLogo, getChannelStationId, resolveChannelLogo,
+  setChannelLogo, setChannelLogos } from "../config/userChannels.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { emitChannelUpdate } from "./statusEmitter.ts";
 import { getAllStreams } from "./registry.ts";
@@ -844,7 +844,7 @@ async function populateChannelLogos(host: string, port: number): Promise<void> {
 
   for(const entry of listing) {
 
-    const logoUrl = getChannelLogo(entry.key);
+    const logoUrl = resolveChannelLogo(entry.key);
 
     if(logoUrl) {
 

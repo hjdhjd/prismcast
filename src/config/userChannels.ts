@@ -2915,6 +2915,21 @@ export function getChannelLogo(channelKey: string): string | undefined {
 }
 
 /**
+ * Resolves the logo PrismCast's pages draw for a channel: the channel's own logo address when it sets one, the override its Logo URL field promises, and
+ * otherwise the logo Channels DVR gives its station. The M3U playlist reads the channel's own address alone, since Channels DVR draws its guide's logo where the
+ * playlist sends none.
+ * @param channelKey - The channel key.
+ * @returns The logo URL, or undefined when neither is known and a page shows the channel's name.
+ */
+export function resolveChannelLogo(channelKey: string): string | undefined {
+
+  // An empty address is no address, so it leaves the station's logo in place.
+  const own = getResolvedChannel(channelKey)?.logoUrl;
+
+  return ((own !== undefined) && (own !== "")) ? own : getChannelLogo(channelKey);
+}
+
+/**
  * Checks if a channel key exists in the user channels. A key is user data, so membership is an own entry of the store: an inherited name such as constructor or
  * toString names no channel the store holds.
  * @param key - The channel key to check.

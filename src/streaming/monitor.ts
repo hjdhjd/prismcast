@@ -28,11 +28,11 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import { captureCodecName } from "./codec.ts";
 import { clearNativeInitState } from "./hlsSegments.ts";
 import { clearProbeCache } from "../native/probe.ts";
-import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
 import { getShowName } from "./showInfo.ts";
 import { largerSize } from "../types/index.ts";
 import { refreshNativeManifest } from "../native/index.ts";
+import { resolveChannelLogo } from "../config/userChannels.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* Live video streams can fail in many ways: the network can drop, the player can stall, the site can auto-pause, or ads can break playback. The health monitor
@@ -1021,7 +1021,7 @@ export function monitorPlaybackHealth(
       lastIssueTime: nativeHealthState.issueTime,
       lastIssueType: nativeHealthState.issueType,
       lastRecoveryTime: null,
-      logoUrl: channelKey ? (getChannelLogo(channelKey) ?? "") : "",
+      logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: identity.nativeBandwidth,
       nativeResolution: identity.nativeResolution,
@@ -1339,7 +1339,7 @@ export function monitorPlaybackHealth(
       lastIssueTime,
       lastIssueType,
       lastRecoveryTime: recoveryState.lastRecoveryTime > 0 ? recoveryState.lastRecoveryTime : null,
-      logoUrl: channelKey ? (getChannelLogo(channelKey) ?? "") : "",
+      logoUrl: channelKey ? (resolveChannelLogo(channelKey) ?? "") : "",
       memoryBytes,
       nativeBandwidth: nativeIdentity?.nativeBandwidth ?? 0,
       nativeResolution: nativeIdentity?.nativeResolution ?? null,

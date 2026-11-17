@@ -11,9 +11,13 @@
  * regression there silently misroutes logos for every Pacific channel. Asserting it here keeps the case-of-record visible.
  */
 import { afterEach, describe, test } from "node:test";
-import { clearChannelLogos, getChannelLogo, getChannelStationId, setChannelLogo, setChannelLogos } from "./userChannels.ts";
+import { clearChannelLogos, getChannelLogo, getChannelStationId, initializeUserChannels, mutateChannels, resolveChannelLogo, setChannelLogo,
+  setChannelLogos } from "./userChannels.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
+import { initializeDataDir } from "./paths.ts";
+import os from "node:os";
+import { withTempDir } from "../testing.helpers.ts";
 
 /* Find a known predefined canonical that has a stationId. We need this for the read-back tests: setChannelLogo writes under a stationId, and the public reader
  * resolves channelKey -> stationId before consulting the cache. We use abcnews because the catalog declares its stationId.
@@ -140,5 +144,43 @@ describe("getChannelStationId: Pacific east-counterpart resolution", () => {
     }
 
     assert.equal(getChannelStationId("foop"), undefined);
+  });
+});
+
+describe("resolveChannelLogo", () => {
+
+  afterEach(() => {
+
+    clearChannelLogos();
+  });
+
+  test("draws a channel's own logo address first, then the logo Channels DVR gives its station, and nothing where neither is known", async () => {
+
+    // The channels land through their store on a data directory of the row's own and leave with it.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+      await initializeUserChannels();
+
+      try {
+
+        setChannelLogo(ABCNEWS_STATION_ID, "https://example.test/station-logo.png");
+        await mutateChannels((data) => {
+
+          data.channels["own-logo-live"] = { logoUrl: "https://example.test/own-logo.png", name: "Own Logo Live", stationId: ABCNEWS_STATION_ID,
+            url: "https://own-logo.example/live" };
+          data.channels["empty-logo-live"] = { logoUrl: "", name: "Empty Logo Live", stationId: ABCNEWS_STATION_ID, url: "https://empty-logo.example/live" };
+          data.channels["no-logo-live"] = { name: "No Logo Live", url: "https://no-logo.example/live" };
+        });
+
+        assert.equal(resolveChannelLogo("own-logo-live"), "https://example.test/own-logo.png", "a channel's own address wins over its station's logo");
+        assert.equal(resolveChannelLogo("empty-logo-live"), "https://example.test/station-logo.png", "an empty address leaves the station's logo in place");
+        assert.equal(resolveChannelLogo("abcnews"), "https://example.test/station-logo.png", "a channel with no address of its own draws its station's logo");
+        assert.equal(resolveChannelLogo("no-logo-live"), undefined, "and a channel with neither draws none");
+      } finally {
+
+        initializeDataDir(os.tmpdir());
+      }
+    });
   });
 });

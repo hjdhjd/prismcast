@@ -10,7 +10,7 @@ import type { GuideRead, PrecachingDeps } from "../browser/precaching.ts";
 import { LOG, formatError, formatProseDuration } from "../utils/index.ts";
 import { findServiceEntries, findServiceEntry, getChannelServiceLabel, getEffectiveOrder, getResolvedChannel, getServiceTagForChannel,
   hasAlternativeService, hasPredefinedSuffix } from "../config/services.ts";
-import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
+import { getChannelListing, isPredefinedChannel, resolveChannelLogo } from "../config/userChannels.ts";
 import { getProviderBySlug, normalizeChannelName, providerNeedsLogin } from "../browser/channelSelection.ts";
 import { sendError, sendNotFoundError } from "./config/http/envelope.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
@@ -475,7 +475,7 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
     const state: LineupState = {
 
       canonicalKey, currentService, currentTag, displayName, enabled: entry.enabled, hasAlternatives,
-      logoUrl: getChannelLogo(canonicalKey),
+      logoUrl: resolveChannelLogo(canonicalKey),
       source, stationId: entry.channel.stationId
     };
 
