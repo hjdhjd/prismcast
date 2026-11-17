@@ -748,6 +748,18 @@ describe("shared.ts: channelDisplayHtml and serviceIconHtml", () => {
     assert.match(html, /data-fallbacks="https:\/\/cnn\.com\/apple-touch-icon\.png\|https:\/\/cnn\.com\/favicon\.ico"/);
   });
 
+  test("serviceIconHtml loads its image lazily unless the caller asks for it at once, and titles it by the label the caller gives", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const lazy = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', 'logo', '')") as string;
+    const eager = ctx.evaluate("window.serviceIconHtml('cnn.com', 'CNN', 'icon-cl', 'text-cl', 'logo', '', { eager: true, label: 'via CNN' })") as string;
+
+    assert.match(lazy, /<img loading="lazy" /, "an icon loads lazily by default");
+    assert.doesNotMatch(eager, /loading=/, "and at once when the caller asks");
+    assert.match(eager, /alt="via CNN" title="via CNN"/, "titled by the label the caller gives");
+  });
+
   test("serviceIconHtml's logo mode names the service in its icon's title and alt, and holds the name's initial in a hidden tile behind it", async () => {
 
     await using ctx = await setupSharedRuntime();

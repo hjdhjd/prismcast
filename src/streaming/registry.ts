@@ -293,6 +293,10 @@ export interface SourceAttempt {
   // Whether a failover walk began the attempt, tuning the source in the background for a stream that already played another.
   readonly failover: boolean;
 
+  // The domain and icon the source's service display draws from, read as the attempt began, which the stream's status carries so the dashboard draws the
+  // source a stream plays from as its icon.
+  readonly icon: { readonly domain: string; readonly iconUrl?: string };
+
   // The key of the source the attempt tuned.
   readonly key: string;
 

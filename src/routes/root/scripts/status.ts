@@ -79,6 +79,7 @@ export function generateStatusScript(): string {
     "    dismissToast: dismissToast,",
     "    dropdowns: dropdowns,",
     "    processServiceDisplays: processServiceDisplays,",
+    "    serviceIconHtml: serviceIconHtml,",
     "    showToast: showToast,",
     "    get updateBrowseLoginCard() { return (typeof updateBrowseLoginCard !== 'undefined') ? updateBrowseLoginCard : undefined; },",
     "    get updateRestartDialogStatus() { return (typeof updateRestartDialogStatus !== 'undefined') ? updateRestartDialogStatus : undefined; }",

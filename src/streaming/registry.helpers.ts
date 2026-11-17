@@ -158,7 +158,8 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
  */
 export function makeSourceAttempt(overrides: Partial<SourceAttempt> & Pick<SourceAttempt, "key">): SourceAttempt {
 
-  return { failover: false, label: overrides.key, outcome: null, settledAt: null, startedAt: 0, url: "https://" + overrides.key + ".test/watch", ...overrides };
+  return { failover: false, icon: { domain: overrides.key + ".test" }, label: overrides.key, outcome: null, settledAt: null, startedAt: 0,
+    url: "https://" + overrides.key + ".test/watch", ...overrides };
 }
 
 /**

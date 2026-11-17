@@ -274,9 +274,10 @@ export function generateLandingPageStyles(): string {
     ".streams-table .stream-row { cursor: pointer; }",
     ".streams-table .stream-row:hover { background: var(--table-row-hover); }",
     ".streams-table .chevron { width: 20px; color: var(--text-muted); font-size: 10px; }",
-    ".streams-table .stream-info { width: 180px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }",
+    // The cell is wide enough for a channel's logo, a badge, its duration and the source icon that follows it on the one line.
+    ".streams-table .stream-info { width: 200px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }",
     ".streams-table .stream-duration { font-weight: 400; color: var(--text-secondary); }",
-    ".streams-table .stream-via { overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 12px; color: var(--text-secondary); }",
+    ".streams-table .stream-via { margin-left: 6px; }",
     ".streams-table .stream-fallback { overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 12px; color: var(--text-muted); }",
     ".streams-table .channel-logo { height: 24px; width: auto; max-width: 100px; vertical-align: middle; margin-right: 4px; }",
     ".streams-table .channel-text { vertical-align: middle; }",

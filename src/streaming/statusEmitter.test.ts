@@ -8,9 +8,11 @@
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.ts";
 import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged,
-  emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
+  emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, projectSiteIcon, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
+import { DOMAIN_CONFIG } from "../providers/index.ts";
 import assert from "node:assert/strict";
+import { extractDomain } from "../utils/index.ts";
 
 /* makeStreamStatus returns a fully-populated StreamStatus for use as a registration payload. The shape is what callers pass into emitStreamAdded - in production
  * code, createInitialStreamStatus produces this shape. We keep a local builder so individual tests can override specific fields without rebuilding the whole record.
@@ -50,6 +52,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     recoveryAttempts: 0,
     serviceName: "TestService",
     showName: "",
+    siteIcon: { domain: "example.test" },
     sourceAttempts: [],
     sourceFrameRate: null,
     sourceResolution: null,
@@ -121,8 +124,8 @@ describe("createInitialStreamStatus", () => {
       numericStreamId: 7,
       serviceName: "ESPN",
       sourceAttempts: [
-        { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 0 },
-        { label: "ESPN", phrase: null, settledAt: 9000, startedAt: 2000 }
+        { icon: { domain: "hulu.com", iconUrl: "https://www.hulu.com/icon.png" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 0 },
+        { icon: { domain: "espn.com" }, label: "ESPN", phrase: null, settledAt: 9000, startedAt: 2000 }
       ],
       startTime: 0,
       streamingMode: "native",
@@ -663,5 +666,17 @@ describe("subscribeToStatus", () => {
 
     unA();
     unB();
+  });
+});
+
+describe("projectSiteIcon", () => {
+
+  test("carries the URL's domain and the icon its site entry declares, and no icon where no entry declares one", () => {
+
+    const iconUrl = DOMAIN_CONFIG["nbc.com"]?.iconUrl;
+
+    assert.ok(iconUrl, "precondition: NBC's site row declares an icon");
+    assert.deepEqual(projectSiteIcon("https://www.nbc.com/live"), { domain: extractDomain("https://www.nbc.com/live"), iconUrl });
+    assert.deepEqual(projectSiteIcon("https://example.example/live"), { domain: "example.example", iconUrl: undefined });
   });
 });

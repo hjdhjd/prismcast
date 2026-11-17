@@ -68,8 +68,9 @@ export interface StreamSummary {
   readonly recoveryAttempts: number;
   readonly serviceName?: string;
   readonly showName?: string;
-  readonly sourceAttempts?: readonly { readonly failedMidStream?: true; readonly failover?: true; readonly label: string; readonly phrase: string | null;
-    readonly settledAt: number; readonly startedAt: number; }[];
+  readonly siteIcon?: { readonly domain: string; readonly iconUrl?: string };
+  readonly sourceAttempts?: readonly { readonly failedMidStream?: true; readonly failover?: true; readonly icon: { readonly domain: string; readonly iconUrl?: string };
+    readonly label: string; readonly phrase: string | null; readonly settledAt: number; readonly startedAt: number; }[];
   readonly sourceFrameRate?: number;
   readonly sourceResolution?: string;
   readonly startTime: string;
@@ -153,6 +154,8 @@ export interface ClientExternals {
   readonly dismissToast: (toast: HTMLElement) => void;
   readonly dropdowns: { readonly close: () => void };
   readonly processServiceDisplays: () => void;
+  readonly serviceIconHtml: (domain: string, name: string, iconClass: string, textClass: string, mode: string, iconUrl: string,
+    options?: { readonly eager?: boolean; readonly label?: string }) => string;
   readonly showToast: (message: string, type: "error" | "info" | "success" | "warning", duration?: number) => HTMLElement | null;
   readonly updateBrowseLoginCard: ((update: BrowseLoginCardUpdate) => void) | undefined;
   readonly updateRestartDialogStatus: (() => void) | undefined;
@@ -402,12 +405,18 @@ function streamChannelText(s: StreamSummary): string {
   return (s.channel ?? "") || (s.serviceName ?? "") || getDomain(s.url);
 }
 
-// The source a channel stream plays from, as its stream-info cell draws it: "via" the label of the attempt that played, the source playing, since a stream that
-// moves off a source mid-stream settles that source's row as failed. An ad-hoc stream tried no source, so its cell draws no source line, and the health handler
-// compares this text, as it compares the channel text, to decide whether an event changes that cell.
+// The source a channel stream plays from: the attempt that played, since a stream that moves off a source mid-stream settles that source's row as failed. An
+// ad-hoc stream tried no source, so it has none.
+function findPlayedSource(s: StreamSummary): NonNullable<StreamSummary["sourceAttempts"]>[number] | undefined {
+
+  return (s.sourceAttempts ?? []).find((attempt) => attempt.phrase === null);
+}
+
+// The words for the source a channel stream plays from: "via" its label, which the stream-info cell's source icon carries as its hover title and alternative
+// text. An ad-hoc stream has none, and the health handler compares this text, as it compares the channel text, to decide whether an event changes that cell.
 function streamSourceText(s: StreamSummary): string {
 
-  const played = (s.sourceAttempts ?? []).find((attempt) => attempt.phrase === null);
+  const played = findPlayedSource(s);
 
   return played ? ("via " + played.label) : "";
 }
@@ -824,14 +833,20 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
     const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
 
-    // A channel stream names the source it plays from beneath its channel, and the source it switched from mid-stream, or else the source it fell back from when
-    // the first it tried failed. That line can outrun the cell, so its title carries the whole sentence.
-    const sourceText = streamSourceText(s);
+    // A channel stream shows the source it plays from as that service's icon after its duration, the "via" words its hover title and alternative text, and names
+    // beneath its channel the source it switched from mid-stream, or else the source it fell back from when the first it tried failed. That line can outrun the
+    // cell, so its title carries the whole sentence. A stream opened by URL tried no source, so it shows its site's icon in the same place, but only when the site's
+    // entry declares one, because the icons a domain alone derives are guesses that log an error each time they fail.
+    const played = findPlayedSource(s);
     const fallbackText = streamFallbackText(s);
-    const sourceLine = sourceText ? ("<div class=\"stream-via\">" + escapeHtml(sourceText) + "</div>") : "";
+    const siteLabel = (s.serviceName ?? "") || getDomain(s.url);
+    const via = played ? { domain: played.icon.domain, iconUrl: played.icon.iconUrl ?? "", label: played.label } :
+      (s.siteIcon?.iconUrl ? { domain: s.siteIcon.domain, iconUrl: s.siteIcon.iconUrl, label: siteLabel } : null);
+    const sourceIcon = via ? ("<span class=\"stream-via\">" + ctx.externals.serviceIconHtml(via.domain, via.label, "provider-icon-sm", "provider-icon-text-sm", "logo",
+      via.iconUrl, { eager: true, label: "via " + via.label }) + "</span>") : "";
     const fallbackLine = fallbackText ? ("<div class=\"stream-fallback\" title=\"" + escapeHtml(fallbackText) + "\">" + escapeHtml(fallbackText) + "</div>") : "";
 
-    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + sourceLine + fallbackLine + "</td>";
+    html += "<td class=\"stream-info\">" + channelDisplay + nativeBadge + " " + durationSpan + sourceIcon + fallbackLine + "</td>";
 
     const showDisplay = escapeHtml(s.showName ?? "");
 
@@ -845,7 +860,9 @@ function renderStreamsTable(ctx: HandlerContext): void {
       html += "<td colspan=\"4\">";
       html += "<div class=\"details-content\">";
       html += "<div class=\"details-header\">";
-      html += "<div class=\"details-url\">" + escapeHtml(s.url) + "</div>";
+
+      // The source the stream plays from leads its URL in words, so a screen that cannot hover over the row's source icon still names it once the row opens.
+      html += "<div class=\"details-url\">" + (played ? "<strong>Source:</strong> " + escapeHtml(played.label) + " · " : "") + escapeHtml(s.url) + "</div>";
       html += "<div class=\"details-started\">" + renderDetailStarted(s) + "</div>";
       html += "</div>";
       html += "<div class=\"details-metrics\">";
@@ -855,10 +872,10 @@ function renderStreamsTable(ctx: HandlerContext): void {
       html += "<div class=\"details-memory\"><strong>Memory:</strong> " + formatBytes(s.memoryBytes) + "</div>";
       html += "</div>";
 
-      // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's label, and the phrase its failure reads or how
-      // long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its "via" line. The list is the stream's record of its
-      // attempts as each status carries it, which the targeted row update leaves alone, so it is redrawn by the full render a change of its source or fallback
-      // line brings.
+      // The sources tried, once more than one was: each attempt as it settled, the time with its seconds, the source's icon and label, and the phrase its failure
+      // reads or how long the one that played took to tune. A stream that tuned its first source has nothing to list beyond its source icon. The list is the
+      // stream's record of its attempts as each status carries it, which the targeted row update leaves alone, so it is redrawn by the full render a change of its
+      // source or fallback line brings.
       const attempts = s.sourceAttempts ?? [];
 
       if(attempts.length > 1) {
@@ -869,8 +886,10 @@ function renderStreamsTable(ctx: HandlerContext): void {
 
           const outcome = attempt.phrase ?? ("tuned in " + formatDuration(Math.round((attempt.settledAt - attempt.startedAt) / 1000)));
 
-          html += "<div class=\"details-source\">" + formatTime(new Date(attempt.settledAt).toISOString(), true) + " " + escapeHtml(attempt.label + " " + outcome + ".") +
-            "</div>";
+          html += "<div class=\"details-source\">" + formatTime(new Date(attempt.settledAt).toISOString(), true) + " " +
+            ctx.externals.serviceIconHtml(attempt.icon.domain, attempt.label, "provider-icon-sm", "provider-icon-text-sm", "logo", attempt.icon.iconUrl ?? "",
+              { eager: true }) +
+            escapeHtml(attempt.label + " " + outcome + ".") + "</div>";
         }
 
         html += "</div>";
@@ -1407,6 +1426,7 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   formatTimeAgo,
   getDomain,
   streamChannelText,
+  findPlayedSource,
   streamSourceText,
   streamFallbackText,
   getRecoveringLabel,

@@ -217,8 +217,8 @@ describe("initializeStream - a tune's marks name the source validation chose", (
       "the tune made one attempt, which played");
     assert.ok((attempts[0]?.settledAt ?? 0) >= (attempts[0]?.startedAt ?? Number.POSITIVE_INFINITY), "settling once setup returned");
     assert.equal(during[0].attempts[0]?.url, handed[0]?.url, "the record carries the URL the attempt tunes from its start");
-    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ label: attempts[0]?.label, phrase: null, settledAt: attempts[0]?.settledAt,
-      startedAt: attempts[0]?.startedAt }], "and the stream's first status lists the attempt by its record");
+    assert.deepEqual(getStreamStatus(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [{ icon: attempts[0]?.icon, label: attempts[0]?.label, phrase: null,
+      settledAt: attempts[0]?.settledAt, startedAt: attempts[0]?.startedAt }], "and the stream's first status lists the attempt by its record");
   });
 
   test("setup is handed a signal the termination controller the stream's registration registered ends", async () => {

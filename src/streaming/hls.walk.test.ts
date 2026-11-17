@@ -510,9 +510,10 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     getAbortController(first.streamId)?.abort();
 
     assert.deepEqual([ first.signal.aborted, second.signal.aborted ], [ true, true ], "and each follows the stream's one stop signal");
-    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts, [ { label: "ABC.com", phrase: "did not start playing", settledAt: entry.sourceAttempts[0]?.settledAt,
-      startedAt: entry.sourceAttempts[0]?.startedAt }, { label: entry.sourceAttempts[1]?.label, phrase: null, settledAt: entry.sourceAttempts[1]?.settledAt,
-      startedAt: entry.sourceAttempts[1]?.startedAt } ], "so the stream's first status lists each attempt's record, by its label and what it did");
+    assert.deepEqual(getStreamStatus(entry.id)?.sourceAttempts, [ { icon: entry.sourceAttempts[0]?.icon, label: "ABC.com", phrase: "did not start playing",
+      settledAt: entry.sourceAttempts[0]?.settledAt, startedAt: entry.sourceAttempts[0]?.startedAt }, { icon: entry.sourceAttempts[1]?.icon,
+      label: entry.sourceAttempts[1]?.label, phrase: null, settledAt: entry.sourceAttempts[1]?.settledAt, startedAt: entry.sourceAttempts[1]?.startedAt } ],
+    "so the stream's first status lists each attempt's record, by its label, its icon and what it did");
   });
 
   test("every attempt is handed one owner hand-off, which ends the stream on an ending no source fixes with its reason and one status, and writes nothing once it " +

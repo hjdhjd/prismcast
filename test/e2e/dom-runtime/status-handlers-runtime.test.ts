@@ -131,6 +131,13 @@ function makeHandlerContext(document: Document, options?: {
       recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
         menu: document.querySelectorAll("#login-alert-menu .provider-display").length });
     },
+    serviceIconHtml(domain, name, iconClass, _textClass, _mode, iconUrl, options = {}): string {
+
+      const safeLabel = clientEscapeHtml(options.label ?? name);
+
+      return "<img " + (options.eager ? "" : "loading=\"lazy\" ") + "class=\"" + iconClass + "\" alt=\"" + safeLabel + "\" title=\"" + safeLabel + "\" data-domain=\"" +
+        clientEscapeHtml(domain) + "\" data-icon-url=\"" + clientEscapeHtml(iconUrl) + "\">";
+    },
     showToast(message, type, duration): HTMLElement {
 
       const toast = document.createElement("div");
@@ -1659,6 +1666,9 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
   });
 });
 
+// The domain a source attempt's service display carries, which the stream-info cell's source icon draws from.
+const SOURCE_ICON = { domain: "source.test" } as const;
+
 /**
  * The sources a stream's tune tried, today at the given wall-clock times, so formatTime draws them with no date prefix: Hulu at its stream limit, then YouTube TV,
  * which played.
@@ -1670,29 +1680,44 @@ function fellBackAttempts(): NonNullable<StreamSummary["sourceAttempts"]> {
   const at = (hours: number, minutes: number, seconds: number): number => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, seconds).getTime();
 
   return [
-    { label: "Hulu", phrase: "is at its stream limit", settledAt: at(20, 5, 2), startedAt: at(20, 5, 1) },
-    { label: "YouTube TV", phrase: null, settledAt: at(20, 5, 16), startedAt: at(20, 5, 2) }
+    { icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: at(20, 5, 2), startedAt: at(20, 5, 1) },
+    { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: at(20, 5, 16), startedAt: at(20, 5, 2) }
   ];
 }
 
 describe("status.handlers: the sources a stream tried (renderStreamsTable and handleStreamHealthChanged)", () => {
 
-  test("a channel stream names the source it plays from with \"via\", and an ad-hoc stream names none", () => {
+  test("a channel stream names the source it plays from with \"via\", and a stream opened by URL shows its site's icon only where the site declares one", () => {
 
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const played = [{ label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const played = [{ icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
       const harness = makeHandlerContext(asDomDocument(ctx), {
 
-        state: { streamData: { "adhoc": makeStream({ id: "adhoc", sourceAttempts: [] }),
-          "channel": makeStream({ channel: "CNN", id: "channel", sourceAttempts: played }) } }
+        state: { streamData: { "adhoc": makeStream({ id: "adhoc", siteIcon: { domain: "unsaved.example" }, sourceAttempts: [] }),
+          "channel": makeStream({ channel: "CNN", id: "channel", sourceAttempts: played }),
+          "mapped": makeStream({ id: "mapped", serviceName: "Flighty", siteIcon: { domain: "flighty.example", iconUrl: "https://flighty.example/icon.png" },
+            sourceAttempts: [] }) } }
       });
 
       handlers.renderStreamsTable(harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"channel\"] .stream-info .stream-via")?.textContent, "via YouTube TV");
-      assert.equal(ctx.document.querySelectorAll(".stream-row[data-id=\"adhoc\"] .stream-via").length, 0, "an ad-hoc stream tried no source");
+      const icon = ctx.document.querySelector(".stream-row[data-id=\"channel\"] .stream-info .stream-via img");
+
+      assert.ok(icon, "the source plays as its icon");
+      assert.equal(icon.getAttribute("title"), "via YouTube TV", "the via words its hover title");
+      assert.equal(icon.getAttribute("alt"), "via YouTube TV", "and its alternative text");
+      assert.equal(icon.getAttribute("data-domain"), SOURCE_ICON.domain, "drawn from the service display the attempt carries");
+      assert.equal(icon.getAttribute("loading"), null, "and loaded at once, so a redraw of the table does not blink it");
+      assert.equal(ctx.document.querySelectorAll(".stream-row[data-id=\"adhoc\"] .stream-via").length, 0,
+        "a site with no saved icon shows none, since a guess could fail");
+
+      const site = ctx.document.querySelector(".stream-row[data-id=\"mapped\"] .stream-via img");
+
+      assert.ok(site, "a site with a saved icon shows it");
+      assert.equal(site.getAttribute("title"), "via Flighty", "titled by the stream's service name");
+      assert.equal(site.getAttribute("data-icon-url"), "https://flighty.example/icon.png", "from the icon its site declares");
     })();
   });
 
@@ -1701,7 +1726,7 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const played = [{ label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
+      const played = [{ icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 2000, startedAt: 1000 }];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ id: "x", sourceAttempts: played }) } } });
 
@@ -1709,7 +1734,9 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
 
       assert.ok(ctx.document.querySelector(".stream-details[data-id=\"x\"]"), "precondition: the row is expanded");
       assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 0, "one source tried is no fallback");
-      assert.equal(ctx.document.querySelectorAll(".details-sources").length, 0, "and its list is the via line alone");
+      assert.equal(ctx.document.querySelectorAll(".details-sources").length, 0, "and its list is the source icon alone");
+      assert.match(ctx.document.querySelector(".stream-details[data-id=\"x\"] .details-url")?.textContent ?? "", /^Source: YouTube TV · https?:\/\//,
+        "while the opened row names the source in words ahead of its URL");
     })();
   });
 
@@ -1728,12 +1755,15 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
       const fallback = ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback");
       const sources = ctx.document.querySelector(".stream-details[data-id=\"x\"] .details-sources");
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source that played");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via img")?.getAttribute("title"),
+        "via YouTube TV", "the cell names the source that played");
       assert.equal(fallback?.textContent, "Fell back from Hulu, which is at its stream limit.", "and the one it fell back from, with why");
       assert.equal(fallback.getAttribute("title"), "Fell back from Hulu, which is at its stream limit.", "its title holding the whole sentence");
       assert.equal(sources?.querySelector("strong")?.textContent, "Sources tried:");
       assert.deepEqual(Array.from(sources.querySelectorAll(".details-source")).map((row) => row.textContent),
         [ "8:05:02 PM Hulu is at its stream limit.", "8:05:16 PM YouTube TV tuned in 14s." ], "each attempt as it settled, in order");
+      assert.deepEqual(Array.from(sources.querySelectorAll(".details-source img")).map((icon) => [ icon.getAttribute("title"), icon.getAttribute("data-domain") ]),
+        [ [ "Hulu", SOURCE_ICON.domain ], [ "YouTube TV", SOURCE_ICON.domain ] ], "each attempt leading with its source's icon");
     })();
   });
 
@@ -1743,15 +1773,15 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
 
       await using ctx = await createDomTestContext();
       const attempts = [
-        { label: "ABC.com", phrase: null, settledAt: 2000, startedAt: 1000 },
-        { failover: true as const, label: "Hulu", phrase: "did not start playing", settledAt: 9000, startedAt: 5000 }
+        { icon: SOURCE_ICON, label: "ABC.com", phrase: null, settledAt: 2000, startedAt: 1000 },
+        { failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "did not start playing", settledAt: 9000, startedAt: 5000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
 
       handlers.renderStreamsTable(harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via ABC.com", "the cell names the source playing");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via img")?.getAttribute("title"), "via ABC.com", "the cell names the source playing");
       assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 0, "and draws no fallback line for the candidate that failed");
       const rows = Array.from(ctx.document.querySelectorAll(".details-source")).map((row) => row.textContent);
 
@@ -1768,9 +1798,9 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
 
       // A tune that fell back from YouTube TV to ABC.com, which later stayed stuck, so the stream moved to Hulu.
       const attempts = [
-        { label: "YouTube TV", phrase: "needs login", settledAt: 2000, startedAt: 1000 },
-        { failedMidStream: true as const, label: "ABC.com", phrase: "stayed stuck through its tab replacements", settledAt: 9000, startedAt: 2000 },
-        { label: "Hulu", phrase: null, settledAt: 9000, startedAt: 6000 }
+        { icon: SOURCE_ICON, label: "YouTube TV", phrase: "needs login", settledAt: 2000, startedAt: 1000 },
+        { failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "stayed stuck through its tab replacements", settledAt: 9000, startedAt: 2000 },
+        { icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 9000, startedAt: 6000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
@@ -1780,7 +1810,7 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
       const line = ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback");
       const rows = Array.from(ctx.document.querySelectorAll(".details-source")).map((row) => row.textContent);
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via Hulu", "the cell names the source playing");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via img")?.getAttribute("title"), "via Hulu", "the cell names the source playing");
       assert.equal(line?.textContent, "Switched from ABC.com, which stayed stuck through its tab replacements.", "and the source it switched from, with why");
       assert.equal(line.getAttribute("title"), "Switched from ABC.com, which stayed stuck through its tab replacements.", "its title holding the whole sentence");
       assert.equal(ctx.document.querySelectorAll(".stream-fallback").length, 1, "in place of the fallback line");
@@ -1795,15 +1825,16 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
 
       await using ctx = await createDomTestContext();
       const attempts = [
-        { failedMidStream: true as const, label: "ABC.com", phrase: "kept failing its recovery", settledAt: 5000, startedAt: 1000 },
-        { failedMidStream: true as const, failover: true as const, label: "Hulu", phrase: "is at its stream limit", settledAt: 9000, startedAt: 4000 },
-        { label: "YouTube TV", phrase: null, settledAt: 9000, startedAt: 8000 }
+        { failedMidStream: true as const, icon: SOURCE_ICON, label: "ABC.com", phrase: "kept failing its recovery", settledAt: 5000, startedAt: 1000 },
+        { failedMidStream: true as const, failover: true as const, icon: SOURCE_ICON, label: "Hulu", phrase: "is at its stream limit", settledAt: 9000, startedAt: 4000 },
+        { icon: SOURCE_ICON, label: "YouTube TV", phrase: null, settledAt: 9000, startedAt: 8000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": makeStream({ channel: "ABC", id: "x", sourceAttempts: attempts }) } } });
 
       handlers.renderStreamsTable(harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source playing");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via img")?.getAttribute("title"),
+        "via YouTube TV", "the cell names the source playing");
       assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback")?.textContent, "Switched from Hulu, which is at its stream limit.",
         "and the source its latest switch left");
     })();
@@ -1816,8 +1847,8 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
       await using ctx = await createDomTestContext();
       const hostile = "<b>Hulu</b> & \"Co\"";
       const attempts = [
-        { label: hostile, phrase: "needs <i>login</i>", settledAt: 2000, startedAt: 1000 },
-        { label: hostile, phrase: null, settledAt: 3000, startedAt: 2000 }
+        { icon: SOURCE_ICON, label: hostile, phrase: "needs <i>login</i>", settledAt: 2000, startedAt: 1000 },
+        { icon: SOURCE_ICON, label: hostile, phrase: null, settledAt: 3000, startedAt: 2000 }
       ];
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { expandedStreams: { "x": true },
         streamData: { "x": makeStream({ id: "x", sourceAttempts: attempts }) } } });
@@ -1827,7 +1858,7 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
       const html = ctx.document.getElementById("streams-tbody")?.innerHTML ?? "";
 
       assert.equal(ctx.document.querySelectorAll("b, i").length, 0, "no markup a label or phrase carries reaches the page");
-      assert.equal(ctx.document.querySelector(".stream-via")?.textContent, "via " + hostile, "the via line reads the label as text");
+      assert.equal(ctx.document.querySelector(".stream-via img")?.getAttribute("title"), "via " + hostile, "the source icon's title reads the label as text");
       assert.equal(ctx.document.querySelector(".stream-fallback")?.getAttribute("title"), "Fell back from " + hostile + ", which needs <i>login</i>.",
         "and so does the title");
       assert.match(html, /&lt;b&gt;Hulu&lt;\/b&gt; &amp;/, "the markup is drawn escaped");
@@ -1859,13 +1890,15 @@ describe("status.handlers: the sources a stream tried (renderStreamsTable and ha
     return (async (): Promise<void> => {
 
       await using ctx = await createDomTestContext();
-      const original = makeStream({ captureCodec: "h264", channel: "CNN", id: "x", sourceAttempts: [{ label: "Hulu", phrase: null, settledAt: 2000, startedAt: 1000 }] });
+      const original = makeStream({ captureCodec: "h264", channel: "CNN", id: "x",
+        sourceAttempts: [{ icon: SOURCE_ICON, label: "Hulu", phrase: null, settledAt: 2000, startedAt: 1000 }] });
       const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "x": original } } });
 
       handlers.renderStreamsTable(harness.ctx);
       handlers.handleStreamHealthChanged({ ...original, sourceAttempts: fellBackAttempts() }, harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via")?.textContent, "via YouTube TV", "the cell names the source the event does");
+      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-via img")?.getAttribute("title"),
+        "via YouTube TV", "the cell names the source the event does");
       assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] .stream-fallback")?.textContent, "Fell back from Hulu, which is at its stream limit.");
     })();
   });

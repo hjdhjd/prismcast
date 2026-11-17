@@ -354,17 +354,21 @@ export function generateSharedUtilitiesScript(): string {
 
     // Service icon renderer with three modes, mirroring channelDisplayHtml. The icon source chain is: iconUrl (if specified) -> Apple touch icon -> favicon.
     // Fallback URLs are stored in a data-fallbacks attribute and processed by the shared imgFallback handler. As with channelDisplayHtml, the name is escaped once
-    // through the shared escapeHtml SSOT and reused for the text span and the title/alt attributes, so callers pass raw service names. The images load lazily, because
-    // the channel table draws one per row, those Show disabled hides among them.
-    "  window.serviceIconHtml = (domain, name, iconClass, textClass, mode, iconUrl) => {",
+    // through the shared escapeHtml SSOT and reused for the text span, so callers pass raw service names. The optional options carry the label the title and alt
+    // attributes read, the name when absent, so a surface can say more on hover than the name, as the dashboard's "via" words do, and eager. The images load
+    // lazily, because the channel table draws one per row, those Show disabled hides among them, unless eager asks for them at once: a surface that redraws a few
+    // icons whole, as the dashboard does on every expand, would otherwise show each blank until the page lays out, then draw it in.
+    "  window.serviceIconHtml = (domain, name, iconClass, textClass, mode, iconUrl, options) => {",
     "    const m = mode || 'logo';",
     "    const safeName = escapeHtml(name);",
+    "    const safeLabel = escapeHtml(options?.label || name);",
+    "    const loading = options?.eager ? '' : 'loading=\"lazy\" ';",
     "    if((m === 'text') || ((m === 'both') && !domain)) {",
     "      return '<span class=\"' + textClass + '\">' + safeName + '</span>';",
     "    }",
-    // Logo mode shows a service as its icon alone, so where no icon can show, the name's initial stands in a tile titled with the name: at once for a span with no
+    // Logo mode shows a service as its icon alone, so where no icon can show, the name's initial stands in a tile titled with the label: at once for a span with no
     // domain to draw from, and as the hidden sibling imgFallback reveals once every fallback fails. The tile keeps an icon's box, so a run of icons keeps its spacing.
-    "    const tile = (style) => '<span class=\"provider-icon-tile\" title=\"' + safeName + '\"' + style + '>' + escapeHtml(name.charAt(0)) + '</span>';",
+    "    const tile = (style) => '<span class=\"provider-icon-tile\" title=\"' + safeLabel + '\"' + style + '>' + escapeHtml(name.charAt(0)) + '</span>';",
     "    if(!domain) {",
     "      return tile('');",
     "    }",
@@ -378,11 +382,11 @@ export function generateSharedUtilitiesScript(): string {
     "    const safeSrc = escapeHtml(safeUrl(src));",
     "    const safeFallbacks = escapeHtml(fallbacks);",
     "    if(m === 'both') {",
-    "      return '<img loading=\"lazy\" src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"\" title=\"' + safeName + '\" ' +",
+    "      return '<img ' + loading + 'src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"\" title=\"' + safeLabel + '\" ' +",
     "        'data-fallbacks=\"' + safeFallbacks + '\" onerror=\"imgFallback(this)\">' +",
     "        '<span class=\"' + textClass + '\">' + safeName + '</span>';",
     "    }",
-    "    return '<img loading=\"lazy\" src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"' + safeName + '\" title=\"' + safeName + '\" ' +",
+    "    return '<img ' + loading + 'src=\"' + safeSrc + '\" class=\"' + iconClass + '\" alt=\"' + safeLabel + '\" title=\"' + safeLabel + '\" ' +",
     "      'data-fallbacks=\"' + safeFallbacks + '\" onerror=\"imgFallback(this)\">' + tile(' style=\"display:none\"');",
     "  };",
 

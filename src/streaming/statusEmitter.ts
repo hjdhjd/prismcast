@@ -9,7 +9,9 @@ import type { ClientTypeCount } from "./clients.ts";
 import { EventEmitter } from "node:events";
 import type { SourceAttempt } from "./registry.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
+import { extractDomain } from "../utils/index.ts";
 import { isDeepStrictEqual } from "node:util";
+import { resolveSiteIcon } from "../config/profiles.ts";
 
 /* These interfaces define the structure of status updates sent to SSE clients. StreamStatus contains per-stream health information, while SystemStatus contains
  * overall system health.
@@ -33,6 +35,10 @@ export interface SourceAttemptStatus {
   // The mark of a failed attempt a failover walk began, a candidate tried for a stream that already played another source, which the fallback line passes over.
   // Absent from every other row.
   readonly failover?: true;
+
+  // The domain and icon the source's service display draws from, as the channel table's Sources cell draws it, which the dashboard draws the source a stream
+  // plays from by.
+  readonly icon: { readonly domain: string; readonly iconUrl?: string };
 
   // The source's label, as the channel table's Sources cell names it.
   readonly label: string;
@@ -93,6 +99,9 @@ export interface StreamStatus {
   recoveryAttempts: number;
   serviceName: string;
   showName: string;
+
+  // The domain and icon the site of the stream's URL draws from, which the dashboard draws a stream opened by URL by, since such a stream tried no source.
+  siteIcon: { readonly domain: string; readonly iconUrl?: string };
 
   // Every source the stream's tune tried, in order, the one that played last. Empty for an ad-hoc URL stream, which has no sources.
   sourceAttempts: readonly SourceAttemptStatus[];
@@ -256,6 +265,7 @@ export function createInitialStreamStatus(options: {
     recoveryAttempts: 0,
     serviceName: options.serviceName,
     showName: "",
+    siteIcon: projectSiteIcon(options.url),
     sourceAttempts: options.sourceAttempts ?? [],
     sourceFrameRate: null,
     sourceResolution: null,
@@ -266,15 +276,26 @@ export function createInitialStreamStatus(options: {
 }
 
 /**
+ * Projects the site of a stream's URL into the domain and icon its status carries, the one projection every status reads, so a stream opened by URL draws its
+ * site's icon as a channel stream draws its source's.
+ * @param url - The stream's URL.
+ * @returns The site's domain, and the icon its site entry declares, absent when none does.
+ */
+export function projectSiteIcon(url: string): { domain: string; iconUrl?: string } {
+
+  return { domain: extractDomain(url), iconUrl: resolveSiteIcon(url) };
+}
+
+/**
  * Projects a stream's record of its attempts into the rows its status lists, the one projection every status reads: each settled record in the order its attempt
- * began, by its label and its instants, with the phrase its failure reads, or null for the attempt that played, a source the stream moved off mid-stream and a
+ * began, by its label, its icon and its instants, with the phrase its failure reads, or null for the attempt that played, a source the stream moved off mid-stream and a
  * failed attempt a failover walk began each marked as such. A record still running lists no row.
  * @param attempts - The stream's record of its attempts.
  * @returns The rows the stream's status lists.
  */
 export function projectSourceAttempts(attempts: readonly SourceAttempt[]): SourceAttemptStatus[] {
 
-  return attempts.flatMap(({ failover, label, outcome, settledAt, startedAt }) => {
+  return attempts.flatMap(({ failover, icon, label, outcome, settledAt, startedAt }) => {
 
     if((outcome === null) || (settledAt === null)) {
 
@@ -284,7 +305,7 @@ export function projectSourceAttempts(attempts: readonly SourceAttempt[]): Sourc
     const failed = outcome.kind !== "played";
 
     return [{ ...((outcome.kind === "failedMidStream") ? { failedMidStream: true } as const : {}), ...((failed && failover) ? { failover: true } as const : {}),
-      label, phrase: failed ? outcome.phrase : null, settledAt, startedAt }];
+      icon, label, phrase: failed ? outcome.phrase : null, settledAt, startedAt }];
   });
 }
 

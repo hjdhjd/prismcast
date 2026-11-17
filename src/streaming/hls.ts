@@ -23,14 +23,14 @@ import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEf
 import { choosePrerollVariant, commitPrerollBoundary, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, hasAnyPrerollVariant,
   prerollKeyFor, prerollRevealLimit } from "./preroll.ts";
 import { clearSourceFailure, noteStreamEnded, noteStreamEstablished, recordSourceFailure, recordStreamLimit } from "../config/demotion.ts";
-import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
+import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, getStreamStatus, projectSiteIcon, projectSourceAttempts } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getAuthDomainForChannel, getResolvedChannel, isChannelAvailableByService, isChannelWebsite, readTuneWalk, resolveServiceTag,
-  sourceNeedsLogin } from "../config/services.ts";
+import { getAuthDomainForChannel, getResolvedChannel, getServiceMeta, getServiceTagForChannel, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
+  resolveServiceTag, resolveSourceIcon, sourceNeedsLogin } from "../config/services.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getProviderBySlug, getProvidersForDomain } from "../browser/channelSelection.ts";
 import { markSourceFailed, markSourcePlayed, raiseDeliveredSize, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
@@ -2541,7 +2541,8 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
    * attempt is on, and the stream's status lists the attempt by the label once it settles. An ad-hoc stream has no source to record, and the reader names its page
    * through the entry's URL.
    */
-  const record: Nullable<SourceAttempt> = source ? { failover: launch.kind === "failover", key: source.key, label: labelTuneSource(source.channel, source.key),
+  const record: Nullable<SourceAttempt> = source ? { failover: launch.kind === "failover",
+    icon: resolveSourceIcon(source.key, getServiceMeta().get(getServiceTagForChannel(source.key))), key: source.key, label: labelTuneSource(source.channel, source.key),
     outcome: null, settledAt: null, startedAt, url } : null;
 
   if(record) {
@@ -4101,7 +4102,8 @@ function emitSwitchedStatus(stream: StreamRegistryEntry, setup: StreamSetupResul
 
   emitStreamHealthChanged({ ...status, captureBitrate: stream.settings.videoBitsPerSecond, captureBitrateMode: encoder?.bitrateMode ?? null,
     captureCodec: stream.identity.captureCodec, hardwareAccelerated: encoder?.hardware ?? false, nativeBandwidth: 0, nativeResolution: null,
-    serviceName: setup.serviceName, sourceAttempts: projectSourceAttempts(stream.sourceAttempts), streamingMode: "capture", url: setup.url });
+    serviceName: setup.serviceName, siteIcon: projectSiteIcon(setup.url), sourceAttempts: projectSourceAttempts(stream.sourceAttempts), streamingMode: "capture",
+    url: setup.url });
 }
 
 // The phrase that follows the label of a source the stream moves off when a tab of the channel's next source brought video first while the source's tab

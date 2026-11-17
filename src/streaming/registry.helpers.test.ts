@@ -170,12 +170,12 @@ describe("registerStreamController", () => {
 
 describe("makeSourceAttempt", () => {
 
-  test("builds a tune's running record labeled by its key, begun at the epoch and tuning a URL its key names, and takes every member a row sets", () => {
+  test("builds a tune's running record labeled and drawn by its key, begun at the epoch and tuning a URL its key names, and takes every member a row sets", () => {
 
-    assert.deepEqual(makeSourceAttempt({ key: "abc" }), { failover: false, key: "abc", label: "abc", outcome: null, settledAt: null, startedAt: 0,
-      url: "https://abc.test/watch" });
+    assert.deepEqual(makeSourceAttempt({ key: "abc" }), { failover: false, icon: { domain: "abc.test" }, key: "abc", label: "abc", outcome: null, settledAt: null,
+      startedAt: 0, url: "https://abc.test/watch" });
     assert.deepEqual(makeSourceAttempt({ failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000, startedAt: 1000,
-      url: "https://abc.test/live" }), { failover: true, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000, startedAt: 1000,
-      url: "https://abc.test/live" });
+      url: "https://abc.test/live" }), { failover: true, icon: { domain: "abc.test" }, key: "abc", label: "ABC", outcome: { kind: "played" }, settledAt: 2000,
+      startedAt: 1000, url: "https://abc.test/live" });
   });
 });

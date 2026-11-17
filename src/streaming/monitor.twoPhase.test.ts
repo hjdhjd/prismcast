@@ -3016,8 +3016,8 @@ describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
   const LIMIT_READING = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" } as const;
   const FELL_BACK = (): SourceAttempt[] => [ makeSourceAttempt({ key: "hulu", label: "Hulu", outcome: LIMIT_READING, settledAt: 2000, startedAt: 1000 }),
     makeSourceAttempt({ key: "sling", label: "Sling TV", outcome: { kind: "played" }, settledAt: 9000, startedAt: 2000 }) ];
-  const FELL_BACK_ROWS = [ { label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
-    { label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 } ];
+  const FELL_BACK_ROWS = [ { icon: { domain: "hulu.test" }, label: "Hulu", phrase: "is at its stream limit", settledAt: 2000, startedAt: 1000 },
+    { icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 } ];
 
   /**
    * Starts the row's monitor over its registered entry and collects every status it reports across a few ticks, the row's step running after the first.
@@ -3093,7 +3093,7 @@ describe("monitorPlaybackHealth: the sources a stream's tune tried", () => {
     });
 
     assert.deepEqual(statuses[0]?.sourceAttempts, [], "the status ahead of the settle lists no row for the running record");
-    assert.deepEqual(statuses.at(-1)?.sourceAttempts, [{ label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }],
+    assert.deepEqual(statuses.at(-1)?.sourceAttempts, [{ icon: { domain: "sling.test" }, label: "Sling TV", phrase: null, settledAt: 9000, startedAt: 2000 }],
       "and a status after it lists the record as it settled");
   });
 });

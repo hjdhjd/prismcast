@@ -18,7 +18,7 @@ import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, ge
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
-import { emitStreamHealthChanged, projectSourceAttempts } from "./statusEmitter.ts";
+import { emitStreamHealthChanged, projectSiteIcon, projectSourceAttempts } from "./statusEmitter.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -1031,6 +1031,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: nativeHealthState.recoveryAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
+      siteIcon: projectSiteIcon(url),
       sourceAttempts: projectSourceAttempts(entry.sourceAttempts),
       sourceFrameRate: null,
       sourceResolution: null,
@@ -1348,6 +1349,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: recoveryState.totalAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
+      siteIcon: projectSiteIcon(url),
       sourceAttempts: projectSourceAttempts(entry?.sourceAttempts ?? []),
       sourceFrameRate: videoRate?.deliveredFps ?? null,
       sourceResolution,
