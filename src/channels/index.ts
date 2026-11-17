@@ -1027,7 +1027,6 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       directv: { channelSelector: "FYI", url: "https://stream.directv.com" },
       fios: { channelSelector: "fyi", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "FYI", url: "https://www.hulu.com/live" },
-      site: { url: "https://play.fyi.tv/live" },
       spectrum: { channelSelector: "FYI", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "FYI", url: "https://www.xfinity.com/stream/listings" },
     },

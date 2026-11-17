@@ -29,8 +29,6 @@ export const SITE_ROWS: Readonly<Record<string, BuiltinDomainConfig>> = {
   "foxsports.com": { profile: "standard", service: "Fox Sports" },
   "france24.com": { iconUrl: "https://www.france24.com/favicon.ico", profile: "embeddedVolumeLock", service: "France 24" },
   "freeform.com": { iconUrl: "https://www.freeform.com/favicon.ico", profile: "standard", service: "Freeform" },
-  // fyi.tv redirects into A&E's site, which serves FYI's icon among its network assets.
-  "fyi.tv": { iconUrl: "https://www.aetv.com/assets/images/fyi/apple-touch-icon.png", profile: "standard", service: "FYI" },
   "golfchannel.com": { profile: "standard", service: "Golf Channel" },
   "history.com": { profile: "standard", service: "History.com" },
   "lakeshorepbs.org": { iconUrl: "https://video.lakeshorepbs.org/favicons/favicon-180x180.png", profile: "embeddedPlayer", service: "Lakeshore PBS" },
