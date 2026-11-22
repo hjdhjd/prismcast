@@ -2,20 +2,22 @@
  *
  * precaching.ts: Service channel lineup precaching for PrismCast.
  */
+import { CHANNEL_WEBSITE_TAG, getProfilePicker, getServiceDisplayName, getSiteAskPages, isAutomaticLoginInEffect, isChannelWebsite,
+  resolveSignInSubject } from "../config/services.ts";
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, ResolvedSiteProfile, SignIn, SignInReading,
   SignInSubject } from "../types/index.ts";
-import { LOG, assertNever, boundedWait, formatError, formatProseDuration, runOutsideStreamContext, startTimer, tellObserver, timeoutSignal,
+import { LOG, assertNever, boundedWait, formatError, formatProseDuration, pollUntil, runOutsideStreamContext, startTimer, tellObserver, timeoutSignal,
   withEvaluateBound } from "../utils/index.ts";
+import type { LinkReading, LinkWatch } from "./linkReading.ts";
+import { SIGN_IN_WATCH_SPAN_MS, declaredMarkers, readSignInOnce, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
 import type { SignInMarkers, SignInWatchAnswer } from "./signInState.ts";
 import { classifyBlockedPage, landedPageOf, watchForLoginPage } from "./blockedPage.ts";
-import { clearLoginAttempt, clearSignInNeedsLogin, getSignInState, getSubjectsNeedingLogin, liftTvEverywhereLoginEnd } from "../config/health.ts";
+import { clearLoginAttempt, clearSignInNeedsLogin, getSignInState, getSitesVerifiedBy, getSubjectsNeedingLogin, liftTvEverywhereLoginEnd } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { declaredMarkers, readSignInOnce, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
 import { getAllStreams, getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
-import { getProfilePicker, getSiteAskPages, isChannelWebsite, resolveSignInSubject } from "../config/services.ts";
 import { getProviderBySlug, getProviderForSignIn, getProviderSlugs, getStrategyPreparer, isDomainStreaming, isSignInInUse,
   providerNeedsLogin } from "./channelSelection.ts";
 import { isLoginModeActive, isLoginOnScreen } from "./login.ts";
@@ -25,7 +27,6 @@ import type { Clock } from "homebridge-plugin-utils";
 import { DISCOVERY_WALK_TIMEOUT } from "./tuning/shared.ts";
 import type { DocumentReadiness } from "./navigation.ts";
 import type { EndedLoginSession } from "./login.ts";
-import type { LinkReading } from "./linkReading.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
@@ -67,9 +68,18 @@ import { watchLinkAnswers } from "./linkReading.ts";
  * service logged in or logged out records that verdict whatever the entry reads as it lands, as a guide read's check records its walk, and one that cannot tell
  * clears the flag for a person's check while the entry stands as the check found it. It arms no re-attempt. Its reads look for the record's declared markers, signed in
  * and signed out, and a reading that ends unconfirmed on the listed channel's loaded page with no marker and no sign-in control warns that the service may have changed
- * them. A site no record holds is read whatever its state, held under its domain and telling no observer: a reading that finds the site logged in marks the site
- * verified, one that cannot tell clears any flag as a dismissal would and lifts any end, and one that finds it logged out leaves the state and any end standing,
- * each only on the state it found standing. Only a record's or a site's newest reading answers.
+ * them. A person's check of a site no record holds reads the site whatever its state, held under its domain and telling no observer: a reading that finds the site
+ * logged in marks the site verified, one that cannot tell clears any flag as a dismissal would and lifts any end, and one that finds it logged out leaves the
+ * state and any end standing, each only on the state it found standing. Only a record's or a site's newest reading answers.
+ *
+ * The background check of linked channel websites reads, about once a day while nothing plays, each channel website PrismCast holds as linked, so a link a site
+ * dropped is found, and linked again, before a tune meets the drop. The restart check's tick that reads the system quiet runs it through checkLinkedSites while
+ * Channel Website's automatic TV Everywhere login is in effect. A site is due while it holds a verified state SITE_LINK_CHECK_INTERVAL_MS old and no TV
+ * Everywhere login's end, the check has finished no reading of it within that interval, and a channel lists it as a channel website. The check takes the guard
+ * as a background read and reads its due sites one at a time, each on a page of its listed channel held under its domain, reading the site's own network answer
+ * on its TV provider link and never the page: a confirmed answer marks the site verified, and an unlinked one marks it needing login at its TV provider link,
+ * the mark a tune's link wall writes, so the TV Everywhere login that mark arms links the site again. A stream registering and the shutdown's stop end the
+ * reading in flight and the check with it, and a person's check of the site ends the reading.
  *
  * Each launch reads once more the page of every sign-in row flagged as needing login, through the startup pass the ready observer arms with
  * armFlaggedRowReading, so a flag that stood across a restart or a relaunch is read again with nothing typed and the automatic login its mark arms can run.
@@ -144,6 +154,16 @@ const PRECACHE_INTERVAL = 21600000;
  */
 const PRECACHE_RETRY_DELAY = 300000;
 
+/* How long the background check of linked channel websites leaves a site before it reads the site again, in milliseconds: a day from the site's last
+ * confirmation, the check's own, a tune's or a login's, or from the check's last reading of it that decided nothing. A link a site drops is found at the first
+ * quiet moment once the site's last confirmation is a day old, and a reading that runs to its end leaves the site unread for a day after it.
+ */
+const SITE_LINK_CHECK_INTERVAL_MS = 86400000;
+
+// How often the background check's reading reads its page's watch for the site's own answer, in milliseconds, so a confirming answer ends the reading within
+// this of the watch's reading of it.
+const SITE_LINK_CHECK_CADENCE_MS = 1000;
+
 /* The fraction of the saved lineup a walk has to reach before the store is allowed to replace that lineup with it. A non-empty walk returning fewer channels
  * than this fraction of what is already on file is treated as an incomplete read of the guide: a slice is replaced wholesale, so one screenful read off a
  * virtualized guide - twelve rows where the guide carries a hundred and twenty-nine - would otherwise become the whole saved lineup. A quarter sits well below
@@ -216,10 +236,10 @@ function mergeScopes(current: PrecacheScope, added: PrecacheScope): PrecacheScop
   return { kind: "services", slugs: current.slugs.union(added.slugs) };
 }
 
-// The single-flight guard, held only while a read runs: a cycle's loop, a deferred re-attempt's loop, or a run of the requested reads, the login checks among
-// them. It covers every kind of read, so the scheduler never runs more than one at a time. A cycle waiting out its settle delay or a busy browser holds nothing,
-// so a requested read or a login check is never held back by one. Every holder releases it through releasePrecacheGuard, and the shutdown's stop clears it
-// directly.
+// The single-flight guard, held only while a read runs: a cycle's loop, a deferred re-attempt's loop, the background check of linked channel websites, or a
+// run of the requested reads, the login checks among them. It covers every kind of read, so the scheduler never runs more than one at a time. A cycle waiting
+// out its settle delay or a busy browser holds nothing, so a requested read or a login check is never held back by one. Every holder releases it through
+// releasePrecacheGuard, and the shutdown's stop clears it directly.
 let precacheInProgress = false;
 
 /* The scope waiting for the guard's release, merged across every write, or null when none waits: the scope of each cycle that fired while a read held the guard,
@@ -282,11 +302,13 @@ const lastSuccessOrder = new Map<string, number>();
 const newestChecks = new Map<string, { readonly answered: boolean; readonly automatic: boolean; readonly order: number }>();
 
 /* The page readings in progress, each held as the controller that ends the reading: a sign-in row's check or the startup pass's reading of a flagged row under its
- * record's id, and a site's check under the domain of the site whose login window closed, a site no record holds. A check under a key aborts the reading standing here
- * and takes its place, so only a key's newest reading answers, while the startup pass stands aside for a reading in progress and takes a key only when it is free. A
- * startup pass reading holds a controller of its own here, apart from its pass's, so a check ends that one reading while the pass goes on. A reading drops its controller
- * at its own end while that controller is still its key's, a startup pass reading drops it as well the moment its pass ends, and stopPrecaching aborts and drops every
- * one. The readings live in memory alone, so a restart drops a reading in progress and leaves the flag it would have read standing.
+ * record's id, and under a site's domain, for a site no record holds, a site's check after its login window closed or the background check's reading of the site's
+ * link. A check under a key aborts the reading standing here and takes its place, so only a key's newest reading answers, while the startup pass and the
+ * background check stand aside for a reading in progress and take a key only when it is free. A startup pass reading and a background check's reading each hold a
+ * controller of their own here, apart from their pass's or check's, so a check under the key ends that one reading while the pass or the background check goes
+ * on. A reading drops its controller at its own end while that controller is still its key's, a startup pass reading drops it as well the moment its pass
+ * ends, and stopPrecaching aborts and drops every one. The readings live in memory alone, so a restart drops a reading in progress and leaves the flag it would
+ * have read standing.
  */
 const siteReadings = new Map<string, AbortController>();
 
@@ -295,6 +317,18 @@ const siteReadings = new Map<string, AbortController>();
  * its own.
  */
 let flaggedRowPass: Nullable<AbortController> = null;
+
+/* The controller of the background check of linked channel websites in progress, or null while no check runs. A stream registering aborts it, which ends the
+ * check's reading in flight and stops its loop at its next turn, and stopPrecaching aborts and clears it. The check clears it at its end while it is still the
+ * one standing, and only then releases the guard, so a check the stop ended releases nothing.
+ */
+let siteLinkCheck: Nullable<AbortController> = null;
+
+/* The instant, on the check's clock, each site's latest finished reading by the background check of linked channel websites ended, by domain, so a site whose
+ * reading decided nothing is due again a day after that reading rather than at the next quiet tick. A reading that a stream, a person's check of the site or the
+ * shutdown's stop ended keeps none. The instants live in memory alone and are written nowhere, and the stop drops them, so a restart reads every due site afresh.
+ */
+const siteLinkReadAt = new Map<string, number>();
 
 /* The scheduler's pending work, one value with a slot for each kind: the cycle armed and not yet fired, with the scope it will walk; the periodic tick that
  * requests the next full pass; the startup pass that reads each flagged sign-in row's page once a launch settles; and the deferred re-attempt, with the services it still
@@ -341,10 +375,14 @@ let flaggedRowPass: Nullable<AbortController> = null;
  *   newer mark kept, and every re-arm, and while the check is its service's newest a launch or a periodic tick leaves the service in the slot on its timer, or
  *   arms it on a fresh delay when a pass that met no browser kept it with none, and the pass reads the service whether or not it is in use and answers the check
  *   with what it finds. Once a newer check of the service is requested, the entry counts as a plain one and its pass answers nothing.
+ * - The restart check's tick that reads the system quiet runs the background check of linked channel websites through checkLinkedSites, which holds no slot and
+ *   takes the guard as a background read only when no read holds it, so a cycle that fires during the check takes its scope into requestedScope for the
+ *   check's release to hand on, and a requested read queued during the check ends it at its next turn and runs at that release. A stream registering ends the
+ *   check and its reading in flight.
  * - A shutdown runs stopPrecaching, which stops a walk in flight, clears every slot through updateSchedule, disposing their timers, drops requestedScope, the
- *   requested reads and the record of each service's newest check, ends every site reading and the startup pass in progress, and frees the guard without
- *   honoring it. Every request and arm returns during a shutdown, so nothing arms a slot again, and a pass whose walk the stop ended ends there without a line.
- *   A release in the window between the shutdown's start and its stop runs no requested read.
+ *   requested reads and the record of each service's newest check, ends every site reading, the startup pass and the background check in progress, drops the
+ *   instants that check kept, and frees the guard without honoring it. Every request and arm returns during a shutdown, so nothing arms a slot again, and a
+ *   pass whose walk the stop ended ends there without a line. A release in the window between the shutdown's start and its stop runs no requested read.
  * - A browser disconnect changes no slot. A cycle that fires without a browser stops at its entry check, and one whose browser goes during its loop breaks at the
  *   next service's check, the services it had not reached waiting for the next launch. A re-attempt that fires without a browser, or whose browser goes during
  *   its loop, stops and re-arms nothing: the services in use it had not read wait for that same launch's cycle, and the login checks' entries among them, whose
@@ -423,7 +461,8 @@ function updateSchedule(change: Partial<PrecacheSchedule>): void {
   schedule = next;
 }
 
-// Which kind of read holds the single-flight guard: a background read - a cycle or a deferred re-attempt - or a run of the requested reads.
+// Which kind of read holds the single-flight guard: a background read - a cycle, a deferred re-attempt or the background check of linked channel websites - or
+// a run of the requested reads.
 type GuardHolder = "background" | "requested";
 
 /**
@@ -432,9 +471,9 @@ type GuardHolder = "background" | "requested";
  *
  * The guard is freed and the waiting scope cleared before the hand-off, so the module reads settled when the request lands, and the cycle the request arms reads
  * the guard only when it fires: free, the cycle walks, and held by a read begun meanwhile, the cycle waits for that read's release in turn. Every path that takes
- * the guard - the cycle, the deferred re-attempt, and a run of the requested reads - releases it here, so the hand-off has one home
- * rather than a copy at each site. The scope goes to the request function rather than to startPrecaching, because a hand-off is not a launch: it re-arms no
- * periodic tick, and the cycle it arms reads which services are in use when it fires.
+ * the guard - the cycle, the deferred re-attempt, the background check of linked channel websites, and a run of the requested reads - releases it here, so the
+ * hand-off has one home rather than a copy at each site. The scope goes to the request function rather than to startPrecaching, because a hand-off is not a
+ * launch: it re-arms no periodic tick, and the cycle it arms reads which services are in use when it fires.
  *
  * A read the user asked for runs ahead of the background work: a background read's release starts the requested run when one can start, and the waiting scope
  * stays where it is for that run's own release to hand on. A requested run's release never runs the queue, because a run that ended with the rest queued did so
@@ -662,9 +701,10 @@ export function startPrecaching(deps: PrecachingDeps = defaultPrecachingDeps): v
 /**
  * Stops the precache scheduler: stops a walk in flight through its controller, which closes the walk's page, cancels every scheduled precache - the pending
  * cycle, the periodic tick, the startup pass and the deferred re-attempt alike - drops the waiting scope, the requested reads and the record of each service's newest
- * login check, aborts and drops every site reading, whose page the abort closes and which then answers nothing, ends the startup pass in progress, whose loop
- * stops at its next turn, and clears the in-progress guard. Called during graceful shutdown, so nothing scheduled can fire after the browser has been closed and no
- * walk or reading drives a page teardown is closing. Safe to call when nothing is pending.
+ * login check, aborts and drops every site reading, whose page the abort closes and which then answers nothing, ends the startup pass and the background check
+ * of linked channel websites in progress, whose loops stop at their next turn, drops the instants that check kept, and clears the in-progress guard. Called
+ * during graceful shutdown, so nothing scheduled can fire after the browser has been closed and no walk or reading drives a page teardown is closing. Safe to
+ * call when nothing is pending.
  *
  * The slots are cleared through updateSchedule, which disposes their timers. The guard is cleared directly rather than through releasePrecacheGuard, and the
  * waiting scope and the queue with it: a shutdown must not hand on a pending request or run a requested read, which is exactly what releasing through the
@@ -683,6 +723,9 @@ export function stopPrecaching(): void {
   siteReadings.clear();
   flaggedRowPass?.abort();
   flaggedRowPass = null;
+  siteLinkCheck?.abort();
+  siteLinkCheck = null;
+  siteLinkReadAt.clear();
 
   updateSchedule({ cycle: null, flaggedRows: null, periodic: null, retry: null });
 
@@ -1221,18 +1264,86 @@ interface SitePageAnswer extends SignInWatchAnswer {
 }
 
 /**
+ * What the work of a page session withSitePage opens is handed.
+ */
+interface SitePageSession {
+
+  // The watch over the site's own network answers on its TV provider link, reading from before the page's load until the work has answered, or null for a
+  // site that is no channel website, whose answers are never read.
+  readonly links: Nullable<LinkWatch>;
+
+  // The page, its load sent and not awaited.
+  readonly page: Page;
+}
+
+/**
+ * Options for withSitePage().
+ */
+interface SitePageOptions<T> {
+
+  // The listed channel whose page the session loads, which says whether the site is a channel website.
+  readonly channel: ResolvedChannel;
+
+  // The injected dependencies the session runs on.
+  readonly deps: PrecachingDeps;
+
+  // What the session's page is held under: a sign-in row's record id, or a site's domain.
+  readonly holder: string;
+
+  // Ends the session, which closes its page.
+  readonly signal: AbortSignal;
+
+  // The work the session runs on the page once its load is sent.
+  readonly work: (session: SitePageSession) => Promise<T>;
+}
+
+/**
+ * Opens a page of a listed channel for a reading of its site and answers what the work read there: the one page session a site's login check, a sign-in row's
+ * check, the startup pass and the background check of linked channel websites share. The page is held under the holder through withBackgroundPage and opened
+ * with no overlay poll, since a reading only reads it. A channel website's page has its network answers watched for the site's own answer on its TV provider
+ * link from before its load is sent, so an answer the load brings is never missed. The load is sent and not awaited, so the work's reads follow the page as it
+ * draws and a page whose load runs long is still read, and a load that fails, stalled or cut short by the page's close, has its rejection caught here. A session
+ * that throws before its work has answered, its browser acquisition or its page's opening among them, answers nothing, and a throw from the session's cleanup
+ * after the work has answered leaves the work's answer. Never rejects.
+ * @param options - The channel, the holder, the signal, the dependencies and the work. See SitePageOptions.
+ * @returns The work's answer, or undefined when the session threw before the work answered.
+ */
+async function withSitePage<T>({ channel, deps, holder, signal, work }: SitePageOptions<T>): Promise<T | undefined> {
+
+  const { url } = channel;
+
+  // What the work answered, set as it answers and left undefined when the session throws before then.
+  let answer: T | undefined;
+
+  try {
+
+    await withBackgroundPage({ holder, signal, url, waitUntil: null, work: async ({ page }): Promise<void> => {
+
+      // The work is awaited inside the watch's scope, so the watch reads until the work has answered.
+      using links = isChannelWebsite(channel) ? watchLinkAnswers({ clock: deps.clock, page }) : null;
+
+      void loadDocument(page, url, { clock: deps.clock, readiness: "domcontentloaded" }).catch(() => { /* The work reads the page however its load ends. */ });
+
+      answer = await work({ links, page });
+    } }, deps);
+  } catch {
+
+    // A throw before the work answered leaves no answer, and one from the session's cleanup after it leaves the work's.
+  }
+
+  return answer;
+}
+
+/**
  * Reads the page of a login's listed channel for its login check and answers what the reading found, the one page reading a site's check and a sign-in row's
- * check share. The page is opened with no overlay poll, since the reading only reads it, and its load is sent and not awaited: the watch's wait runs from the
- * load's start and its reads follow the page as it draws, so a page whose load runs long is still read within the watch's span, and a load that fails, stalled
- * or cut short by the page's close, has its rejection caught here. The watch reads the page by the site's declared ask pages and profile picker, each read from
- * the config layer by the channel's address, by whether the listed channel is a channel website, and by the declared markers it is handed. A session that
- * throws before its work has read the page, its browser acquisition or its page's opening among them, answers that it cannot tell, with no view read. A throw
- * from the session's cleanup after the work has answered leaves what the work read, so a reading that finds the site logged out stands whatever the cleanup
- * does. Never rejects.
+ * check share, on the page session withSitePage opens. The watch's wait runs from the load's start, so a page whose load runs long is still read within the
+ * watch's span. The watch reads the page by the site's declared ask pages and profile picker, each read from the config layer by the channel's address, by
+ * whether the listed channel is a channel website, and by the declared markers it is handed. A session that throws before its work has read the page answers
+ * that it cannot tell, with no view read, and a throw from the session's cleanup after the work has answered leaves what the work read, so a reading that finds
+ * the site logged out stands whatever the cleanup does. Never rejects.
  *
- * A channel website's reading also watches the page's network answers for the site's own answer on its TV provider link, from before the load is sent, so an
- * answer the load brings is never missed, until the page watch answers, and answers the latest that decided beside the page's reading. Which of the two a check
- * takes is the check's to say: a site's check takes the site's own answer, and a sign-in row's check reads its page alone.
+ * A channel website's reading also answers, beside the page's reading, the latest the site's own answers decided on its TV provider link by the time the page
+ * watch answers. Which of the two a check takes is the check's to say: a site's check takes the site's own answer, and a sign-in row's check reads its page alone.
  * @param options - The channel, the domain, the holder, the markers, the signal and the dependencies. See ReadSitePageOptions.
  * @returns The watch's answer: its reading, null when the signal ended the watch before it answered, and the view of its final read, null when that read
  *   failed or none was taken; and the site's own answer on its link, null when none decided or the site is no channel website.
@@ -1240,28 +1351,13 @@ interface SitePageAnswer extends SignInWatchAnswer {
 async function readSitePage({ channel, deps, domain, holder, markers, signal }: ReadSitePageOptions): Promise<SitePageAnswer> {
 
   const { url } = channel;
-  const channelWebsite = isChannelWebsite(channel);
+  const answer = await withSitePage({ channel, deps, holder, signal, work: async ({ links, page }): Promise<SitePageAnswer> => {
 
-  // What the reading answered, set as the work answers and left undefined when the session throws before then.
-  let answer: SitePageAnswer | undefined;
+    const watched = await watchSignInPage(page, { askPages: getSiteAskPages(url), channelWebsite: isChannelWebsite(channel), clock: deps.clock, domain,
+      markers, picker: getProfilePicker(url)?.picker, signal });
 
-  try {
-
-    await withBackgroundPage({ holder, signal, url, waitUntil: null, work: async ({ page }): Promise<void> => {
-
-      using links = channelWebsite ? watchLinkAnswers({ clock: deps.clock, page }) : null;
-
-      void loadDocument(page, url, { clock: deps.clock, readiness: "domcontentloaded" }).catch(() => { /* The watch reads the page however its load ends. */ });
-
-      const watched = await watchSignInPage(page, { askPages: getSiteAskPages(url), channelWebsite, clock: deps.clock, domain, markers,
-        picker: getProfilePicker(url)?.picker, signal });
-
-      answer = { ...watched, link: links?.latest() ?? null };
-    } }, deps);
-  } catch {
-
-    // The session's throw is answered below by whether the work had read the page before it.
-  }
+    return { ...watched, link: links?.latest() ?? null };
+  } });
 
   return answer ?? { last: null, link: null, reading: { verdict: "unconfirmed" } };
 }
@@ -1738,6 +1834,258 @@ function answerFlaggedRowReading({ controller, deps, signIn, stood }: FlaggedRow
   }
 
   warnOfUnreadMarkers(signIn, channel.url, answer);
+}
+
+/**
+ * A site the background check of linked channel websites is due to read, with the channel a page of it is read as.
+ */
+interface LinkedSite {
+
+  // The resolved channel of the first source a channel lists on the site, a channel website, whose page the check's reading loads.
+  readonly channel: ResolvedChannel;
+
+  // The site's registrable domain, which keys its state, its link entry and its reading.
+  readonly domain: string;
+}
+
+/**
+ * Runs the background check of linked channel websites when it can run. The restart check's quiet observer calls it at each tick that reads the browser quiet,
+ * and its gates are read in a fixed order in the call's own turn: those siteLinkCheckStandsDown reads, its own gate there a check already running or a read
+ * holding the guard; then, past its subscription to stream registration, a registered stream; and last a site due. A gate that holds returns with nothing
+ * started. The subscription is taken before the stream gate, as a cycle's walk takes its own, so a stream registering at any point from that gate to the
+ * check's end ends the check. Past the gates the check takes the guard as a background read and reads its due sites through runSiteLinkCheck, with nothing
+ * awaited between the browser gate and the first page's browser acquisition, so the check never launches a browser.
+ * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
+ */
+export function checkLinkedSites(deps: PrecachingDeps = defaultPrecachingDeps): void {
+
+  if(siteLinkCheckStandsDown(deps, (siteLinkCheck !== null) || precacheInProgress)) {
+
+    return;
+  }
+
+  const check = new AbortController();
+  const unsubscribe = deps.onStreamRegistered((): void => {
+
+    check.abort();
+  });
+  const due = (deps.getStreamCount() > 0) ? [] : dueLinkedSites(deps);
+
+  if(due.length === 0) {
+
+    unsubscribe();
+
+    return;
+  }
+
+  siteLinkCheck = check;
+  precacheInProgress = true;
+
+  void runSiteLinkCheck({ check, deps, due, unsubscribe });
+}
+
+/**
+ * Reads whether the background check of linked channel websites stands down, by the gates its start and each of its turns share, in their order: a graceful
+ * shutdown, Channel Website's automatic TV Everywhere login not in effect, the caller's own gate, no browser or an impaired one, and a login on screen. A gone
+ * browser would have the page helper's acquisition launch one and an impaired one would have the check's page hold off its repair, and a login on screen would
+ * have the check's tab appear in the tab strip the person logs in through. Each caller reads the registered stream's gate after this, past its subscription
+ * to stream registration.
+ * @param deps - The injected dependencies.
+ * @param held - The caller's own gate: at the start, a check already running or a read holding the guard, and at a turn, the check ended or a requested read
+ *   waiting.
+ * @returns True when the check stands down.
+ */
+function siteLinkCheckStandsDown(deps: PrecachingDeps, held: boolean): boolean {
+
+  return deps.isGracefulShutdown() || !isAutomaticLoginInEffect(CHANNEL_WEBSITE_TAG) || held || browserCannotRead(deps) || isLoginOnScreen();
+}
+
+/**
+ * Reads the sites the background check of linked channel websites is due to read, in the listing's order. A site is due while it holds a verified state at
+ * least SITE_LINK_CHECK_INTERVAL_MS old and no TV Everywhere login's end, as getSitesVerifiedBy reads the store, the check has finished no reading of it within
+ * that interval, and a channel lists a source on it under a tag the running list enables whose resolved channel is a channel website. The store and the check's
+ * instants are read first and the listing only when a site qualifies there, since reading the listing walks every channel's sources and the quiet observer calls
+ * the check at every quiet tick. Every age is read on the dependencies' clock, the clock production stamps the store's timestamps on as well.
+ * @param deps - The injected dependencies.
+ * @returns The due sites, empty when none is due.
+ */
+function dueLinkedSites(deps: PrecachingDeps): LinkedSite[] {
+
+  const now = deps.clock.now();
+  const due = new Set(getSitesVerifiedBy(now - SITE_LINK_CHECK_INTERVAL_MS).filter((domain) => {
+
+    const readAt = siteLinkReadAt.get(domain);
+
+    return (readAt === undefined) || ((now - readAt) >= SITE_LINK_CHECK_INTERVAL_MS);
+  }));
+
+  if(due.size === 0) {
+
+    return [];
+  }
+
+  const sites: LinkedSite[] = [];
+
+  for(const [ domain, channel ] of deps.readListedSubjectChannels().sites) {
+
+    if(due.has(domain) && (channel !== null) && isChannelWebsite(channel)) {
+
+      sites.push({ channel, domain });
+    }
+  }
+
+  return sites;
+}
+
+/**
+ * What the background check of linked channel websites holds from its start to its end.
+ */
+interface SiteLinkCheck {
+
+  // The check's controller, the one siteLinkCheck holds while the check stands, which a stream registering and the shutdown's stop abort.
+  readonly check: AbortController;
+
+  // The injected dependencies the check runs on.
+  readonly deps: PrecachingDeps;
+
+  // The sites due at the check's start, in the listing's order.
+  readonly due: readonly LinkedSite[];
+
+  // Drops the check's subscription to stream registration.
+  readonly unsubscribe: () => void;
+}
+
+/**
+ * The background check of linked channel websites past its gates: reads its due sites in turn, one page at a time, until a turn's gates end it. Each turn
+ * reads the gates siteLinkCheckStandsDown reads, its own gate there the check ended, by a stream registering or the shutdown's stop, or a requested read
+ * waiting, and then a registered stream, any of which ends the check, so a requested read queued during the check runs at its release. A turn then passes a
+ * site the due rule, read afresh, leaves out, one whose page another reader holds and one whose reading siteReadings holds, and reads the rest through
+ * readSiteLink. Each turn's gates and its page's browser acquisition run with nothing awaited between them, so the check never launches a browser. The check
+ * drops its subscription to stream registration on every exit, and while it is still the one standing it clears siteLinkCheck and releases the guard through
+ * releasePrecacheGuard, which hands on whatever waited for it. Never rejects.
+ * @param check - The check. See SiteLinkCheck.
+ */
+async function runSiteLinkCheck({ check, deps, due, unsubscribe }: SiteLinkCheck): Promise<void> {
+
+  try {
+
+    for(const { domain } of due) {
+
+      if(siteLinkCheckStandsDown(deps, check.signal.aborted || (requestedReads.size > 0)) || (deps.getStreamCount() > 0)) {
+
+        return;
+      }
+
+      const site = dueLinkedSites(deps).find((candidate) => candidate.domain === domain);
+
+      if(!site || isBackgroundPageHeld(domain) || siteReadings.has(domain)) {
+
+        continue;
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- The check reads its sites one page at a time, so a quiet moment opens no burst of tabs.
+      await readSiteLink(site, check, deps);
+    }
+  } finally {
+
+    unsubscribe();
+
+    // The shutdown's stop clears siteLinkCheck and the guard itself, so a check the stop ended releases nothing.
+    if(siteLinkCheck === check) {
+
+      siteLinkCheck = null;
+      releasePrecacheGuard(deps);
+    }
+  }
+}
+
+/**
+ * Reads one due site's own network answers on its TV provider link for the background check of linked channel websites, and answers what they said. The
+ * reading takes the site's state entry as it stands, holds a controller of its own in siteReadings under the domain, so a person's check of the site that
+ * starts meanwhile ends it and stopPrecaching aborts it, and runs on that controller's signal joined with the check's, so a stream registering ends it with the
+ * check. Its page is a page session withSitePage opens on the site's listed channel, held under the domain, and the reading reads nothing of the page itself:
+ * it reads the watch's latest deciding reading every SITE_LINK_CHECK_CADENCE_MS, ending at the first read that is confirmed and otherwise at
+ * SIGN_IN_WATCH_SPAN_MS, the whole span a reading of the site's page waits, with the latest deciding reading at that end. A logged-out answer is read on to
+ * that end, so a confirmed answer that follows it decides.
+ *
+ * Once the page has closed, the reading drops its controller while it is still its domain's, and answers only while it is still its domain's newest, no shutdown
+ * has begun and the site's state entry stands as the reading found it. A confirmed answer marks the site verified through the sign-in state writer, which lifts
+ * any TV Everywhere login's end with it, and a logged-out one marks the site needing login at its TV provider link, the mark a tune's link wall writes, so the
+ * trigger arms the TV Everywhere login that links the site again, and warns of the drop, since the mark raises the login alert. An answer that decided nothing
+ * writes nothing. A reading that ran to its answer keeps its instant for the due rule, whatever it answered and whether or not it wrote, so a site whose answer
+ * decided nothing is due again a day later, while a reading the check's end, a person's check or the stop ended keeps none.
+ * @param site - The site and the channel its page is read as.
+ * @param check - The check's controller, whose end ends the reading.
+ * @param deps - The injected dependencies.
+ */
+async function readSiteLink({ channel, domain }: LinkedSite, check: AbortController, deps: PrecachingDeps): Promise<void> {
+
+  const subject: SignInSubject = { domain, kind: "site" };
+  const stood = getSignInState(subject);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([ controller.signal, check.signal ]);
+  const elapsed = startTimer(deps.clock);
+
+  siteReadings.set(domain, controller);
+
+  // The work answers the poll's last deciding reading, or null when the reading's signal ended the poll.
+  const answer = await withSitePage({ channel, deps, holder: domain, signal, work: async ({ links }): Promise<Nullable<{ readonly link: Nullable<LinkReading> }>> => {
+
+    const outcome = await pollUntil({ cadenceMs: SITE_LINK_CHECK_CADENCE_MS, ceilingMs: SIGN_IN_WATCH_SPAN_MS, clock: deps.clock,
+      read: async (): Promise<Nullable<LinkReading>> => links?.latest() ?? null, signal, until: (reading): boolean => reading?.verdict === "confirmed" });
+
+    return (outcome.status === "aborted") ? null : { link: outcome.value };
+  } });
+
+  const newest = siteReadings.get(domain) === controller;
+
+  if(newest) {
+
+    siteReadings.delete(domain);
+  }
+
+  // A reading its signal ended answers nothing and keeps no instant: its poll answered null, or its session threw before the work answered with the signal
+  // aborted. A session that threw with its signal standing, a page that could not open among them, keeps its instant as a reading that decided nothing, so a
+  // page that keeps failing is tried again a day later rather than at every quiet tick.
+  if((answer === null) || ((answer === undefined) && signal.aborted)) {
+
+    return;
+  }
+
+  siteLinkReadAt.set(domain, deps.clock.now());
+
+  const link = answer?.link ?? null;
+  const name = getServiceDisplayName(channel.url);
+
+  LOG.debug("precache", "The background check read the TV provider link of %s in %s: %s.", name, formatProseDuration(elapsed()), link?.verdict ?? "undecided");
+
+  if(!newest || (link === null) || deps.isGracefulShutdown() || !isDeepStrictEqual(getSignInState(subject), stood)) {
+
+    return;
+  }
+
+  switch(link.verdict) {
+
+    case "confirmed": {
+
+      recordSignInVerdict(subject, { verdict: "confirmed" });
+
+      break;
+    }
+
+    case "loggedOut": {
+
+      recordSignInVerdict(subject, { providerLink: true, verdict: "loggedOut" });
+      LOG.warn("%s has dropped its TV provider link. PrismCast will try to sign you in again.", name);
+
+      break;
+    }
+
+    default: {
+
+      assertNever(link.verdict);
+    }
+  }
 }
 
 /**

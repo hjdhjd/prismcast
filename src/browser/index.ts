@@ -107,7 +107,7 @@ let installed: Nullable<BrowserAdapter> = null;
  * Installs the browser adapter the module's exported functions reach. The composition root calls it once, before anything acquires a browser.
  * @param adapter - The adapter createBrowserAdapter built.
  * @throws When an adapter is already installed, because a second instance would run a lifecycle beside the first: its own disconnect listener on the browser it
- *   launched, and its own quiet-period countdown relaunching into whichever instance the slot names.
+ *   launched, and its own restarts relaunching into whichever instance the slot names.
  */
 export function installBrowserAdapter(adapter: BrowserAdapter): void {
 
@@ -203,8 +203,8 @@ let stalePageSweep: Nullable<StalePageSweep> = null;
 
 /* Opportunistic browser restart state. Chrome accumulates memory pressure, GPU process issues, and general flakiness over multi-hour sessions with continuous
  * media playback. We proactively restart Chrome after it has been running for BROWSER_MAX_AGE, and once Chrome's saved-login approval moves away from what the
- * running Chrome was launched with, waiting in each case for a quiet period with zero active streams before executing the restart. The approval follows
- * automatic login being in effect for a service whose automatic login asks Chrome for its saved login, so a change to an automatic login switch or to the
+ * running Chrome was launched with, waiting in each case until the system has been free of streams for a quiet period before executing the restart. The approval
+ * follows automatic login being in effect for a service whose automatic login asks Chrome for its saved login, so a change to an automatic login switch or to the
  * service list can move it. After the restart, a fresh browser is launched immediately so it is ready for the next stream request.
  */
 
@@ -217,32 +217,52 @@ const BROWSER_RESTART_QUIET_PERIOD = 5 * 60 * 1000;
 // How often to check whether the browser qualifies for a restart (30 seconds).
 const BROWSER_RESTART_CHECK_INTERVAL = 30000;
 
-// Why a restart is running. The maintenance cause is the age-driven one, and the approval cause is the one a moved saved-login approval rule makes due; the one
-// quiet-period countdown gates each. The impairment cause is the relaunch of a browser that can no longer start captures, which waits on nothing depending on
-// the browser instead of on a countdown. The routine's log line, its trigger, and the idleness it waits for differ by cause; everything else it does is shared.
+// Why a restart is running. The maintenance cause is the age-driven one, and the approval cause is the one a moved saved-login approval rule makes due; each
+// waits on the restart check's quiet reading. The impairment cause is the relaunch of a browser that can no longer start captures, which waits on nothing
+// depending on the browser instead. The routine's log line, its trigger, and the idleness it waits for differ by cause; everything else it does is shared.
 export type BrowserRestartCause = "approval" | "impairment" | "maintenance";
 
 // The identity of the periodic eligibility check on the restart owner's registry.
 const RESTART_CHECK_KEY = "check";
 
-// The identity of the quiet-period countdown on the restart owner's registry.
-const RESTART_QUIET_KEY = "quiet";
-
-/* The restart owner's timers, keyed on one registry built on the clock its start receives: the periodic eligibility check, and - while a maintenance or approval
- * restart is due and we are waiting for BROWSER_RESTART_QUIET_PERIOD to elapse with zero active streams - the quiet-period countdown those causes share, which a
- * stream starting during the wait cancels. Holding both on one registry is what makes the stop drain the countdown along with the check. Null until the check is
- * started, and again once it is stopped.
+/**
+ * The restart owner: the clock its check runs on, the registry the check's interval lives on, and what the check keeps from one tick to the next. That is the
+ * shared quiet reading, the moment the system last became free of streams, and beside it the moments a due restart's wait is read from, each a monotonic
+ * instant on the owner's clock. startBrowserRestartChecking makes the one the module holds through createRestartOwner and stopBrowserRestartChecking drops it,
+ * so a stop leaves nothing a later start could read, and a suite makes one of its own the same way.
  */
-let restartTimers: Nullable<TimerRegistry> = null;
+export interface RestartOwner {
+
+  // The clock the check's interval runs on, whose monotonic reading every moment is taken on and the browser's age is measured on.
+  readonly clock: Clock;
+
+  // The browser the moment a restart fell due was read for, so a tick that finds another browser published reads the restart's due moment afresh.
+  dueFor: Nullable<Browser>;
+
+  // Whether the restart was held off since the last tick past the skips, which the next tick past the skips stamps as the moment it was last held off.
+  holdOff: boolean;
+
+  // The shared quiet reading and the moments a due restart's wait is read from, as the restart decision reads them.
+  moments: RestartMoments;
+
+  // The registry the check's interval lives on, which the stop disposes.
+  readonly timers: TimerRegistry;
+}
 
 /**
- * Cancels the scheduled-restart quiet period if one is pending, so the countdown it was running cannot fire against a browser it no longer describes. Reads the
- * module binding rather than a handed-in registry because executeBrowserRestart calls it as well, which also makes it a no-op once the owner has been stopped.
+ * Makes a restart owner on a clock, its registry empty and its readings unset, as the start makes the one the module holds.
+ * @param clock - The clock the owner's check runs on.
+ * @returns The owner.
  */
-function cancelRestartQuietTimer(): void {
+export function createRestartOwner(clock: Clock): RestartOwner {
 
-  restartTimers?.clear(RESTART_QUIET_KEY);
+  return { clock, dueFor: null, holdOff: false, moments: { dueSince: null, heldOffAt: null, quietSince: null }, timers: new TimerRegistry({ clock }) };
 }
+
+/* The running restart owner, which holds the periodic eligibility check and the readings its ticks keep. Null until the check is started, and again once it is
+ * stopped.
+ */
+let restartOwner: Nullable<RestartOwner> = null;
 
 // The process-wide graceful-shutdown state. The exit sequence sets it right after its log line, before it closes the browser. While it is set, the
 // disconnect path stays quiet (no error log and no status emit) and the restart paths stand down; stream termination still runs. This prevents false
@@ -2477,13 +2497,14 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
 /* The browser adapter: the lifecycle core of the shared Chrome as one object, built from stated ports. Its Chrome-facing ports are the mechanics of starting,
  * probing and ending one Chrome on this machine, which this module exports as defaultBrowserAdapterPorts; its cross-layer ports are the collaborators from the
- * layers above this one - the capture probe, the capture re-check, the stream terminator, the ready observer and the capture-restored observer - which the
- * composition root hands in, so the browser layer imports none of them and the dependency runs one way. app.ts builds the one production instance and installs
- * it before the warm-up launch, and the exported functions below reach it through that installed instance. A suite builds an adapter over recording ports and
- * drives a launch, a restart or a close without a Chrome.
+ * layers above this one - the capture probe, the capture re-check, the stream terminator, the ready observer, the capture-restored observer and the quiet
+ * observer - which the composition root hands in, so the browser layer imports none of them and the dependency runs one way. app.ts builds the one production
+ * instance and installs it before the warm-up launch, and the exported functions below reach it through that installed instance. A suite builds an adapter over
+ * recording ports and drives a launch, a restart or a close without a Chrome.
  *
  * The supervisor, the launch sequence, the restart chain, the disconnect and close paths and the instance metadata live inside the adapter. Page tracking, the
- * restart timers, the window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches.
+ * window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches, and the restart owner the check keeps is
+ * handed to each restart tick.
  */
 
 /**
@@ -2497,8 +2518,8 @@ export interface BrowserAdapter {
   // The impairment recorded on the published browser, or null when nothing is published or the published browser can still start captures. Does not launch.
   readonly captureImpairment: () => Nullable<CaptureImpairment>;
 
-  // One tick of the periodic restart check, on the restart owner's registry, measuring the browser's age on the clock the check was started with.
-  readonly checkRestart: (timers: TimerRegistry, clock: Clock) => void;
+  // One tick of the periodic restart check, reading and writing the restart owner's quiet reading and moments, and measuring the browser's age on its clock.
+  readonly checkRestart: (owner: RestartOwner) => void;
 
   // The version of the Chrome this adapter launched, or null when no browser is ready.
   readonly chromeVersion: () => Nullable<string>;
@@ -2582,6 +2603,12 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
    */
   readonly captureRestoredObserver: () => void;
 
+  /* Told at each restart tick past the tick's skips whose decision reads the browser quiet: the system has stood free of streams for the quiet period on the
+   * shared quiet reading, and the tick runs no restart. A tick that runs a restart, declined or not, tells it nothing, so it is told at most once a tick. The
+   * observer returns at once: at the root it runs the background check of linked channel websites, which reads its own gates.
+   */
+  readonly quietObserver: () => void;
+
   /* Told each time a launch has a capture-ready browser, before the supervisor publishes it. The observer returns at once, without awaiting the browser, and
    * defers its own work until after publication: at the root it requests a precache cycle, because a launched browser starts with every provider cache empty.
    */
@@ -2601,7 +2628,7 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
 
 /**
  * Builds the browser adapter from its ports. Every lifecycle path inside closes over the one supervisor built here and this adapter's instance metadata, and
- * reaches the module's process-wide state - page tracking, the restart timers, the window sync and the shutdown flag - directly.
+ * reaches the module's process-wide state - page tracking, the window sync and the shutdown flag - directly.
  * @param ports - The Chrome-facing ports and the collaborators the composition root hands in.
  * @returns The adapter.
  */
@@ -2644,9 +2671,6 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // directly - killStaleChrome discovers orphans via the OS process table on the next startup, which removes a class of state that could go stale.
     currentChromeVersion = null;
     setChromeUserAgent(null);
-
-    // Cancel any pending scheduled-restart quiet timer since the browser this readiness applied to is gone.
-    cancelRestartQuietTimer();
 
     // Clear all channel selection caches. Cached state (guide row positions, discovered page URLs) belongs to the old browser session.
     clearChannelSelectionCaches();
@@ -2992,10 +3016,6 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       return false;
     }
 
-    // A marked browser's restart belongs to this path, so a maintenance quiet period pending from before the mark is retired the first time any trigger observes the
-    // mark - whether or not the browser is idle yet - rather than being left to fire against the browser the relaunch will have replaced.
-    cancelRestartQuietTimer();
-
     if(!isBrowserIdleForRestart("impairment", readRestartFacts())) {
 
       return false;
@@ -3026,22 +3046,48 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
   }
 
   /**
-   * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
-   * graceful shutdown in progress, a login on screen, browser not ready. A marked browser is handed to the impairment path, which relaunches it once nothing
-   * depends on it and otherwise re-checks whether it can start a capture again, and the tick goes no further. Otherwise the tick drives the supervisor's
-   * health-gated governor reset, reads which restart is due, and carries out what decideRestartQuietPeriod decides about the quiet period. The tick starts no
-   * restart itself past the marked browser's path, so a countdown is never armed against a browser a restart is replacing.
-   * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
-   * nullable module binding and needs no null branch of its own.
-   * @param clock - The clock the check was started with, which the browser's age is measured on.
+   * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The tick skips while graceful shutdown is in progress
+   * and while a login is on screen; past those skips it reads the stream registry into the owner's shared quiet reading, and it then skips while no browser is
+   * ready. A marked browser is handed to the impairment path, which relaunches it once nothing depends on it and otherwise re-checks whether it can start a
+   * capture again, and the tick goes no further. Otherwise the tick drives the supervisor's health-gated governor reset, reads which restart is due, keeps the
+   * moment it fell due, and does what decideBrowserRestart reads from the tick's instant and the owner's moments: it runs the restart that decision reads, or
+   * tells the quiet observer when the decision reads the browser quiet. The tick starts no restart past the marked browser's path but the one that decision
+   * runs, so a restart is never started against a browser another restart is replacing.
+   *
+   * The owner keeps what the restart waits on across ticks rather than a countdown: the shared quiet reading, the moment the restart fell due and the moment it
+   * was last held off, so a restart runs at the tick at which the latest of them has stood the quiet period, which is the tick a countdown armed at that moment
+   * would fire at. A tick a login skips writes no reading, so a stream that starts and ends while a login is on screen goes unseen, as one between two ticks does,
+   * and the login holds the restart off only at a tick at which its wait had stood the quiet period, the tick at which the restart would otherwise have run.
+   * @param owner - The restart owner, whose readings this tick reads and writes on its clock. Handed in by the interval closure, so the check never reads the
+   *   nullable module binding and needs no null branch of its own.
    */
-  function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
+  function checkBrowserRestart(owner: RestartOwner): void {
 
-    // Skip if the server is shutting down or a login is on screen, from a start still opening its tab until an end has closed it.
-    if(gracefulShutdownInProgress || isLoginOnScreen()) {
+    if(gracefulShutdownInProgress) {
 
       return;
     }
+
+    const at = owner.clock.monotonic();
+
+    // A login on screen, from a start still opening its tab until an end has closed it, skips the tick. The restart it would have run is held off, and the wait
+    // starts again from the first tick past the skips once the login has closed.
+    if(isLoginOnScreen()) {
+
+      if(decideBrowserRestart({ at, ...owner.moments }) === "restart") {
+
+        owner.holdOff = true;
+      }
+
+      return;
+    }
+
+    // The shared quiet reading: the instant of the first tick that read the registry empty since a tick last read an entry, and null while this tick reads one. It
+    // is read ahead of the browser, so it follows the streams whatever state the browser is in.
+    const quietBefore = owner.moments.quietSince;
+    const streaming = getStreamCount() > 0;
+
+    owner.moments.quietSince = streaming ? null : (quietBefore ?? at);
 
     // Read the ready browser and its launch time from the supervisor. Both are non-null only in the ready state, so a single guard covers "no ready browser."
     const browser = browserSupervisor.current();
@@ -3056,11 +3102,13 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      * either - a clear re-anchors the governor's hold, and the supervisor declines a marked span of its own accord - so this tick neither feeds the health hold
      * nor logs the recovery notice for it. The stream-end trigger and the end of login mode normally restart an idle one well before this tick runs, so for the
      * relaunch the tick is the backstop for a trigger that could not act; while streams still hold the browser, the tick is the cadence of the re-check that can
-     * clear the mark in place. The quiet period this tick would otherwise cancel below is retired inside the call, so the early return leaves no timer unobserved.
+     * clear the mark in place. The mark holds a due restart's wait off, so once it is gone the wait starts again from the first tick past the skips.
      */
     const impairment = browserSupervisor.captureImpairment();
 
     if(impairment !== null) {
+
+      owner.holdOff = true;
 
       void tendImpairedBrowser(impairment);
 
@@ -3074,43 +3122,64 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
     }
 
+    // The first tick past the skips after a hold-off is the moment the restart was last held off, and a browser this tick finds newly published has no restart
+    // that fell due before it.
+    if(owner.holdOff) {
+
+      owner.holdOff = false;
+      owner.moments.heldOffAt = at;
+    }
+
+    if(owner.dueFor !== browser) {
+
+      owner.dueFor = browser;
+      owner.moments.dueSince = null;
+    }
+
     /* A restart is due for the approval cause when the saved-login approval rule no longer reads what this browser's launch asked the seed for, and otherwise for
-     * the maintenance cause once the browser has reached BROWSER_MAX_AGE. Each waits on the one quiet-period countdown, so the seconds between two recordings never
-     * read as quiet, and the countdown fires the cause that was due when it armed. The age is measured on the monotonic reading of the clock this check was
-     * started with, against the launch time the supervisor stamps from the adapter's clock's monotonic reading, so a system clock change moves neither.
-     * Production starts the check on the system clock and wires the adapter's clock to the system clock as well, so in production the launch time and the
-     * reading it is subtracted from come from the same source.
+     * the maintenance cause once the browser has reached BROWSER_MAX_AGE. The moment it fell due is the first tick that read it due since the browser was
+     * published or since a tick read none due, and the restart that runs names the cause the tick that runs it reads. The age is measured on the monotonic
+     * reading of the owner's clock, against the launch time the supervisor stamps from the adapter's clock's monotonic reading, so a system clock change moves
+     * neither. Production starts the check on the system clock and wires the adapter's clock to the system clock as well, so in production the launch time and
+     * the reading it is subtracted from come from the same source.
      */
     const approvalMoved = needsSavedLoginApproval() !== savedLoginApproval.asked;
     const cause: BrowserRestartCause = approvalMoved ? "approval" : "maintenance";
-    const due = approvalMoved || ((clock.monotonic() - launchTime) >= BROWSER_MAX_AGE);
-    const action = decideRestartQuietPeriod({ due, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
+    const due = approvalMoved || ((at - launchTime) >= BROWSER_MAX_AGE);
+    const dueBefore = owner.moments.dueSince;
 
-    switch(action) {
+    owner.moments.dueSince = due ? (dueBefore ?? at) : null;
 
-      case "arm": {
+    // The debug lines mark the wait's edges: its start, at the tick that is itself the latest moment it waits from, and its reset, at a tick whose stream
+    // clears the quiet reading a wait under way stood on.
+    if(restartWaitStart(owner.moments) === at) {
 
-        LOG.debug("browser:lifecycle", "A browser restart is due (%s). Quiet period started - restart will proceed if no streams start within %s minutes.",
-          cause, Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
+      LOG.debug("browser:lifecycle", "A browser restart is due (%s). Quiet period started - restart will proceed if no streams start within %s minutes.",
+        cause, Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
+    } else if(due && streaming && (dueBefore !== null) && (quietBefore !== null)) {
 
-        timers.setTimeout(RESTART_QUIET_KEY, () => {
+      LOG.debug("browser:lifecycle", "Browser restart quiet period cancelled - streams are active.");
+    }
 
-          void executeBrowserRestart(cause);
-        }, BROWSER_RESTART_QUIET_PERIOD);
+    switch(decideBrowserRestart({ at, ...owner.moments })) {
+
+      case "quiet": {
+
+        // A quiet tick that runs no restart tells the quiet observer, so the work the observer starts never meets a restart this tick starts.
+        tellObserver("browser-quiet", ports.quietObserver);
 
         break;
       }
 
-      case "cancel": {
+      case "restart": {
 
-        LOG.debug("browser:lifecycle", "Browser restart quiet period cancelled - streams are active.");
-
-        cancelRestartQuietTimer();
+        // A restart the final guard declines is held off, so the wait starts again from the next tick past the skips rather than running again at once.
+        void executeBrowserRestart(cause, (): void => { owner.holdOff = true; });
 
         break;
       }
 
-      case "skip": {
+      case "wait": {
 
         break;
       }
@@ -3122,19 +3191,15 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
    * idleness test and the log line that announces the restart depend on the cause, and so does the approval cause's re-read of its rule; the teardown and
    * relaunch sequence is shared by every cause, and the relaunch seeds the profile from the approval rule whatever the cause.
    * @param cause - Why the restart is running, for the guard and the announcement.
+   * @param onDeclined - Told, before the first await, when the final guard declines the restart, so the restart tick holds its wait off.
    */
-  async function executeBrowserRestart(cause: BrowserRestartCause): Promise<void> {
+  async function executeBrowserRestart(cause: BrowserRestartCause, onDeclined?: () => void): Promise<void> {
 
-    // Retire any pending quiet period. For a maintenance restart this is the timer that just fired, and clearing a fired handle costs nothing. For an impairment
-    // restart it may be a countdown started before the mark, which has to go: the browser it was measured against is about to be replaced, and letting it fire would
-    // restart the fresh instance a second time.
-    cancelRestartQuietTimer();
-
-    /* Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, a login
-     * came on screen, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
-     * consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
-     * not the same set of streams. An approval restart also re-reads its rule, because a setting moved back during the countdown leaves the running browser
-     * launched as the rule reads, with nothing for a restart to bring into effect.
+    /* Final guard: re-check all preconditions, because no caller reads them all: the restart tick reads no page held in flight, which no stream registers, and
+     * the impairment path's triggers run outside the tick's skips. Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
+     * consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must
+     * defer to are not the same set of streams. An approval restart also re-reads its rule, because a setting moved back leaves the running browser launched as
+     * the rule reads, with nothing for a restart to bring into effect.
      */
     const browser = browserSupervisor.current();
     const launchTime = browserSupervisor.currentLaunchTime();
@@ -3144,6 +3209,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       (launchTime === null)) {
 
       LOG.debug("browser:lifecycle", "Browser restart aborted - preconditions no longer met.");
+
+      onDeclined?.();
 
       return;
     }
@@ -3207,7 +3274,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       clearChannelSelectionCaches();
 
       // The preconditions were checked before the teardown, but a shutdown can begin during the seconds it takes, and relaunching then would spawn Chrome into a
-      // dying process. Re-check on the far side of the await, for the same reason the guard above re-checks on the far side of the quiet period.
+      // dying process. Re-check on the far side of the await, for the same reason the guard above re-checks what its caller read.
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the shutdown path sets this while the teardown is awaited; TS cannot see that.
       if(gracefulShutdownInProgress) {
 
@@ -3761,13 +3828,14 @@ registerConfigChangeHandler("recovery.stalePageCleanupInterval", applyStalePageC
 
 /* Browser restart functions. One routine performs the restart; what differs is the cause that reaches it.
  *
- * The maintenance cause is opportunistic and age-driven: the check runs on a 30-second interval and, when the browser exceeds BROWSER_MAX_AGE with zero active
- * streams, starts a quiet period timer. The quiet timer is cancelled if a stream starts, ensuring active viewers are never disrupted. When the timer expires, the
- * browser is closed and immediately re-launched.
+ * The maintenance cause is opportunistic and age-driven: the check runs on a 30-second interval and keeps one shared quiet reading, the moment the system last
+ * became free of streams, which a tick reading a stream clears, so a restart never starts under a viewer. Once the browser exceeds BROWSER_MAX_AGE, the restart
+ * runs at the first tick at which the latest of the moments its wait reads has stood BROWSER_RESTART_QUIET_PERIOD: the quiet reading, the moment the restart
+ * fell due, and the moment it was last held off. The browser is then closed and immediately re-launched.
  *
- * The approval cause shares that countdown. Chrome reads its saved-login approval from the profile at launch, so when the approval rule moves away from what the
+ * The approval cause waits the same way. Chrome reads its saved-login approval from the profile at launch, so when the approval rule moves away from what the
  * running browser's launch seeded, the restart that brings the setting into effect waits for the same quiet period, and its final guard reads the rule again so
- * a setting moved back during the countdown restarts nothing.
+ * a setting moved back restarts nothing.
  *
  * The impairment cause is a repair rather than hygiene: a browser that can no longer start captures is unusable for new tunes no matter how young it is, so age and
  * the quiet period do not apply to it. It relaunches the moment nothing depends on the browser any more, which the mark itself, every stream end, the end of login
@@ -3833,44 +3901,68 @@ function readRestartFacts(): RestartFacts {
 }
 
 /**
- * The facts the quiet period is decided from. One shape, read by the restart check's tick and judged by decideRestartQuietPeriod, so the decision is a pure
- * function of stated facts in the way the idleness decision is.
+ * The moments a restart tick reads, each a monotonic instant on the restart owner's clock, kept by the owner from one tick to the next and written by each tick.
  */
-interface QuietPeriodFacts {
+export interface RestartMoments {
 
-  // Whether a restart is due: the published browser has reached BROWSER_MAX_AGE, or the saved-login approval rule no longer reads what its launch asked for.
-  readonly due: boolean;
+  // The moment a due restart fell due: the first tick past the skips that read it due since the published browser launched or since a tick read none due, and
+  // null while none is due.
+  dueSince: Nullable<number>;
 
-  // Whether a quiet-period countdown is already armed.
-  readonly quietPending: boolean;
+  // The moment the restart was last held off: the first tick past the skips after a restart its final guard declined, a tick a login skipped at which the restart
+  // would have run, or a tick that found the browser marked. Null until the first hold-off.
+  heldOffAt: Nullable<number>;
 
-  // How many entries the registry holds, pending ones included.
-  readonly streamCount: number;
+  // The shared quiet reading: the first tick that read the stream registry empty since a tick last read an entry, and null while the last such tick read one.
+  quietSince: Nullable<number>;
 }
 
-// What a restart check's tick does about the quiet period: arm a fresh countdown, cancel the pending one, or leave the countdown as it stands.
-export type QuietPeriodAction = "arm" | "cancel" | "skip";
+/**
+ * The facts a restart tick is decided from: the moments the owner keeps, as the tick has written them, and the tick's own instant. One shape, read by the tick
+ * and judged by decideBrowserRestart, so the decision is a pure function of stated facts in the way the idleness decision is.
+ */
+export interface RestartTickFacts extends RestartMoments {
+
+  // The tick's monotonic instant, on the owner's clock.
+  readonly at: number;
+}
+
+// What a restart tick's decision reads: run the restart, read the browser quiet with no restart to run, or wait.
+export type RestartDecision = "quiet" | "restart" | "wait";
 
 /**
- * Decides what a restart check's tick does about the quiet period. With no restart due, the tick leaves the countdown as it stands. With one due and streams
- * registered, the tick waits for them: a countdown already running is cancelled, so a stream that starts during the quiet period resets it, and with no
- * countdown running there is nothing to do. With one due and an empty registry, the tick starts the countdown, unless one is already running.
- * @param facts - Whether a restart is due, the registry's size and the countdown's state, read at the tick.
- * @returns The action the tick takes.
+ * The instant a due restart's wait started: the latest of the moments it waits from, or null while no restart is due or the system holds a stream.
+ * @param moments - The moments the owner keeps.
+ * @returns The instant the wait started, or null when no wait stands.
  */
-export function decideRestartQuietPeriod(facts: QuietPeriodFacts): QuietPeriodAction {
+function restartWaitStart({ dueSince, heldOffAt, quietSince }: RestartMoments): Nullable<number> {
 
-  if(!facts.due) {
+  if((dueSince === null) || (quietSince === null)) {
 
-    return "skip";
+    return null;
   }
 
-  if(facts.streamCount > 0) {
+  return Math.max(dueSince, quietSince, heldOffAt ?? dueSince);
+}
 
-    return facts.quietPending ? "cancel" : "skip";
+/**
+ * Decides a restart tick. A due restart runs once the latest of the moments its wait reads - the shared quiet reading, the moment it fell due and the moment it
+ * was last held off - is at least BROWSER_RESTART_QUIET_PERIOD old, so a stream, a fresh cause or a hold-off each start the wait again. With no restart to
+ * run, the browser reads quiet once the shared quiet reading alone is that old, and every other tick waits. A tick reading a stream holds no quiet reading, so it
+ * always waits.
+ * @param facts - The moments as the tick has written them, and the tick's instant.
+ * @returns The tick's decision.
+ */
+export function decideBrowserRestart(facts: RestartTickFacts): RestartDecision {
+
+  const waitStart = restartWaitStart(facts);
+
+  if((waitStart !== null) && ((facts.at - waitStart) >= BROWSER_RESTART_QUIET_PERIOD)) {
+
+    return "restart";
   }
 
-  return facts.quietPending ? "skip" : "arm";
+  return ((facts.quietSince !== null) && ((facts.at - facts.quietSince) >= BROWSER_RESTART_QUIET_PERIOD)) ? "quiet" : "wait";
 }
 
 /**
@@ -3893,30 +3985,32 @@ export async function restartBrowserIfImpairedAndIdle(): Promise<void> {
  * Starts the periodic browser restart eligibility check. This should be called once during server startup, after the browser is initialized. The check runs
  * indefinitely until stopBrowserRestartChecking() is called (typically during graceful shutdown). A second start while one is running changes nothing. Each tick
  * checks through the installed adapter, and a tick with no adapter installed has no browser to check and does nothing.
- * @param clock - The clock the check's interval and the quiet period it arms both run on, and the browser's age is measured on. Defaults to the system clock.
+ * @param clock - The clock the check's interval runs on, whose monotonic reading every moment the check keeps is taken on and the browser's age is measured on.
+ *   Defaults to the system clock.
  */
 export function startBrowserRestartChecking(clock: Clock = systemClock): void {
 
-  if(restartTimers) {
+  if(restartOwner) {
 
     return;
   }
 
-  const timers = new TimerRegistry({ clock });
+  const owner = createRestartOwner(clock);
 
-  timers.setInterval(RESTART_CHECK_KEY, () => { installed?.checkRestart(timers, clock); }, BROWSER_RESTART_CHECK_INTERVAL);
+  owner.timers.setInterval(RESTART_CHECK_KEY, () => { installed?.checkRestart(owner); }, BROWSER_RESTART_CHECK_INTERVAL);
 
-  restartTimers = timers;
+  restartOwner = owner;
 }
 
 /**
  * Stops the periodic browser restart eligibility check. This should be called during graceful shutdown to prevent a restart from racing with server shutdown.
- * Disposing the registry drains the check and any pending quiet period together, and a stop with nothing running is a no-op.
+ * Disposing the registry drains the check, and dropping the owner drops the readings its ticks kept, so a later start reads afresh. A stop with nothing running
+ * is a no-op.
  */
 export function stopBrowserRestartChecking(): void {
 
-  restartTimers?.dispose();
-  restartTimers = null;
+  restartOwner?.timers.dispose();
+  restartOwner = null;
 }
 
 /* Re-export the capture acquisition for the streaming module. The browser directory owns every conversation with the capture module - index.ts launches through

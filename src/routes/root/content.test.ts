@@ -179,8 +179,9 @@ describe("generateOverviewContent", () => {
 
     for(const words of [ "whether for the first time or after its link lapses",
       "turn on the <strong>Automatic TV Everywhere login</strong> switch on Channel Website's row of the <a href=\"#channels/services\">Services tab</a>",
-      "one switch covers every channel website", "only when a tune finds it asking", "or fails when it has none to try",
-      "tries to sign you in to the site for the next tune", "the only thing it ever types is your TV provider's name",
+      "one switch covers every channel website", "About once a day, while nothing is playing, PrismCast checks the channel websites it has signed you in to",
+      "signs you in again where a site has dropped its link", "Some sites cannot be checked this way", "only when a tune finds the site asking",
+      "or fails when it has none to try", "tries to sign you in for the next tune", "the only thing it ever types is your TV provider's name",
       "over your service in its list", "declines a cookie banner it recognizes", "stops at anything else that is in the way",
       "stops wherever the site's own page asks for a password or email", "chooses your Google account when Google shows only one",
       "where the site's row keeps its <strong>Dismiss</strong>", "Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on" ]) {

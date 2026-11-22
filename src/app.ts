@@ -9,8 +9,8 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceOrderPicks, armFlaggedRowReading, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver, setLoginCheckObserver,
-  startPrecaching } from "./browser/precaching.ts";
+import { applyServiceOrderPicks, armFlaggedRowReading, checkLinkedSites, requestLoginCheck, resumeRequestedReads, setAutomaticLoginCheckObserver,
+  setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { cleanupIdleStreams, serviceStreamReader } from "./streaming/hls.ts";
 import { clearStreamLimits, setServiceStreamReader } from "./config/demotion.ts";
@@ -842,10 +842,11 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, the ready observer, with which each launch that yields a
    * capture-ready browser forgets the stream limits the last browser learned, requests a precache cycle over every enabled service, since a new browser starts with
    * every provider cache empty, arms the startup pass that reads again the page of each sign-in row flagged as needing login, asks for its startup pictures,
-   * and arms the session renewal of every provider whose short-lived sign-in needs one, and the capture-restored observer, with which an impairment cleared in
-   * place resumes the requested guide reads the impaired browser held, since no launch follows that clear. Composition-root wiring - the browser module imports
-   * none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the injected-dependencies
-   * parameters of startPrecaching, armFlaggedRowReading, armSessionRenewal and resumeRequestedReads, and the install precedes the warm-up launch below, the
+   * and arms the session renewal of every provider whose short-lived sign-in needs one, the capture-restored observer, with which an impairment cleared in
+   * place resumes the requested guide reads the impaired browser held, since no launch follows that clear, and the quiet observer, with which each restart tick
+   * that reads the browser quiet runs the background check of linked channel websites. Composition-root wiring - the browser module imports none of those
+   * layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the injected-dependencies parameters of
+   * startPrecaching, armFlaggedRowReading, armSessionRenewal, resumeRequestedReads and checkLinkedSites, and the install precedes the warm-up launch below, the
    * first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
@@ -856,6 +857,11 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     captureRestoredObserver: (): void => {
 
       resumeRequestedReads();
+    },
+    quietObserver: (): void => {
+
+      // The check reads its own gates, so a quiet tick with Channel Website's switch off, another read under way or no site due starts nothing.
+      checkLinkedSites();
     },
     readyObserver: (): void => {
 

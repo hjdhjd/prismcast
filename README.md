@@ -235,10 +235,11 @@ login, automatic login runs again the next time the login lapses.
 
 PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network, whenever the site asks you to sign in with
 your TV provider, whether for the first time or after its link lapses. This is off until you turn on the Automatic TV Everywhere login switch on Channel Website's
-row of the Services tab, and one switch covers every channel website. PrismCast notices that a site is asking you to sign in only when a tune finds it asking, so
-that tune falls back to another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in to the site for the next tune.
-To sign you in, PrismCast makes one attempt in the background: it clicks the site's TV provider button and chooses one of your services from the site's list,
-trying the services you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's
+row of the Services tab, and one switch covers every channel website. About once a day, while nothing is playing, PrismCast checks the channel websites it has signed
+you in to and signs you in again where a site has dropped its link. Some sites cannot be checked this way, and on those PrismCast notices only when a tune finds the
+site asking, so that tune falls back to another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in for the next tune.
+To sign you in, PrismCast makes one attempt in the background: it clicks the site's TV provider button and chooses one of your services from the site's list, trying
+the services you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's
 provider search box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the way you do when you link
 the site yourself. PrismCast declines a cookie banner it recognizes, as it does when it tunes, and stops at anything else that is in the way. If the site sends
 PrismCast to a service's own login page, PrismCast checks that service's login and tries your next service, and it stops wherever the site's own page asks for a

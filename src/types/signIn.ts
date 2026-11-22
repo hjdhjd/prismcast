@@ -160,7 +160,8 @@ export type LoginVerdict = "confirmed" | "loggedOut" | "unconfirmed";
 /**
  * A verdict as a source hands it to the sign-in state writer, with the ask of the page that raised it and whether a channel website's TV provider link raised
  * it, which only a logged-out verdict carries: a logged-out reading of a login page carries neither, the link's kind is set by a failed channel website tune's
- * link wall alone, which raises no ask, and no other verdict carries an ask or the link's kind.
+ * link wall and by the background check reading a linked site's own answer as unlinked, neither of which raises an ask, and no other verdict carries an ask or
+ * the link's kind.
  */
 export type SignInReading = { readonly verdict: Exclude<LoginVerdict, "loggedOut"> } |
   { readonly ask?: ServiceAsk; readonly providerLink?: true; readonly verdict: "loggedOut" };

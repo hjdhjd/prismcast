@@ -57,8 +57,9 @@ import { tuningOf } from "./channelIdentity.ts";
  *    channels coming back without that proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for
  *    something besides a login carries that ask, and one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of
  *    the flag reads an entry as a login whatever it carries, and the login alert's words read the ask. A site's needs-sign-in entry raised at its TV provider
- *    link, by a channel website's failed tune showing that link, carries the link's kind beside it, so a reader tells that wall from the site's own sign-in. The
- *    kind has no lifetime of its own: every later mark writes the entry whole, taking it off or putting it back, and it clears with the flag.
+ *    link, by a channel website's failed tune showing that link or by the background check reading a linked site's own answer as unlinked, carries the link's
+ *    kind beside it, so a reader tells that wall from the site's own sign-in. The kind has no lifetime of its own: every later mark writes the entry whole,
+ *    taking it off or putting it back, and it clears with the flag.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
@@ -200,10 +201,10 @@ export type EstablishedDelivery = { readonly mode: "capture" } | (Omit<SourceDel
  * was observed and a person must sign in; the unknown state is represented by the absence of an entry. timestamp is the Unix millisecond instant the success
  * evidence was recorded (verified) or the wall was detected (needsLogin). ask names what the page that raised a needsLogin entry asks a person for besides a login;
  * it is absent on an entry raised by a login page, and a verified entry never carries one, so an entry with no ask is a login. providerLink records that a
- * site's needsLogin entry was raised at its TV provider link, a channel website's failed tune showing that link, rather than at the site's own sign-in or a
- * page asking for something else; it is written only with such a mark, a later mark of the subject writing the entry whole, and a verified entry never carries
- * it. A binary of schema 8 that predates the field drops it at its load, so after a downgrade such a site reads as marked at its own sign-in until its next
- * link wall.
+ * site's needsLogin entry was raised at its TV provider link, by a channel website's failed tune showing that link or by the background check reading the
+ * site's own answer as unlinked, rather than at the site's own sign-in or a page asking for something else; it is written only with such a mark, a later mark
+ * of the subject writing the entry whole, and a verified entry never carries it. A binary of schema 8 that predates the field drops it at its load, so after
+ * a downgrade such a site reads as marked at its own sign-in until its next link wall.
  */
 export type SignInStateEntry = { ask?: ServiceAsk; providerLink?: true; status: "needsLogin"; timestamp: number } |
   { ask?: never; providerLink?: never; status: "verified"; timestamp: number };
@@ -2392,6 +2393,24 @@ export function getLinkEntry(subject: SignInSubject): Nullable<LinkEntry> {
   const entry = linkEntryOf(subject);
 
   return entry ? buildLinkEntry(entry) : null;
+}
+
+/**
+ * Returns the domain of every site whose state reads verified at or before an instant and whose link entry holds no TV Everywhere login's end: the sites the
+ * background check of linked channel websites has reason to hold as linked once their confirmation is that old. Each state is read as getSignInState reads it,
+ * so a verified entry past the TTL reads as none and is pruned as that read prunes it. Emits no health event.
+ * @param verifiedBy - The latest instant a site's verification may carry, in Unix milliseconds on the clock the store's timestamps are written on.
+ * @returns The domains, in the order the store holds them, empty when none qualifies.
+ */
+export function getSitesVerifiedBy(verifiedBy: number): string[] {
+
+  return Array.from(siteStates.keys()).filter((domain) => {
+
+    const site: SignInSubject = { domain, kind: "site" };
+    const state = getSignInState(site);
+
+    return (state?.status === "verified") && (state.timestamp <= verifiedBy) && (linkEntryOf(site)?.end === undefined);
+  });
 }
 
 /**

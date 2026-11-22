@@ -27,6 +27,10 @@
  * the requested run, are read beside a page declaring an automatic login's hold, which the check waits through, and beside one declaring none, as a session
  * renewal's, which lapses the check at its own bound.
  *
+ * The background check of linked channel websites is read on the same harness, through the page session it shares with a person's check: which sites it
+ * reads and when, what each of their own answers writes and warns, the write a change to the site's state during the reading drops, the gates that hold it
+ * back, and what ends its reading or the check, a stream, a requested read, a person's check and the shutdown's stop among them.
+ *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
  * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
@@ -36,20 +40,22 @@ import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, LoginVerdict, 
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
-import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, armFlaggedRowReading, awaitBackgroundPageNotice, defaultPrecachingDeps, heldPageWaitMs,
-  isBackgroundPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestAutomaticLoginCheck, requestLoginCheck, setAutomaticLoginCheckObserver,
-  setLoginCheckObserver, startPrecaching, stopPrecaching, withBackgroundPage, withProviderGuidePage } from "./precaching.ts";
+import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, armFlaggedRowReading, awaitBackgroundPageNotice, checkLinkedSites, defaultPrecachingDeps,
+  heldPageWaitMs, isBackgroundPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestAutomaticLoginCheck, requestLoginCheck,
+  requestServiceReads, setAutomaticLoginCheckObserver, setLoginCheckObserver, startPrecaching, stopPrecaching, withBackgroundPage,
+  withProviderGuidePage } from "./precaching.ts";
 import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { GuideWalk, LoginCheck, PrecachingDeps } from "./precaching.ts";
-import { SIGN_IN_PAGE_RULE, readSignInPage } from "./signInState.ts";
+import { SIGN_IN_PAGE_RULE, SIGN_IN_WATCH_SPAN_MS, readSignInPage } from "./signInState.ts";
 import type { SignInPageView, SignInWordKind } from "./signInState.ts";
 import { TestClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "./login.ts";
 import { clearSignInNeedsLogin, endTvEverywhereLogin, getLinkEntry, getSignInState, liftTvEverywhereLoginEnd, markSignInNeedsLogin, markSignInVerified,
-  recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
+  noteTvEverywhereLoginProvider, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
 import { getServiceOrder, isChannelWebsite, setServiceOrder } from "../config/services.ts";
 import { makeFakePage, makePageResponse, nthOf } from "../testing.helpers.ts";
+import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "./index.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { ListedSubjectChannels } from "../config/userChannels.ts";
@@ -1352,6 +1358,28 @@ describe("requestLoginCheck - a site's login check", () => {
   }
 
   /**
+   * Stands a login up on screen through the login module, on a login tab double, with its timeout on a clock nothing advances. A row that stands one clears it
+   * at its end through clearLoginState.
+   */
+  async function startLogin(): Promise<void> {
+
+    const tab = { close: async (): Promise<void> => { /* Nothing to close. */ }, goto: async (): Promise<null> => null, isClosed: (): boolean => false,
+      off: (): void => { /* No listener is recorded. */ }, on: (): void => { /* No listener is recorded. */ } } as unknown as Page;
+
+    setLoginDeps({
+
+      clock: new TestClock(),
+      getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => tab }) as unknown as Browser,
+      openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
+      prepareLoginPage: async (): Promise<void> => { /* No site on the login tab needs preparing. */ },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ }
+    });
+
+    assert.equal((await startLoginMode("https://www.another-site.test/login")).success, true, "precondition: a login is on screen");
+  }
+
+  /**
    * Advances the scheduler's clock a second at a time, letting what each second releases settle, so a reading's wait, its reads, its answer and its page's close
    * all land.
    * @param seconds - How many seconds to advance.
@@ -1874,6 +1902,712 @@ describe("requestLoginCheck - a site's login check", () => {
     }
   });
 
+  /* The background check of linked channel websites, which the restart check's quiet observer runs through checkLinkedSites: a site verified a day ago is read
+   * on a page of its listed channel, by the site's own network answers alone, and confirmed or marked as needing its TV provider link. The rows call the check
+   * as a quiet tick would, on the describe's page double and site dependencies, with Channel Website's switch on, the stream registry's count and its
+   * registration subscription standing in, and the scheduler on the store's own clock, since the check reads each site's age on its clock against the store's
+   * timestamps. A row that needs a requested read, or a read holding the guard, queues one for a stub provider whose walk answers one channel as its whole
+   * lineup on a page it navigates for itself.
+   */
+  describe("checkLinkedSites - the background check of linked channel websites", () => {
+
+    // The interval the check leaves a site between readings, mirroring the module-private SITE_LINK_CHECK_INTERVAL_MS in precaching.ts, a day.
+    const DAY_MS = 86400000;
+
+    // The settle delay before a requested cycle walks, mirroring the module-private PRECACHE_DELAY in precaching.ts.
+    const PRECACHE_DELAY_MS = 5000;
+
+    // The seconds a reading runs when no answer confirms: the page watch's whole span.
+    const SPAN_SECONDS = SIGN_IN_WATCH_SPAN_MS / 1000;
+
+    // The line a mark the check writes warns with.
+    const DROPPED_LINE = "%s has dropped its TV provider link. PrismCast will try to sign you in again.";
+
+    // Food Network's site and the channel listed there, whose own platform answers for its TV provider link.
+    const FOOD = "foodnetwork.com";
+    const FOOD_CHANNEL = { name: "Food Network", url: "https://watch.foodnetwork.com/channel/food-network" } as ResolvedChannel;
+    const FOOD_SUBJECT: SignInSubject = { domain: FOOD, kind: "site" };
+
+    // A third site the listing holds, after Food Network and the describe's site.
+    const OTHER = "case-other-link.test";
+    const OTHER_CHANNEL = { name: "Case Other Link", url: "https://www." + OTHER + "/live" } as ResolvedChannel;
+
+    /* More of the site's own answers, in the shapes their platforms' recorded answers take, each value invented: Food Network's user answer for an anonymous
+     * account, which reads unlinked, and Adobe's classic authorize answer naming a TV provider, which confirms.
+     */
+    const anonymousAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ data: { attributes: { anonymous: true }, type: "user" } }),
+      url: FOOD_USER_URL });
+    const classicAnswer = (): HTTPResponse => makePageResponse({ body: "<authorization><mvpdId>Case_MVPD</mvpdId></authorization>", method: "POST",
+      url: "https://sp.auth.adobe.com/adobe-services/shortAuthorize" });
+
+    // A stub provider whose walk answers one channel as its whole lineup, on a page it navigates for itself, and the ended login of a person's login of it.
+    const PROVIDER_STUB = { discoverChannels: async (): Promise<GuideLineup> => ({ channels: [{ channelSelector: "Case", name: "Case" }], complete: true }),
+      guideUrl: "https://www.case-link-provider.test/guide", handlesOwnNavigation: true, label: "Case Link Provider", slug: "case-link-provider", strategy: {} };
+    const PROVIDER = { ...PROVIDER_STUB, signIn: makeSignIn(PROVIDER_STUB) } as unknown as ProviderModule;
+    const PROVIDER_LOGIN = { service: PROVIDER.signIn.id, url: "https://www.case-link-provider.test/login" };
+
+    // The running switches the describe's hook restores, how many streams the registry's count reads, the check's registration listeners, how many times the
+    // listing was read, and how many browser acquisitions the check's dependencies made, each reset per row.
+    let originalServices: string[];
+    let streams = 0;
+    let listingReads = 0;
+    let acquisitions = 0;
+    const registrations = new Set<() => void>();
+
+    beforeEach(() => {
+
+      // The check reads each site's age on its own clock against the store's timestamps, so the rows run the scheduler on the store's clock.
+      clock = storeClock;
+      originalServices = CONFIG.channels.automaticLoginServices;
+      CONFIG.channels.automaticLoginServices = ["direct"];
+      streams = 0;
+      listingReads = 0;
+      acquisitions = 0;
+      registrations.clear();
+    });
+
+    afterEach(async () => {
+
+      CONFIG.channels.automaticLoginServices = originalServices;
+
+      for(const release of holds.splice(0)) {
+
+        release();
+      }
+
+      await settle(10);
+
+      clearLoginState();
+    });
+
+    /**
+     * Builds the check's dependencies: the describe's site dependencies over a page factory, with the listing holding Food Network, the describe's site and a
+     * third site in that order, each a channel website, the provider stub answered by its slug and its id with its lineup written nowhere, the stream count and
+     * registration this describe drives, and each listing read and browser acquisition counted.
+     * @param open - Answers the page each session opens.
+     * @param overrides - The members a row drives itself.
+     * @returns The dependencies.
+     */
+    function makeCheckDeps(open: () => Promise<Page>, overrides: Partial<PrecachingDeps> = {}): PrecachingDeps {
+
+      return makeSiteDeps(open, {
+
+        getCurrentBrowser: async (): Promise<Browser> => {
+
+          acquisitions++;
+
+          return {} as unknown as Browser;
+        },
+        getPersistedLineup: (): null => null,
+        getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === PROVIDER.slug) ? PROVIDER : undefined),
+        getProviderForSignIn: (id: string): ProviderModule | undefined => ((id === PROVIDER.signIn.id) ? PROVIDER : undefined),
+        getSignIn: (id: string): SignIn | undefined => ((id === PROVIDER.signIn.id) ? PROVIDER.signIn : undefined),
+        getStreamCount: (): number => streams,
+        onStreamRegistered: (listener: () => void): (() => void) => {
+
+          registrations.add(listener);
+
+          return (): void => {
+
+            registrations.delete(listener);
+          };
+        },
+        persistProviderLineup: async (): Promise<void> => { /* The lineup is not under test here. */ },
+        readListedSubjectChannels: (): Listing => {
+
+          listingReads++;
+
+          return listingOf({ sites: [ [ FOOD, FOOD_CHANNEL ], [ SITE, SITE_CHANNEL ], [ OTHER, OTHER_CHANNEL ] ] });
+        },
+        ...overrides
+      });
+    }
+
+    /**
+     * Builds a page of a site the check reads: the describe's page double, whose network answers the row tells it, those its load brings as the load is sent and
+     * any later one through the tell it hands back, each told to every response listener standing then.
+     * @param answers - The network answers the page's load brings.
+     * @returns The page, and the tell a row hands a later answer to.
+     */
+    function makeLinkPage(answers: readonly HTTPResponse[] = []): { readonly page: Page; readonly tell: (answer: HTTPResponse) => void } {
+
+      const responses = makeFakePage();
+      const tell = (answer: HTTPResponse): void => {
+
+        responses.emit("response", answer);
+      };
+      const page = Object.assign(makeSitePage([SILENT]), {
+
+        goto: async (url: string): Promise<null> => {
+
+          pageEvents.push("goto:" + url);
+
+          for(const answer of answers) {
+
+            tell(answer);
+          }
+
+          return null;
+        },
+        off: responses.page.off.bind(responses.page),
+        on: responses.page.on.bind(responses.page)
+      });
+
+      return { page, tell };
+    }
+
+    /**
+     * Marks each site verified at this instant and moves the clock a day on, so each one's confirmation is a day old and the check reads it due, and starts the
+     * row's record of health events after them.
+     * @param domains - The sites to mark.
+     */
+    function verifiedADayAgo(...domains: string[]): void {
+
+      for(const domain of domains) {
+
+        markSignInVerified({ domain, kind: "site" });
+      }
+
+      clock.advance(DAY_MS);
+      events = [];
+    }
+
+    /**
+     * Tells each registration listener standing that a stream registered, counting it in the registry's count.
+     */
+    function startStream(): void {
+
+      streams++;
+
+      for(const listener of Array.from(registrations)) {
+
+        listener();
+      }
+    }
+
+    /**
+     * Counts the lines the warn mock wrote in the dropped link's words.
+     * @param warn - The warn mock.
+     * @returns The calls in those words, each with its arguments.
+     */
+    function droppedLines(warn: { mock: { calls: readonly { arguments: readonly unknown[] }[] } }): (readonly unknown[])[] {
+
+      return warn.mock.calls.filter((call) => call.arguments[0] === DROPPED_LINE).map((call) => call.arguments);
+    }
+
+    test("a due Food Network site whose own answer reads its account anonymous is marked needing login at its TV provider link, and the drop is warned of once",
+      async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => undefined);
+
+        assert.equal(isChannelWebsite(FOOD_CHANNEL), true, "precondition: Food Network's listed channel is a channel website");
+
+        verifiedADayAgo(FOOD);
+        checkLinkedSites(makeCheckDeps(async (): Promise<Page> => makeLinkPage([anonymousAnswer()]).page));
+
+        await runFor(1);
+
+        assert.equal(isBackgroundPageHeld(FOOD), true, "the page is held under the site's domain while it is read");
+        assert.equal(hasSiteReading(FOOD), true, "and the reading stands under the domain");
+
+        await runFor(SPAN_SECONDS + 1);
+
+        const state = getSignInState(FOOD_SUBJECT);
+
+        assert.equal(state?.status, "needsLogin", "the anonymous answer marked the site needing login");
+        assert.equal(state.providerLink, true, "carrying its TV provider link's kind");
+        assert.deepEqual(emitted(), [[ FOOD_SUBJECT, "needsLogin" ]], "with one event");
+        assert.deepEqual(droppedLines(warn), [[ DROPPED_LINE, "Food Network" ]], "and one warning naming the site");
+        assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url, "close" ], "the page loaded the listed channel's address with no overlay poll, and closed");
+        assert.equal(hasSiteReading(FOOD), false, "and the reading dropped its controller at its end");
+      });
+
+    test("a due Food Network site whose own answer reads it linked is marked verified at the answer, which lifts a TV Everywhere login's end written meanwhile",
+      async () => {
+
+        const { page, tell } = makeLinkPage();
+
+        verifiedADayAgo(FOOD);
+        checkLinkedSites(makeCheckDeps(async (): Promise<Page> => page));
+
+        await runFor(2);
+
+        endTvEverywhereLogin(FOOD_SUBJECT, "noService");
+
+        const answeredAt = clock.now();
+
+        tell(linkedAnswer());
+
+        await runFor(2);
+
+        const state = getSignInState(FOOD_SUBJECT);
+        const timestamp = state?.timestamp ?? 0;
+
+        assert.equal(state?.status, "verified", "the linked answer confirmed the site");
+        assert.ok((timestamp >= answeredAt) && (timestamp <= clock.now()), "rewriting the verified state at the reading's answer");
+        assert.equal(getLinkEntry(FOOD_SUBJECT)?.end, undefined, "and lifting the end the site's link entry took during the reading");
+        assert.deepEqual(emitted(), [[ FOOD_SUBJECT, "success" ]], "with one event");
+      });
+
+    test("a classic provider answer naming a TV provider confirms the site", async () => {
+
+      verifiedADayAgo(SITE);
+      checkLinkedSites(makeCheckDeps(async (): Promise<Page> => makeLinkPage([classicAnswer()]).page));
+
+      await runFor(3);
+
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "the classic answer confirmed the site");
+      assert.ok((getSignInState(SITE_SUBJECT)?.timestamp ?? 0) > BASE_TIME_MS, "at the reading's answer");
+      assert.deepEqual(emitted(), [[ SITE_SUBJECT, "success" ]], "with one event");
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "and the page closed at the confirmation");
+    });
+
+    test("a logged-out answer a confirmed one follows reads confirmed, the reading running on past the logged-out one", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { page, tell } = makeLinkPage([anonymousAnswer()]);
+
+      verifiedADayAgo(FOOD);
+      checkLinkedSites(makeCheckDeps(async (): Promise<Page> => page));
+
+      await runFor(4);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url ], "the logged-out answer at the load leaves the page open");
+
+      tell(linkedAnswer());
+
+      await runFor(2);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url, "close" ], "the confirmed answer after it ends the reading");
+      assert.equal(getSignInState(FOOD_SUBJECT)?.status, "verified", "and decides it");
+      assert.deepEqual(emitted(), [[ FOOD_SUBJECT, "success" ]], "with one event");
+      assert.deepEqual(droppedLines(warn), [], "and no warning");
+    });
+
+    test("an answer that decides nothing writes nothing, and the site waits a day from that reading before it is read again", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page);
+
+      verifiedADayAgo(SITE);
+      checkLinkedSites(deps);
+
+      await runFor(SPAN_SECONDS + 2);
+
+      assert.deepEqual(getSignInState(SITE_SUBJECT), { status: "verified", timestamp: BASE_TIME_MS }, "the preview's answer decided nothing, so the state stands");
+      assert.deepEqual(events, [], "and nothing was written");
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "precondition: the reading ran its span and closed its page");
+
+      pageEvents = [];
+      checkLinkedSites(deps);
+      clock.advance(DAY_MS - 5000);
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      assert.deepEqual(pageEvents, [], "neither the next quiet tick nor one a few seconds short of a day after the reading reads the site");
+
+      clock.advance(5000);
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL ], "and a quiet tick a day after the reading reads it again");
+    });
+
+    test("no site is read that was verified within a day, needs login, holds a TV Everywhere login's end, holds no state with or without a linking provider, " +
+      "is a sign-in record, or is no channel website", async () => {
+
+      // Every case stands on a site or a record a channel lists, the account site under a user's mapping that gives it a service tag of its own.
+      const account = "case-account.test";
+      const accountChannel = { name: "Case Account", url: "https://www." + account + "/live" } as ResolvedChannel;
+      const listed = (domain: string): readonly [ string, ResolvedChannel ] => [ domain, { name: domain, url: "https://www." + domain + "/live" } ];
+      const ROW = getSignIn("disneyplus") ?? assert.fail("The registry holds Disney+'s row.");
+      const sites = [ "case-needs-link.test", "case-ended-link.test", "case-linked-by.test", "case-unknown-link.test" ];
+      const rowChannel = { name: "Case Disney", url: "https://www.disneyplus.com/browse/live" } as ResolvedChannel;
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([linkedAnswer()]).page, {
+
+        readListedSubjectChannels: (): Listing => listingOf({ signIns: [[ ROW.id, rowChannel ]],
+          sites: [ ...sites.map(listed), [ account, accountChannel ], [ SITE, SITE_CHANNEL ] ] })
+      });
+
+      await mutateProfiles((data) => {
+
+        data.domains["www." + account] = { profile: "standard", service: "Case Account", serviceTag: "caseaccount" };
+      });
+
+      try {
+
+        assert.equal(isChannelWebsite(accountChannel), false, "precondition: the mapped site is no channel website");
+
+        // Every case but the describe's site is a day old, and the describe's site a millisecond short of a day.
+        markSignInNeedsLogin({ domain: "case-needs-link.test", kind: "site" });
+        markSignInVerified({ domain: "case-ended-link.test", kind: "site" });
+        endTvEverywhereLogin({ domain: "case-ended-link.test", kind: "site" }, "noService");
+        noteTvEverywhereLoginProvider({ domain: "case-linked-by.test", kind: "site" }, "yttv", "linked");
+        markSignInVerified({ domain: account, kind: "site" });
+        markSignInVerified({ id: ROW.id, kind: "signIn" });
+        clock.advance(1);
+        markSignInVerified(SITE_SUBJECT);
+        clock.advance(DAY_MS - 1);
+        events = [];
+
+        assert.equal(getLinkEntry({ domain: "case-linked-by.test", kind: "site" })?.linkedBy, "yttv", "precondition: a site holds its linking provider alone");
+
+        checkLinkedSites(deps);
+
+        await runFor(2);
+
+        assert.deepEqual(pageEvents, [], "no case's page was opened");
+        assert.equal(acquisitions, 0, "and no browser was asked for");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www." + account);
+        });
+      }
+    });
+
+    // The quiet observer calls the check at every quiet tick, so a tick with nothing due reads the store alone, never the listing, and drops the subscription to
+    // stream registration it took, so the ticks leave no listener behind them.
+    test("a quiet tick with no site in the store due walks no listing, and one with a site due walks it", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([linkedAnswer()]).page);
+
+      markSignInVerified(SITE_SUBJECT);
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      assert.equal(listingReads, 0, "a site verified within a day leaves the store with no candidate, so the listing is never walked");
+      assert.deepEqual(pageEvents, [], "and nothing is read");
+      assert.equal(registrations.size, 0, "and the tick dropped its subscription to stream registration");
+
+      clock.advance(DAY_MS);
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      assert.notEqual(listingReads, 0, "a day later the store names the site, and the listing is walked");
+      assert.deepEqual(pageEvents.slice(0, 2), [ "open", "goto:" + SITE_URL ], "and the site is read");
+    });
+
+    /* Each gate the check's start reads stands it down before it opens a page or asks for a browser. The guard is held by a requested read, whose wait the
+     * check's turns read as well, and by a guide cycle's walk with nothing queued, which the start's own read of the guard alone stops, since a check started
+     * under it would open a site's page beside the walk and release at its end a guard it never took.
+     */
+    test("nothing is read with the switch off, a login on screen, an impaired or absent browser, a stream registered, the guard held, or once a shutdown has begun",
+      async () => {
+
+        const open = async (): Promise<Page> => makeLinkPage([linkedAnswer()]).page;
+
+        // The provider the cycle's case walks, a provider of its own whose walk pends until that case's restore releases it.
+        const walk = Promise.withResolvers<GuideLineup>();
+        const walkedStub = { ...PROVIDER_STUB, discoverChannels: async (): Promise<GuideLineup> => walk.promise, guideUrl: "https://www.case-walked-provider.test/guide",
+          label: "Case Walked Provider", slug: "case-walked-provider" };
+        const walked = { ...walkedStub, signIn: makeSignIn(walkedStub) } as unknown as ProviderModule;
+        const cases: [ string, () => Promise<Partial<PrecachingDeps>>, () => void ][] = [
+
+          [ "Channel Website's switch off", async (): Promise<Partial<PrecachingDeps>> => {
+
+            CONFIG.channels.automaticLoginServices = [];
+
+            return {};
+          }, (): void => {
+
+            CONFIG.channels.automaticLoginServices = ["direct"];
+          } ],
+          [ "a login on screen", async (): Promise<Partial<PrecachingDeps>> => {
+
+            await startLogin();
+
+            return {};
+          }, clearLoginState ],
+          [ "an impaired browser", async (): Promise<Partial<PrecachingDeps>> => ({ getCaptureImpairment: (): CaptureImpairment => IMPAIRED }), (): void => undefined ],
+          [ "no browser connected", async (): Promise<Partial<PrecachingDeps>> => ({ isBrowserConnected: (): boolean => false }), (): void => undefined ],
+          [ "a stream registered", async (): Promise<Partial<PrecachingDeps>> => {
+
+            streams = 1;
+
+            return {};
+          }, (): void => {
+
+            streams = 0;
+          } ],
+          [ "a graceful shutdown begun", async (): Promise<Partial<PrecachingDeps>> => ({ isGracefulShutdown: (): boolean => true }), (): void => undefined ],
+          [ "a guide cycle's walk holding the guard with no requested read waiting", async (): Promise<Partial<PrecachingDeps>> => {
+
+            // The cycle starts as a launch requests one, with the walked provider in use by its record's verified state, on dependencies whose page,
+            // acquisition and overlay poll record nothing, so the case's reads see the check alone.
+            const page = { close: async (): Promise<void> => { /* Nothing to record. */ },
+              evaluateOnNewDocument: async (): Promise<void> => { /* No mute to install. */ }, isClosed: (): boolean => false } as unknown as Page;
+
+            markSignInVerified({ id: walked.signIn.id, kind: "signIn" });
+            startPrecaching(makeCheckDeps(async (): Promise<Page> => page, { createDiscoveryPage: async (): Promise<Page> => page,
+              getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser, getProviderBySlug: (): ProviderModule => walked,
+              getProviderSlugs: (): string[] => [walked.slug], startOverlayHandling: async (): Promise<void> => { /* No poll to record. */ } }));
+
+            await runFor(PRECACHE_DELAY_MS / 1000 + 1);
+
+            assert.equal(isBackgroundPageHeld(walked.signIn.id), true, "precondition: the cycle's walk holds its guide page");
+
+            return {};
+          }, (): void => {
+
+            walk.resolve({ channels: [{ channelSelector: "Case", name: "Case" }], complete: true });
+          } ],
+          [ "a requested read holding the guard while it waits on another page of its service", async (): Promise<Partial<PrecachingDeps>> => {
+
+            holdPage(PROVIDER.signIn.id, PROVIDER.guideUrl);
+            requestLoginCheck(PROVIDER_LOGIN, makeCheckDeps(open));
+
+            await settle(10);
+
+            return {};
+          }, (): void => undefined ]
+        ];
+
+        verifiedADayAgo(SITE);
+
+        for(const [ name, stand, restore ] of cases) {
+
+          // eslint-disable-next-line no-await-in-loop -- Each case stands its gate before the check reads it.
+          checkLinkedSites(makeCheckDeps(open, await stand()));
+
+          // eslint-disable-next-line no-await-in-loop -- What the call started, were it anything, lands before the case is read.
+          await runFor(1);
+
+          assert.deepEqual(pageEvents, [], name + ": no page is opened");
+          assert.equal(acquisitions, 0, name + ": and no browser is asked for");
+          assert.equal(hasSiteReading(SITE), false, name + ": nor a reading started");
+
+          restore();
+        }
+
+        assert.equal(getSignInState(SITE_SUBJECT)?.timestamp, BASE_TIME_MS, "and the site's verification stands as it was");
+      });
+
+    test("a stream registering mid-reading closes the page at once, writes nothing and ends the check, its next due site unread though the stream has ended",
+      async () => {
+
+        const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([anonymousAnswer()]).page);
+
+        verifiedADayAgo(FOOD, SITE);
+        checkLinkedSites(deps);
+
+        await runFor(2);
+
+        assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url ], "precondition: the check reads Food Network first");
+
+        startStream();
+        streams = 0;
+
+        await settle(10);
+
+        assert.deepEqual(pageEvents.slice(0, 3), [ "open", "goto:" + FOOD_CHANNEL.url, "close" ], "the registration closed the reading's page at once");
+        assert.equal(hasSiteReading(FOOD), false, "and the reading dropped its controller");
+
+        await runFor(SPAN_SECONDS + 2);
+
+        assert.deepEqual(pageEvents.filter((event) => event !== "close"), [ "open", "goto:" + FOOD_CHANNEL.url ],
+          "the check ended there, leaving the site due next unread");
+        assert.deepEqual(events, [], "and nothing was written");
+        assert.equal(registrations.size, 0, "the check dropped its subscription to stream registration");
+
+        pageEvents = [];
+        checkLinkedSites(deps);
+
+        await runFor(1);
+
+        assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url ], "and a later quiet tick starts a check afresh, the ended reading having kept no instant");
+      });
+
+    test("the sites go one at a time, in the listing's order, and a quiet tick during the check starts no second one", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page);
+
+      verifiedADayAgo(OTHER, SITE, FOOD);
+      checkLinkedSites(deps);
+
+      await runFor(2);
+
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url ], "Food Network, first in the listing, is read alone");
+      assert.equal(isBackgroundPageHeld(SITE), false, "with no page of the next site open beside it");
+
+      await runFor(SPAN_SECONDS);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url, "close", "open", "goto:" + SITE_URL ], "the next site's page opens once the first has closed");
+
+      await runFor(2 * SPAN_SECONDS);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url, "close", "open", "goto:" + SITE_URL, "close", "open", "goto:" + OTHER_CHANNEL.url, "close" ],
+        "and the third's after the second's");
+    });
+
+    test("a requested read queued during the check ends it at its next turn, and runs at the check's release", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page);
+
+      verifiedADayAgo(FOOD, SITE);
+      checkLinkedSites(deps);
+
+      await runFor(2);
+
+      requestServiceReads(new Set([PROVIDER.slug]), deps);
+
+      await runFor(SPAN_SECONDS + 2);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url, "close", "open", "overlay", "close" ],
+        "the check read Food Network alone, and its release ran the requested read's walk on a page of its own");
+      assert.equal(isBackgroundPageHeld(SITE), false, "leaving the next site unread");
+    });
+
+    test("a person's check of the same site ends the check's reading, and only the person's reading answers", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page);
+
+      verifiedADayAgo(SITE);
+      checkLinkedSites(deps);
+
+      await runFor(2);
+
+      // A tune raises the site's flag during the reading, and the person's login of the site then ends with its check.
+      flag();
+      requestLoginCheck({ service: null, url: LOGIN_URL }, deps);
+
+      await settle(10);
+
+      assert.deepEqual(pageEvents.slice(0, 3), [ "open", "goto:" + SITE_URL, "close" ], "the person's check ended the check's reading, closing its page");
+      assert.equal(hasSiteReading(SITE), true, "and its own reading stands under the domain");
+
+      await runFor(SPAN_SECONDS + 2);
+
+      assert.equal(getSignInState(SITE_SUBJECT), null, "the person's reading, which could not tell, cleared the flag");
+      assert.deepEqual(emitted(), [[ SITE_SUBJECT, "failed" ]], "and is the only one that answered");
+    });
+
+    test("a cycle that fires during the check waits for the check's release before it walks", async () => {
+
+      let walks = 0;
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([previewAnswer()]).page, {
+
+        // The cycle reads the registry's slugs only once it walks, past the guard, the browser and the busy gates, so each read is one walk.
+        getProviderSlugs: (): string[] => {
+
+          walks++;
+
+          return [];
+        }
+      });
+
+      verifiedADayAgo(SITE);
+      checkLinkedSites(deps);
+
+      await runFor(1);
+
+      startPrecaching(deps);
+
+      await runFor(PRECACHE_DELAY_MS / 1000 + 1);
+
+      assert.equal(walks, 0, "the cycle fired during the check's reading and walked nothing");
+
+      await runFor(SPAN_SECONDS - 5);
+
+      assert.equal(hasSiteReading(SITE), false, "precondition: the check has released the guard");
+      assert.equal(walks, 0, "the scope it waited with is handed on as a fresh request, on its own settle delay");
+
+      await runFor(PRECACHE_DELAY_MS / 1000 + 1);
+
+      assert.equal(walks, 1, "and the cycle that request armed walks");
+    });
+
+    test("the shutdown's stop ends the check and its reading, closing the page and writing nothing", async () => {
+
+      const deps = makeCheckDeps(async (): Promise<Page> => makeLinkPage([anonymousAnswer()]).page);
+
+      verifiedADayAgo(FOOD, SITE);
+      checkLinkedSites(deps);
+
+      await runFor(2);
+
+      stopPrecaching();
+
+      assert.equal(hasSiteReading(FOOD), false, "the stop drops the reading in its own turn");
+
+      await settle(10);
+
+      assert.deepEqual(pageEvents.slice(0, 3), [ "open", "goto:" + FOOD_CHANNEL.url, "close" ], "and its abort closed the reading's page");
+
+      await runFor(SPAN_SECONDS + 2);
+
+      assert.deepEqual(pageEvents.filter((event) => event !== "close"), [ "open", "goto:" + FOOD_CHANNEL.url ], "the check read no further site");
+      assert.deepEqual(events, [], "and nothing was written");
+    });
+
+    // A reading writes its answer only while the site's state entry stands as the reading found it, so a confirmation a tune writes during the reading stands over
+    // the reading's own answer. The row reads the reading under way before the tune's confirmation, since a check that read nothing would leave the state standing too.
+    test("a reading's write is dropped when the site's state changed during the reading", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const { page, tell } = makeLinkPage();
+
+      verifiedADayAgo(FOOD);
+      checkLinkedSites(makeCheckDeps(async (): Promise<Page> => page));
+
+      await runFor(2);
+
+      assert.equal(hasSiteReading(FOOD), true, "precondition: the reading stands under the domain");
+      assert.deepEqual(pageEvents, [ "open", "goto:" + FOOD_CHANNEL.url ], "and its page opened");
+
+      // A tune confirms the site during the reading, and the site's answer then reads its account anonymous.
+      markSignInVerified(FOOD_SUBJECT);
+
+      const confirmedAt = clock.now();
+
+      events = [];
+      tell(anonymousAnswer());
+
+      await runFor(SPAN_SECONDS + 2);
+
+      assert.deepEqual(getSignInState(FOOD_SUBJECT), { status: "verified", timestamp: confirmedAt }, "the confirmation the reading did not find stands");
+      assert.deepEqual(events, [], "with nothing written over it");
+      assert.deepEqual(droppedLines(warn), [], "and no warning");
+    });
+
+    test("on the shared page session, a confirming answer at the load ends the check's reading at once, while a person's check still closes its page at its " +
+      "page watch's end", async () => {
+
+      // The site's answer confirms its link as the load is sent, and the page reads neither side, so a page watch runs to its ceiling.
+      const open = async (): Promise<Page> => makeSitePage([SILENT], undefined, [linkedAnswer()]);
+
+      verifiedADayAgo(SITE);
+      checkLinkedSites(makeCheckDeps(open));
+
+      await runFor(3);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "the check's reading ended at the confirming answer, well short of the span");
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "and confirmed the site");
+
+      flag();
+      pageEvents = [];
+      requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(open));
+
+      await runFor(SPAN_SECONDS - 2);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL ], "a person's check keeps its page open while its page watch reads, though the answer confirmed");
+
+      await runFor(4);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "and closes it at the page watch's end");
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "where the site's answer decides");
+    });
+  });
+
   /* A sign-in row's check: the site's check keyed on a record no provider's module names, which the end of a login reaches for the row's service and an
    * automatic login's submit reaches for its record. The rows read Disney+'s row from the real registry on the describe's store, clock and page double, list a
    * channel for the row's record, whose page the check reads, and record what each login check observer heard and the browser acquisitions the check's
@@ -1993,27 +2727,6 @@ describe("requestLoginCheck - a site's login check", () => {
     function holdRecordPage(holdMs?: number): () => void {
 
       return holdPage(ROW.id, CHANNEL_URL, holdMs);
-    }
-
-    /**
-     * Stands a login up on screen through the login module, on a login tab double, with its timeout on a clock nothing advances.
-     */
-    async function startLogin(): Promise<void> {
-
-      const tab = { close: async (): Promise<void> => { /* Nothing to close. */ }, goto: async (): Promise<null> => null, isClosed: (): boolean => false,
-        off: (): void => { /* No listener is recorded. */ }, on: (): void => { /* No listener is recorded. */ } } as unknown as Page;
-
-      setLoginDeps({
-
-        clock: new TestClock(),
-        getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => tab }) as unknown as Browser,
-        openLoginPage: async (target: Browser): Promise<Page> => target.newPage(),
-        prepareLoginPage: async (): Promise<void> => { /* No site on the login tab needs preparing. */ },
-        restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch. */ },
-        syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ }
-      });
-
-      assert.equal((await startLoginMode("https://www.another-site.test/login")).success, true, "precondition: a login is on screen");
     }
 
     /**

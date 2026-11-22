@@ -22,6 +22,7 @@ import { readTuneLink, watchTuneLink } from "./linkReading.ts";
 import type { HealthSnapshot } from "../config/health.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
+import { PageWaitError } from "./pageWait.ts";
 import { StreamLimitError } from "./streamLimit.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./video.ts";
@@ -1326,6 +1327,80 @@ describe("classifyBlockedTune - a channel website's TV provider link", () => {
       assert.equal(refused.message, PLAN_SENTENCE, "and answers the plan's refusal");
       assert.deepEqual(refusalLines(warn), [[ "The tune failed because %s %s.", "USA Network", PLAN_PHRASE ]], "warning it once");
       assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked through the tune");
+    });
+
+    /* The plan's refusal read where a tune's video wait lapses, the failure a tune meets when its player appears and never buffers: the lapse classifies the
+     * page from the bound the tune's selection set, so the tuned channel's refusal after a selection that reached it answers the plan, the default channel's
+     * refusal before that selection answers nothing, and a tune that ran no selection reads every answer its watch has heard since before its navigation.
+     */
+    test("through the tune, a video wait that lapses answers the plan for the tuned channel's refusal after a selection that reached it, its own failure for " +
+      "the default channel's refusal before that selection, and the plan for a refusal before a tune that runs no selection", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+      t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+      // The video timeout each tune's profile names, which the readiness wait holds as its deadline on the tune's clock.
+      const VIDEO_TIMEOUT_MS = 10000;
+
+      /* One tune of USA Network's live page, its player on the page itself. The page's first load brings a refusal before the tune begins: the default
+       * channel's for a profile that names a channel, whose selection then takes a second, and the page's own channel's for a profile that names none, which
+       * selects nothing. The video appears at once and never buffers, so the readiness wait lapses at its deadline, the tuned channel's refusal arriving a second
+       * into that wait first when the row says so.
+       */
+      const tuneOnce = async ({ selects, tunedRefusal }: { selects: boolean; tunedRefusal: boolean }): Promise<unknown> => {
+
+        const clock = new TestClock(READING_START_MS);
+        const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(undefined); }, onWaitForFunction: (): void => {
+
+          if(tunedRefusal) {
+
+            clock.advance(1000);
+            fake.emit("response", refusal());
+          }
+
+          void flushMicrotasks().then(() => { clock.advance(VIDEO_TIMEOUT_MS); });
+        }, onWaitForSelector: (call): void => { call.resolve({}); }, url: SITE_URL });
+
+        const watch = watchTuneLink(fake.page, clock);
+
+        fake.emit("response", refusal());
+        await flushMicrotasks();
+
+        const selectChannel = async (): Promise<ChannelSelectorResult> => {
+
+          if(selects) {
+
+            clock.advance(1000);
+          }
+
+          return { success: true };
+        };
+
+        // The watch stops once the tune has answered, as the establishment stops it, so it reads every answer the tune brings.
+        const outcome = await initializePlayback(fake.page, makeProfile({ channelSelector: selects ? "usa" : null, videoTimeout: VIDEO_TIMEOUT_MS }),
+          { providerLinkWall: true, requestedUrl: SITE_URL }, { ...deps, clock, selectChannel }).then(() => null, (error: unknown) => error);
+
+        watch.stop();
+
+        return outcome;
+      };
+
+      const refused = await tuneOnce({ selects: true, tunedRefusal: true });
+
+      assert.ok(refused instanceof TuneFailureError, "the tuned channel's refusal is typed");
+      assert.equal(refused.message, PLAN_SENTENCE, "and answers the plan's refusal");
+      assert.deepEqual(refusalLines(warn), [[ "The tune failed because %s %s.", "USA Network", PLAN_PHRASE ]], "warning it once");
+
+      assert.ok((await tuneOnce({ selects: true, tunedRefusal: false })) instanceof PageWaitError, "the default channel's refusal before the selection leaves the " +
+        "lapse's own failure standing");
+      assert.equal(refusalLines(warn).length, 1, "and warns no refusal");
+
+      const unselected = await tuneOnce({ selects: false, tunedRefusal: false });
+
+      assert.ok(unselected instanceof TuneFailureError, "a refusal before a tune that runs no selection is typed");
+      assert.equal(unselected.message, PLAN_SENTENCE, "and answers the plan's refusal");
+      assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked through the tunes");
     });
   });
 });

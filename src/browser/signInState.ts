@@ -51,6 +51,10 @@ const SIGN_IN_WATCH_CADENCE_MS = 1000;
 // page read live took from its load to hold its verdict.
 const SIGN_IN_WATCH_CEILING_MS = 12000;
 
+// The watch's whole span, from its start to its ceiling, in milliseconds: the longest a reading of a site's page waits on that page, and the longest the
+// background check of linked channel websites waits on a page of its own for the site's own answer on its TV provider link.
+export const SIGN_IN_WATCH_SPAN_MS = SIGN_IN_WATCH_DELAY_MS + SIGN_IN_WATCH_CEILING_MS;
+
 // The bound on each read, in milliseconds. A read is one walk of the page's controls, and a page that cannot answer one in this time counts as a failed read, so
 // the poll moves on at its cadence rather than waiting out the evaluate's default bound.
 const SIGN_IN_READ_TIMEOUT_MS = 2000;

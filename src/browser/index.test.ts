@@ -32,7 +32,7 @@
  *   - seedProfilePreferences (the profile Preferences merge that enables Chrome's extension developer mode and sets or removes its saved-login approval through
  *     a renamed write)
  *   - isBrowserIdleForRestart (the pure cause-specific idleness decision both restart guards read)
- *   - decideRestartQuietPeriod (the pure quiet-period decision the restart check's tick carries out)
+ *   - decideBrowserRestart (the pure decision the restart check's tick reads from its instant and the moments its owner keeps)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
  *   - defaultBrowserAdapterPorts (the production Chrome-facing ports, read member by member against the functions the module wires in)
  *   - capability detection's late results (a probe page and a GPU session that land after their bound gave up, closed and detached as they land, driven
@@ -41,7 +41,8 @@
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
  *     clear in place tells, the containment of a throw from that observer or from the ready observer, the saved-login approval each launch seeds and records,
- *     and the quiet-period countdown a moved approval rule or the browser's age makes due)
+ *     and the restart a moved approval rule or the browser's age makes due, run once the shared quiet reading and the moments its wait reads have stood the
+ *     quiet period, and the quiet observer each tick that reads the browser quiet and runs no restart tells, and the containment of a throw from it)
  *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync, the shared window's renewal and the resting
  *     tab's successor on the adapter it installs
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
@@ -52,12 +53,12 @@
  * a recording launch port, so the file exits on its own once its last test settles.
  */
 import type { Browser, LaunchOptions, Page, Target } from "puppeteer-core";
-import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts, SharedWindowDeps } from "./index.ts";
+import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts, RestartOwner, SharedWindowDeps } from "./index.ts";
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import type { CaptureBrowserDouble, ChildProcessDouble, FakePage } from "../testing.helpers.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
-  composeSystemStatus, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
+  composeSystemStatus, createBrowserAdapter, createDiscoveryPage, createRestartOwner, decideBrowserRestart, decideHardwareEncoding,
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, installActivationHeal,
@@ -71,12 +72,12 @@ import type { Config, Nullable } from "../types/index.ts";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { FakeCdpSession, firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
-import { TimerRegistry, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
+import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
 import type { ChildProcess } from "node:child_process";
 import type { Clock } from "homebridge-plugin-utils";
@@ -86,6 +87,7 @@ import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
 import { PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
+import type { TestContext } from "node:test";
 import { applyConfigChanges } from "../config/reactivity.ts";
 import assert from "node:assert/strict";
 import { format } from "node:util";
@@ -3034,25 +3036,55 @@ describe("isBrowserIdleForRestart", () => {
 // BROWSER_MAX_AGE is module-private, so the rows state its value rather than reaching for the constant, and go red against a threshold that moves without them.
 const MAX_AGE = 6 * 60 * 60 * 1000;
 
-describe("decideRestartQuietPeriod", () => {
+describe("decideBrowserRestart", () => {
 
-  test("with no restart due, the countdown is left as it stands, whatever the registry holds", () => {
+  /* Each row reads the decision at the tick at which the rule and its mutant part, and at the tick before. The ticks fall every CHECK_INTERVAL_MS from an
+   * instant of the row's own, and the quiet period is QUIET_PERIOD_MS, each module-private and so stated here.
+   */
+  const CHECK_INTERVAL_MS = 30000;
+  const QUIET_PERIOD_MS = 300000;
+  const START_MS = 1800000000;
 
-    assert.equal(decideRestartQuietPeriod({ due: false, quietPending: false, streamCount: 0 }), "skip", "an idle browser with nothing due starts no countdown");
-    assert.equal(decideRestartQuietPeriod({ due: false, quietPending: true, streamCount: 1 }), "skip", "and a busy one cancels nothing");
+  test("a restart falling due during a long quiet runs a quiet period after the tick that read it due, and waits at the tick before", () => {
+
+    const dueSince = START_MS + (40 * CHECK_INTERVAL_MS);
+    const moments = { dueSince, heldOffAt: null, quietSince: START_MS };
+
+    assert.equal(decideBrowserRestart({ ...moments, at: dueSince }), "quiet", "the tick that read it due reads the long quiet and runs nothing");
+    assert.equal(decideBrowserRestart({ ...moments, at: dueSince + QUIET_PERIOD_MS - CHECK_INTERVAL_MS }), "quiet", "the tick before the period has stood waits");
+    assert.equal(decideBrowserRestart({ ...moments, at: dueSince + QUIET_PERIOD_MS }), "restart", "the tick a quiet period after it runs the restart");
   });
 
-  test("with a restart due and an empty registry, the countdown starts once", () => {
+  test("a due restart under a stream waits, and its wait starts again from the next empty tick's reading", () => {
 
-    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: false, streamCount: 0 }), "arm", "a due restart starts the countdown");
-    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: true, streamCount: 0 }), "skip", "a countdown already running is left to run");
+    const dueSince = START_MS;
+    const quietSince = START_MS + (4 * CHECK_INTERVAL_MS);
+
+    assert.equal(decideBrowserRestart({ at: START_MS + QUIET_PERIOD_MS, dueSince, heldOffAt: null, quietSince: null }), "wait",
+      "a tick reading a stream holds no quiet reading and waits, however long the restart has been due");
+    assert.equal(decideBrowserRestart({ at: quietSince + QUIET_PERIOD_MS - CHECK_INTERVAL_MS, dueSince, heldOffAt: null, quietSince }), "wait",
+      "the tick before the fresh reading has stood the period waits");
+    assert.equal(decideBrowserRestart({ at: quietSince + QUIET_PERIOD_MS, dueSince, heldOffAt: null, quietSince }), "restart",
+      "and the tick a quiet period after it runs the restart");
   });
 
-  test("with a restart due and streams registered, a running countdown is cancelled and none starts", () => {
+  test("with nothing due, the browser reads quiet once the reading has stood the period, and waits a tick short of it", () => {
 
-    // A stream that starts during the quiet period resets the countdown, so the next empty tick starts it afresh rather than resuming one that had partly elapsed.
-    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: true, streamCount: 1 }), "cancel", "a running countdown is cancelled");
-    assert.equal(decideRestartQuietPeriod({ due: true, quietPending: false, streamCount: 1 }), "skip", "with none running there is nothing to cancel");
+    assert.equal(decideBrowserRestart({ at: START_MS + QUIET_PERIOD_MS - CHECK_INTERVAL_MS, dueSince: null, heldOffAt: null, quietSince: START_MS }), "wait",
+      "a tick short of the period waits");
+    assert.equal(decideBrowserRestart({ at: START_MS + QUIET_PERIOD_MS, dueSince: null, heldOffAt: null, quietSince: START_MS }), "quiet",
+      "the tick at the period reads the browser quiet");
+    assert.equal(decideBrowserRestart({ at: START_MS + QUIET_PERIOD_MS, dueSince: null, heldOffAt: START_MS + QUIET_PERIOD_MS, quietSince: START_MS }), "quiet",
+      "and a hold-off moves no quiet with nothing due");
+  });
+
+  test("a hold-off starts a due restart's wait again from the moment it was stamped", () => {
+
+    const heldOffAt = START_MS + (20 * CHECK_INTERVAL_MS);
+    const moments = { dueSince: START_MS, heldOffAt, quietSince: START_MS };
+
+    assert.equal(decideBrowserRestart({ ...moments, at: heldOffAt + QUIET_PERIOD_MS - CHECK_INTERVAL_MS }), "quiet", "the tick before the period has stood waits");
+    assert.equal(decideBrowserRestart({ ...moments, at: heldOffAt + QUIET_PERIOD_MS }), "restart", "and the tick a quiet period after it runs the restart");
   });
 });
 
@@ -3198,6 +3230,9 @@ interface AdapterWorld {
   // A hold the capture probe awaits while it is set, so a row can stand a launch past the closed reader's install and short of publication.
   probeHold: Nullable<Promise<void>>;
 
+  // How many times a restart tick told the quiet observer port.
+  quietObserverCalls: number;
+
   // How many times the restart tick asked the capture re-check port to re-check a marked browser.
   recheckCalls: number;
 
@@ -3223,13 +3258,14 @@ interface AdapterWorld {
  * @param options.captureRestoredObserver - The capture-restored observer port.
  * @param options.detect - The detection port.
  * @param options.handshakesUnanswered - Leaves each double's handshake unanswered, so a launch stands at its handshake until its bound gives up on it.
+ * @param options.quietObserver - The quiet observer port.
  * @param options.readyObserver - The ready observer port.
  * @param options.streamTerminator - The stream terminator port.
  * @returns The world.
  */
 function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly captureRestoredObserver?: BrowserAdapterPorts["captureRestoredObserver"];
-  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly handshakesUnanswered?: boolean; readonly readyObserver?: BrowserAdapterPorts["readyObserver"];
-  readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
+  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly handshakesUnanswered?: boolean; readonly quietObserver?: BrowserAdapterPorts["quietObserver"];
+  readonly readyObserver?: BrowserAdapterPorts["readyObserver"]; readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
 
   if(!options.handshakesUnanswered) {
 
@@ -3308,6 +3344,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
       doubleOf(browser).timeline.push("noteSharedWindow");
     },
     policy: (): LaunchGovernorPolicy => ({ cooldownLadderMs: [1000], failureThreshold: 3, failureWindowMs: 10000, healthHoldMs: 30000 }),
+    quietObserver: options.quietObserver ?? ((): void => {
+
+      world.quietObserverCalls++;
+    }),
     readyObserver: options.readyObserver ?? ((): void => {
 
       latest().timeline.push("readyObserver");
@@ -3340,7 +3380,7 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
   };
 
   const world: AdapterWorld = { adapter: createBrowserAdapter(ports), clock, doubles, installHold: null, launchHold: null, launched: 0, probeHold: null,
-    recheckCalls: 0, restoredObserverCalls: 0, seedAnswer: null, seeded: [], teardownHold: null };
+    quietObserverCalls: 0, recheckCalls: 0, restoredObserverCalls: 0, seedAnswer: null, seeded: [], teardownHold: null };
 
   return world;
 }
@@ -3829,14 +3869,12 @@ describe("createBrowserAdapter", () => {
   });
 
   /* The marked browser on the restart tick. A registered entry defaults to no page, and the idleness test reads only what a teardown would destroy, so the rows
-   * below hold the relaunch off with a page held in flight. The world exposes no registry, so each tick runs on a registry of its own over the clock the row
+   * below hold the relaunch off with a page held in flight. The world exposes no restart owner, so each tick runs on an owner of its own over the clock the row
    * names, a fresh one when it names none, and the tick's tending is voided, so a macrotask lets it settle before the row reads it.
    */
   const tickRestartCheck = async (world: AdapterWorld, clock: Clock = new TestClock(systemClock.now())): Promise<void> => {
 
-    using timers = new TimerRegistry({ clock });
-
-    world.adapter.checkRestart(timers, clock);
+    world.adapter.checkRestart(createRestartOwner(clock));
 
     await immediate();
   };
@@ -3846,6 +3884,29 @@ describe("createBrowserAdapter", () => {
 
   // BROWSER_RESTART_QUIET_PERIOD is module-private, so the rows state its value (5 minutes) rather than reaching for the constant.
   const QUIET_PERIOD_MS = 300000;
+
+  // BROWSER_RESTART_CHECK_INTERVAL is module-private as well, so the rows state its value (30 seconds), and the ticks a quiet period spans.
+  const CHECK_INTERVAL_MS = 30000;
+  const QUIET_TICKS = QUIET_PERIOD_MS / CHECK_INTERVAL_MS;
+
+  /**
+   * Runs restart ticks on an owner as its start's interval runs them, each a check interval after the last on the world's clock, letting what each tick starts
+   * settle before the next.
+   * @param world - The world whose adapter ticks.
+   * @param owner - The owner each tick reads and writes.
+   * @param count - How many ticks to run.
+   */
+  const runTicks = async (world: AdapterWorld, owner: RestartOwner, count = 1): Promise<void> => {
+
+    for(let tick = 0; tick < count; tick++) {
+
+      world.clock.advance(CHECK_INTERVAL_MS);
+      world.adapter.checkRestart(owner);
+
+      // eslint-disable-next-line no-await-in-loop -- Each tick's restart settles before the next tick reads the browser.
+      await immediate();
+    }
+  };
 
   // A day's step back on the wall reading, as a system clock change moves it. TestClock moves its monotonic reading on a forward step alone, so the step holds the
   // world's wall and monotonic readings apart.
@@ -3949,13 +4010,13 @@ describe("createBrowserAdapter", () => {
     }
   });
 
-  test("a tick measures an unmarked browser's age on the monotonic reading, so a wall step back still arms the quiet period", async () => {
+  test("a tick measures an unmarked browser's age on the monotonic reading, so a wall step back still makes a restart due", async () => {
 
     /* The tick runs on the world's own clock, which the launch time is stamped from as well. The browser reaches the maximum age on it, and the wall reading then
-     * steps back, so an age taken from now() would read negative and arm nothing. The registry the tick arms on is disposed once the tick has run, so the row reads
-     * what it armed off the clock's request ledger, which keeps a timer its disposal cancelled.
+     * steps back, so an age taken from now() would read negative and make nothing due. The row reads the moment the tick kept for the restart.
      */
     const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
@@ -3963,32 +4024,29 @@ describe("createBrowserAdapter", () => {
     world.clock.advance(MAX_AGE);
     world.clock.advance(-WALL_STEP_BACK_MS);
 
-    const requested = world.clock.requested.length;
+    world.adapter.checkRestart(owner);
 
-    await tickRestartCheck(world, world.clock);
-
-    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the tick armed the quiet period and nothing else");
+    assert.equal(owner.moments.dueSince, world.clock.monotonic(), "the tick read a restart due at its own instant");
   });
 
-  test("a tick one millisecond short of the maximum age arms nothing", async () => {
+  test("a tick one millisecond short of the maximum age makes no restart due", async () => {
 
     const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
     assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
     world.clock.advance(MAX_AGE - 1);
 
-    const requested = world.clock.requested.length;
+    world.adapter.checkRestart(owner);
 
-    await tickRestartCheck(world, world.clock);
-
-    assert.deepEqual(world.clock.requested.slice(requested), [], "a browser short of the maximum age with its approval as launched has no restart due");
+    assert.equal(owner.moments.dueSince, null, "a browser short of the maximum age with its approval as launched has no restart due");
   });
 
-  /* The quiet-period countdown a moved saved-login approval rule makes due. Each row ticks on a registry it keeps over the world's clock, so the countdown the
-   * tick arms is still there to fire when the row advances the clock through the quiet period, and reads a restart off the retiring double's teardown and the
-   * restart's line. The rule reads the running setting, which each row moves and the describe's hook restores.
+  /* The restart a moved saved-login approval rule makes due. Each row ticks an owner it keeps over the world's clock, a check interval at a time as the start's
+   * interval does, and reads a restart off the retiring double's teardown and the restart's line. The rule reads the running setting, which each row moves and
+   * the describe's hook restores.
    */
   const APPROVAL_LINE = "Restarting the browser so the automatic login change takes effect (uptime: %sh %sm).";
   const MAINTENANCE_LINE = "Restarting browser for scheduled maintenance (uptime: %sh %sm).";
@@ -3999,42 +4057,42 @@ describe("createBrowserAdapter", () => {
     return info.mock.calls.filter((call) => call.arguments[0] === line).length;
   };
 
-  test("a moved approval rule with an empty registry arms one countdown, whose fire restarts the browser once for the approval", async (t) => {
+  test("a moved approval rule with an empty registry restarts the browser once for the approval, a quiet period after the tick that read it due",
+    async (t) => {
 
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
-    const retiring = firstOf(world.doubles);
-    const relaunched = nthOf(world.doubles, 1);
+      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const retiring = firstOf(world.doubles);
+      const relaunched = nthOf(world.doubles, 1);
+      const owner = createRestartOwner(world.clock);
 
-    using timers = new TimerRegistry({ clock: world.clock });
+      await world.adapter.acquire("page");
 
-    await world.adapter.acquire("page");
+      assert.deepEqual(world.seeded, [false], "precondition: the launch seeded no approval while automatic login is off for every service");
 
-    assert.deepEqual(world.seeded, [false], "precondition: the launch seeded no approval while automatic login is off for every service");
+      CONFIG.channels.automaticLoginServices = ["hulu"];
+      world.adapter.checkRestart(owner);
 
-    CONFIG.channels.automaticLoginServices = ["hulu"];
+      assert.equal(owner.moments.dueSince, world.clock.monotonic(), "the moved rule made a restart due at the tick");
 
-    const requested = world.clock.requested.length;
+      await runTicks(world, owner, QUIET_TICKS - 1);
 
-    world.adapter.checkRestart(timers, world.clock);
+      assert.equal(countLines(info, APPROVAL_LINE), 0, "the tick before the quiet period has stood restarts nothing");
 
-    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the moved rule armed the quiet period and nothing else");
+      await runTicks(world, owner);
+      await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
 
-    world.clock.advance(QUIET_PERIOD_MS);
-    await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+      assert.equal(countLines(info, APPROVAL_LINE), 1, "the tick a quiet period after it restarted the browser once, for the approval");
+      assert.equal(retiring.timeline.filter((step) => step === "terminateChrome").length, 1, "tearing the running browser down once");
+      assert.deepEqual(world.seeded, [ false, true ], "and the relaunch seeded the approval the rule now reads");
+      assert.equal(world.adapter.savedLoginApprovalHeld(), true, "which the profile holds");
+    });
 
-    assert.equal(countLines(info, APPROVAL_LINE), 1, "the fire restarted the browser once, for the approval");
-    assert.equal(retiring.timeline.filter((step) => step === "terminateChrome").length, 1, "tearing the running browser down once");
-    assert.deepEqual(world.seeded, [ false, true ], "and the relaunch seeded the approval the rule now reads");
-    assert.equal(world.adapter.savedLoginApprovalHeld(), true, "which the profile holds");
-  });
-
-  test("a moved approval rule with a stream registered arms no countdown", async () => {
+  test("a moved approval rule with a stream registered runs no restart while the stream stands", async () => {
 
     const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
     const entry = makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "approval-channel" } });
-
-    using timers = new TimerRegistry({ clock: world.clock });
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
@@ -4043,38 +4101,37 @@ describe("createBrowserAdapter", () => {
 
     try {
 
-      const requested = world.clock.requested.length;
+      await runTicks(world, owner, QUIET_TICKS + 1);
 
-      world.adapter.checkRestart(timers, world.clock);
-
-      assert.deepEqual(world.clock.requested.slice(requested), [], "the restart waits for the stream rather than counting down under it");
+      assert.notEqual(owner.moments.dueSince, null, "precondition: the moved rule made a restart due");
+      assert.equal(owner.moments.quietSince, null, "every tick read the stream, so no quiet reading stands");
+      assert.equal(world.launched, 1, "and the restart waits for the stream rather than running under it");
     } finally {
 
       unregisterStream(entry.id);
     }
   });
 
-  test("a page held in flight when the countdown fires aborts the restart, and the next tick arms the countdown afresh", async (t) => {
+  test("a page held in flight at the restart's tick declines the restart, and the next tick starts its wait again", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
     const retiring = firstOf(world.doubles);
     const held = fakePage();
-
-    using timers = new TimerRegistry({ clock: world.clock });
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    world.adapter.checkRestart(timers, world.clock);
+    world.adapter.checkRestart(owner);
+    await runTicks(world, owner, QUIET_TICKS - 1);
     registerManagedPage(held, { inFlight: true });
 
     try {
 
-      world.clock.advance(QUIET_PERIOD_MS);
-      await immediate();
+      await runTicks(world, owner);
 
-      assert.equal(countLines(info, APPROVAL_LINE), 0, "the fire found a background page in use and restarted nothing");
+      assert.equal(countLines(info, APPROVAL_LINE), 0, "the restart's tick found a background page in use and restarted nothing");
       assert.ok(!retiring.timeline.includes("terminateChrome"), "so the running browser stands");
       assert.equal(world.adapter.current(), retiring.browser, "and stays published");
     } finally {
@@ -4082,70 +4139,63 @@ describe("createBrowserAdapter", () => {
       unregisterManagedPage(held);
     }
 
-    const requested = world.clock.requested.length;
+    await runTicks(world, owner);
 
-    world.adapter.checkRestart(timers, world.clock);
-
-    assert.deepEqual(world.clock.requested.slice(requested), [QUIET_PERIOD_MS], "the next tick arms a fresh quiet period");
+    assert.equal(owner.moments.heldOffAt, world.clock.monotonic(), "the next tick stamped the hold-off, which the wait starts again from");
   });
 
-  test("a rule moved back during the countdown makes its fire restart nothing", async (t) => {
+  test("a rule moved back during the wait restarts nothing", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
     const retiring = firstOf(world.doubles);
-
-    using timers = new TimerRegistry({ clock: world.clock });
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    world.adapter.checkRestart(timers, world.clock);
+    world.adapter.checkRestart(owner);
     CONFIG.channels.automaticLoginServices = [];
 
-    world.clock.advance(QUIET_PERIOD_MS);
-    await immediate();
+    await runTicks(world, owner, QUIET_TICKS);
 
     assert.equal(countLines(info, APPROVAL_LINE), 0, "the running browser was launched as the rule now reads");
     assert.ok(!retiring.timeline.includes("terminateChrome"), "so nothing was torn down");
     assert.equal(world.adapter.current(), retiring.browser, "and the browser stays published");
+    assert.equal(owner.moments.dueSince, null, "with no restart due");
   });
 
-  test("an old browser with a moved approval rule restarts once, for the approval, and the fresh browser's next tick arms nothing", async (t) => {
+  test("an old browser with a moved approval rule restarts once, for the approval, and the fresh browser's next tick finds nothing due", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
     const retiring = firstOf(world.doubles);
     const relaunched = nthOf(world.doubles, 1);
-
-    using timers = new TimerRegistry({ clock: world.clock });
+    const owner = createRestartOwner(world.clock);
 
     await world.adapter.acquire("page");
 
     assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
     world.clock.advance(MAX_AGE);
     CONFIG.channels.automaticLoginServices = ["xfinity"];
-    world.adapter.checkRestart(timers, world.clock);
+    world.adapter.checkRestart(owner);
 
-    world.clock.advance(QUIET_PERIOD_MS);
+    await runTicks(world, owner, QUIET_TICKS);
     await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
 
     assert.equal(countLines(info, APPROVAL_LINE), 1, "the one restart ran for the approval");
     assert.equal(countLines(info, MAINTENANCE_LINE), 0, "and no maintenance restart ran beside it");
     assert.equal(retiring.timeline.filter((step) => step === "terminateChrome").length, 1, "the old browser was torn down once");
 
-    const requested = world.clock.requested.length;
+    await runTicks(world, owner);
 
-    world.adapter.checkRestart(timers, world.clock);
-
-    assert.deepEqual(world.clock.requested.slice(requested), [], "the fresh browser is young and was launched as the rule reads, so nothing is due");
+    assert.equal(owner.moments.dueSince, null, "the fresh browser is young and was launched as the rule reads, so nothing is due");
   });
 
   test("a seed that could not write the approval makes no restart due, so no restart loop follows", async () => {
 
     const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
-
-    using timers = new TimerRegistry({ clock: world.clock });
+    const owner = createRestartOwner(world.clock);
 
     world.seedAnswer = false;
     CONFIG.channels.automaticLoginServices = ["hulu"];
@@ -4155,11 +4205,9 @@ describe("createBrowserAdapter", () => {
     assert.deepEqual(world.seeded, [true], "the launch asked the seed for the approval the rule reads");
     assert.equal(world.adapter.savedLoginApprovalHeld(), false, "and records that the profile does not hold it");
 
-    const requested = world.clock.requested.length;
+    world.adapter.checkRestart(owner);
 
-    world.adapter.checkRestart(timers, world.clock);
-
-    assert.deepEqual(world.clock.requested.slice(requested), [], "the rule reads what the launch asked for, so no restart is due");
+    assert.equal(owner.moments.dueSince, null, "the rule reads what the launch asked for, so no restart is due");
   });
 
   test("a tick relaunches a marked browser once its hold is released, and re-checks nothing", async () => {
@@ -4434,6 +4482,445 @@ describe("createBrowserAdapter", () => {
 
       unregisterManagedPage(held);
     }
+  });
+  /* The restart's wait on the shared quiet reading, tick by tick. Each row ticks an owner of its own on the world's clock a check interval at a time, as the
+   * start's interval does, makes a restart due by moving the approval rule at its first tick, and reads at which tick the restart runs off the approval line:
+   * the tick at which the rule and its mutant part, and the tick before it.
+   */
+  describe("the restart's wait on the shared quiet reading", () => {
+
+    /**
+     * Builds a world with its first browser published and doubles for the relaunches a row runs, an owner on its clock, and the approval rule moved so the
+     * owner's first tick, run here, reads a restart due.
+     * @param t - The row's test context, whose mock captures the info lines.
+     * @param quietTicks - How many ticks run before the rule moves, the system free of streams throughout.
+     * @returns The world, its owner and a count of the approval restarts logged so far.
+     */
+    const dueWorld = async (t: TestContext, quietTicks = 0): Promise<{ owner: RestartOwner; restarts: () => number; world: AdapterWorld }> => {
+
+      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const owner = createRestartOwner(world.clock);
+
+      await world.adapter.acquire("page");
+      await runTicks(world, owner, quietTicks);
+
+      CONFIG.channels.automaticLoginServices = ["hulu"];
+      await runTicks(world, owner);
+
+      assert.equal(owner.moments.dueSince, world.clock.monotonic(), "precondition: the moved rule made a restart due at this tick");
+
+      return { owner, restarts: (): number => countLines(info, APPROVAL_LINE), world };
+    };
+
+    test("a restart falling due during a long quiet runs a quiet period after the tick that read it due, and not at the tick before", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t, 2 * QUIET_TICKS);
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(restarts(), 0, "the tick before the quiet period has stood since the restart fell due restarts nothing");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "the tick a quiet period after it restarts the browser");
+    });
+
+    test("an entry at any tick clears the shared reading, and the next empty tick starts it again", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+      const entry = makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "wait-channel" } });
+
+      await runTicks(world, owner, 3);
+      registerStream(entry);
+
+      try {
+
+        await runTicks(world, owner);
+
+        assert.equal(owner.moments.quietSince, null, "the tick reading the entry cleared the reading");
+      } finally {
+
+        unregisterStream(entry.id);
+      }
+
+      await runTicks(world, owner);
+
+      const quietAgain = world.clock.monotonic();
+
+      assert.equal(owner.moments.quietSince, quietAgain, "the next empty tick started it again");
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(restarts(), 0, "no restart runs before the fresh reading has stood the quiet period, the original one's period included");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "and the tick a quiet period after the fresh reading restarts the browser");
+    });
+
+    test("a declined restart waits a quiet period from the first tick past the skips after its decline", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+      const held = fakePage();
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+      registerManagedPage(held, { inFlight: true });
+
+      try {
+
+        await runTicks(world, owner);
+
+        assert.equal(restarts(), 0, "the final guard declined the restart while a page was held in flight");
+      } finally {
+
+        unregisterManagedPage(held);
+      }
+
+      await runTicks(world, owner, QUIET_TICKS);
+
+      assert.equal(restarts(), 0, "the tick a quiet period after the decline restarts nothing");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "the tick a quiet period after the first tick past the decline restarts the browser");
+    });
+
+    test("a login on screen across the wait's end holds the restart off until a quiet period after the first tick past it", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+
+      await runTicks(world, owner, 6);
+
+      const login = holdLoginOpening();
+
+      try {
+
+        await runTicks(world, owner, 5);
+
+        assert.equal(restarts(), 0, "the login's ticks, the one at the wait's end among them, restart nothing");
+      } finally {
+
+        await login.release();
+      }
+
+      await runTicks(world, owner, QUIET_TICKS);
+
+      assert.equal(restarts(), 0, "the tick a quiet period after the first tick past the login restarts nothing a tick early");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "and the tick a quiet period after it restarts the browser");
+    });
+
+    test("a login that opens and closes inside a wait, and a stream that starts and ends while it is on screen, move nothing", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+      const entry = makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "login-channel" } });
+
+      await runTicks(world, owner);
+
+      const login = holdLoginOpening();
+
+      try {
+
+        registerStream(entry);
+        await runTicks(world, owner, 2);
+        unregisterStream(entry.id);
+      } finally {
+
+        await login.release();
+      }
+
+      await runTicks(world, owner, QUIET_TICKS - 4);
+
+      assert.equal(restarts(), 0, "the tick before the wait's end restarts nothing");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "and the wait ends at the tick a quiet period after the restart fell due, the login and its stream moving nothing");
+    });
+
+    /* A login holds a due restart off only at a tick at which the restart would have run. On a shared reading that has long stood, every tick of the wait before
+     * the restart's own reads the browser quiet, so the ticks a login skips there read quiet rather than wait, and a hold-off taken at them would move the restart
+     * past the tick a quiet period after it fell due.
+     */
+    test("a login that opens and closes inside the wait of a restart falling due during a long quiet moves nothing, though the ticks it skips read the browser quiet",
+      async (t) => {
+
+        const { owner, restarts, world } = await dueWorld(t, 2 * QUIET_TICKS);
+        const told = world.quietObserverCalls;
+
+        await runTicks(world, owner);
+
+        assert.equal(world.quietObserverCalls, told + 1, "precondition: a tick of the wait reads the browser quiet");
+
+        const login = holdLoginOpening();
+
+        try {
+
+          await runTicks(world, owner, 2);
+        } finally {
+
+          await login.release();
+        }
+
+        await runTicks(world, owner, QUIET_TICKS - 4);
+
+        assert.equal(restarts(), 0, "the tick before the wait's end restarts nothing");
+
+        await runTicks(world, owner);
+
+        assert.equal(restarts(), 1, "and the wait ends at the tick a quiet period after the restart fell due, the login moving nothing");
+      });
+
+    test("a tick that finds the browser marked holds a standing wait off", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+      const marked = firstOf(world.doubles);
+      const held = fakePage();
+
+      await runTicks(world, owner, 3);
+      registerManagedPage(held, { inFlight: true });
+
+      try {
+
+        await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+        await runTicks(world, owner);
+
+        const mark = world.adapter.captureImpairment();
+
+        assert.equal(world.recheckCalls, 1, "precondition: the tick found the browser marked and re-checked it");
+        assert.ok(mark, "precondition: the mark stands");
+        assert.equal(world.adapter.noteCaptureRestored(marked.browser, mark), true, "precondition: the re-check's clear lifts the mark in place");
+      } finally {
+
+        unregisterManagedPage(held);
+      }
+
+      await runTicks(world, owner, QUIET_TICKS);
+
+      assert.equal(restarts(), 0, "no tick restarts the browser before a quiet period has stood since the first tick past the mark, the restart's own wait included");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "and the tick a quiet period after the first tick past the mark restarts the browser");
+    });
+
+    test("a rule moved while a relaunch runs waits a quiet period from the fresh browser's first tick", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+      const probe = Promise.withResolvers<undefined>();
+      const fresh = nthOf(world.doubles, 1);
+
+      world.probeHold = probe.promise;
+      await runTicks(world, owner, QUIET_TICKS);
+      await until(() => world.seeded.length === 2, "the relaunch to seed its profile");
+
+      assert.equal(restarts(), 1, "precondition: the approval restart is relaunching");
+
+      CONFIG.channels.automaticLoginServices = [];
+      world.probeHold = null;
+      probe.resolve(undefined);
+      await until(() => world.adapter.current() === fresh.browser, "the fresh browser's publication");
+
+      await runTicks(world, owner);
+
+      assert.equal(owner.moments.dueSince, world.clock.monotonic(), "the fresh browser's first tick reads the moved rule due");
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(restarts(), 1, "the tick before a quiet period after it restarts nothing");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 2, "and the tick a quiet period after it restarts the fresh browser");
+    });
+
+    test("a rule moved, moved back and moved again inside one wait restarts a quiet period after the tick that read the last move", async (t) => {
+
+      const { owner, restarts, world } = await dueWorld(t);
+
+      await runTicks(world, owner, 2);
+      CONFIG.channels.automaticLoginServices = [];
+      await runTicks(world, owner);
+
+      assert.equal(owner.moments.dueSince, null, "precondition: the tick reading the rule moved back reads no restart due");
+
+      CONFIG.channels.automaticLoginServices = ["hulu"];
+      await runTicks(world, owner);
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(restarts(), 0, "the wait the first move began restarts nothing at its end, nor does the tick before the last move's period has stood");
+
+      await runTicks(world, owner);
+
+      assert.equal(restarts(), 1, "the tick a quiet period after the tick that read the last move restarts the browser");
+    });
+  });
+
+  /* The quiet observer a restart tick tells. Each row ticks an owner of its own on the world's clock a check interval at a time, as the start's interval does,
+   * and reads the world's count of the observer's calls: the first tick that reads the registry empty starts the shared quiet reading, so the first tick that
+   * reads the browser quiet is the one a quiet period after it.
+   */
+  describe("the quiet observer", () => {
+
+    test("is told at each quiet tick from the one a quiet period after the shared reading began, and at each tick of a due restart's wait", async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const owner = createRestartOwner(world.clock);
+
+      await world.adapter.acquire("page");
+      await runTicks(world, owner, QUIET_TICKS);
+
+      assert.equal(world.quietObserverCalls, 0, "the tick before the shared reading has stood the quiet period tells nothing");
+
+      await runTicks(world, owner, 2);
+
+      assert.equal(world.quietObserverCalls, 2, "each tick from the one a quiet period after the reading began tells it once");
+
+      CONFIG.channels.automaticLoginServices = ["hulu"];
+      await runTicks(world, owner);
+
+      assert.equal(owner.moments.dueSince, world.clock.monotonic(), "precondition: the moved rule made a restart due at this tick");
+      assert.equal(world.quietObserverCalls, 3, "the tick a restart falls due at, its wait not yet stood, tells it");
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(countLines(info, APPROVAL_LINE), 0, "precondition: the restart's wait has not stood");
+      assert.equal(world.quietObserverCalls, 2 + QUIET_TICKS, "and so does every later tick of that wait");
+    });
+
+    test("is never told at a tick that runs a restart, whether the restart's final guard declines it or not", async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const relaunched = nthOf(world.doubles, 1);
+      const owner = createRestartOwner(world.clock);
+      const held = fakePage();
+
+      await world.adapter.acquire("page");
+      CONFIG.channels.automaticLoginServices = ["hulu"];
+      await runTicks(world, owner, QUIET_TICKS);
+
+      assert.equal(world.quietObserverCalls, 0, "precondition: no tick has read the browser quiet before the restart's tick");
+
+      registerManagedPage(held, { inFlight: true });
+
+      try {
+
+        await runTicks(world, owner);
+
+        assert.equal(countLines(info, APPROVAL_LINE), 0, "precondition: the final guard declined the restart while a page was held in flight");
+        assert.equal(world.quietObserverCalls, 0, "the tick whose restart was declined told nothing");
+      } finally {
+
+        unregisterManagedPage(held);
+      }
+
+      await runTicks(world, owner);
+
+      assert.equal(world.quietObserverCalls, 1, "the next tick, whose wait starts again from its hold-off, reads the browser quiet and tells it");
+
+      await runTicks(world, owner, QUIET_TICKS - 1);
+
+      assert.equal(countLines(info, APPROVAL_LINE), 0, "precondition: the wait from the hold-off has not stood");
+      assert.equal(world.quietObserverCalls, QUIET_TICKS, "and every tick of that wait tells it once");
+
+      await runTicks(world, owner);
+      await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+
+      assert.equal(countLines(info, APPROVAL_LINE), 1, "precondition: the restart ran at the tick a quiet period after the hold-off");
+      assert.equal(world.quietObserverCalls, QUIET_TICKS, "and that tick told nothing");
+    });
+
+    test("is never told with a login on screen, with a marked browser or no browser, or once a graceful shutdown has begun", async () => {
+
+      // A world whose browser never launched reads the registry at every tick and skips before any decision.
+      const absent = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+
+      await runTicks(absent, createRestartOwner(absent.clock), QUIET_TICKS + 2);
+
+      assert.equal(absent.quietObserverCalls, 0, "a tick with no browser ready tells nothing");
+
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const marked = firstOf(world.doubles);
+      const owner = createRestartOwner(world.clock);
+      const wasShuttingDown = isGracefulShutdown();
+
+      await world.adapter.acquire("page");
+      await runTicks(world, owner, QUIET_TICKS + 1);
+
+      assert.equal(world.quietObserverCalls, 1, "precondition: the browser reads quiet");
+
+      const login = holdLoginOpening();
+
+      try {
+
+        await runTicks(world, owner, 2);
+
+        assert.equal(world.quietObserverCalls, 1, "a tick with a login on screen tells nothing");
+      } finally {
+
+        await login.release();
+      }
+
+      setGracefulShutdown(true);
+
+      try {
+
+        await runTicks(world, owner, 2);
+
+        assert.equal(world.quietObserverCalls, 1, "nor does a tick once a graceful shutdown has begun");
+      } finally {
+
+        setGracefulShutdown(wasShuttingDown);
+      }
+
+      await runTicks(world, owner);
+
+      assert.equal(world.quietObserverCalls, 2, "precondition: past the login and the shutdown, the browser reads quiet again");
+
+      const held = fakePage();
+
+      registerManagedPage(held, { inFlight: true });
+
+      try {
+
+        await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+        await runTicks(world, owner, 2);
+
+        assert.ok(world.adapter.captureImpairment(), "precondition: the mark stands");
+        assert.equal(world.quietObserverCalls, 2, "and neither does a tick that finds the browser marked");
+      } finally {
+
+        unregisterManagedPage(held);
+      }
+    });
+
+    test("a quiet observer that throws is logged at warn once at the tick that told it, and the tick still holds its readings", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const world = makeAdapterWorld([makeCaptureBrowserDouble()], {
+
+        ...NO_STREAMS,
+        quietObserver: (): void => {
+
+          throw new Error("The observer broke.");
+        }
+      });
+      const owner = createRestartOwner(world.clock);
+
+      await world.adapter.acquire("page");
+      await runTicks(world, owner, QUIET_TICKS + 1);
+
+      assert.equal(warn.mock.callCount(), 1, "the observer's throw at the one quiet tick is logged at warn, once");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The %s observer failed: %s.", "on the line every observer's throw takes");
+      assert.equal(warn.mock.calls[0].arguments[1], "browser-quiet", "naming the observer");
+      assert.equal(warn.mock.calls[0].arguments[2], "The observer broke", "and the observer's error as formatError writes it");
+      assert.notEqual(owner.moments.quietSince, null, "while the tick's shared quiet reading stands");
+    });
   });
 });
 

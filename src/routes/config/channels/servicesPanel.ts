@@ -67,14 +67,14 @@ const STEP_NOTES: Readonly<Record<keyof SignInSteps, Nullable<(name: string) => 
   remember: () => "It also ticks the box that keeps you signed in."
 };
 
-// The note beside a switch that signs in through a TV provider, naming who asks and the site that shows a terms prompt, and the sentence Channel Website's note adds,
-// since a channel website's need to sign in is found only by a tune that reaches it.
+// The note beside a switch that signs in through a TV provider, naming who asks and the site that shows a terms prompt, and the sentences Channel Website's note
+// adds on how PrismCast finds a channel website's lapsed link: its daily check while nothing plays, and on a site that check cannot read, the tune that reaches it.
 const tvProviderNote = (asker: string, site: string): string => "When " + asker + " asks you to sign in with your TV provider, whether for the first time or " +
   "after its link lapses, PrismCast does it for you through a service you are logged in to. It uses no password, and the only thing it types is your TV " +
   "provider's name. If " + site + " shows a terms prompt, PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when " +
   "Google shows only one and continues past Google's request to share it with " + site + ".";
-const CHANNEL_WEBSITE_TUNE_NOTE = "PrismCast finds out only when a tune reaches the site, so that tune uses another source or fails, and PrismCast then " +
-  "tries to sign you in for the next one.";
+const CHANNEL_WEBSITE_LAPSE_NOTE = "PrismCast checks about once a day while nothing is playing. On sites it cannot check, it finds out only when a tune reaches " +
+  "the site, so that tune uses another source or fails, and PrismCast then tries to sign you in for the next one.";
 
 // The line under the switch of a sign-in record whose automatic login asks Chrome for its saved login, the same under each.
 const SAVED_LOGIN_RISK_NOTE = "While this is on, any page of a site whose login Chrome saved can ask Chrome for that login without a prompt. It may not start " +
@@ -92,9 +92,9 @@ export function automaticLoginLabel(tag: string): string {
 }
 
 /**
- * Composes the note beside a service's automatic login switch: Channel Website's from the TV provider note and the sentence on its tunes, a TV Everywhere
- * service's from the TV provider note under its own name, and a service that logs back in with the password Chrome saved from the route's note, the terms box's
- * and the sentence of each step its sign-in record declares, in STEP_NOTES' order.
+ * Composes the note beside a service's automatic login switch: Channel Website's from the TV provider note and the sentences on how PrismCast finds a site's
+ * lapsed link, a TV Everywhere service's from the TV provider note under its own name, and a service that logs back in with the password Chrome saved from the
+ * route's note, the terms box's and the sentence of each step its sign-in record declares, in STEP_NOTES' order.
  * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
  * @param name - The service's name, as its row shows it.
  * @returns The note.
@@ -103,7 +103,7 @@ function automaticLoginNote(tag: string, name: string): string {
 
   if(tag === CHANNEL_WEBSITE_TAG) {
 
-    return tvProviderNote("a channel website", "the site") + " " + CHANNEL_WEBSITE_TUNE_NOTE;
+    return tvProviderNote("a channel website", "the site") + " " + CHANNEL_WEBSITE_LAPSE_NOTE;
   }
 
   if(linksThroughTvProvider(tag)) {

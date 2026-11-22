@@ -32,7 +32,8 @@ interface SwitchReading {
 }
 
 // The words the owner ruled for each note: a service that logs back in with the password Chrome saved, the step sentences its sign-in record adds, Channel
-// Website's note with the sentence on its tunes, a TV Everywhere service's under its own name, and the risk line under a switch that asks Chrome.
+// Website's note with the sentences on how PrismCast finds a site's lapsed link, a TV Everywhere service's under its own name, and the risk line under a switch
+// that asks Chrome.
 const routeNote = (name: string): string => "When " + name + " logs you out, PrismCast logs back in with the password Chrome saved. If the login page shows a box " +
   "for agreeing to its terms, PrismCast ticks it.";
 const agreeNote = (name: string): string => " If " + name + " asks you to agree to its terms before you log in, PrismCast agrees.";
@@ -40,8 +41,8 @@ const REMEMBER_NOTE = " It also ticks the box that keeps you signed in.";
 const CHANNEL_WEBSITE_NOTE = "When a channel website asks you to sign in with your TV provider, whether for the first time or after its link lapses, PrismCast does " +
   "it for you through a service you are logged in to. It uses no password, and the only thing it types is your TV provider's name. If the site shows a terms " +
   "prompt, PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and continues past Google's " +
-  "request to share it with the site. PrismCast finds out only when a tune reaches the site, so that tune uses another source or fails, and PrismCast then tries " +
-  "to sign you in for the next one.";
+  "request to share it with the site. PrismCast checks about once a day while nothing is playing. On sites it cannot check, it finds out only when a tune " +
+  "reaches the site, so that tune uses another source or fails, and PrismCast then tries to sign you in for the next one.";
 const FOX_ONE_NOTE = "When Fox One asks you to sign in with your TV provider, whether for the first time or after its link lapses, PrismCast does it for you " +
   "through a service you are logged in to. It uses no password, and the only thing it types is your TV provider's name. If Fox One shows a terms prompt, " +
   "PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when Google shows only one and continues past Google's request " +
@@ -190,8 +191,8 @@ describe("the automatic login switches on the Services tab", () => {
         id + "'s note reads as ruled for the steps its record declares");
     }
 
-    assert.equal(notes.get("direct"), CHANNEL_WEBSITE_NOTE, "Channel Website's note ends in the sentence on the tune that finds a site asking");
-    assert.equal(notes.get("foxone"), FOX_ONE_NOTE, "Fox One's note names Fox One and carries no sentence on tunes");
+    assert.equal(notes.get("direct"), CHANNEL_WEBSITE_NOTE, "Channel Website's note ends in the sentences on the daily check and the tune that finds a site asking");
+    assert.equal(notes.get("foxone"), FOX_ONE_NOTE, "Fox One's note names Fox One and carries no sentence on the check or on tunes");
   });
 
   test("the risk line stands under each switch whose record asks Chrome for its saved login, in the same words, and under no other", () => {

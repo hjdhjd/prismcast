@@ -485,10 +485,10 @@ function switchOf(subject: SignInSubject): string {
 }
 
 /**
- * Whether a subject's state reads as needing the link a TV Everywhere login makes: a needs-login mark carrying no ask, a site's raised at its TV provider link and a
- * sign-in record's by its own wall, which its link's lapse shows. A site marked at its own account's sign-in reads as needing no link. Its trigger and fire read it,
- * and so does the login alert, whose line shows a site's stopped-link words and links the site to Channel Website's switch only for a mark a TV Everywhere login
- * answers, so the rule has this one home.
+ * Whether a subject's state reads as needing the link a TV Everywhere login makes: a needs-login mark carrying no ask, a site's carrying its TV provider link's
+ * kind, which a tune's link wall and the background check's reading of the site's own answer each raise, and a sign-in record's by its own wall, which its link's
+ * lapse shows. A site marked at its own account's sign-in reads as needing no link. Its trigger and fire read it, and so does the login alert, whose line shows a
+ * site's stopped-link words and links the site to Channel Website's switch only for a mark a TV Everywhere login answers, so the rule has this one home.
  * @param subject - The subject.
  * @returns True when the subject reads as needing its link.
  */
@@ -632,10 +632,11 @@ function subjectName(subject: SignInSubject): string {
 }
 
 /**
- * Asks for a TV Everywhere login of a subject marked as needing its link: a site whose mark a TV provider link raised, or a sign-in record declaring its link control. It
- * arms one ARM_DELAY_MS out while the subject's switch is on and no slot stands, so a repeat mark arms nothing more. A mark carrying an ask, a site's mark
- * carrying no TV provider link kind, its own account's sign-in among them, and a record declaring no link control arm nothing. Returns at once during a
- * graceful shutdown. Everything else is read again when it fires.
+ * Asks for a TV Everywhere login of a subject marked as needing its link: a site whose mark carries its TV provider link's kind, raised at a tune's link wall or
+ * by the background check's reading of the site's own answer, or a sign-in record declaring its link control. It arms one ARM_DELAY_MS out while the subject's
+ * switch is on and no slot stands, so a repeat mark arms nothing more. A mark carrying an ask, a site's mark carrying no TV provider link kind, its own account's
+ * sign-in among them, and a record declaring no link control arm nothing. Returns at once during a graceful shutdown. Everything else is read again when it
+ * fires.
  * @param subject - The subject the mark names.
  * @param deps - The injected dependencies.
  */
@@ -656,7 +657,7 @@ function requestTvEverywhereLogin(subject: SignInSubject, deps: TvEverywhereLogi
   armSlot(subject, ARM_DELAY_MS, deps);
 
   LOG.debug("browser:tvEverywhereLogin", "Arming a TV Everywhere login of %s in %ds after %s.", subjectName(subject), ARM_DELAY_MS / 1000,
-    (subject.kind === "site") ? "a tune found its TV provider link" : "its login lapsed");
+    (subject.kind === "site") ? "it read as needing its TV provider link" : "its login lapsed");
 }
 
 /**
