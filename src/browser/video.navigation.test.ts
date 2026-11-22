@@ -34,8 +34,9 @@ import { isPageWaitError } from "./pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { thumbnailRowStrategy } from "./tuning/thumbnailRow.ts";
 
-// The Hulu hub, declared here because the module keeps it private: the rows observe which URL was requested rather than which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
+// The Live TV hub a Hulu tune enters through, declared here because the module keeps it private: the rows observe which URL was requested rather than which
+// constant produced it.
+const HULU_LIVE_TV_HUB_URL = "https://www.hulu.com/hub/live-tv";
 
 // The guide URL a Hulu tune asks to be put on.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
@@ -221,11 +222,11 @@ describe("navigateToPage - the route a profile takes", () => {
     navigateToPage(loading.page, HULU_LIVE_URL, profile, { ceilingMs: 12000 }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
 
     await immediate();
-    loading.emit("request", makePageRequest({ frame: loading.page.mainFrame(), navigation: true, url: HULU_HUB_URL }));
+    loading.emit("request", makePageRequest({ frame: loading.page.mainFrame(), navigation: true, url: HULU_LIVE_TV_HUB_URL }));
     t.mock.timers.tick(12000);
     await immediate();
 
-    assert.deepEqual(loadedUrlsOf(loading), [HULU_HUB_URL], "the route loaded its hub");
+    assert.deepEqual(loadedUrlsOf(loading), [HULU_LIVE_TV_HUB_URL], "the route loaded its hub");
     assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === 12000), "and the hub gave up at the ceiling the caller handed it");
   });
 
@@ -239,7 +240,7 @@ describe("navigateToPage - the route a profile takes", () => {
 
     await navigateToPage(fake.page, HULU_LIVE_URL, profile);
 
-    assert.deepEqual(loadedUrlsOf(fake), [HULU_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
+    assert.deepEqual(loadedUrlsOf(fake), [HULU_LIVE_TV_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
     assert.equal(fake.networkIdleWaits.length, 1, "settled under the provider's own readiness rather than the profile's");
   });
 });
@@ -271,7 +272,7 @@ describe("navigateToPage - the preparation that precedes whichever route it take
     assert.equal(runs.length, 1, "the preparer runs once for one navigation");
     assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
     assert.equal(runs[0].priorCalls, 0, "before the navigator issued any call");
-    assert.deepEqual(loadedUrlsOf(fake), [HULU_HUB_URL], "and the provider's route still runs, entering at its hub");
+    assert.deepEqual(loadedUrlsOf(fake), [HULU_LIVE_TV_HUB_URL], "and the provider's route still runs, entering at its hub");
   });
 });
 

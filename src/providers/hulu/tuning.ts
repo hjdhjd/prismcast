@@ -66,11 +66,26 @@ const huluPagesWithListeners = new WeakSet<Page>();
 // grid's Channels tab click triggers full API expansion, and the interceptor captures UUID+EAB from those expanded responses.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
 
-// The Live TV hub the live guide is entered from. Its header carries the Live link, which routes to the guide inside the page rather than requesting the guide's
-// URL, and that in-page route is the one the site itself takes: a direct request for the guide's URL is answered by Hulu's server with an error. The Live TV
-// hub carries the same header as the home hub at a fraction of its weight, about 90 KB against 1.35 MB, so its Live link is ready to click about a second
-// sooner (measured 2026-11-15).
-const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
+// A hub the live guide is entered from: its address, and the name a hub that does not route to the guide is called by.
+interface HuluHub {
+
+  readonly name: string;
+  readonly url: string;
+}
+
+// The Live TV hub a tune enters the live guide from. Its header carries the Live link, which routes to the guide inside the page rather than requesting the
+// guide's URL, and that in-page route is the one the site itself takes: a direct request for the guide's URL is answered by Hulu's server with an error. The
+// Live TV hub carries the same header as the home hub at a fraction of its weight, about 90 KB against 1.35 MB, so its Live link is ready to click about a
+// second sooner (measured 2026-11-15).
+const HULU_LIVE_TV_HUB: HuluHub = { name: "Live TV hub", url: "https://www.hulu.com/hub/live-tv" };
+
+/* The home hub a guide read enters the live guide from. A login leaves an account with several profiles signed in with none chosen, and while none is, the home
+ * hub routes to the "Who's Watching?" screen the profile picker pass answers, while the Live TV hub answers with Hulu's signed-out page, whose LOG IN link the
+ * guide read's login watch reads as the login page (observed 2026-11-21). The guide read is the check every login gets, so it pays the home hub's weight to
+ * meet that screen and choose the profile, and the tunes that follow find it chosen. A signed-out account's home hub shows the same LOG IN link, so a lapsed
+ * login still reads as one.
+ */
+const HULU_HOME_HUB: HuluHub = { name: "home hub", url: "https://www.hulu.com/hub/home" };
 
 // The header's Live link. It carries no test id, so its route is what identifies it; the first match in document order is the header's.
 const HULU_LIVE_NAV_SELECTOR = "a[href=\"/live\"]";
@@ -1154,38 +1169,53 @@ async function releaseHeldPlaylist(page: Page): Promise<void> {
 }
 
 /**
- * Waits on Hulu's hub or guide, passing the "Who's Watching?" screen Hulu lays over either page when the account has more than one profile. The screen blocks
- * every control beneath it until a profile is chosen, and it arrives at no fixed moment, so the wait is raced against the profile picker pass rather than
- * preceded by a single probe. A pass that cannot answer the screen rejects with its ProfilePickerError.
+ * Waits on Hulu's hub or guide, passing the "Who's Watching?" screen Hulu shows when the account has more than one profile, laid over the page or, from the home
+ * hub, on a profiles page of its own. The screen blocks every control beneath it until a profile is chosen, and it arrives at no fixed moment, so the wait is
+ * raced against the profile picker pass rather than preceded by a single probe. A pass that cannot answer the screen rejects with its ProfilePickerError.
  * @param page - The Puppeteer page object.
  * @param wait - The page wait for the element, handed the race's signal, which ends a wait the pass superseded.
  */
 async function waitPastHuluProfiles(page: Page, wait: (signal: AbortSignal) => Promise<void>): Promise<void> {
 
-  // The screen is an overlay, which a pass clears in place, so the route back the pass takes for a routed screen is never taken here; it is the hub's own load.
-  await waitPastProfilePicker(page, { navigate: async (url: string) => loadDocument(page, url, HULU_DOCUMENT_LOAD), url: HULU_HUB_URL, wait });
+  // Hulu's screen is declared as an overlay, so the pass never loads a page back: over a hub or the guide the screen clears in place, and on the profiles page
+  // the home hub routes to, Hulu itself returns to the hub once a profile is chosen. The URL only names the site whose declared screen the pass reads.
+  await waitPastProfilePicker(page, { navigate: async (url: string) => loadDocument(page, url, HULU_DOCUMENT_LOAD), url: HULU_LIVE_URL, wait });
 }
 
 /**
- * Clicks the Live TV hub's Live link at the link's own coordinates, and fails when the hub laid out no link to click. The visible wait has just passed, so a link
- * that cannot be located is a layout race rather than a hub without a Live link. The failure is not a page wait's give-up, so the route's catch carries it back
- * as it stands instead of rewording it as a route that did not land.
+ * Clicks a hub's Live link at the link's own coordinates, and fails when the hub laid out no link to click. The visible wait has just passed, so a link that
+ * cannot be located is a layout race rather than a hub without a Live link. The failure is not a page wait's give-up, so the route's catch carries it back as it
+ * stands instead of rewording it as a route that did not land.
  * @param page - The Puppeteer page object.
+ * @param hub - The hub the route loaded, which the failure names.
  */
-async function clickLiveLink(page: Page): Promise<void> {
+async function clickLiveLink(page: Page, hub: HuluHub): Promise<void> {
 
   const clicked = await clickSelectorByCoordinate(page, HULU_LIVE_NAV_SELECTOR);
 
   if(!clicked) {
 
-    throw new Error("Hulu's Live TV hub laid out no Live link to click.");
+    throw new Error("Hulu's " + hub.name + " laid out no Live link to click.");
   }
 }
 
 /**
- * The one way into the live guide, used by discovery and by every tune, and it enters the way a viewer does: load the Live TV hub, then click the Live link in its
- * header and wait for the application to route to the guide. The link routes inside the single-page application rather than requesting the guide's URL, which
- * Hulu's edge answers with an error. The document the route renders is the guide's own, so the Channels tab wait and everything after it run on it unchanged.
+ * Options for enterHuluGuide().
+ */
+interface EnterHuluGuideOptions {
+
+  // The route's ceiling and clock: the navigate step's remaining deadline on a tune, the reload's ceiling on a reload, and none on a walk.
+  readonly budget?: DocumentLoadBudget;
+
+  // The hub the route loads: the Live TV hub on a tune and the home hub on a guide read.
+  readonly hub: HuluHub;
+}
+
+/**
+ * The one way into the live guide, used by discovery and by every tune, and it enters the way a viewer does: load a hub, the Live TV hub on a tune and the home
+ * hub on a guide read, then click the Live link in its header and wait for the application to route to the guide. The link routes inside the single-page
+ * application rather than requesting the guide's URL, which Hulu's edge answers with an error. The document the route renders is the guide's own, so the
+ * Channels tab wait and everything after it run on it unchanged.
  *
  * The route runs inside the budget it is handed, a pass over the "Who's Watching?" screen aside, whose polls hold ceilings of their own. The hub load takes the
  * budget, and each wait after it holds the navigation timeout as its ceiling and its stall window, or what is left of the budget's ceiling when that is less, so
@@ -1194,15 +1224,15 @@ async function clickLiveLink(page: Page): Promise<void> {
  *
  * Errors propagate. A hub that will not route is a failed navigation, and the callers' own retry and failure handling own what happens next.
  * @param page - The Puppeteer page object.
- * @param budget - The route's ceiling and clock: the navigate step's remaining deadline on a tune, the reload's ceiling on a reload, and none on a walk.
+ * @param options - The hub to load and the route's budget. See EnterHuluGuideOptions.
  */
-async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Promise<void> {
+async function enterHuluGuide(page: Page, { budget = {}, hub }: EnterHuluGuideOptions): Promise<void> {
 
   // The route measures what it has spent as the page wait and the load measure theirs, on the budget's clock, so its windows and its waits share one timeline.
   const { ceilingMs, clock = systemClock } = budget;
   const startedAt = clock.now();
 
-  await loadDocument(page, HULU_HUB_URL, { ...HULU_DOCUMENT_LOAD, ...budget });
+  await loadDocument(page, hub.url, { ...HULU_DOCUMENT_LOAD, ...budget });
 
   /* Each wait reads what is left of the budget as it starts, inside the closure the profile screen's pass runs again after it answers the screen, so a wait the
    * pass restarts holds only what the pass left. A wait with nothing left gives up at once as a wait whose ceiling ran out, the budget's whole ceiling, rather
@@ -1249,13 +1279,13 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
     await Promise.all([
       waitOnRoute("Hulu's route to the live guide", async ({ signal }): Promise<Frame> => page.waitForFrame((frame) => (frame === page.mainFrame()) &&
         (new URL(frame.url()).pathname === HULU_LIVE_PATH), { signal, timeout: 0 })),
-      clickLiveLink(page)
+      clickLiveLink(page, hub)
     ]);
   } catch(error) {
 
     if(isPageWaitError(error)) {
 
-      throw new Error("Hulu's Live TV hub did not route to the live guide: " + formatError(error) + ".", { cause: error });
+      throw new Error("Hulu's " + hub.name + " did not route to the live guide: " + formatError(error) + ".", { cause: error });
     }
 
     throw error;
@@ -2823,11 +2853,12 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
   // walk reading the guide without it, and the details read after the scan then answers nothing.
   await installHuluInterceptor(page, { kind: "guideRead" });
 
-  // A guide the walk cannot enter ends it with nothing found, which the incomplete-walk retry in withProviderGuidePage answers. A profile screen the pass could not
-  // answer ends it on the pass's own error instead, because a retry would meet the same screen.
+  // The walk enters through the home hub, where a login that left no profile chosen meets the screen the pass answers (HULU_HOME_HUB). A guide the walk cannot
+  // enter ends it with nothing found, which the incomplete-walk retry in withProviderGuidePage answers. A profile screen the pass could not answer ends it on
+  // the pass's own error instead, because a retry would meet the same screen.
   try {
 
-    await enterHuluGuide(page);
+    await enterHuluGuide(page, { hub: HULU_HOME_HUB });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -3046,8 +3077,8 @@ export const huluProvider: ProviderModule = {
     execute: guideGridStrategy,
     invalidateDirectUrl: invalidateHuluDirectUrl,
 
-    // The route enters through the hub whatever URL it is handed, so the navigator passes the caller's budget alone.
-    navigate: async (page: Page, _url: string, budget: DocumentLoadBudget): Promise<void> => enterHuluGuide(page, budget),
+    // A tune enters through the Live TV hub whatever URL it is handed, so the navigator passes the caller's budget and that hub.
+    navigate: async (page: Page, _url: string, budget: DocumentLoadBudget): Promise<void> => enterHuluGuide(page, { budget, hub: HULU_LIVE_TV_HUB }),
     prepare: installChannelNameNormalizer,
     resolveDirectUrl: resolveHuluDirectUrl
   },

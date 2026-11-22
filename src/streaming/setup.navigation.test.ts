@@ -48,9 +48,9 @@ const TUNE_URL = "https://navigate.test/watch";
 // The capture surface every establishment is handed and the surface stub answers with. No row reads it; the options require one.
 const SURFACE: PixelSize = { height: 1080, width: 1920 };
 
-// The Hulu hub and its Live link, declared here because the module keeps them private: the route rows observe which URL was loaded and which element was waited
-// for rather than which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
+// The Live TV hub a Hulu tune enters through and its Live link, declared here because the module keeps them private: the route rows observe which URL was loaded
+// and which element was waited for rather than which constant produced it.
+const HULU_LIVE_TV_HUB_URL = "https://www.hulu.com/hub/live-tv";
 const HULU_LIVE_LINK = "a[href=\"/live\"]";
 
 /* What the page answers for a row driving Hulu's route: every load and its settle, the Live link's wait, the pointer chain's reads and click, and the profile
@@ -557,8 +557,8 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     const error = outcome() as Error;
     const routeLapse = error.cause as Error;
 
-    assert.deepEqual(fake.navigations.map((call) => call.args), [ [ HULU_HUB_URL, { timeout: 23000 + NAVIGATION_RELEASE_MARGIN_MS } ],
-      [ HULU_HUB_URL, { timeout: 12000 + NAVIGATION_RELEASE_MARGIN_MS } ] ], "each attempt loaded the route's hub, its timer past what was left of the deadline");
+    assert.deepEqual(fake.navigations.map((call) => call.args), [ [ HULU_LIVE_TV_HUB_URL, { timeout: 23000 + NAVIGATION_RELEASE_MARGIN_MS } ],
+      [ HULU_LIVE_TV_HUB_URL, { timeout: 12000 + NAVIGATION_RELEASE_MARGIN_MS } ] ], "each attempt loaded the route's hub, its timer past what was left of the deadline");
     assert.equal((nthOf(fake.networkIdleWaits, 0, "hub settle").args[0] as { timeout: number }).timeout, 10000, "and settled it within the deadline");
     const routeGiveUp = "Hulu's Live TV hub did not route to the live guide: The wait for Hulu's route to the live guide reached its 10 second limit; the page " +
       "showed no activity";

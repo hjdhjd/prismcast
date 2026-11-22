@@ -1731,16 +1731,17 @@ describe("findCurrentEabFromPrograms", () => {
   });
 });
 
-/* The guide-entry describe drives the module's one route into the live guide - load the Live TV hub, click the header's Live link, wait for the route to land -
- * which is the one part of this file that observes Hulu's application rather than Hulu's DOM.
+/* The guide-entry describe drives the module's one route into the live guide - load a hub, click the header's Live link, wait for the route to land - which is
+ * the one part of this file that observes Hulu's application rather than Hulu's DOM.
  *
  * One instrument carries the rows: the ordered event log records every page call in issue order, so "the hub was loaded before the profile probe ran" is an
  * observation rather than two separate counts.
  */
 
-// The hub the module enters the guide through. It is declared here rather than imported because the module keeps it private: the rows observe which URL was
-// requested, which is the behavior, not which constant produced it.
-const HULU_HUB_URL = "https://www.hulu.com/hub/live-tv";
+// The hubs the module enters the guide through: the Live TV hub on a tune and the home hub on a discovery walk. They are declared here rather than imported
+// because the module keeps them private: the rows observe which URL was requested, which is the behavior, not which constant produced it.
+const HULU_LIVE_TV_HUB_URL = "https://www.hulu.com/hub/live-tv";
+const HULU_HOME_HUB_URL = "https://www.hulu.com/hub/home";
 
 // The live guide's own URL, which is what a tune and a discovery walk both ask to be put on.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
@@ -1977,10 +1978,10 @@ describe("live guide entry", () => {
 
     await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
 
-    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "settle", "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
+    assert.deepEqual(hulu.events, [ "goto:" + HULU_LIVE_TV_HUB_URL, "settle", "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
       "locate:" + HULU_LIVE_NAV_SELECTOR, "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
     "the entry loaded the hub and settled its network, waited for the Live link past the screen's reads, armed the frame wait, then clicked the link");
-    assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_HUB_URL], "one document load, at the hub rather than the URL the caller named");
+    assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_LIVE_TV_HUB_URL], "one document load, at the hub rather than the URL the caller named");
   });
 
   test("passes a profile screen over the hub, then waits for the Live link again and clicks it", async (t) => {
@@ -1996,7 +1997,7 @@ describe("live guide entry", () => {
     assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
     assert.equal(hulu.fake.mouseClicks.length, 2, "the first profile, then the Live link");
     assert.equal(hulu.events.at(-1), "click", "the route ends on the Live link's click");
-    assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_HUB_URL], "the hub was loaded once, the screen passed in place");
+    assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_LIVE_TV_HUB_URL], "the hub was loaded once, the screen passed in place");
   });
 
   test("clicks the Live link with the pointer, at the coordinates the link was located at", async (t) => {
@@ -2036,7 +2037,7 @@ describe("live guide entry", () => {
     assert.equal(options.timeout, 0, "the wait's own timer is off, so the page wait around it bounds it");
     assert.ok(options.signal instanceof AbortSignal, "and ends it through its signal");
 
-    hulu.fake.setUrl(HULU_HUB_URL);
+    hulu.fake.setUrl(HULU_LIVE_TV_HUB_URL);
 
     assert.equal(predicate(hulu.fake.page.mainFrame()), false, "the main frame still on the hub has not routed");
 
@@ -2046,16 +2047,32 @@ describe("live guide entry", () => {
     assert.equal(predicate({ url: (): string => "" }), false, "and a frame of another identity is answered without its URL being read");
   });
 
-  test("enters the guide through the hub on a discovery walk as well", async (t) => {
+  test("enters the guide through the home hub on a discovery walk", async (t) => {
 
-    // Discovery and the tune share the one route, so a walk's first document load is the hub, and the walk reaches the guide's Channels tab wait from there.
+    // Discovery and the tune share the one route, and a walk loads the home hub where a tune loads the Live TV hub, because a login that left no profile chosen
+    // meets the "Who's Watching?" screen at the home hub alone. The walk reaches the guide's Channels tab wait from there.
     const settle = mockPagePauses(t);
     const walk = makeEntryPage({ rejectSelectors: ["#CHANNELS"] });
     const { channels: discovered } = await settle(huluProvider.discoverChannels(walk.fake.page));
 
     assert.deepEqual(discovered, [], "the walk stops where this row withholds the Channels tab");
-    assert.deepEqual(loadedUrlsOf(walk.fake), [HULU_HUB_URL], "having entered through the hub");
+    assert.deepEqual(loadedUrlsOf(walk.fake), [HULU_HOME_HUB_URL], "having entered through the home hub");
     assert.ok(walk.events.includes("wait:#CHANNELS"), "and reached the Channels tab wait");
+  });
+
+  test("passes a profile screen at the home hub on a discovery walk, then goes on into the guide", async (t) => {
+
+    // The guide read after a login is where the account's first profile gets chosen, so the walk that meets the screen at the home hub chooses it and carries on
+    // to the Live link and the guide's Channels tab rather than stopping there.
+    const settle = mockPagePauses(t);
+    const walk = makeEntryPage({ profileScreen: "clears", rejectSelectors: ["#CHANNELS"] });
+
+    await settle(huluProvider.discoverChannels(walk.fake.page));
+
+    assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
+    assert.equal(walk.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 2, "the Live link was waited for before and after the pass");
+    assert.deepEqual(loadedUrlsOf(walk.fake), [HULU_HOME_HUB_URL], "the home hub was loaded once, and the pass loaded nothing back");
+    assert.ok(walk.events.includes("wait:#CHANNELS"), "and the walk reached the Channels tab wait past the screen");
   });
 
   test("fails the navigation when the hub will not route to the guide", async () => {
