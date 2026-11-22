@@ -2,24 +2,24 @@
  *
  * healthBridge.test.ts: Tests for the reactive bridge that translates health/auth state changes into channel table patches over SSE. The bridge enforces the
  * single-source-of-truth rule for channel row presentation - server renders, client applies. These tests assert the routing behavior, the affected-keys
- * resolution, the reach of the sign-in fan-out across rows the listing hides and across every source a row's walk names, the demotion memory's patches, the
- * snapshot-time catch-up patch, the changes naming a source no channel lists, and the unsubscribe contract.
+ * resolution, the reach of the sign-in fan-out across rows the listing hides and across every source a row's walk or its editor names, the demotion memory's
+ * patches, the snapshot-time catch-up patch, the changes naming a source no channel lists, and the unsubscribe contract.
  */
 import type { HealthEvent, MarkedTune } from "../../../config/health.ts";
 import { RECENT_FAILURE_MS, clearSourceFailure, recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../../../config/demotion.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { buildChannelTablePatch, readChannelRecord } from "./table.ts";
 import { buildSnapshotChannelPatch, installHealthBridge, resolveAffectedKeys } from "./healthBridge.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, initializeUserChannels, mutateChannels,
   removeUserChannel } from "../../../config/userChannels.ts";
 import { flushHealthStateNow, loadHealthState, markSignInVerified, markSourceFailed, markSourcePlayed, subscribeToHealth } from "../../../config/health.ts";
-import { getResolvedChannel, getSourceDomain, getSourceSignInSubject, mutateServiceOrder, readTuneWalk, setChannelSources, setServiceOrder } from
-  "../../../config/services.ts";
+import { getResolvedChannel, getSourceDomain, getSourceRows, getSourceSignInSubject, getUnlistedSources, mutateServiceOrder, readTuneWalk, setChannelSources,
+  setServiceOrder } from "../../../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ChannelTablePatch } from "./table.ts";
 import type { SignInSubject } from "../../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { buildChannelTablePatch } from "./table.ts";
 import { initializeDataDir } from "../../../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
@@ -128,21 +128,59 @@ describe("resolveAffectedKeys", () => {
     assert.ok(keys.includes("abc"), "channelKey present");
   });
 
-  test("includes a row whose standing record names a source of the event's sign-in, which its login icon reads, though its first source is elsewhere", () => {
+  test("includes a row with no list chosen for the sign-in of any source its editor lists, a record standing or not, though its first source is elsewhere", () => {
 
     setChannelSources({ abc: { first: ["abc-hulu"] } });
 
     try {
 
-      const played: SignInSubject = { id: "yttv", kind: "signIn" };
-      const event = { channelKey: "", status: "needsLogin", subject: played, timestamp: 0 } as const;
+      const listed: SignInSubject = { id: "yttv", kind: "signIn" };
+      const event = { channelKey: "", status: "needsLogin", subject: listed, timestamp: 0 } as const;
 
-      assert.notDeepEqual(getSourceSignInSubject("abc-hulu"), played, "precondition: the first source reads another sign-in");
-      assert.equal(resolveAffectedKeys(event).includes("abc"), false, "precondition: with no record standing, the row reads nothing of that sign-in");
+      assert.notDeepEqual(getSourceSignInSubject("abc-hulu"), listed, "precondition: the first source reads another sign-in");
+      assert.deepEqual(readTuneWalk("abc").walk, ["abc-hulu"], "precondition: with no list chosen, the walk holds the first source alone");
+      assert.ok(getSourceRows("abc").some(({ key }) => (key === "abc-yttv")), "precondition: the editor lists the YouTube TV source");
+      assert.ok(resolveAffectedKeys(event).includes("abc"), "with no record standing, the row whose editor lists a source of the sign-in is re-rendered");
 
       markSourcePlayed("abc", tuneOfSource("abc-yttv"), null);
 
-      assert.ok(resolveAffectedKeys(event).includes("abc"), "the row whose record names a source of the sign-in is re-rendered");
+      assert.ok(resolveAffectedKeys(event).includes("abc"), "and so it is with a record naming that source");
+    } finally {
+
+      setChannelSources({});
+    }
+  });
+
+  test("includes a row whose editor lists a switched-off source of the event's sign-in, which the walk leaves out", () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+    setChannelSources({ abc: { off: ["abc-yttv"] } });
+
+    try {
+
+      const event = { channelKey: "", status: "needsLogin", subject: { id: "yttv", kind: "signIn" }, timestamp: 0 } as const;
+
+      assert.equal(readTuneWalk("abc").walk.includes("abc-yttv"), false, "precondition: the walk leaves the switched-off source out");
+      assert.ok(getSourceRows("abc").some(({ key, off }) => (key === "abc-yttv") && off), "precondition: the editor lists it, switched off");
+      assert.ok(resolveAffectedKeys(event).includes("abc"), "the row whose editor draws the switched-off source's login chip is re-rendered");
+    } finally {
+
+      setChannelSources({});
+    }
+  });
+
+  test("includes a row whose every listed source is switched off, since no tune can use it but its editor still draws each source's login chip", () => {
+
+    setServiceOrder([ "hulu", "yttv" ]);
+    setChannelSources({ abc: { off: getSourceRows("abc").map(({ key }) => key) } });
+
+    try {
+
+      const event = { channelKey: "", status: "needsLogin", subject: { id: "yttv", kind: "signIn" }, timestamp: 0 } as const;
+
+      assert.deepEqual(readTuneWalk("abc").walk, [], "precondition: with every listed source off, no tune can use the channel");
+      assert.ok(getSourceRows("abc").some(({ key, off }) => (key === "abc-yttv") && off), "precondition: the editor still lists YouTube TV, switched off");
+      assert.ok(resolveAffectedKeys(event).includes("abc"), "the row whose editor draws that source's login chip is re-rendered");
     } finally {
 
       setChannelSources({});
@@ -178,9 +216,10 @@ describe("resolveAffectedKeys", () => {
     assert.equal(declaredReads, 0, "and finding it asked no source's limit");
   });
 
-  test("includes a row under a demoted head whose record, the source it last tuned, names a source of the event's sign-in the walk does not hold", () => {
+  test("leaves out a row under a demoted head whose record names a source of the event's sign-in the list leaves out, since no chip shows an unlisted source", () => {
 
-    // YouTube TV leaves the list after the tune that played there, so only the record names it, and the website's recent failure moves the head of the walk.
+    // YouTube TV leaves the list after the tune that played there, so only the record names it: the walk, which the website's recent failure starts past its
+    // head, holds no YouTube TV source, and the editor, which names an unlisted source in its foot line alone, draws no chip for one.
     setServiceOrder(["hulu"]);
     failRecently("abc");
 
@@ -190,7 +229,9 @@ describe("resolveAffectedKeys", () => {
 
     markSourcePlayed("abc", tuneOfSource("abc-yttv"), null);
 
-    assert.ok(resolveAffectedKeys(event).includes("abc"), "the record, the source the channel last tuned, names the event's sign-in");
+    assert.equal(readChannelRecord("abc")?.source, "abc-yttv", "precondition: the record, the source the channel last tuned, names the YouTube TV source");
+    assert.equal(getSourceRows("abc").some(({ key }) => (key === "abc-yttv")), false, "precondition: the editor lists no YouTube TV source");
+    assert.equal(resolveAffectedKeys(event).includes("abc"), false, "the row, which shows no YouTube TV source, is left out");
   });
 
   test("a YouTube TV event reaches a row on tv.youtube.com and none on a plain YouTube page alone, and the site youtube.com's event the reverse", async () => {
@@ -513,6 +554,62 @@ describe("installHealthBridge", () => {
       unsubscribeStatus();
     }
   });
+
+  test("patches a row whose editor lists a switched-off source on a domain when that service's at-limit reading turns, though the walk leaves it out", () => {
+
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      setServiceOrder([ "hulu", "yttv" ]);
+      setChannelSources({ abc: { off: ["abc-yttv"] } });
+
+      assert.equal(readTuneWalk("abc").walk.includes("abc-yttv"), false, "precondition: the walk leaves the switched-off source out");
+
+      recordStreamLimit({ domain: getSourceDomain("abc-yttv"), held: 0 });
+
+      const patches = patchedKeys(captured);
+
+      assert.equal(patches.length, 1, "the reading's turn patches once");
+      assert.ok(patches[0]?.includes("abc"), "covering the row whose editor draws the switched-off source's at-limit chip");
+    } finally {
+
+      setChannelSources({});
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
+
+  test("a source on a service the list leaves out patches no row of its channel, through its sign-in or its service's at-limit reading", () => {
+
+    const captured: { event: string; data: unknown }[] = [];
+    const unsubscribeStatus = subscribeToStatus((event, data) => { captured.push({ data, event }); });
+    const unsubscribeBridge = installHealthBridge();
+
+    try {
+
+      setServiceOrder(["hulu"]);
+
+      assert.ok(getUnlistedSources("abc").some(({ key }) => (key === "abc-yttv")), "precondition: the list leaves ABC's YouTube TV source out");
+
+      markSignInVerified({ id: "yttv", kind: "signIn" });
+      recordStreamLimit({ domain: getSourceDomain("abc-yttv"), held: 0 });
+
+      const unlisted = patchedKeys(captured);
+
+      // A listed source's sign-in patching ABC's row shows the capture sees a patch of that row when one comes.
+      markSignInVerified({ id: "hulu", kind: "signIn" });
+
+      assert.ok(patchedKeys(captured).at(-1)?.includes("abc"), "precondition: a listed source's sign-in patches ABC's row");
+      assert.equal(unlisted.some((keys) => keys.includes("abc")), false, "the unlisted source's sign-in and reading patch no row of ABC, which shows neither");
+    } finally {
+
+      unsubscribeBridge();
+      unsubscribeStatus();
+    }
+  });
 });
 
 describe("buildSnapshotChannelPatch", () => {
@@ -641,11 +738,12 @@ describe("sign-in fan-out across rows the listing hides", () => {
     }
   });
 
-  test("a channel the service list excludes stays in the affected set and the snapshot patch", async () => {
+  test("a channel the service list excludes leaves the affected set and the snapshot patch, its row and editor showing none of its sources", async () => {
 
     /* The service list hides a row the same way the disabled flag does. "msg" is the channel to test it with because it carries only the DirecTV tag, so a
      * list naming another service excludes it; a channel carrying the "direct" tag could not be excluded by any list at all, since that tag counts as
-     * enabled whatever the list says.
+     * enabled whatever the list says. With every source off the list, no tune can use the channel, so its login cell holds a placeholder and its editor lists
+     * no source, and DirecTV's state reaches nothing the page draws for it.
      */
     await mutateServiceOrder(["hulu"]);
 
@@ -657,11 +755,11 @@ describe("sign-in fan-out across rows the listing hides", () => {
 
       const affected = resolveAffectedKeys({ channelKey: "", status: "success", subject: { id: "directv", kind: "signIn" }, timestamp: 0 });
 
-      assert.ok(affected.includes("msg"), "a channel off the service list sharing the sign-in belongs in the affected set");
+      assert.equal(affected.includes("msg"), false, "a channel off the service list leaves the affected set, though its key reads the sign-in");
 
       markSignInVerified({ id: "directv", kind: "signIn" });
 
-      assert.ok(buildSnapshotChannelPatch().rows.some((row) => row.key === "msg"), "the catch-up snapshot patch carries the row of the channel off the service list");
+      assert.equal(buildSnapshotChannelPatch().rows.some((row) => row.key === "msg"), false, "and the catch-up snapshot patch carries no row for it");
     } finally {
 
       await mutateServiceOrder([]);

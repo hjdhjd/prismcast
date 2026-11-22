@@ -1843,6 +1843,12 @@ export function generateConfigSubtabScript(): string {
      * A note the user opened under a service's automatic login switch stays open on the new row of its tag, because the switch's own save brings a whole panel and
      * a person reads the note before turning the switch on. The notes open before the icons, the focus and the glide read the rows, so a row below an open note
      * glides from where it stood to where it stands. A row the new panel holds no switch for carries nothing.
+     *
+     * A new row takes the login button its service's row already held, because the panel placed, one a hold kept above all, can be older than the last login
+     * change the status stream wrote into the buttons, and the stream sends each change once. A change newer than the buttons the panel carries reaches them on
+     * the stream's own event for it, and a verified login's lapse, which raises no event of its own, reaches them at the next refresh of the view the server
+     * keeps, a health event's or a connecting page's snapshot among them. The button carries its control mark, so a focused one takes the focus back as every
+     * control does.
      */
     "  function placeServicesPanel(html) {",
     "    acceptedServicesPanel = html;",
@@ -1855,6 +1861,7 @@ export function generateConfigSubtabScript(): string {
     "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    const icons = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), iconOf).map(({ icon, key }) => [ key, icon ]));",
+    "    const logins = new Map(Array.from(servicesSection.querySelectorAll('[data-service-login]'), (place) => [ place.getAttribute('data-service-login'), place ]));",
     "    const openNotes = Array.from(servicesSection.querySelectorAll('.service-login-expanded'), (login) => login.closest('.service-row').getAttribute('data-tag'));",
     "    servicesSection.innerHTML = html;",
     "    const placed = readPanelOrder();",
@@ -1868,6 +1875,10 @@ export function generateConfigSubtabScript(): string {
     "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
     "    for(const { icon, key } of rows.map(iconOf)) { if(icons.has(key)) icon.replaceWith(icons.get(key)); }",
+    "    for(const place of Array.from(servicesSection.querySelectorAll('[data-service-login]'))) {",
+    "      const held = logins.get(place.getAttribute('data-service-login'));",
+    "      if(held) place.replaceWith(held);",
+    "    }",
     "    const row = rows.find((next) => next.getAttribute('data-tag') === tag);",
     "    if(active) {",
     "      const controls = [ ...[ control, 'box' ].map((name) => row?.querySelector('[data-service-control=\"' + name + '\"]')), id && document.getElementById(id) ];",

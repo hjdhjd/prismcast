@@ -15,7 +15,7 @@ import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo, serializeAttrs } from "../../../utils/index.ts";
-import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
+import { generateBadge, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
 import { ACTIONS } from "../../clientActions.ts";
@@ -870,9 +870,9 @@ export function resolveChannelRowInputs(key: string, entry?: ChannelListingEntry
 export type ChannelRecord = NonNullable<ReturnType<typeof readChannelTune>> & { readonly label: string };
 
 /**
- * Reads the record a channel's health and login icons describe: the source last tuned, the newest played, failed or excused result among the sources the channel
- * lists, each read under its own binding as the channel resolves the source and under its own domain, so a source the user edited reads as untuned until it
- * tunes again. A source that resolves to no channel has no binding to read under, so it reads none.
+ * Reads the record a channel's health icon describes, and its login icon while the tune walk holds the record's source: the source last tuned, the newest played,
+ * failed or excused result among the sources the channel lists, each read under its own binding as the channel resolves the source and under its own domain, so a
+ * source the user edited reads as untuned until it tunes again. A source that resolves to no channel has no binding to read under, so it reads none.
  * @param key - The channel key.
  * @returns The record with its source's label, or null when none stands.
  */
@@ -1035,7 +1035,7 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   const { first, ranked, walk } = readTuneWalk(key);
   const availability = (walk.length > 0) ? "available" : getChannelAvailability(key);
 
-  // The record the login and health icons describe, the source the channel last tuned.
+  // The record the health icon describes, and the login icon while the walk holds its source: the source the channel last tuned.
   const record = readChannelRecord(key);
 
   // A channel's name, as its row and the labels of its row's controls read it.
@@ -1153,20 +1153,22 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
   displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit " + safeName + "\" " +
     "data-click-action=\"" + ACTIONS.showEditForm + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_EDIT + "</button>");
 
-  // Position 2: Login for enabled channels, placeholder for disabled predefined. The icon opens the panel listing each of the channel's sources, and it reads the
-  // panel's answer for the source the channel's record names, or with no record standing for the head of the channel's rank, the source the user ranked first even
-  // while a tune tries it last, so the two agree: green verified, red needs login, neutral not yet verified, and neutral with no state named for a URL with no
-  // service behind it. Its .dropdown wrapper is what the outside closer leaves open, as the copy menu's is.
-  if(!isDisabled) {
+  // Position 2: Login for a channel a tune can use, a placeholder for a disabled predefined channel and for one with no source a tune can use, whose dimmed or
+  // hidden row already says it cannot tune and whose panel would list nothing. The icon opens the panel listing each source a tune of the channel can use, and it
+  // reads the panel's answer for the source the channel's record names while the panel lists that source, and otherwise for the head of the channel's rank, the
+  // source the user ranked first even while a tune tries it last, so the two agree: green verified, red needs login, neutral not yet verified, and neutral with
+  // no state named for a URL with no service behind it. Its .dropdown wrapper is what the outside closer leaves open, as the copy menu's is.
+  if(!isDisabled && (walk.length > 0)) {
 
-    const loginSource = record?.source ?? first;
+    const recorded = ((record !== null) && walk.includes(record.source)) ? record : null;
+    const loginSource = recorded?.source ?? first;
     const login = describeSourceLogin(loginSource);
-    const loginColorClass = (login.status === "verified") ? " health-success" : (login.status === "needsLogin") ? " health-failed" : "";
+    const loginColorClass = loginStateClass(login.status);
 
     // Lead the title with the action so users discover that the icon is interactive...the trailing fact names the source the icon reads and reports its
     // service-scoped sign-in state, since a sign-in subject's state is shared across every channel of the same service. No login is tracked for a URL the user
     // typed, so its title ends with the action.
-    const loginLabel = record?.label ?? getSourceLabel(loginSource) ?? getChannelServiceLabel(channel);
+    const loginLabel = recorded?.label ?? getSourceLabel(loginSource) ?? getChannelServiceLabel(channel);
     const loginState = (login.status === "needsLogin") ? " needs login (detected " + formatTimeAgo(login.timestamp) + ")." :
       (login.status === "verified") ? " verified " + formatTimeAgo(login.timestamp) + "." : " not yet verified.";
     const loginTitle = "Click to log in to this channel's sources." + ((login.status === "untracked") ? "" : " " + loginLabel + loginState);

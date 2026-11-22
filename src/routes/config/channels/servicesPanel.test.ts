@@ -136,6 +136,25 @@ describe("the automatic login switches on the Services tab", () => {
       "each listed service's switch reads on, ranked or not, and every other reads off");
   });
 
+  test("each service's row holds its login button ahead of its anchor, ranked or in Other Services, and Channel Website's row holds a blank", (t) => {
+
+    // The controls a row holds after its channel count, in order, each read by what marks it.
+    const controlsOf = (tag: string): string[] => withDocument(generateServicesPanel(), (window) => {
+
+      const row = Array.from(window.document.querySelectorAll(".service-row")).find((element) => element.getAttribute("data-tag") === tag);
+
+      return Array.from(row?.querySelectorAll("[data-service-login], [data-service-control=\"anchor\"]") ?? [],
+        (control) => (control.hasAttribute("data-service-login") ? (control.querySelector("button") ? "login" : "blank") : "anchor"));
+    });
+
+    t.after(() => { setServiceOrder([]); });
+    setServiceOrder([ "direct", "hulu" ]);
+
+    assert.deepEqual(controlsOf("hulu"), [ "login", "anchor" ], "a ranked service's login button comes before its anchor");
+    assert.deepEqual(controlsOf("sling")[0], "login", "a service out of the list keeps its login button, for a login before it is checked");
+    assert.deepEqual(controlsOf("direct")[0], "blank", "Channel Website has no login of its own");
+  });
+
   test("the Services panel draws a switch as saved: Hulu's switch on reads checked in Other Services under a saved list leaving Hulu out, and in the ranked " +
     "list once the list names Hulu", (t) => {
 

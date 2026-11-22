@@ -17,7 +17,19 @@ const { clickRowAction, excludeFromHdhr, failHeld, getDisplay, holdRequests, ins
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { markSignInVerified } = await import("../../../../src/config/health.ts");
-const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
+const { setServiceOrder } = await import("../../../../src/config/services.ts");
+
+/**
+ * Saves a service list for the length of a row, so each source on a listed service is one a tune can use and the login panel lists it.
+ * @param tags - The services, in rank order.
+ * @returns The handle whose disposal clears the list.
+ */
+function listServices(tags: readonly string[]): Disposable {
+
+  setServiceOrder(tags);
+
+  return { [Symbol.dispose]: (): void => { setServiceOrder([]); } };
+}
 
 // The panel, as a script expression.
 const PANEL = "document.getElementById('channel-source-panel')";
@@ -92,9 +104,10 @@ async function answerPanel(ctx: DisposableDomTestContext, key: string, panelHtml
 
 describe("the login panel", () => {
 
-  test("the icon opens the one portal on the body, listing every source with its state and button, and the icon pass runs over what landed", async () => {
+  test("the icon opens the one portal on the body, listing each usable source with its state and button, and the icon pass runs over what landed", async () => {
 
     await using ctx = await setupConfigRuntime();
+    using _services = listServices([ "direct", "hulu" ]);
 
     markSignInVerified({ id: "hulu", kind: "signIn" });
 
@@ -349,18 +362,14 @@ describe("the login panel", () => {
 
 describe("the login panel's Log in", () => {
 
-  test("a source the channel switched off posts its own URL, never the channel, whose first source is another service, and a provider's posts its service", async () => {
+  test("a website the channel tunes after another service posts its own URL, never the channel, and a provider's posts its service", async () => {
 
     await using ctx = await setupConfigRuntime();
-
-    await mutateChannels((data) => {
-
-      data.channelSources["cnn"] = { off: ["cnn"] };
-    });
+    using _services = listServices([ "hulu", "direct" ]);
 
     await pressIcon(ctx, "cnn", "login");
 
-    assert.match(loginText(ctx), /CNN\.com/, "precondition: the panel lists the source switched off");
+    assert.match(loginText(ctx), /CNN\.com/, "precondition: the panel lists the website the list ranks after Hulu");
 
     ctx.evaluate("window.setInterval = () => 0;");
     installFetchSpy(ctx);
@@ -383,6 +392,7 @@ describe("the login panel's Log in", () => {
   test("hiding the box a panel's Log in opened gives the focus to the row's icon, because the panel has hidden the button that started it", async () => {
 
     await using ctx = await setupConfigRuntime();
+    using _services = listServices([ "direct", "hulu" ]);
 
     await pressIcon(ctx, "cnn", "login");
 

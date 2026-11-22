@@ -52,7 +52,7 @@ const { generateBadge } = await import("../../../src/routes/components.ts");
 const NATIVE_BANDWIDTH = 5000000;
 
 // The login alert's view while the alert names no service, the view the server sends after the last dismissal.
-const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "" };
+const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "", serviceLogins: {} };
 
 /**
  * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right window.* surface with the right arguments.
@@ -2118,7 +2118,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
 
       handlers.updateStreamRow(makeStream({ channel: "NBC", health: "stalled", id: "alpha" }), harness.ctx);
 
-      assert.equal(ctx.evaluate("document.activeElement"), focused, "the patched row keeps its button, which keeps the focus");
+      assert.ok(ctx.evaluate("document.activeElement") === focused, "the patched row keeps its button, which keeps the focus");
       assert.equal(holdsFocus(ctx, "alpha"), true, "and that button is the stream's");
     })();
   });
@@ -2249,6 +2249,57 @@ describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
       assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row button").length, 2, "the menu carries the service's Log in and Dismiss");
       assert.equal(ctx.document.querySelectorAll("#login-alert-lines .login-alert-row button").length, 2, "the lines carry the service's Log in and Dismiss");
       assert.equal(harness.recorder.dropdownsCloseCount, 0, "a view naming a service closes no dropdown");
+    })();
+  });
+
+  test("writes each Services tab row's login button from the view, and leaves a button whose render is unchanged in place", () => {
+
+    // A row's button is the server's render as well, so the client swaps a changed one whole, and one already current keeps its node and with it any focus.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const view = renderLoginAlert([]);
+      const current = view.serviceLogins["sling"] ?? "";
+
+      ctx.document.body.insertAdjacentHTML("beforeend", "<span class=\"service-login-icon\" data-service-login=\"hulu\"><button type=\"button\">stale</button></span>" +
+        current);
+
+      const kept = ctx.document.querySelector("[data-service-login=\"sling\"]");
+
+      handlers.applyLoginAlert(view, harness.ctx);
+
+      const parsed = ctx.document.createElement("template");
+
+      parsed.innerHTML = view.serviceLogins["hulu"] ?? "";
+
+      assert.equal(ctx.document.querySelector("[data-service-login=\"hulu\"]")?.outerHTML, parsed.content.firstElementChild.outerHTML,
+        "the stale button takes the view's render");
+      assert.ok(ctx.document.querySelector("[data-service-login=\"sling\"]") === kept, "the current one keeps its node");
+    })();
+  });
+
+  test("hands the focus to a login button's replacement when the button it replaced held the focus", () => {
+
+    // A login the box closes on gives the focus back to the button that started it, and the login's change then replaces that button, which keeps the focus.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      // The row stands in its own wrapper, since the page may draw Hulu's row elsewhere too, and the stale button is the one the focus starts on.
+      ctx.document.body.insertAdjacentHTML("beforeend", "<div id=\"login-row\"><span class=\"service-login-icon\" data-service-login=\"hulu\"><button type=\"button\" " +
+        "id=\"stale-login\">stale</button></span></div>");
+      ctx.evaluate("document.getElementById('stale-login').focus();");
+
+      assert.equal(ctx.document.activeElement.textContent, "stale", "precondition: the stale button holds the focus");
+
+      handlers.applyLoginAlert(renderLoginAlert([]), harness.ctx);
+
+      const replacement = ctx.document.querySelector("#login-row [data-service-login=\"hulu\"] button");
+
+      assert.equal(replacement?.getAttribute("aria-label"), "Log in to Hulu", "precondition: the button took the view's render");
+      assert.ok(ctx.document.activeElement === replacement, "and the replacement holds the focus");
     })();
   });
 

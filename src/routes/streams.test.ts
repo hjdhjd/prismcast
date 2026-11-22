@@ -9,25 +9,29 @@
  */
 import type { Express, Request, Response } from "express";
 import { after, before, describe, test } from "node:test";
-import { collectLoginAlerts, renderLoginAlert, renderLoginCheck, reportLoginCheck } from "./root/loginAlert.ts";
+import { collectLoginAlerts, installLoginAlertBridge, renderLoginAlert, renderLoginCheck, renderServiceLoginButton, reportLoginCheck } from "./root/loginAlert.ts";
+import { emitChannelUpdate, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { AddressInfo } from "node:net";
 import type { Clock } from "homebridge-plugin-utils";
+import type { LoginAlertView } from "./root/loginAlert.ts";
 import type { RouteCapture } from "./express.helpers.ts";
 import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../testing.helpers.ts";
-import { emitChannelUpdate } from "../streaming/statusEmitter.ts";
 import express from "express";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
-import { markSignInNeedsLogin } from "../config/health.ts";
 import { setupStreamsEndpoint } from "./streams.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The heartbeat cadence the installer arms, as sse.test.ts declares it, so the row below advances exactly one interval at a time.
 const HEARTBEAT_INTERVAL_MS = 30000;
+
+// A week and a day on the health store's clock, past the age at which the store reads a verified sign-in as lapsed, since health.ts keeps its TTL to itself.
+const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
 
 interface StreamsListResponse {
 
@@ -348,6 +352,71 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
       assert.equal(snapshot.loginAlert.badge, "1 service needs login", "the view names the flagged service");
     } finally {
 
+      await dispose();
+    }
+  });
+
+  test("the snapshot keeps the login alert's view it sends, so a verified mark after a sign-in's silent lapse reaches the page", async () => {
+
+    // Asserts streams.ts - the snapshot sends the view the login alert's refresh keeps as the one the open pages hold. A verified sign-in lapses as the store
+    // reads it, with no health event, so the snapshot taken after the lapse moves the kept view to it, and the view the verified mark of the login that follows
+    // renders differs from the kept view and reaches every page. The row holds the store's clock to advance it past the lapse, and a subscriber stands for a page
+    // already open.
+    const clock = new TestClock();
+    const dispose = await useHealthStoreOnClock(clock);
+
+    markSignInVerified({ id: "fios", kind: "signIn" });
+
+    const verifiedButton = renderServiceLoginButton("fios");
+    const unsubscribeBridge = installLoginAlertBridge();
+    const openPageViews: LoginAlertView[] = [];
+    const unsubscribeOpenPage = subscribeToStatus((event, data) => {
+
+      if(event === "loginAlert") {
+
+        openPageViews.push(data as LoginAlertView);
+      }
+    });
+
+    try {
+
+      clock.advance(PAST_TTL_MS);
+
+      const route = findStreamsStatusHandler();
+      const { req, res, triggerReqEvent, write } = makeReqRes();
+
+      try {
+
+        invokeStreamsStatusHandler(route, req, res);
+
+        const snapshot = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as { loginAlert: LoginAlertView };
+        const lapsedButton = snapshot.loginAlert.serviceLogins["fios"];
+
+        assert.notEqual(lapsedButton, verifiedButton, "the snapshot carries the lapsed button");
+        assert.equal(lapsedButton, renderServiceLoginButton("fios"), "the button the lapsed state renders");
+
+        const events = write.mock.calls.map((call) => String(call.arguments[0])).filter((chunk) => chunk.startsWith("event: "));
+
+        assert.deepEqual(events, ["event: snapshot\n"], "the connecting page receives its view once, in the snapshot");
+
+        write.mock.resetCalls();
+        markSignInVerified({ id: "fios", kind: "signIn" });
+
+        assert.deepEqual(write.mock.calls[0]?.arguments, ["event: loginAlert\n"], "the verified mark sends the page a loginAlert event");
+
+        const view = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as LoginAlertView;
+
+        assert.equal(view.serviceLogins["fios"], verifiedButton, "carrying the verified button");
+        assert.deepEqual(openPageViews.map(({ serviceLogins }) => serviceLogins["fios"]), [ lapsedButton, verifiedButton ],
+          "and the page already open hears the lapse at the snapshot and the verified mark after it");
+      } finally {
+
+        triggerReqEvent("close");
+      }
+    } finally {
+
+      unsubscribeOpenPage();
+      unsubscribeBridge();
       await dispose();
     }
   });

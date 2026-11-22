@@ -88,9 +88,9 @@ export type SystemSummary = RenderedSystemStatus;
 /**
  * The shape of the snapshot SSE payload. snapshot is the only event that delivers the full state in one message; subsequent events are deltas. The channel
  * table catch-up patch is opaque at this layer - the server composes it via buildSnapshotChannelPatch and the client routes it through channelTable.applyPatch
- * without inspecting its shape. The login alert's view is the server's render as well, which the client writes into its places whole, and so are the Checking
- * views of the login checks in progress, which the client reconciles its held pop-ups against. Each is optional, and a snapshot without one leaves what it
- * would have written as it stands.
+ * without inspecting its shape. The login alert's view is the server's render as well, which the client writes into its places, its strings whole and each
+ * login button that changed, and so are the Checking views of the login checks in progress, which the client reconciles its held pop-ups against. Each is
+ * optional, and a snapshot without one leaves what it would have written as it stands.
  */
 export interface SnapshotPayload {
 
@@ -1020,12 +1020,12 @@ function updateDurations(ctx: HandlerContext): void {
   schedulePopoverRender(ctx);
 }
 
-/* Write the login alert's view into its places: the header badge's text, the badge menu's rows and the Overview's lines. Every string is the server's render,
- * so nothing here composes a row, and the badge's container hides by CSS while the badge is empty, so nothing here toggles visibility. A view that empties the
- * badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a list change, and an emptied view must not leave the menu
- * marked open, to reopen by itself when a later view names a service. Each service in the menu and the lines arrives as a service display span with no icon
- * drawn yet, on every snapshot and every event alike, so the shared service-display pass runs once the strings are written and draws each icon as it draws
- * the Sources cell's.
+/* Write the login alert's view into its places: the header badge's text, the badge menu's rows, the Overview's lines and each Services tab row's login button,
+ * which the view carries for every sign-in record. Every string is the server's render, so nothing here composes a row, and the badge's container hides by CSS
+ * while the badge is empty, so nothing here toggles visibility. A view that empties the badge while the menu is open closes the dropdowns: the view empties on a
+ * login, a dismissal or a list change, and an emptied view must not leave the menu marked open, to reopen by itself when a later view names a service. Each
+ * service in the menu and the lines arrives as a service display span with no icon drawn yet, on every snapshot and every event alike, so the shared
+ * service-display pass runs once the strings are written and draws each icon as it draws the Sources cell's.
  */
 function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 
@@ -1051,6 +1051,31 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
   if(lines) {
 
     lines.innerHTML = view.lines;
+  }
+
+  // Each Services tab row's login button takes its new render, and a button whose render is unchanged stays as it is. The render is parsed before it is
+  // compared, because the page writes markup back in its own form. A button that held the focus as its own login's change replaced it hands the focus to its
+  // replacement, as when the login box closes back onto the button that started it and the login then turns it green.
+  for(const place of Array.from(ctx.document.querySelectorAll("[data-service-login]"))) {
+
+    const render = view.serviceLogins[place.getAttribute("data-service-login") ?? ""];
+    const parsed = ctx.document.createElement("template");
+
+    parsed.innerHTML = render ?? "";
+
+    const next = parsed.content.firstElementChild;
+
+    if(next && (place.outerHTML !== next.outerHTML)) {
+
+      const focused = place.contains(ctx.document.activeElement);
+
+      place.replaceWith(next);
+
+      if(focused) {
+
+        next.querySelector<HTMLElement>("button")?.focus();
+      }
+    }
   }
 
   ctx.externals.processServiceDisplays();

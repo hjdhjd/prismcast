@@ -795,7 +795,8 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>GET /config/channels/:key/login-panel</code></td>",
-    "<td>The login panel a channel's login icon opens, with one row per source. Never cached, because it holds each source's login as it stands.</td>",
+    "<td>The login panel a channel's login icon opens, with one row per source the channel can tune. Never cached, because it holds each source's login as it " +
+      "stands.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/channels/reset-sources</code></td>",

@@ -23,7 +23,7 @@ import type { SignIn, SignInSubject } from "../../types/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getAllServiceTags, mutateAutomaticLoginService, setAutomaticLoginListObserver, setServiceOrder } from "../../config/services.ts";
-import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck,
+import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck, renderServiceLoginButton,
   reportLoginCheck } from "./loginAlert.ts";
 import { defaultAutomaticLoginDeps, noteAutomaticLoginCheck, requestAutomaticLogin, setAutomaticLoginStopObserver,
   stopAutomaticLogin } from "../../browser/automaticLogin.ts";
@@ -433,9 +433,31 @@ describe("renderLoginAlert", () => {
     assert.deepEqual(closers(lines), [], "no line's button closes a dropdown");
   });
 
-  test("renders every string empty when no service needs login", () => {
+  test("renders every alert string empty when no service needs login", () => {
 
-    assert.deepEqual(renderLoginAlert([]), { badge: "", lines: "", menu: "" });
+    const { badge, lines, menu } = renderLoginAlert([]);
+
+    assert.deepEqual({ badge, lines, menu }, { badge: "", lines: "", menu: "" });
+  });
+
+  test("renders each service's login button for its Services tab row, colored by its login, and a blank for a service with no login of its own", () => {
+
+    markSignInVerified(HULU);
+    markSignInNeedsLogin({ id: "sling", kind: "signIn" });
+
+    const { serviceLogins } = renderLoginAlert([]);
+    const button = (tag: string): string => serviceLogins[tag] ?? "";
+
+    assert.match(button("hulu"), /^<span class="service-login-icon" data-service-login="hulu"><button /, "each button sits in the place its row swaps");
+    assert.match(button("hulu"), /class="btn-icon btn-icon-login health-success"/, "a verified login reads green");
+    assert.match(button("hulu"), new RegExp("data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"hulu\""), "and starts the service's login");
+    assert.match(button("hulu"), /aria-label="Log in to Hulu"/);
+    assert.match(button("sling"), /class="btn-icon btn-icon-login health-failed"/, "a login needed reads red");
+    assert.match(button("cox"), /class="btn-icon btn-icon-login"/, "a login not yet verified reads plain");
+    assert.match(button("hulu"), /data-service-control="sign-in"/, "and each carries the control mark a panel's placement gives the focus back by");
+    assert.equal(serviceLogins["direct"], undefined, "a service with no sign-in record has nothing that changes, so the view carries none");
+    assert.equal(renderServiceLoginButton("direct"), "<span class=\"service-login-icon\" data-service-login=\"direct\"><span class=\"btn-icon-placeholder\">" +
+      "</span></span>", "Channel Website, whose sites log in through a TV provider, holds a blank");
   });
 
   test("renders an entry with an ask as an unfinished login in its line, and its menu row, badge and buttons as a login's", () => {
@@ -696,18 +718,26 @@ describe("an automatic login's stop", () => {
     }
   });
 
-  test("a dismissed flag beside a stopped record leaves the row on the stop's words, and the dismissal sends nothing new", async () => {
+  test("a dismissed flag beside a stopped record leaves the row on the stop's words, and the dismissal sends only Hulu's login button anew", async () => {
 
-    // The flag carries no ask, so the seeded view already says the stop's words, and the dismissal leaves the stop holding the same row.
+    // The flag carries no ask, so the seeded view already says the stop's words, and the dismissal leaves the stop holding the same row. The flag it clears was
+    // what colored Hulu's login button, so the one view it sends changes that button alone.
     CONFIG.channels.automaticLoginServices = ["hulu"];
     markSignInNeedsLogin(HULU);
     await stopAttempt(HULU_SIGN_IN, "needsPerson");
 
     const unsubscribe = installLoginAlertBridge();
+    const before = renderLoginAlert(collectLoginAlerts());
 
     try {
 
-      assert.deepEqual(statusEmits(() => { clearSignInNeedsLogin(HULU); }), [], "the dismissal's refresh found the view the page already holds");
+      const views = statusEmits(() => { clearSignInNeedsLogin(HULU); }) as LoginAlertView[];
+      const [view] = views;
+
+      assert.equal(views.length, 1, "the dismissal's refresh sends one view");
+      assert.deepEqual([ view?.badge, view?.lines, view?.menu ], [ before.badge, before.lines, before.menu ], "whose alert is the one the page already holds");
+      assert.match(before.serviceLogins["hulu"] ?? "", /btn-icon-login health-failed/, "precondition: Hulu's button read the flag");
+      assert.match(view?.serviceLogins["hulu"] ?? "", /class="btn-icon btn-icon-login"/, "and the view's reads Hulu as not yet verified");
       assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", stop: "needsPerson", tag: "hulu" }],
         "the stopped record alone holds the row");
       assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STOP_WORDS.needsPerson + "Log in", "on the stop's words");

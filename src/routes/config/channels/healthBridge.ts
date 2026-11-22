@@ -3,47 +3,43 @@
  * healthBridge.ts: Reactive bridge between the health emitter, the demotion memory and the channel table patch stream. Listens for every health and sign-in state
  * change and emits a channel table patch covering the rows whose rendered state the change can affect: a source's result patches that source's channel, and a
  * sign-in subject's state change patches every channel whose row reads that subject whether or not the listing currently shows it, since the login indicator on
- * those rows and the order their Sources cell names reflect state held across the whole service. Each row's sources are read through the sign-in subject
- * resolver, the one its login icon and its order read. A source's recent failure recorded, cleared or forgotten patches that source's channel, and a service's
- * at-limit reading turning on or off patches every channel whose row reads its domain, the demotion memory's key. A source no channel lists any more, its channel
- * or the source removed while PrismCast runs, patches no row.
+ * those rows, the order their Sources cell names and the login and demotion chips of their editor reflect state held across the whole service. A row reads every
+ * source the row itself or its editor shows, because the page reloads an open editor the user has not touched when its row's patch arrives. Each row's sources are
+ * read through the sign-in subject resolver, the one its login icon, its editor's login chips and its order read. A source's recent failure recorded, cleared or
+ * forgotten patches that source's channel, and a service's at-limit reading turning on or off patches every channel whose row reads its domain, the demotion
+ * memory's key. A source no channel lists any more, its channel or the source removed while PrismCast runs, patches no row.
  *
  * Enforces that channel row presentation has a single source of truth - generateChannelRowHtml on the server, whose display rows every patch carries.
  * Client code never composes channel row HTML, classes, or titles imperatively; every change flows through
  * buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
-import { buildChannelTablePatch, readChannelRecord } from "./table.ts";
-import { getCanonicalKey, getSourceDomain, getSourceSignInSubject, readTuneCut } from "../../../config/services.ts";
+import { getCanonicalKey, getSourceDomain, getSourceRows, getSourceSignInSubject } from "../../../config/services.ts";
 import { getChannelListing, isDefinedSource } from "../../../config/userChannels.ts";
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
 import { readDemotionKeys, subscribeToDemotion } from "../../../config/demotion.ts";
 import type { ChannelTablePatch } from "./table.ts";
 import type { HealthEvent } from "../../../config/health.ts";
 import type { SignInSubject } from "../../../types/index.ts";
+import { buildChannelTablePatch } from "./table.ts";
 import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
 import { sameSignInSubject } from "../../../types/index.ts";
 
 /**
- * Reads whether a channel's row reads a source the test answers true for: the head of its rank, which its login icon reads with no record standing, any source
- * a tune of it may try, which its Sources cell names in an order a needs-login reason moves, or the source its standing record names, which its login icon reads
- * then. The sources are the ones readTuneCut answers, which the walk only reorders, so the test reads no source's reasons, and the record is the source the
- * channel last tuned, as the row reads it.
+ * Reads whether a channel's row reads a source the test answers true for, where a row reads every source the row itself or its editor shows. Its editor's Sources
+ * tab holds a row for each source the list holds, the ones switched off included, whose login and demotion chips read the source's state, and those rows hold
+ * every source a tune of the channel may try, because the walk's sources are the same ranked sources with the switched-off ones left out. So the editor's rows
+ * cover the row as well: its login icon, which reads the head of the rank unless the record names another source the walk holds, and its Sources cell, which
+ * names the walk in an order a needs-login or at-limit reason moves. One read, the one the editor draws its rows from, answers both, so the two cannot name
+ * different sources. A channel whose every source is on a service the list leaves out shows none: its login cell holds a placeholder and its editor lists no
+ * source, naming those services in its foot line with no chip. The editor counts because the page reloads an open editor the user has not touched when its row's
+ * patch arrives, so a change the editor alone shows reaches it only through that patch. getSourceRows reads no source's reasons.
  * @param key - The channel key.
  * @param reads - Answers whether the row reads what a source names.
- * @returns True when the row reads a source the test answers true for.
+ * @returns True when the row or its editor shows a source the test answers true for.
  */
 function rowReadsSource(key: string, reads: (sourceKey: string) => boolean): boolean {
 
-  const { first, sources } = readTuneCut(key);
-
-  if(reads(first) || sources.some((sourceKey) => reads(sourceKey))) {
-
-    return true;
-  }
-
-  const record = readChannelRecord(key);
-
-  return (record !== null) && reads(record.source);
+  return getSourceRows(key).some((row) => reads(row.key));
 }
 
 /**
@@ -88,10 +84,10 @@ function channelsReadingSubject(subject: SignInSubject): string[] {
 /**
  * Resolves the channel keys whose rendered state would change as a consequence of a health event. An event naming a source patches that source's channel, the
  * source alone deciding, and none when no defined channel lists the source, its channel or its place there removed while PrismCast runs, so the event patches no
- * row rather than the removal of a row the table does not draw; an event naming a channel and no source patches that channel. Every channel whose row reads the
- * event's sign-in subject is also included when the event moved that subject's state, through its ranked head, a source of its walk or the one its record names,
- * since the login indicator on those rows and the order their Sources cell names reflect shared state across the service. A result moves no subject, so it
- * patches its own channel alone.
+ * row rather than the removal of a row the table does not draw; an event naming a channel and no source patches that channel. Every channel whose row or editor
+ * shows a source of the event's sign-in subject is also included when the event moved that subject's state, through a row of its editor, which holds every
+ * source of its walk, since the login indicator on those rows, the order their Sources cell names and their editor's chips reflect shared state across the
+ * service, and the page reloads an open editor the user has not touched when its row's patch arrives. A result moves no subject, so it patches its own channel alone.
  * @param event - The health event.
  * @returns The set of channel keys that should be re-rendered, deduplicated and order-independent.
  */

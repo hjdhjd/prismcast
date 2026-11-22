@@ -739,11 +739,99 @@ describe("the login panel a row opens", () => {
     html.matchAll(/<span class="login-alert-words[^"]*">([^<]*)<\/span><span class="login-alert-actions"><button ([^>]*)>([^<]*)<\/button>/g),
     ([ , state, attrs, label ]) => ({ attrs: attrs ?? "", label: label ?? "", state: state ?? "" }));
 
-  test("the route answers a heading and a row per source, unstored, and refuses a channel the list does not hold", async () => {
+  // Saves as the service list the services the rows read a source of, so each such source is one a tune can use and the panel lists it, for the row's length.
+  const listServices = (t: { readonly after: (fn: () => void) => void }, tags: readonly string[] = [ "direct", "cox", "disneyplus", "hulu", "sling" ]): void => {
+
+    setServiceOrder(tags);
+    t.after(() => { setServiceOrder([]); });
+  };
+
+  // Reads the service a row's button logs in to, by the label its aria-label names.
+  const loginLabel = ({ attrs }: { attrs: string }): string => /aria-label="Log in to ([^"]*)"/.exec(attrs)?.[1] ?? "";
+
+  test("lists only the sources a tune of the channel can use", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
+    listServices(t, [ "direct", "hulu" ]);
+
+    const labels = panelRows(generateLoginPanel("cnn")).map(loginLabel);
+
+    assert.deepEqual(labels, [ "CNN.com", "Hulu" ], "the website and Hulu, the services the list holds, and no source on a service it leaves out");
+  });
+
+  test("lists the channel's website first, then every other source alphabetically by its label, whatever order the services are ranked in", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The channel's own key sits on Sling TV, its sources sort Sling TV, Hulu, then the website by key, and the website's label sorts after both services, so
+    // neither the list's rank, the keys nor the labels alone give the order.
+    await mutateChannels((data) => {
+
+      data.channels["panel-order"] = { name: "Panel Order", url: "https://watch.sling.com/1/channel/panel-order/watch" };
+      data.channels["panel-order-b"] = { canonicalKey: "panel-order", name: "Panel Order", url: "https://www.hulu.com/watch/panel-order" };
+      data.channels["panel-order-c"] = { canonicalKey: "panel-order", name: "Panel Order", url: "https://www.zebra.test/panel-order" };
+    });
+
+    listServices(t, [ "sling", "hulu", "direct" ]);
+
+    assert.deepEqual(panelRows(generateLoginPanel("panel-order")).map(loginLabel), [ "zebra.test", "Hulu", "Sling TV" ],
+      "the website leads though the list ranks it last and its label sorts last, then Hulu and Sling TV by their labels");
+  });
+
+  test("leaves out a source the channel switched off, and lists the first source alone while no service list is saved", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    listServices(t, [ "direct", "hulu", "sling" ]);
+
+    await mutateChannels((data) => {
+
+      data.channelSources["cnn"] = { off: ["cnn-sling"] };
+    });
+
+    assert.deepEqual(panelRows(generateLoginPanel("cnn")).map(loginLabel), [ "CNN.com", "Hulu" ], "the switched-off Sling TV source is left out");
+
+    setServiceOrder([]);
+
+    assert.equal(panelRows(generateLoginPanel("cnn")).length, 1, "with no list saved a tune uses its first source alone, and so does the panel");
+  });
+
+  test("the row's login icon reads the first usable source when its record names one the panel leaves out, and a row with no usable source holds a blank",
+    async (t) => {
+
+      await using ctx = await createIntegrationContext();
+
+      await initializePersistence(ctx);
+      listServices(t, [ "direct", "hulu", "sling" ]);
+
+      const channel = getResolvedChannel("cnn-sling");
+
+      assert.ok(channel, "precondition: the Sling TV source resolves");
+      markSourcePlayed("cnn", { channel, domain: getSourceDomain("cnn-sling"), source: "cnn-sling" }, null);
+      listServices(t, [ "direct", "hulu" ]);
+
+      assert.match(generateChannelRowHtml("cnn"), /class="btn-icon btn-icon-login[^"]*" title="Click to log in to this channel&#39;s sources\. CNN\.com /,
+        "the icon names the head of the rank once Sling TV leaves the list, as the panel lists it");
+
+      await mutateChannels((data) => {
+
+        data.channelSources["cnn"] = { off: [ "cnn", "cnn-hulu" ] };
+      });
+
+      assert.doesNotMatch(generateChannelRowHtml("cnn"), /btn-icon-login/, "a row with no usable source holds no login icon");
+    });
+
+  test("the route answers a heading and a row per usable source, unstored, and refuses a channel the list does not hold", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    listServices(t);
 
     const app = await bootApp(ctx);
     const answer = await fetch(app.urlFor("/config/channels/abc/login-panel"));
@@ -761,11 +849,12 @@ describe("the login panel a row opens", () => {
     assert.equal((await refused.json() as { error: string }).error, "Only a channel in the channel list has a login panel.");
   });
 
-  test("each state reads in its row, with Log in again when verified", async () => {
+  test("each state reads in its row, with Log in again when verified", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
+    listServices(t);
 
     markSignInVerified({ id: "hulu", kind: "signIn" });
     markSignInNeedsLogin({ id: "sling", kind: "signIn" });
@@ -782,11 +871,12 @@ describe("the login panel a row opens", () => {
     assert.equal(rowOf("cox")?.label, "Log in");
   });
 
-  test("a provider's button names its service and any other names the source's URL, each closing the panel, never naming the channel for a login", async () => {
+  test("a provider's button names its service and any other names the source's URL, each closing the panel, never naming the channel for a login", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
+    listServices(t);
 
     const rows = panelRows(generateLoginPanel("cnn"));
     const website = rows.find(({ attrs }) => attrs.includes(ACTIONS.startSourceLogin));
@@ -803,11 +893,12 @@ describe("the login panel a row opens", () => {
     }
   });
 
-  test("a row of the sign-in rows table logs in through its service, as a provider does", async () => {
+  test("a row of the sign-in rows table logs in through its service, as a provider does", async (t) => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
+    listServices(t);
 
     // Disney+ is a sign-in row with no tuning module, so its source's button names the service, whose start page the server chooses, and no URL.
     const disneyPlus = panelRows(generateLoginPanel("espn")).find(({ attrs }) => attrs.includes("data-service=\"disneyplus\""));

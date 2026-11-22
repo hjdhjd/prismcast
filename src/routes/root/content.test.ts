@@ -20,7 +20,7 @@ import { renderLoginAlert } from "./loginAlert.ts";
 import { tmpdir } from "node:os";
 
 // The login alert's view while no service needs login, the view the Overview renders with in every row that is not about the alert.
-const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "" };
+const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "", serviceLogins: {} };
 
 let sharedTempDir = "";
 

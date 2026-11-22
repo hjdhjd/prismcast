@@ -3,7 +3,7 @@
  * streams.ts: Stream management routes for PrismCast.
  */
 import type { Express, Request, Response } from "express";
-import { collectLoginAlerts, collectLoginChecks, renderLoginAlert } from "./root/loginAlert.ts";
+import { collectLoginChecks, refreshLoginAlert } from "./root/loginAlert.ts";
 import { getAllStreams, getStream, getStreamCount, getStreamMemoryUsage } from "../streaming/registry.ts";
 import { getStatusSnapshot, getStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
@@ -119,10 +119,12 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
 
     /* Send the initial snapshot so clients have current state. The wire shape composes the stream/system snapshot owned by statusEmitter with the channel table
      * catch-up patch owned by healthBridge, and the login alert's view and the Checking views of the login checks in progress, which loginAlert owns -
-     * assembled here at the route layer so none of those modules needs to know about the others. The views are rendered fresh rather than read from the last
-     * emit, so a connecting page sees the current state, and a page that reconnects drops a Checking whose check ended while it was away.
+     * assembled here at the route layer so none of those modules needs to know about the others. The Checking views are collected at connect, so a page that
+     * reconnects drops a Checking whose check ended while it was away. The login alert's view comes from the alert's refresh, which keeps the view it sends as
+     * the one the open pages hold, so the view a login renders after a verified sign-in's silent lapse differs from it and reaches every page. The refresh runs
+     * ahead of this page's subscription, so a change it finds reaches the pages already open while this page receives its view once, in the snapshot.
      */
-    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: renderLoginAlert(collectLoginAlerts()),
+    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: refreshLoginAlert(),
       loginChecks: collectLoginChecks() });
 
     // Subscribe to status events and forward them to the client; the heartbeat is owned by installSseStream.

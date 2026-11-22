@@ -180,6 +180,31 @@ export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: stri
 }
 
 /**
+ * A login's state as every login control shows it: verified, needing login, not yet verified, or tracked by nothing, as a URL the user typed is.
+ */
+export type LoginStatus = "needsLogin" | "notVerified" | "untracked" | "verified";
+
+// What a login control says of each state.
+export const LOGIN_STATE_WORDS: Readonly<Record<LoginStatus, string>> = {
+
+  needsLogin: "Needs login",
+  notVerified: "Not yet verified",
+  untracked: "No login tracked",
+  verified: "Verified"
+};
+
+/**
+ * Reads the class a login control takes for a login's state, the one color scheme the channel row's login icon, the login panel's rows and the Services tab's
+ * login buttons share: the success color for a verified login, the failure color for one needing login, and none otherwise.
+ * @param status - The login's state.
+ * @returns The class with its leading space, or an empty string.
+ */
+export function loginStateClass(status: LoginStatus): string {
+
+  return (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
+}
+
+/**
  * Options for text input generation.
  */
 export interface TextInputOptions {

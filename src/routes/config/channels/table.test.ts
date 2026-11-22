@@ -352,6 +352,9 @@ describe("login icon tri-state rendering", () => {
 
   test("while a record stands, the login icon reads the source it names, its title naming that source, and the health title names where it played", async () => {
 
+    // The list holds both services, so the source the record names is one a tune can use and the icon reads it.
+    setServiceOrder([ "hulu", "yttv" ]);
+
     await mutateChannels((data) => {
 
       data.channelSources["abc"] = { first: ["abc-hulu"] };
@@ -370,6 +373,9 @@ describe("login icon tri-state rendering", () => {
   });
 
   test("a record stands across a move of the channel's head, since it names the source last tuned, the login icon reading that source throughout", async () => {
+
+    // The list holds both services, so the source the record names stays one a tune can use as the head moves.
+    setServiceOrder([ "hulu", "yttv" ]);
 
     await mutateChannels((data) => {
 

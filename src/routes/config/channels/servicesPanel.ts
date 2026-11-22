@@ -9,19 +9,21 @@
  * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
 import { CHANNEL_WEBSITE_TAG, countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
-  offersAutomaticLogin, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
+  getSourceLabel, getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider,
+  listChannelSources, offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
 import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
+import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizardModal, loginStateClass, serviceDisplaySpan } from "../../components.ts";
 import { escapeHtml, serializeAttrs } from "../../../utils/index.ts";
-import { generateAnchorToggle, generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { ICON_GLOBE } from "../../icons.ts";
+import type { LoginStatus } from "../../components.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { getSignIn } from "../../../providers/index.ts";
 import { getSignInState } from "../../../config/health.ts";
 import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
+import { renderServiceLoginButton } from "../../root/loginAlert.ts";
 
 // The examples the side column shows.
 const EXAMPLE_COUNT = 3;
@@ -270,12 +272,13 @@ export function offeredServiceOrder(): string[] {
  * @param options.channels - How many enabled channels hold a source on the service that is not switched off.
  * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
  * @param options.info - What the service list knows of the service, absent for a tag it does not know.
+ * @param options.login - Whether the row draws the service's login button, which only the Services tab offers.
  * @param options.rank - The row's rank, absent for a row in Other Services.
  * @param options.tag - The service tag.
  * @returns The row's HTML.
  */
-function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, rank, tag }: { anchored?: boolean; automaticLogin?: boolean; channels: number;
-  idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
+function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, login, rank, tag }: { anchored?: boolean; automaticLogin?: boolean; channels: number;
+  idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; login?: boolean; rank?: number; tag: string;
 }): string {
 
   const channelCount = (channels === 0) ? "No channels" : String(channels) + ((channels === 1) ? " channel" : " channels");
@@ -306,6 +309,10 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     // checked. A channel several services carry counts on each of them.
     "<span class=\"service-count\">" + channelCount + "</span>",
 
+    // The login button sits ahead of the anchor, so it holds one column whether the row's anchor shows or, out of the list, the stylesheet hides it, and a row out
+    // of the list keeps it, because a service can be logged in to before it is checked. Only a surface that offers logins draws it.
+    ...((login === true) ? [renderServiceLoginButton(tag)] : []),
+
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
     ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
 
@@ -321,19 +328,20 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
  * Renders the ranked service list: a row per service, the listed ones in `ol.service-list-ranked` in their rank and every other service in `.service-list-other` in name
  * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first. A surface that anchors services
  * passes how each reads, and each row then carries its anchor toggle, so a surface that only ranks the list carries none. A surface that offers the automatic login
- * switches passes how each reads, and each row of a service that has a switch then carries it.
+ * switches passes how each reads, and each row of a service that has a switch then carries it. A surface that offers logins draws each row's login button.
  * @param options - The list's options.
  * @param options.idPrefix - What each box's id starts with.
  * @param options.isAnchored - Reads whether a service is anchored, absent on a surface that offers no anchor.
  * @param options.isAutomaticLoginSwitchOn - Reads whether a service's automatic login switch is saved on, the stored setting the switch draws whatever the
  *   service list holds, absent on a surface that offers no switch.
  * @param options.listing - The channel listing each row's channel count reads, which a caller already holding one passes.
+ * @param options.offersLogin - Whether each row draws its login button, the Services tab's alone.
  * @param options.order - The service tags to rank.
  * @returns The list's HTML.
  */
-export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwitchOn, listing = getChannelListing(), order }: { readonly idPrefix: string;
-  readonly isAnchored?: (tag: string) => boolean; readonly isAutomaticLoginSwitchOn?: (tag: string) => boolean; readonly listing?: readonly ChannelListingEntry[];
-  readonly order: readonly string[];
+export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwitchOn, listing = getChannelListing(), offersLogin = false, order }: {
+  readonly idPrefix: string; readonly isAnchored?: (tag: string) => boolean; readonly isAutomaticLoginSwitchOn?: (tag: string) => boolean;
+  readonly listing?: readonly ChannelListingEntry[]; readonly offersLogin?: boolean; readonly order: readonly string[];
 }): string {
 
   const channels = new Map<string, number>();
@@ -350,7 +358,7 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
   const ranked = order.includes(CHANNEL_WEBSITE_TAG) ? order : [ CHANNEL_WEBSITE_TAG, ...order ];
   const row = (tag: string, rank?: number): string => renderServiceRow({ anchored: isAnchored?.(tag),
     automaticLogin: offersAutomaticLogin(tag) ? isAutomaticLoginSwitchOn?.(tag) : undefined, channels: channels.get(tag) ?? 0, idPrefix, info: infoByTag.get(tag),
-    rank, tag });
+    login: offersLogin, rank, tag });
   const rows = ranked.map((tag, index) => row(tag, index + 1));
   const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map(({ tag }) => row(tag));
 
@@ -485,12 +493,16 @@ export function generateServicesLink(): string {
 /**
  * What PrismCast knows of a source's login. Only a verified or needs-login state has a time, and "untracked" is a URL the user typed, which no login is tracked for.
  */
-export type SourceLogin = { readonly status: "needsLogin" | "verified"; readonly timestamp: number } | { readonly status: "notVerified" | "untracked" };
+export type SourceLogin = { readonly status: TimedLoginStatus; readonly timestamp: number } | { readonly status: Exclude<LoginStatus, TimedLoginStatus> };
+
+// The login statuses that carry the time PrismCast read them.
+type TimedLoginStatus = Extract<LoginStatus, "needsLogin" | "verified">;
 
 /**
- * Reads a source's login: the state its sign-in subject holds. The row's icon reads it for the source leading the channel, so the icon and the panel agree. A
- * channel's custom source and a channel the user added on no service read as tracked by nothing, because no login is tracked for a URL the user typed. A source
- * added through Browse is a service's like any variant, so it reads its subject's state.
+ * Reads a source's login: the state its sign-in subject holds. The row's icon reads it for the source the channel's record names while the walk holds that
+ * source, and otherwise for the head of the channel's rank, so the icon and the panel agree. A channel's custom source and a channel the user added on no service
+ * read as tracked by nothing, because no login is tracked for a URL the user typed. A source added through Browse is a service's like any variant, so it reads
+ * its subject's state.
  * @param sourceKey - The source's key.
  * @returns The source's login.
  */
@@ -508,18 +520,9 @@ export function describeSourceLogin(sourceKey: string): SourceLogin {
   return state ? { status: state.status, timestamp: state.timestamp } : { status: "notVerified" };
 }
 
-// What the login panel says of each state.
-const SOURCE_LOGIN_WORDS: Readonly<Record<SourceLogin["status"], string>> = {
-
-  needsLogin: "Needs login",
-  notVerified: "Not yet verified",
-  untracked: "No login tracked",
-  verified: "Verified"
-};
-
 /**
  * Renders one source's row of the login panel. The login of a source whose tag is a sign-in record's id goes through its service, because the server chooses its
- * page, and any other source's through its own URL, because a login by channel key opens the channel's first source, which for a source the list leaves out is
+ * page, and any other source's through its own URL, because a login by channel key opens the channel's first source, which for any source but the first is
  * another service. The button closes the panel, so the login box it opens is not left beneath it, and the box gives the focus back to the row's icon through the
  * panel's opener rather than to a button the panel has hidden.
  * @param options - The row's options.
@@ -530,7 +533,7 @@ const SOURCE_LOGIN_WORDS: Readonly<Record<SourceLogin["status"], string>> = {
 function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAllServiceTags>[number] | undefined; source: SourceEntry }): string {
 
   const { status } = describeSourceLogin(source.key);
-  const stateClass = (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
+  const stateClass = loginStateClass(status);
   const target = getSignIn(source.tag) ? "data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"" + escapeHtml(source.tag) + "\"" :
     "data-click-action=\"" + ACTIONS.startSourceLogin + "\" data-url=\"" + escapeHtml(getResolvedChannel(source.key)?.url ?? "") + "\"";
   const buttonClass = (status === "verified") ? "btn-secondary" : "btn-primary";
@@ -538,13 +541,15 @@ function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAll
 
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
-    "\">" + SOURCE_LOGIN_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
+    "\">" + LOGIN_STATE_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
     " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-click-close-dropdown " + target +
     ">" + ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
 }
 
 /**
- * Renders a channel's login panel: its heading and a row per source, every one of them, because a source the list leaves out is one the user may be logging in for.
+ * Renders a channel's login panel: its heading and a row for each source a tune of the channel can use, the sources its walk holds. The panel is where a person
+ * finds one service's login, so it lists them in an order that stays put: the channel's websites first, then every other source alphabetically by the label it
+ * reads, rather than in the walk's order, which automatic ranking and a recent failure move.
  * @param canonicalKey - The channel's key.
  * @returns The panel's HTML.
  */
@@ -552,10 +557,21 @@ export function generateLoginPanel(canonicalKey: string): string {
 
   const infoByTag = getServiceMeta();
   const name = getResolvedChannel(canonicalKey)?.name ?? canonicalKey;
+  const usable = new Set(readTuneCut(canonicalKey).sources);
+
+  // Each source with its group, read once: the channel's websites ahead of every other source, the label ordering each group.
+  const placed = listChannelSources(canonicalKey).filter((source) => usable.has(source.key)).map((source) => {
+
+    const channel = getResolvedChannel(source.key);
+
+    return { group: ((channel !== undefined) && isChannelWebsite(channel)) ? 0 : 1, source };
+  });
+  const sources = placed.toSorted((a, b) => (a.group - b.group) || a.source.label.localeCompare(b.source.label, undefined, { sensitivity: "base" }))
+    .map(({ source }) => source);
 
   return [
     "<div class=\"source-panel-heading\">Login for " + escapeHtml(name) + "'s Sources</div>",
-    ...listChannelSources(canonicalKey).map((source) => renderSourceLoginRow({ info: infoByTag.get(source.tag), source }))
+    ...sources.map((source) => renderSourceLoginRow({ info: infoByTag.get(source.tag), source }))
   ].join("\n");
 }
 
@@ -650,7 +666,7 @@ export function generateServicesPanel(): string {
 
     // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes. The
     // tab alone carries the automatic login switches too, whether or not a list is saved, and a refused switch puts back its boxes alone while none is.
-    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn, listing, order }),
+    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn, listing, offersLogin: true, order }),
     ...(notSaved ? [
       generateLeaveNotice({ listing, order }),
       "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"

@@ -1739,8 +1739,8 @@ export function readTuneCut(key: string): TuneCut {
  */
 export interface TuneWalk {
 
-  // The head of the channel's rank, which its login icon with no record standing and its Sources sort read, or the key itself when the channel has no eligible
-  // source. Automatic ranking orders the walk alone, so the head stays the source the user ranked first.
+  // The head of the channel's rank, which its Sources sort reads and its login icon reads unless the channel's record names a source the walk holds, or the key
+  // itself when the channel has no eligible source. Automatic ranking orders the walk alone, so the head stays the source the user ranked first.
   readonly first: string;
 
   // Whether automatic ranking ordered the walk: the channel ranks, by its own choice or the Services tab's switch, and its walk holds more than one source to
@@ -1967,9 +1967,9 @@ function rankCut(canonicalKey: string, sources: readonly string[]): readonly str
  * among them, each part keeping its order, so such a source is still tried when nothing else plays and takes its place again once its reason clears. Only a cut
  * of more than one source is ordered, so a channel with no list saved and a variant key, whose cuts hold one source, read no input, and a cut that leaves one
  * source or none to rank stays in the user's order with no input read. The head stays the user's, because a reason is transient and the ranking orders the
- * walk alone, so the login icon with no record standing, the Sources sort, fallback off, a profile override and the playlist's service filter read the source
- * the user ranked. This is the one read of what a tune walks, and a surface that reads a channel's walk and the head of its rank takes them here, so the head
- * is the one the walk came from. Nothing on the path logs, because it runs for every row and every tune.
+ * walk alone, so the login icon unless the channel's record names a source the walk holds, the Sources sort, fallback off, a profile override and the playlist's
+ * service filter read the source the user ranked. This is the one read of what a tune walks, and a surface that reads a channel's walk and the head of its rank
+ * takes them here, so the head is the one the walk came from. Nothing on the path logs, because it runs for every row and every tune.
  * @param key - The canonical channel key or a variant key.
  * @returns The head of the rank, whether the walk was ranked, and the walk.
  */

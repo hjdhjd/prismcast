@@ -89,8 +89,8 @@ const ownOrderMessage = (count: number): string => (count === 1) ? "1 channel ha
  */
 export function registerServiceRoutes(app: Express): void {
 
-  // GET /config/channels/:key/login-panel - The login panel the channel's row opens, one row per source. It holds each source's login as it stands at this request, so
-  // the answer is never stored: a cache answering a later open would say a source needs a login the user has since made.
+  // GET /config/channels/:key/login-panel - The login panel the channel's row opens, one row per source a tune can use. It holds each source's login as it
+  // stands at this request, so the answer is never stored: a cache answering a later open would say a source needs a login the user has since made.
   app.get("/config/channels/:key/login-panel", route("load channel login panel", (req: Request, res: Response): void => {
 
     const canonicalKey = getCanonicalKey((req.params as { key?: string }).key?.trim() ?? "");

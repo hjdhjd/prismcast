@@ -3058,6 +3058,32 @@ describe("the automatic login switches", () => {
       });
     });
 
+  test("a row's login button stands through the panel a save places, so a color the status stream wrote stays, and a focused one keeps the focus", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    // Hulu's login button as a script expression, and its place, which the row carries.
+    const loginButton = "document.querySelector('.service-row[data-tag=\"hulu\"] [data-service-login] button')";
+    const loginPlace = "document.querySelector('.service-row[data-tag=\"hulu\"] [data-service-login]')";
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      holdRequests(ctx, [LOGIN]);
+      setLogin(ctx, "hulu", true);
+
+      // The mark stands for a color the status stream wrote after the panel the save brings was rendered, which the new panel would otherwise paint over.
+      ctx.evaluate(loginPlace + ".setAttribute('data-stream-written', '');");
+      ctx.evaluate(loginButton + ".focus();");
+      markPanel(ctx);
+      await releaseHeld(ctx, LOGIN);
+
+      assert.equal(panelStands(ctx), false, "precondition: the switch's answer places a new panel");
+      assert.equal(ctx.evaluate(loginPlace + ".hasAttribute('data-stream-written')"), true, "Hulu's row keeps the button the stream wrote");
+      assert.equal(ctx.evaluate("document.activeElement === " + loginButton), true, "and the focus stays on it");
+    });
+  });
+
   /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why: in
    * its own sentence, or in the switch's own words when it carries none. A request that fails reads the panel afresh, in the row after these.
    */
