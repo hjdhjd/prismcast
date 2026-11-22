@@ -723,7 +723,7 @@ describe("getCaptureExtension", () => {
     try {
 
       assert.equal(getCaptureExtension(double.browser), capture, "the launch's own capture answers for its browser");
-      assert.throws(() => getCaptureExtension({} as Browser), { constructor: Error, message: CAPTURE_EXTENSION_ABSENT_MESSAGE },
+      assert.throws(() => getCaptureExtension({} as unknown as Browser), { constructor: Error, message: CAPTURE_EXTENSION_ABSENT_MESSAGE },
         "a browser no launch registered has no capture extension");
     } finally {
 

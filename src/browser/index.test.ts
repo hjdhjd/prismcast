@@ -1497,7 +1497,7 @@ function makeWindowWorld(): WindowWorld {
  * @param browser - The browser double to report them through. Defaults to a fresh one; a row that needs the published browser hands that in.
  * @returns The browser double.
  */
-function makeTopologyBrowser(stubs: WindowPageStub[], browser = {} as Browser): Browser {
+function makeTopologyBrowser(stubs: WindowPageStub[], browser = {} as unknown as Browser): Browser {
 
   (browser as unknown as { pages: () => Promise<Page[]> }).pages = async (): Promise<Page[]> => stubs.map((stub) => stub.page);
 

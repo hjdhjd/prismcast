@@ -19,7 +19,7 @@ import type { Nullable } from "../types/index.ts";
  * @param emitter - The emitter to listen on. Defaults to process. Tests pass a controlled emitter to avoid runner conflicts.
  * @returns A cleanup function that detaches the handler and throws an AggregateError if any rejection was captured.
  */
-export function assertNoUnhandledRejections(emitter: EventEmitter = process): () => void {
+export function assertNoUnhandledRejections(emitter: Pick<EventEmitter, "off" | "on"> = process): () => void {
 
   const captured: { promise: Promise<unknown>; reason: unknown }[] = [];
 

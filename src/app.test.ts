@@ -717,7 +717,7 @@ describe("elapsedMillis", () => {
   test("renders an empty string for a request that carries no start stamp", () => {
 
     // A request that never passed the stamping middleware has no time to report, and an empty rendering leaves the log line's shape intact.
-    assert.equal(elapsedMillis({} as IncomingMessage), "");
+    assert.equal(elapsedMillis({} as unknown as IncomingMessage), "");
   });
 
   test("renders three decimal places for a stamped request, matching morgan's own timing shape", () => {
@@ -725,7 +725,7 @@ describe("elapsedMillis", () => {
     /* The stamp and the rendering are asserted together because they are one mechanism: stampRequestStart writes the monotonic start and elapsedMillis reads it.
      * The value itself is timing-dependent, so the assertions are on the shape and on it being a real non-negative reading rather than on a fixed number.
      */
-    const request = {} as IncomingMessage;
+    const request = {} as unknown as IncomingMessage;
 
     let nextCalls = 0;
 

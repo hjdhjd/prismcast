@@ -195,10 +195,10 @@ export function makeReqRes(input: MakeReqResInput = {}): MakeReqResResult {
   const write = mock.fn((): boolean => true);
 
   // status() returns res so handlers can chain res.status(N).json({...}); the remaining spies return undefined, including sendStatus, which callers invoke as a
-  // terminal res.sendStatus(N) that needs no return value. We declare status after res so its body can close over res by name. The direct "as Response" cast
-  // on res is a deliberate escape hatch: most spies return undefined instead of chaining, and only status() reconstructs the res.status(N).json(...) chain
+  // terminal res.sendStatus(N) that needs no return value. We declare status after res so its body can close over res by name. The "as unknown as Response"
+  // cast on res is a deliberate escape hatch: most spies return undefined instead of chaining, and only status() reconstructs the res.status(N).json(...) chain
   // tests actually rely on.
-  const res = { headersSent: false } as Response;
+  const res = { headersSent: false } as unknown as Response;
   const status = mock.fn((): Response => res);
 
   Object.assign(res, { end, flushHeaders, json, send, sendStatus, setHeader, status, write });

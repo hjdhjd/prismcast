@@ -80,7 +80,7 @@ function makeFakeCapture(): FakeCapture {
 
     // The refusal's diagnostic reads the windows through the extension, so the double answers that read with the ordinary one: tab 42 in a window that reports
     // itself presented.
-    capture: { browser: {} as Browser, extension: { evaluate: async (): Promise<unknown> => [{ id: 7, state: "normal", tabs: [42] }] }, server: {} } as unknown as
+    capture: { browser: {}, extension: { evaluate: async (): Promise<unknown> => [{ id: 7, state: "normal", tabs: [42] }] }, server: {} } as unknown as
       CaptureBrowser,
     identifications: [],
     starts: [],
