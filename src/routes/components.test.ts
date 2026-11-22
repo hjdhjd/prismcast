@@ -171,7 +171,7 @@ describe("generateBadge", () => {
     assert.doesNotMatch(generateBadge("Restart", { variant: "restart" }), /title=/, "a badge without a title carries no title attribute");
   });
 
-  test("emits the class, the click action, the title, then each data attribute in its own order, a data value escaped", () => {
+  test("a badge with a click action is a button: the class, the click action, the title, its type, then each data attribute in its own order, escaped", () => {
 
     const html = generateBadge("news", {
 
@@ -182,8 +182,8 @@ describe("generateBadge", () => {
       variant: "tag"
     });
 
-    assert.equal(html, "<span class=\"badge badge-tag tag-editable\" data-click-action=\"start-tag-rename\" title=\"Click to rename\" " +
-      "data-tag-name=\"say &quot;hi&quot;\" data-zeta=\"z\">news</span>");
+    assert.equal(html, "<button class=\"badge badge-tag tag-editable\" data-click-action=\"start-tag-rename\" title=\"Click to rename\" type=\"button\" " +
+      "data-tag-name=\"say &quot;hi&quot;\" data-zeta=\"z\">news</button>");
   });
 });
 

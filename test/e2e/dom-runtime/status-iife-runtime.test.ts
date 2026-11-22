@@ -207,6 +207,18 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
     assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').classList.contains('show')"), true, "the handler opened the menu");
   });
 
+  test("the login alert's menu, which opens in place beside its badge, stays open through Escape", async () => {
+
+    // The shared keys serve only the menus toggleDropdown places at the end of the page. A header menu opens in place, where Tab reaches it, so Escape leaves it be.
+    await using ctx = await setupStatusIifeRuntime();
+
+    ctx.evaluate("document.getElementById('login-alert-badge').textContent = " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]).badge));
+    ctx.evaluate("document.getElementById('login-alert-badge').focus(); window.toggleLoginAlert();");
+    ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+
+    assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').classList.contains('show')"), true, "Escape leaves the menu open");
+  });
+
   test("window.toggleStreamDetails invokes the underlying handler without infinite recursion", async () => {
 
     /* Same trampoline pattern as toggleStreamPopover, same shadow-the-global risk. The test asserts the rule for the sibling trampoline so a future refactor
@@ -218,6 +230,24 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
 
     // Unknown id is fine - the underlying renderStreamsTable iterates the (empty) streamData and no-ops without consulting the id.
     assert.doesNotThrow(() => ctx.evaluate("window.toggleStreamDetails('nonexistent-id')"), "toggleStreamDetails must not throw on an unknown id");
+  });
+
+  test("a stream's focused button opens the stream's details once at Enter and the click a browser makes of it, and keeps the focus", async () => {
+
+    /* A browser turns Enter on a focused button into a click on it. The keydown meets no keydown action, and the click reaches the row's action once through
+     * the dispatcher, whose registration reads the row's stream id through Number, so the stream carries a numeric id as the server's do. The rebuild then
+     * hands the focus to the stream's new button.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const button = "document.querySelector('.stream-row[data-stream-id=\"7\"] .stream-details-toggle')";
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("7", { id: 7 }) + ")");
+    ctx.evaluate(button + ".focus();");
+    ctx.evaluate(button + ".dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }));");
+    ctx.evaluate(button + ".click();");
+
+    assert.deepEqual(ctx.evaluateJson("({ details: document.querySelectorAll('.stream-details[data-id=\"7\"]').length, expanded: " + button +
+      ".getAttribute('aria-expanded'), focused: document.activeElement === " + button + " })"), { details: 1, expanded: "true", focused: true });
   });
 
   test("window.copyOverviewPlaylistUrl invokes the underlying handler without infinite recursion", async () => {

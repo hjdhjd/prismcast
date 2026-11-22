@@ -510,20 +510,15 @@ export function generateConfigSubtabScript(): string {
     "    const header = section.querySelector('.section-header');",
     "    const content = section.querySelector('.section-content');",
     "    if(!header || !content) return;",
-    "    const isExpanded = content.classList.contains('expanded');",
-    "    if(isExpanded) {",
-    "      content.classList.remove('expanded');",
-    "      header.classList.remove('expanded');",
-    "    } else {",
-    "      content.classList.add('expanded');",
-    "      header.classList.add('expanded');",
-    "    }",
+    "    const open = !content.classList.contains('expanded');",
+    "    setDisclosure(content, 'expanded', header, open);",
     "    const expanded = readAdvancedSectionState();",
-    "    expanded[sectionId] = !isExpanded;",
+    "    expanded[sectionId] = open;",
     "    safeStorageSet('prismcast-advanced-sections', JSON.stringify(expanded));",
     "  };",
 
-    // Initialize section expansion state from localStorage on page load.
+    // Open each section the stored state holds open on page load. A section stored closed is passed over rather than closed, so one the server opened for a pending
+    // setting stays open.
     "  function initSections() {",
     "    for(const [ sectionId, isExpanded ] of Object.entries(readAdvancedSectionState())) {",
     "      if(!isExpanded) continue;",
@@ -532,8 +527,7 @@ export function generateConfigSubtabScript(): string {
     "      const header = section.querySelector('.section-header');",
     "      const content = section.querySelector('.section-content');",
     "      if(header && content) {",
-    "        header.classList.add('expanded');",
-    "        content.classList.add('expanded');",
+    "        setDisclosure(content, 'expanded', header, true);",
     "      }",
     "    }",
     "  }",
@@ -1137,9 +1131,10 @@ export function generateConfigSubtabScript(): string {
 
     /* Close a channel's editor: the form leaves the shell, the dialog closes, and the update the row held while the editor was open applies, followed by the patch of
      * the save or revert that closed it. A load in flight for the row is dropped, so its answer places no form, and marked closed first, so a save waiting on it sends
-     * nothing, even once a new Edit has opened the form again under a load of its own. A dialog holding the focus gives it to the control that opened the editor,
-     * found last because the held update and the patch each rebuild the display row. A focus on the page's body counts as the dialog's, because a click on a button
-     * focuses nothing in some browsers, as does one on the discard question above it, which closes with it, and a focus on a control outside the dialog stays there.
+     * nothing, even once a new Edit has opened the form again under a load of its own. A dialog holding the focus gives it to the control that opened the editor
+     * through channelTable.focusRowControl, last because the held update and the patch each rebuild the display row, so the page follows the control and a
+     * rebuilt row the stylesheet hides hands it to its nearest shown neighbor's. A focus on the page's body counts as the dialog's, because a click on a button focuses
+     * nothing in some browsers, as does one on the discard question above it, which closes with it, and a focus on a control outside the dialog stays there.
      */
     "  window.hideEditForm = (key, patch) => {",
     "    const active = document.activeElement;",
@@ -1150,7 +1145,7 @@ export function generateConfigSubtabScript(): string {
     "    editFormLoads.delete(key);",
     "    channelTable.releaseRow(key);",
     "    if(patch) channelTable.applyPatch(patch);",
-    "    if(focused) document.getElementById('display-row-' + key)?.querySelector(editorOpener)?.focus();",
+    "    if(focused) channelTable.focusRowControl(key, editorOpener);",
     "  };",
 
     /* The dialog's X, which its Escape clicks. A stray press of a key or a corner should lose no typing, so a changed editor asks first, and Cancel, which says what it
@@ -1227,6 +1222,16 @@ export function generateConfigSubtabScript(): string {
     "    if(!wasActive && advancedToggle) setAdvancedFields(advancedToggle, true);",
     "  };",
 
+    // Show the add form as the Manage Channels menu's Add Channel does. A key's choice, a click whose detail reads 0, gives the form's first control that is neither
+    // hidden nor disabled the focus, scrolling the form into view, and lands after the item's close has given the focus to the Manage Channels button. A mouse's
+    // choice moves no focus.
+    "  function showAddChannelForm(event) {",
+    "    const addForm = document.getElementById('add-channel-form');",
+    "    addForm.style.display = 'block';",
+    "    if(event.detail !== 0) return;",
+    "    Array.from(addForm.querySelector('form').elements).find((control) => (control.type !== 'hidden') && !control.disabled)?.focus({ preventScroll: false });",
+    "  }",
+
     // Hide the add form as its Cancel and its Escape do, leaving what it holds for its next open. A form that held the focus gives it to the Manage Channels
     // button, whose menu opens the form, as the channel editor gives it to the control that opened it.
     "  function hideAddChannelForm() {",
@@ -1249,10 +1254,10 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Open or close the add form's advanced fields section, its toggle's label following. The toggle's click flips the section through this, and a service pill opens it
-    // through this.
+    // Open or close the add form's advanced fields section, its toggle's label and aria-expanded following. The toggle's click flips the section through this, and a
+    // service pill opens it through this.
     "  function setAdvancedFields(toggle, open) {",
-    "    document.getElementById(toggle.dataset.advancedId)?.classList.toggle('show', open);",
+    "    setDisclosure(document.getElementById(toggle.dataset.advancedId), 'show', toggle, open);",
     "    toggle.textContent = open ? 'Hide Advanced Options' : 'Show Advanced Options';",
     "  }",
 
@@ -1270,11 +1275,14 @@ export function generateConfigSubtabScript(): string {
     "    ref.style.display = isOpen ? 'none' : 'block';",
     "  };",
 
-    // Inline cell editing for channel number and station ID. Clicking an editable cell replaces its content with an input, a number input for the channel number
-    // and a text input for the station ID. Enter or blur PATCHes the channel record at /config/channels/:key with a typed partial update. Escape cancels and
-    // restores the original value. The cell's data attributes carry the field name, channel key, and current value so one handler serves the channel number and
-    // station ID cells alike. Every way the input closes - Escape, an unchanged value, a failed save and a saved one after its patch applies - goes through
-    // closeCell, which restores the cell and releases the update its row held while the input was open, so a saved value lands in the release's one rebuild.
+    /* Inline cell editing for channel number and station ID. Clicking an editable cell, or pressing its button, replaces its content with an input, a number input
+     * for the channel number and a text input for the station ID. Enter or blur PATCHes the channel record at /config/channels/:key with a typed partial update.
+     * Escape cancels and restores the original value, and marks the editor saving first, so a blur the input's removal fires saves nothing. The cell's data
+     * attributes carry the field name, channel key, and current value so one handler serves the channel number and station ID cells alike. Every way the input
+     * closes - Escape, an unchanged value, a failed save and a saved one after its patch applies - goes through closeCell, which restores the cell and releases the
+     * update its row held while the input was open, so a saved value lands in the release's one rebuild. An input holding the focus as it closes, as Enter and
+     * Escape leave it, hands the focus to the cell's button in the row the release leaves, and a blur, which moved the focus on purpose, leaves it where it went.
+     */
     "  window.startInlineEdit = (td) => {",
     "    if(td.querySelector('input.inline-edit')) return;",
     "    const field = td.getAttribute('data-field');",
@@ -1291,8 +1299,10 @@ export function generateConfigSubtabScript(): string {
     "    input.select();",
     "    let saving = false;",
     "    function closeCell() {",
+    "      const focused = td.contains(document.activeElement);",
     "      td.innerHTML = original;",
     "      channelTable.releaseRow(key);",
+    "      if(focused) channelTable.focusRowControl(key, '[data-field=\"' + field + '\"] .editable-cell-button');",
     "    }",
     "    async function save() {",
     "      if(saving) return;",
@@ -1326,15 +1336,15 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "    input.addEventListener('keydown', (e) => {",
     "      if(e.key === 'Enter') { e.preventDefault(); save(); }",
-    "      else if(e.key === 'Escape') { closeCell(); }",
+    "      else if(e.key === 'Escape') { saving = true; closeCell(); }",
     "    });",
     "    input.addEventListener('blur', () => { if(!saving) save(); });",
     "  };",
 
     /* Toggle HDHR lineup inclusion for a channel via inline checkbox. Uses the inline-edit endpoint with hdhrEnabled field. A save that lands renders the row
-     * again from the server's answer. A save the server refuses, or one whose request fails, shows why and sets the box, while it is still the row's, to the
-     * state the row was last rendered with, the one the server last accepted, so overlapping saves end in step with the server. A box a newer render has taken
-     * out of the page is left alone, because that render already shows the server's state.
+     * again from the server's answer, a box holding the focus handing it to the rebuilt row's box. A save the server refuses, or one whose request fails, shows
+     * why and sets the box, while it is still the row's, to the state the row was last rendered with, the one the server last accepted, so overlapping saves end
+     * in step with the server. A box a newer render has taken out of the page is left alone, because that render already shows the server's state.
      */
     "  window.toggleHdhr = async (checkbox) => {",
     "    const key = checkbox.getAttribute('data-key');",
@@ -1449,7 +1459,11 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Toggle a single predefined channel's enabled/disabled state.
+    /* Toggle a single predefined channel's enabled/disabled state. The answer's patch rebuilds the row with the other button in the toggle's place, so a toggle
+     * holding the focus as a success lands hands it to the rebuilt row's toggle, Enable for Disable or the reverse. A Disable whose row Show disabled then hides
+     * hands it to the toggle of the nearest shown row after it that holds one, else of the nearest before it, passing over a user channel's row, which holds
+     * none, and with neither, nothing moves. A refused or failed toggle moves no focus.
+     */
     "  window.togglePredefinedChannel = async (key, enable) => {",
     "    try {",
     "      const res = await fetch('/config/channels/toggle-predefined', {",
@@ -1529,12 +1543,9 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Bulk toggle HDHR lineup inclusion for all visible channels. The tri-state checkbox calls this on click: from checked (all enabled) it disables all; from
-    // unchecked or indeterminate it enables all.
-    "  window.bulkToggleHdhr = async () => {",
-    "    const toggle = document.getElementById('hdhr-bulk-toggle');",
-    "    if(!toggle) return;",
-    "    const enable = !toggle.checked;",
+    // Bulk toggle HDHR lineup inclusion for all visible channels once the user confirms: enable true includes all, false excludes all. The tri-state checkbox in
+    // Quick Actions passes the state its box shows after the press, so a press from checked excludes all and one from unchecked or partial includes all.
+    "  window.bulkToggleHdhr = async (enable) => {",
     "    const msg = enable ? 'Include all visible channels in the HDHomeRun/Plex lineup?' : 'Exclude all visible channels from the HDHomeRun/Plex lineup?';",
     "    if(!confirm(msg)) return;",
     "    try {",
@@ -1557,8 +1568,8 @@ export function generateConfigSubtabScript(): string {
     "  };",
 
     // Bulk add or remove a tag on all visible channels. The add parameter controls the direction: true adds the tag, false removes it. The tristate checkbox in
-    // Quick Actions calls this on click - from checked (all have tag) it removes; from unchecked or indeterminate it adds. Uses applyTagResponse (defined in
-    // channels.ts, exposed on window) to update the tag manager modal, filter dropdown, and channel table in one call.
+    // Quick Actions passes the state its box shows after the press - from checked (all have tag) it removes; from unchecked or indeterminate it adds. Uses
+    // applyTagResponse (defined in channels.ts, exposed on window) to update the tag manager modal, filter dropdown, and channel table in one call.
     "  window.bulkToggleTag = async (tag, add) => {",
     "    try {",
     "      const res = await fetch('/config/channels/bulk-tags', {",
@@ -1578,9 +1589,30 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
+    /* Run a Quick Actions toggle's action toward the direction its box shows, holding each toggle to one request at a time. The direction a press asks for is
+     * recorded against its box while the request runs, and a press on a box with a record sets the box back to that direction and sends nothing, so a second press
+     * during the wait never sends the opposite. The record goes as the request settles, whatever the outcome, and the box is then drawn from its count. The box is
+     * never disabled for the wait, because disabling a focused box can drop the keyboard's focus.
+     */
+    "  const bulkToggleRequests = new Map();",
+    "  async function runBulkToggle(box, action) {",
+    "    if(bulkToggleRequests.has(box)) {",
+    "      box.checked = bulkToggleRequests.get(box);",
+    "      box.indeterminate = false;",
+    "      return;",
+    "    }",
+    "    const on = box.checked;",
+    "    bulkToggleRequests.set(box, on);",
+    "    try {",
+    "      await action(on);",
+    "    } finally {",
+    "      bulkToggleRequests.delete(box);",
+    "      channelTable.drawBulkToggle(box);",
+    "    }",
+    "  }",
+
     // Inline tag edit portal - a single shared dropdown element repositioned per cell. Checkbox state is populated from the cell's data-tags attribute
-    // before toggleDropdown is invoked (see window.toggleInlineTagDropdown below), and the before-close hook saves pending changes whenever the
-    // dropdown closes (click-outside, scroll, resize, or next toggle).
+    // before toggleDropdown is invoked (see window.toggleInlineTagDropdown below), and the before-close hook, which runs on every close, saves pending changes.
     "  let activeTagDropdown = null;",
     "  let tagPortal = null;",
 
@@ -1589,9 +1621,13 @@ export function generateConfigSubtabScript(): string {
     "    return tagPortal;",
     "  }",
 
-    // We save the inline tag dropdown's edits in this before-close hook. Every checkbox toggle is batched into a single PATCH when the dropdown closes,
-    // and comparing the sorted tag list against the sorted list captured at open skips the request when the toggles net out to no change. The request is
-    // tracked as its row's save in flight, so an Edit on the row opens on the rows its patch renders.
+    /* We save the inline tag dropdown's edits in this before-close hook. Every checkbox toggle is batched into a single PATCH when the dropdown closes,
+     * and comparing the sorted tag list against the sorted list captured at open skips the request when the toggles net out to no change. The request is
+     * tracked as its row's save in flight, so an Edit on the row opens on the rows its patch renders. The patch rebuilds the row, so the focus the cell's button
+     * holds as the answer lands, where the close hands back a focus the dropdown held, goes to the rebuilt row's button, or a neighbor row's when the tag filter
+     * hides the rebuilt row. It is read when the answer lands rather than as the hook starts, because the close hands the focus back only after its hooks run.
+     */
+    "  const tagsButton = '.col-tags .editable-cell-button';",
     "  async function saveTagDropdownIfChanged() {",
     "    if(!activeTagDropdown) return;",
     "    const portal = getTagPortal();",
@@ -1624,16 +1660,18 @@ export function generateConfigSubtabScript(): string {
     "    });",
     "  }",
 
-    // Register the batch-save hook so all close paths (click-outside, scroll, resize, next toggle) trigger save.
+    // Register the batch-save hook, which runs on every close, so whatever closes the dropdown saves its changes.
     "  dropdowns.addHook(saveTagDropdownIfChanged);",
 
-    "  window.toggleInlineTagDropdown = (td) => {",
+    "  window.toggleInlineTagDropdown = (td, event) => {",
     "    const portal = getTagPortal();",
     "    if(!portal) return;",
     "    const isOpen = activeTagDropdown && (activeTagDropdown.td === td);",
     "    dropdowns.close();",
     "    if(isOpen) return;",
-    // Populate checkbox state from the cell's data-tags attribute, then toggle the dropdown with the shared portal positioning.
+    // Populate checkbox state from the cell's data-tags attribute, then toggle the dropdown with the shared portal positioning. The press is handed on, so a key's
+    // open gives the dropdown's first box the focus, and the dropdown's close hands the focus back to the cell's button the row holds as it closes.
+    "    const key = td.getAttribute('data-key');",
     "    const currentTags = (td.getAttribute('data-tags') || '').split(',').filter((t) => t.length > 0);",
     "    const tagSet = {};",
     "    for(const currentTag of currentTags) tagSet[currentTag] = true;",
@@ -1641,8 +1679,8 @@ export function generateConfigSubtabScript(): string {
     "    for(const checkbox of checkboxes) {",
     "      checkbox.checked = !!tagSet[checkbox.getAttribute('data-tag')];",
     "    }",
-    "    toggleDropdown(td, { menu: portal });",
-    "    activeTagDropdown = { key: td.getAttribute('data-key'), original: currentTags.toSorted().join(','), td };",
+    "    toggleDropdown(td, { event, menu: portal, opener: () => channelTable.rowControl(key, tagsButton) });",
+    "    activeTagDropdown = { key, original: currentTags.toSorted().join(','), td };",
     "  };",
 
     /* The Log in and Channel health panels, one shared dropdown a row's icon opens. It sits on the body rather than in the row, so a patch rebuilding the row while it is
@@ -1659,11 +1697,14 @@ export function generateConfigSubtabScript(): string {
     "    const isOpen = shownSourcePanel && (shownSourcePanel.key === key) && (shownSourcePanel.view === view);",
     "    dropdowns.close();",
     "    if(isOpen) return;",
+
+    // The panel takes no event, because each view places its own focus on every open, and its opener finds the row's icon anew, because a rebuild can put a new
+    // icon in the place of the one that opened it.
     "    toggleDropdown(btn, { menu: panel, onOpen: () => {",
-    "      shownSourcePanel = { btn, key, view };",
+    "      shownSourcePanel = { box: btn.getBoundingClientRect(), key, view };",
     "      panel.setAttribute('aria-label', btn.getAttribute('aria-label'));",
     "      fill(panel, shownSourcePanel);",
-    "    } });",
+    "    }, opener: () => channelTable.rowControl(key, '.btn-icon-' + view) });",
     "  }",
 
     // The health view is the row's own sentence and the way to the channel's sources.
@@ -1688,8 +1729,11 @@ export function generateConfigSubtabScript(): string {
     "    });",
     "  };",
 
-    // The panel was positioned while empty, so a landing positions it again, unless a rebuild took the icon off the page, where it would measure as zero. The focus goes
-    // into the panel so a keyboard reaches its buttons, which sit at the end of the body rather than beside the icon.
+    // The panel was positioned while empty, so every landing positions it again against the box its icon had as the panel opened, which the record keeps, and the
+    // panel grows where it was drawn whatever a rebuild has done to the row or its icon while the answer was out. A scroll of the page or a resize closes the panel,
+    // so while it is open that box still marks the place in the window it was drawn against. positionPortal reads its anchor only through getBoundingClientRect, so
+    // an object answering the kept box stands in for the icon. The focus goes into the panel so a keyboard reaches its buttons, which sit at the end of the body
+    // rather than beside the icon.
     "  async function loadLoginPanel(panel, shown) {",
     "    try {",
     "      const res = await fetch('/config/channels/' + encodeURIComponent(shown.key) + '/login-panel');",
@@ -1702,7 +1746,7 @@ export function generateConfigSubtabScript(): string {
     "      }",
     "      panel.querySelector('.source-panel-login').innerHTML = result.panelHtml;",
     "      processServiceDisplays();",
-    "      if(shown.btn.isConnected) positionPortal(panel, shown.btn);",
+    "      positionPortal(panel, { getBoundingClientRect: () => shown.box });",
     "      panel.querySelector('.source-panel-login button')?.focus({ preventScroll: true });",
     "    } catch(err) {",
     "      console.error('The login panel failed to load.', err);",
@@ -1710,20 +1754,6 @@ export function generateConfigSubtabScript(): string {
     "      dropdowns.close();",
     "      showToast('Failed to load the login panel: ' + err.message, 'error');",
     "    }",
-    "  }",
-
-    // Escape closes the panel and gives the focus back to the row's icon, found anew because a rebuild may have replaced the one that opened it.
-    "  document.addEventListener('keydown', (event) => {",
-    "    if((event.key !== 'Escape') || !shownSourcePanel || event.isComposing || event.defaultPrevented) return;",
-    "    const { key, view } = shownSourcePanel;",
-    "    dropdowns.close();",
-    "    document.getElementById('display-row-' + key)?.querySelector('.btn-icon-' + view)?.focus();",
-    "  });",
-
-    // A panel's Log in has closed its panel by the time its action runs, and a hidden button cannot take the focus back, so the row's icon opens the login box in its
-    // place.
-    "  function loginOpener(target) {",
-    "    return (target.dataset.channelKey && document.getElementById('display-row-' + target.dataset.channelKey)?.querySelector('.btn-icon-login')) || target;",
     "  }",
 
     // Collect checked tag checkboxes into the hidden tags input for form submission. Called when any tag checkbox changes in the channel edit form.
@@ -2586,25 +2616,9 @@ export function generateConfigSubtabScript(): string {
     "      if(checkbox) checkbox.checked = true;",
     "    }",
 
-    // Set indeterminate state on scope toggle checkboxes. HTML has no indeterminate attribute - it must be set via JS on page load. The enabled and total values
-    // are read from data attributes on the quick-action-count span, not from the display text - this decouples checkbox state from the text format.
-    "    const scopeSpans = document.querySelectorAll('.quick-action-count[data-enabled][data-total]');",
-    "    for(const span of scopeSpans) {",
-    "      const enabled = parseInt(span.getAttribute('data-enabled'), 10);",
-    "      const total = parseInt(span.getAttribute('data-total'), 10);",
-    "      if((total > 0) && (enabled > 0) && (enabled < total)) {",
-    "        const cb = document.querySelector('.scope-toggle[data-scope=\"' + span.getAttribute('data-scope') + '\"]');",
-    "        if(cb) cb.indeterminate = true;",
-    "      }",
-    "    }",
-
-    // Set indeterminate state on the HDHR bulk toggle if data-indeterminate is present.
-    "    const hdhrToggle = document.getElementById('hdhr-bulk-toggle');",
-    "    if(hdhrToggle && (hdhrToggle.getAttribute('data-indeterminate') === 'true')) hdhrToggle.indeterminate = true;",
-
-    // Set indeterminate state on tag bulk toggle checkboxes. Same pattern as HDHR - HTML has no indeterminate attribute, so JS must set it on page load.
-    "    const tagToggles = document.querySelectorAll('.tag-bulk-toggle[data-indeterminate=\"true\"]');",
-    "    for(const tagToggle of tagToggles) tagToggle.indeterminate = true;",
+    // Draw every Quick Actions toggle's box from its count. HTML has no attribute for a partial box, so the page draws each box once it loads, by the rule every
+    // other writer of a box draws by, and reads the numbers the count carries rather than its text.
+    "    for(const box of document.querySelectorAll('.scope-toggle, #hdhr-bulk-toggle, .tag-bulk-toggle')) channelTable.drawBulkToggle(box);",
 
     "    const addUrlInput = document.getElementById('add-url');",
     "    if(addUrlInput) {",
@@ -2636,7 +2650,7 @@ export function generateConfigSubtabScript(): string {
     "              const names = matches.map((m) => '<strong>' + escapeHtml(m.name) + '</strong> (' + m.serviceCount + ' source' +",
     "                ((m.serviceCount === 1) ? '' : 's') + ')');",
     "              predefinedHint.innerHTML = names.join(', ') + ' available as ' + ((matches.length === 1) ? 'a predefined channel' : 'predefined channels') +",
-    "                '. <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\">Browse predefined channels</a>';",
+    "                '. <a href=\"#\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" data-click-prevent-default>Browse predefined channels</a>';",
     "              predefinedHint.style.display = '';",
     "            } else {",
     "              predefinedHint.style.display = 'none';",
@@ -2853,13 +2867,14 @@ export function generateConfigSubtabScript(): string {
      */
     "  window.registerAction('" + ACTIONS.addCustomSource + "', (target) => addCustomSource(target));",
     "  window.registerAction('" + ACTIONS.autoNumberChannels + "', () => autoNumberChannels());",
-    "  window.registerAction('" + ACTIONS.bulkToggleHdhr + "', () => bulkToggleHdhr());",
-    "  window.registerAction('" + ACTIONS.bulkTogglePredefined + "', (target) => {",
-    "    bulkTogglePredefined(!target.querySelector('input').checked, target.dataset.scope);",
-    "  });",
-    "  window.registerAction('" + ACTIONS.bulkToggleTag + "', (target) => {",
-    "    bulkToggleTag(target.dataset.tagName, !target.querySelector('input').checked);",
-    "  });",
+
+    // A Quick Actions toggle answers its box's change, which a press on the box, on its row and Space each give with the box already flipped, so runBulkToggle runs
+    // its action toward the state the box shows, one request at a time. Once the request settles, whatever the outcome, the box is drawn from its count, which
+    // stands as the last applied patch left it: a success that changed a channel carries a patch, and a success with nothing to change, a refusal, a failed request
+    // and a declined question carry none.
+    "  window.registerAction('" + ACTIONS.bulkToggleHdhr + "', (target) => runBulkToggle(target, (on) => bulkToggleHdhr(on)));",
+    "  window.registerAction('" + ACTIONS.bulkTogglePredefined + "', (target) => runBulkToggle(target, (on) => bulkTogglePredefined(on, target.dataset.scope)));",
+    "  window.registerAction('" + ACTIONS.bulkToggleTag + "', (target) => runBulkToggle(target, (on) => bulkToggleTag(target.dataset.tag, on)));",
     "  window.registerAction('" + ACTIONS.cancelPendingRestart + "', () => cancelPendingRestart());",
     "  window.registerAction('" + ACTIONS.checkForUpdates + "', () => checkForUpdates());",
     "  window.registerAction('" + ACTIONS.closeChangelogModal + "', () => closeChangelogModal());",
@@ -2911,11 +2926,11 @@ export function generateConfigSubtabScript(): string {
     "  });",
     "  window.registerAction('" + ACTIONS.saveServicesPrompt + "', () => saveServicesPrompt());",
     "  window.registerAction('" + ACTIONS.selectServicePill + "', (target) => selectServicePill(target));",
-    "  window.registerAction('" + ACTIONS.showAddChannelForm + "', () => { document.getElementById('add-channel-form').style.display = 'block'; });",
+    "  window.registerAction('" + ACTIONS.showAddChannelForm + "', (target, event) => showAddChannelForm(event));",
     "  window.registerAction('" + ACTIONS.showEditForm + "', (target) => showEditForm(target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.startInlineEdit + "', (target) => startInlineEdit(target));",
-    "  window.registerAction('" + ACTIONS.startServiceLogin + "', (target) => login.startForService(target.dataset.service, loginOpener(target)));",
-    "  window.registerAction('" + ACTIONS.startSourceLogin + "', (target) => login.startForUrl(target.dataset.url, loginOpener(target)));",
+    "  window.registerAction('" + ACTIONS.startServiceLogin + "', (target) => login.startForService(target.dataset.service, dropdowns.openerOf(target)));",
+    "  window.registerAction('" + ACTIONS.startSourceLogin + "', (target) => login.startForUrl(target.dataset.url, dropdowns.openerOf(target)));",
     "  window.registerAction('" + ACTIONS.startUpgrade + "', () => startUpgrade());",
     "  window.registerAction('" + ACTIONS.submitChannelFormAdd + "', (target, event) => submitChannelForm(event, 'add'));",
     "  window.registerAction('" + ACTIONS.submitChannelFormEdit + "', (target, event) => submitChannelForm(event, 'edit'));",
@@ -2927,9 +2942,11 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.toggleChannelHealthPanel + "', (target) => toggleChannelHealthPanel(target));",
     "  window.registerAction('" + ACTIONS.toggleChannelLoginPanel + "', (target) => toggleChannelLoginPanel(target));",
     "  window.registerAction('" + ACTIONS.toggleColumn + "', (target) => toggleColumn(target));",
+    "  window.registerAction('" + ACTIONS.toggleCopyMenu + "', (target, event) => toggleDropdown(target, { event, " +
+    "opener: () => channelTable.rowControl(target.dataset.channelKey, '.btn-icon-copy') }));",
     "  window.registerAction('" + ACTIONS.toggleDisabledVisibility + "', () => toggleDisabledVisibility());",
     "  window.registerAction('" + ACTIONS.toggleHdhr + "', (target) => toggleHdhr(target));",
-    "  window.registerAction('" + ACTIONS.toggleInlineTagDropdown + "', (target) => toggleInlineTagDropdown(target));",
+    "  window.registerAction('" + ACTIONS.toggleInlineTagDropdown + "', (target, event) => toggleInlineTagDropdown(target, event));",
     "  window.registerAction('" + ACTIONS.togglePredefinedChannel + "', (target) => " +
     "togglePredefinedChannel(target.dataset.channelKey, target.dataset.enabled === 'true'));",
     "  window.registerAction('" + ACTIONS.toggleProfileReference + "', (target) => toggleProfileReference(target));",

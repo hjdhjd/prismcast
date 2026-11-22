@@ -120,6 +120,9 @@ export interface BadgeOptions {
  * attribute live in one place. The status script ships this function and serializeAttrs to the browser by their source, so the stream table draws its badge
  * through this same builder: its body references only its parameters, serializeAttrs, escapeHtml and browser built-ins, and calls no other helper, because any
  * other binding does not exist where the shipped copy runs.
+ *
+ * A badge carrying a click action is a button of type button, so the keyboard reaches it and a press runs its action, and one without is a span. The element
+ * follows from the action alone, so the shipped copy reads no option beyond the ones it already passes.
  * @param label - The badge label text.
  * @param options - Badge configuration options.
  * @returns HTML string for the badge.
@@ -127,11 +130,13 @@ export interface BadgeOptions {
 export function generateBadge(label: string, options: BadgeOptions): string {
 
   const { action, className, dataAttributes = {}, title, variant } = options;
+  const element = action ? "button" : "span";
   const attributes: Record<string, string | undefined> = {
 
     "class": "badge badge-" + variant + (className ? (" " + className) : ""),
     "data-click-action": action,
-    title: title
+    title: title,
+    type: action ? "button" : undefined
   };
 
   for(const [ name, value ] of Object.entries(dataAttributes)) {
@@ -139,7 +144,7 @@ export function generateBadge(label: string, options: BadgeOptions): string {
     attributes["data-" + name] = value;
   }
 
-  return "<span" + serializeAttrs(attributes) + ">" + escapeHtml(label) + "</span>";
+  return "<" + element + serializeAttrs(attributes) + ">" + escapeHtml(label) + "</" + element + ">";
 }
 
 /**
@@ -600,8 +605,9 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("</div>");
 
-  // Step indicator. Each step gets a numbered circle and label, connected by horizontal lines. The first step is marked active; the client-side controller
-  // manages active/completed/clickable states during navigation.
+  // Step indicator. Each step is a button holding a numbered circle and label, connected by horizontal lines. The first step is marked active and current, and
+  // every marker starts disabled, because none is pressable until the client-side controller, which manages the active, completed and clickable states during
+  // navigation, enables the steps visited before the current one.
   if(steps && (steps.length > 0)) {
 
     lines.push("<div class=\"wizard-steps\" id=\"" + escapeHtml(resolvedStepsId) + "\">");
@@ -610,9 +616,9 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
       const stepClass = (i === 0) ? "wizard-step active" : "wizard-step";
 
-      lines.push("<div class=\"" + stepClass + "\" data-step=\"" + String(i + 1) + "\">" +
+      lines.push("<button type=\"button\" class=\"" + stepClass + "\" data-step=\"" + String(i + 1) + "\"" + ((i === 0) ? " aria-current=\"step\"" : "") + " disabled>" +
         "<span class=\"step-circle\">" + String(i + 1) + "</span>" +
-        "<span class=\"step-label\">" + escapeHtml(step) + "</span></div>");
+        "<span class=\"step-label\">" + escapeHtml(step) + "</span></button>");
 
       // Connecting line between steps. Omitted after the last step.
       if(i < steps.length - 1) {

@@ -15,7 +15,7 @@
 import type { ChannelSourceChoice, PixelSize } from "../../../src/types/index.ts";
 import { HELD_NONE_MS, RECENT_FAILURE_MS, recordSourceFailure, recordStreamLimit, setServiceStreamReader } from "../../../src/config/demotion.ts";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson } from "../../helpers/integration.helpers.ts";
-import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
+import { buildChannelTablePatch, generateChannelRowHtml, generateChannelsPanel, generateTagFilterContent } from "../../../src/routes/config/channels/table.ts";
 import { describe, test } from "node:test";
 import { describeSourceLogin, generateLoginPanel, generateServicesLink } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getDefinedSourceKeys, getUserChannelsFilePath,
@@ -448,6 +448,51 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
       CONFIG.channels.automaticRanking = ranking;
       setServiceOrder([]);
     }
+  });
+});
+
+describe("generateChannelRowHtml - the number, station ID and tags cells", () => {
+
+  test("each cell keeps its attributes and action and holds a button with none, which a screen reader reads by its field, its channel and its value", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["filled-channel"] = { channelNumber: 5, name: "A & B", stationId: "12345", tags: [ "Documentary", "Local" ], url: "https://example.test/filled" };
+      data.channels["empty-channel"] = { name: "Plain", url: "https://example.test/empty" };
+    });
+
+    const cell = (row: string, cssClass: string): string => new RegExp("<td class=\"" + cssClass + " [^\"]*\"[^>]*>(?:(?!</td>).)*</td>", "u").exec(row)?.[0] ?? "";
+    const filled = generateChannelRowHtml("filled-channel");
+    const empty = generateChannelRowHtml("empty-channel");
+
+    for(const [ row, cssClass, opening, label, content ] of [
+      [ filled, "col-chnum", "data-value=\"5\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for A &amp; B: 5", "5" ],
+      [ filled, "col-stationid", "data-value=\"12345\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for A &amp; B: 12345", "12345" ],
+      [ filled, "col-tags", "data-tags=\"Documentary,Local\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"", "Tags for A &amp; B: Documentary, Local",
+        null ],
+      [ empty, "col-chnum", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Channel number for Plain: none", null ],
+      [ empty, "col-stationid", "data-value=\"\" data-click-action=\"" + ACTIONS.startInlineEdit + "\"", "Station ID for Plain: none", null ],
+      [ empty, "col-tags", "data-tags=\"\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\"", "Tags for Plain: none", null ]
+    ] as const) {
+
+      const html = cell(row, cssClass);
+      const button = /<button [^>]*>/u.exec(html)?.[0] ?? "";
+
+      assert.ok(html.includes(opening + "><button "), "the " + cssClass + " cell keeps its attributes and its action, its button opening its content");
+      assert.equal(button, "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + label + "\">", "the " + cssClass + " button reads " + label);
+      assert.ok(html.endsWith("</button></td>"), "the button holds the whole of the cell's content");
+
+      if(content) {
+
+        assert.ok(html.includes(button + content + "</button>"), "and shows the cell's value");
+      }
+    }
+
+    assert.ok(cell(empty, "col-chnum").includes("<span class=\"text-muted\">&ndash;</span></button>"), "an empty cell shows its muted dash inside the button");
   });
 });
 
@@ -1871,6 +1916,83 @@ describe("generateChannelsPanel - the table's wrapper and the channel editor's s
     assert.match(discard, /class="wizard-close" data-click-action="keep-editing-channel"/, "its X should keep editing");
     assert.match(discard, /data-click-action="keep-editing-channel" id="channel-discard-keep"[^>]*>Keep Editing</, "it should offer Keep Editing");
     assert.match(discard, /data-click-action="discard-channel-edits"[^>]*>Discard</, "it should offer Discard");
+  });
+});
+
+describe("generateChannelsPanel - the add form's Show Advanced Options control", () => {
+
+  test("the control is a button of type button drawn as link text, collapsed and naming the section it opens", async () => {
+
+    // A button is what the keyboard reaches, and its type keeps a press from submitting the form around it.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const panel = generateChannelsPanel();
+    const control = /<\w+ [^>]*class="[^"]*\badvanced-toggle\b[^"]*"[^>]*>/.exec(panel)?.[0] ?? "";
+    const attribute = (name: string): null | string => new RegExp(" " + name + "=\"([^\"]*)\"").exec(control)?.[1] ?? null;
+
+    assert.ok(control.startsWith("<button "), "the control should be a button");
+    assert.equal(attribute("type"), "button", "of type button");
+    assert.deepEqual(attribute("class")?.split(" "), [ "btn-link", "advanced-toggle" ], "drawn as link text beside its own class");
+    assert.equal(attribute("aria-expanded"), "false", "collapsed");
+    assert.equal(attribute("aria-controls"), "add-advanced", "naming its section");
+    assert.ok(panel.includes("<div id=\"add-advanced\" class=\"advanced-fields\">"), "which the add form holds under that id");
+    assert.equal(attribute("data-click-action"), ACTIONS.toggleAdvancedFields, "its click action standing");
+  });
+});
+
+describe("generateChannelsPanel - every menu item is a button", () => {
+
+  test("each item of the toolbar's menus, the tag filter's menu and a row's copy menu opens a button of type button, and the copy toggle names its own action " +
+    "and its channel", async () => {
+
+    // A button is what the keyboard reaches in a menu, and its type keeps a press from submitting a form around it.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const items = (html: string): string[] => Array.from(html.matchAll(/<\w+ [^>]*class="dropdown-item\b[^"]*"[^>]*>[^<]*(?:<svg.*?<\/svg>)?[^<]*/g), ([item]) => item);
+    const panelItems = items(generateChannelsPanel());
+    const filterItems = items(generateTagFilterContent());
+    const rowItems = items(generateChannelRowHtml("abc"));
+
+    for(const label of [ "Add Channel", "Browse Service Channels", "Manage Tags", "Service Setup", "Import Channels (JSON)", "Import M3U Playlist",
+      "Export Channels (JSON)" ]) {
+
+      assert.ok(panelItems.some((item) => item.endsWith(" " + label)), "the toolbar offers " + label);
+    }
+
+    assert.deepEqual(filterItems.map((item) => item.replace(/^.*>/, "")), ["Show None"], "the tag filter offers Show None over a vocabulary");
+    assert.deepEqual(rowItems.map((item) => item.replace(/^.*>/, "")), [ "Copy HLS URL", "Copy MPEG-TS URL" ], "a row offers its copy pair");
+
+    for(const item of [ ...panelItems, ...filterItems, ...rowItems ]) {
+
+      assert.ok(item.startsWith("<button type=\"button\" class=\"dropdown-item"), "a menu item is a button of type button: " + item.slice(0, 120));
+    }
+
+    assert.match(generateChannelRowHtml("abc"), /<button type="button" class="btn-icon btn-icon-copy"[^>]* data-click-action="toggle-copy-menu" data-channel-key="abc">/,
+      "the copy toggle names its own action and its channel");
+  });
+});
+
+describe("generateChannelsPanel - the toolbar's chevrons", () => {
+
+  test("each toolbar menu's chevron sits in a span hidden from a screen reader, which reads the toggle by its label, and none stands outside one", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const panel = generateChannelsPanel();
+    const hidden = "<span aria-hidden=\"true\">&#9662;</span>";
+
+    for(const label of [ "Manage Channels", "Import / Export", "Quick Actions" ]) {
+
+      assert.ok(panel.includes(" " + label + hidden + "</button>"), label + "'s chevron is hidden");
+    }
+
+    assert.equal(panel.split(hidden).join("").includes("&#9662;"), false, "no chevron is read aloud");
   });
 });
 

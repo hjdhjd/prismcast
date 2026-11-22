@@ -520,17 +520,14 @@ const SOURCE_LOGIN_WORDS: Readonly<Record<SourceLogin["status"], string>> = {
 /**
  * Renders one source's row of the login panel. The login of a source whose tag is a sign-in record's id goes through its service, because the server chooses its
  * page, and any other source's through its own URL, because a login by channel key opens the channel's first source, which for a source the list leaves out is
- * another service. The button closes the panel, so the login box it opens is not left beneath it, and carries the channel's key so the box gives the focus back
- * to the row's icon rather than to a button the panel has hidden.
+ * another service. The button closes the panel, so the login box it opens is not left beneath it, and the box gives the focus back to the row's icon through the
+ * panel's opener rather than to a button the panel has hidden.
  * @param options - The row's options.
- * @param options.canonicalKey - The channel's key.
  * @param options.info - What the service list knows of the source's service, absent for a tag it does not know.
  * @param options.source - The source.
  * @returns The row's HTML.
  */
-function renderSourceLoginRow({ canonicalKey, info, source }: { canonicalKey: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined;
-  source: SourceEntry;
-}): string {
+function renderSourceLoginRow({ info, source }: { info: ReturnType<typeof getAllServiceTags>[number] | undefined; source: SourceEntry }): string {
 
   const { status } = describeSourceLogin(source.key);
   const stateClass = (status === "verified") ? " health-success" : (status === "needsLogin") ? " health-failed" : "";
@@ -542,7 +539,7 @@ function renderSourceLoginRow({ canonicalKey, info, source }: { canonicalKey: st
   return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
     serviceDisplaySpan(source.label, icon.domain, icon.iconUrl, true) + "</span><span class=\"login-alert-words" + stateClass +
     "\">" + SOURCE_LOGIN_WORDS[status] + "</span><span class=\"login-alert-actions\"><button type=\"button\" class=\"btn " + buttonClass +
-    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-channel-key=\"" + escapeHtml(canonicalKey) + "\" data-click-close-dropdown " + target +
+    " btn-sm\" aria-label=\"Log in to " + escapeHtml(source.label) + "\" data-click-close-dropdown " + target +
     ">" + ((status === "verified") ? "Log in again" : "Log in") + "</button></span></div>";
 }
 
@@ -558,7 +555,7 @@ export function generateLoginPanel(canonicalKey: string): string {
 
   return [
     "<div class=\"source-panel-heading\">Login for " + escapeHtml(name) + "'s Sources</div>",
-    ...listChannelSources(canonicalKey).map((source) => renderSourceLoginRow({ canonicalKey, info: infoByTag.get(source.tag), source }))
+    ...listChannelSources(canonicalKey).map((source) => renderSourceLoginRow({ info: infoByTag.get(source.tag), source }))
   ].join("\n");
 }
 

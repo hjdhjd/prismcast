@@ -14,7 +14,7 @@ import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
-import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
+import { escapeHtml, formatTimeAgo, serializeAttrs } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelSortKey, getSourcesSortKey, sortChannels } from "../../../config/channelSort.ts";
@@ -559,11 +559,13 @@ export function generateChannelFieldGroups(idPrefix: string, options: AdvancedFi
 function generateAdvancedFields(idPrefix: string, options: AdvancedFieldOptions = {}): string[] {
 
   const { channelNumber, guide, lineup } = generateChannelFieldGroups(idPrefix, options);
+  const advancedId = idPrefix + "-advanced";
 
+  // The control is a button, so the keyboard reaches it, and it says whether its section is open. The page's script finds the section by data-advanced-id.
   return [
-    "<div class=\"advanced-toggle\" data-click-action=\"" + ACTIONS.toggleAdvancedFields + "\" data-advanced-id=\"" + idPrefix +
-      "-advanced\">Show Advanced Options</div>",
-    "<div id=\"" + idPrefix + "-advanced\" class=\"advanced-fields\">",
+    "<button type=\"button\" class=\"btn-link advanced-toggle\" aria-expanded=\"false\" aria-controls=\"" + advancedId + "\" data-click-action=\"" +
+      ACTIONS.toggleAdvancedFields + "\" data-advanced-id=\"" + advancedId + "\">Show Advanced Options</button>",
+    "<div id=\"" + advancedId + "\" class=\"advanced-fields\">",
     ...guide,
     ...generateChannelSelectorField(idPrefix, options.channelSelectorValue ?? "", { defaultValue: options.defaults?.channelSelector,
       isCustomized: options.customizedFields?.has("channelSelector"), showHints: options.showHints }),
@@ -673,8 +675,8 @@ export function generateTagFilterContent(): string {
   if(vocabulary.length > 0) {
 
     lines.push("<div class=\"dropdown-divider\"></div>");
-    lines.push("<div class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter +
-      "\">Show None</div>");
+    lines.push("<button type=\"button\" class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter +
+      "\">Show None</button>");
   }
 
   return lines.join("");
@@ -924,6 +926,24 @@ export function channelHealthSentence({ availability, record }: { readonly avail
 }
 
 /**
+ * Generates the button a number, station ID or tags cell holds: what the cell shows, under a label naming the field, the channel and the value, or none for an
+ * empty cell, which a screen reader reads in place of the content as the Sources cell's label stands for its badges. The button carries no action, so a press on
+ * it reaches the cell's action once through the dispatcher's closest trigger, and the cell stays the mouse's target. Every render of the row builds the label
+ * anew, so it follows the value.
+ * @param options - The button's options.
+ * @param options.content - What the cell shows, as HTML.
+ * @param options.field - The field, as the label names it.
+ * @param options.name - The channel's name, HTML-escaped.
+ * @param options.value - The value, HTML-escaped, empty for an empty cell.
+ * @returns The button's HTML.
+ */
+function generateCellButton({ content, field, name, value }: { readonly content: string; readonly field: string; readonly name: string;
+  readonly value: string; }): string {
+
+  return "<button type=\"button\" class=\"editable-cell-button\" aria-label=\"" + field + " for " + name + ": " + (value || "none") + "\">" + content + "</button>";
+}
+
+/**
  * Generates a channel's Sources cell: one button opening the channel's sources, naming the source its next tune tries by icon and name, showing each source that follows
  * it as its service's icon, and carrying the badge of a channel holding an order of its own and the badge of a channel whose walk automatic ranking ordered. A source's
  * icon reads its service's, a source no service's domain speaks for, a channel website or a URL the user entered, draws its own URL's domain and the icon its site's
@@ -1069,11 +1089,15 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     generateSourcesCell({ channel, key, ranked, safeName, serviceMeta, walk }) + "</td>");
 
   // Optional columns: Number, HDHR, Station ID, Profile, Selector - every optional column except Tags is rendered here individually; Tags is rendered
-  // separately below because it needs dropdown/portal markup. All are always rendered here; visibility is controlled by CSS classes on the table element.
+  // separately below because it needs dropdown/portal markup. All are always rendered here; visibility is controlled by CSS classes on the table element. The
+  // number, station ID and tags cells each hold their cell button, which the keyboard reaches while the cell keeps its action for the mouse.
+  const channelNumber = channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : "";
+  const stationId = channel.stationId ? escapeHtml(channel.stationId) : "";
+
   displayLines.push("<td class=\"col-chnum editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "channelNumber")) +
-    "\" data-field=\"channelNumber\" data-key=\"" + escapedKey + "\" data-value=\"" + (channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : "") +
-    "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
-    (channel.channelNumber ? escapeHtml(String(channel.channelNumber)) : "<span class=\"text-muted\">&ndash;</span>") + "</td>");
+    "\" data-field=\"channelNumber\" data-key=\"" + escapedKey + "\" data-value=\"" + channelNumber + "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
+    generateCellButton({ content: channelNumber || "<span class=\"text-muted\">&ndash;</span>", field: "Channel number", name: safeName, value: channelNumber }) +
+    "</td>");
 
   // HDHR column: inline checkbox for quick toggling. The checkbox submits changes via the toggleHdhr() client-side function.
   const hdhrCheckedAttr = getEffectiveHdhrEnabled(channel) ? " checked" : "";
@@ -1083,9 +1107,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     " data-change-action=\"" + ACTIONS.toggleHdhr + "\" title=\"Include in HDHomeRun/Plex lineup\"></td>");
 
   displayLines.push("<td class=\"col-stationid editable-cell\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "stationId")) +
-    "\" data-field=\"stationId\" data-key=\"" + escapedKey + "\" data-value=\"" + (channel.stationId ? escapeHtml(channel.stationId) : "") +
-    "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
-    (channel.stationId ? escapeHtml(channel.stationId) : "<span class=\"text-muted\">&ndash;</span>") + "</td>");
+    "\" data-field=\"stationId\" data-key=\"" + escapedKey + "\" data-value=\"" + stationId + "\" data-click-action=\"" + ACTIONS.startInlineEdit + "\">" +
+    generateCellButton({ content: stationId || "<span class=\"text-muted\">&ndash;</span>", field: "Station ID", name: safeName, value: stationId }) + "</td>");
 
   // Profile column: show explicit profile as-is, or the auto-resolved friendly name with "(auto)" suffix in muted style.
   const profileSortKey = escapeHtml(getChannelSortKey(channel, key, "profile"));
@@ -1119,8 +1142,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     "<span class=\"text-muted\">&ndash;</span>";
 
   displayLines.push("<td class=\"col-tags editable-cell dropdown\" data-sort-value=\"" + escapeHtml(getChannelSortKey(channel, key, "tags")) +
-    "\" data-key=\"" + escapedKey + "\" data-tags=\"" + escapeHtml(effectiveTags.join(",")) +
-    "\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\">" + tagsHtml + "</td>");
+    "\" data-key=\"" + escapedKey + "\" data-tags=\"" + escapeHtml(effectiveTags.join(",")) + "\" data-click-action=\"" + ACTIONS.toggleInlineTagDropdown + "\">" +
+    generateCellButton({ content: tagsHtml, field: "Tags", name: safeName, value: effectiveTags.map((tag) => escapeHtml(tag)).join(", ") }) + "</td>");
 
   // Actions column with icon buttons, one entry per position below: Edit (always), Login/placeholder, Health/placeholder, context-sensitive, and Copy URL.
   displayLines.push("<td>");
@@ -1190,15 +1213,16 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
       "data-click-action=\"" + ACTIONS.deleteChannel + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_DELETE + "</button>");
   }
 
-  // Position 5: Copy URL dropdown (all channels).
+  // Position 5: Copy URL dropdown (all channels). The button carries the channel's key, as the login and health icons do, so its menu's close finds the copy
+  // button the row holds at that moment, a rebuilt row's among them.
   displayLines.push("<div class=\"dropdown copy-dropdown\">");
   displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-copy\" title=\"Copy stream URL\" aria-label=\"Copy the stream URL for " + safeName + "\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_COPY + "</button>");
+    "data-click-action=\"" + ACTIONS.toggleCopyMenu + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_COPY + "</button>");
   displayLines.push("<div class=\"dropdown-menu copy-url-menu\">");
-  displayLines.push("<div class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"hls\" data-channel-key=\"" +
-    escapedKey + "\">Copy HLS URL</div>");
-  displayLines.push("<div class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"mpegts\" data-channel-key=\"" +
-    escapedKey + "\">Copy MPEG-TS URL</div>");
+  displayLines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"hls\" data-channel-key=\"" +
+    escapedKey + "\">Copy HLS URL</button>");
+  displayLines.push("<button type=\"button\" class=\"dropdown-item\" data-click-action=\"" + ACTIONS.copyStreamUrl + "\" data-protocol=\"mpegts\" data-channel-key=\"" +
+    escapedKey + "\">Copy MPEG-TS URL</button>");
   displayLines.push("</div>");
   displayLines.push("</div>");
 
@@ -1450,6 +1474,30 @@ export function buildChannelTablePatch(affectedKeys: readonly string[]): Channel
 }
 
 /**
+ * Generates one Quick Actions toggle row: a checkbox whose change runs the row's bulk action with the arguments the box carries, the row's label, and the count the
+ * page draws the box from. A press on the label's text or count reaches the box as a click on the box does, so the box's change is the one signal every press
+ * gives and the label carries no action. The box renders checked when every channel of a nonzero total counts, the rule the page draws by, and the page draws a
+ * partial count as it loads, since HTML has no attribute for it.
+ * @param options - The row's options.
+ * @param options.action - The bulk action the box's change runs.
+ * @param options.box - The attributes naming the box, the action's arguments among them.
+ * @param options.count - The attributes naming the count.
+ * @param options.enabled - How many channels the count counts.
+ * @param options.label - The row's label.
+ * @param options.total - How many channels the count is out of.
+ * @param options.unit - The text after the count's numbers, none by default.
+ * @returns The row's HTML.
+ */
+function generateBulkToggleRow({ action, box, count, enabled, label, total, unit = "" }: { readonly action: string; readonly box: Readonly<Record<string, string>>;
+  readonly count: Readonly<Record<string, string>>; readonly enabled: number; readonly label: string; readonly total: number; readonly unit?: string; }): string {
+
+  return "<label class=\"provider-option\"><input type=\"checkbox\"" +
+    serializeAttrs({ ...box, checked: (total > 0) && (enabled === total), "data-change-action": action }) + "> " + escapeHtml(label) +
+    "<span class=\"quick-action-count\"" + serializeAttrs({ ...count, "data-enabled": String(enabled), "data-total": String(total) }) + ">" + String(enabled) + " of " +
+    String(total) + unit + "</span></label>";
+}
+
+/**
  * Generates the Channels panel HTML content.
  * @param channelMessage - Optional message to display (success or error).
  * @param channelError - If true, display as error; otherwise as success.
@@ -1483,13 +1531,17 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // inline SVG icon + label + chevron for visual discoverability. Grouped menus reduce visual clutter and separate channel management from data I/O and bulk
   // operations.
 
+  // A toggle's chevron is drawn for the eye alone, in a span a screen reader passes over, so the toggle reads as its label. The span is a flex item of its own,
+  // so the button's gap rather than a space sets it off from the label.
+  const chevron = "<span aria-hidden=\"true\">&#9662;</span>";
+
   lines.push("<div class=\"channel-toolbar\">");
   lines.push("<div class=\"toolbar-group\">");
 
   // Manage Channels dropdown - primary channel creation and setup actions.
   lines.push("<div class=\"dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-primary btn-sm toolbar-icon-btn\" id=\"manage-channels-btn\" title=\"Add, browse, or set up channels\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_MANAGE + " Manage Channels &#9662;</button>");
+    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_MANAGE + " Manage Channels" + chevron + "</button>");
   lines.push("<div class=\"dropdown-menu\">");
   // Dropdown item icons: tinted variants of the shared icons for visual differentiation in menu items. Each uses a distinct color so items are scannable at
   // a glance. These are local to this function because the tint colors are context-specific to this dropdown.
@@ -1508,21 +1560,21 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
     "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M1.5 8.7V2.5a1 1 0 011-1h6.2a1 1 0 01.7.3l5.1 5.1a1 1 0 010 1.4l-5.5 5.5a1 " +
     "1 0 01-1.4 0L1.8 9.4a1 1 0 01-.3-.7z\"/><circle cx=\"5\" cy=\"5\" r=\"1\"/></svg>";
 
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.showAddChannelForm + "\" data-click-close-dropdown>" + TINTED_ADD +
-    " Add Channel</div>");
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" data-click-close-dropdown>" + TINTED_BROWSE +
-    " Browse Service Channels</div>");
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openTagManager + "\" data-click-close-dropdown>" + TINTED_TAG +
-    " Manage Tags</div>");
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openSetupWizard + "\" data-click-close-dropdown>" + TINTED_SETUP +
-    " Service Setup</div>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.showAddChannelForm + "\" data-click-close-dropdown>" +
+    TINTED_ADD + " Add Channel</button>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openBrowseModal + "\" data-click-close-dropdown>" +
+    TINTED_BROWSE + " Browse Service Channels</button>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openTagManager + "\" data-click-close-dropdown>" +
+    TINTED_TAG + " Manage Tags</button>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.openSetupWizard + "\" data-click-close-dropdown>" +
+    TINTED_SETUP + " Service Setup</button>");
   lines.push("</div>");
   lines.push("</div>");
 
   // Import / Export dropdown - data I/O operations.
   lines.push("<div class=\"dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" title=\"Import or export channel data\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_TRANSFER + " Import / Export &#9662;</button>");
+    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_TRANSFER + " Import / Export" + chevron + "</button>");
   lines.push("<div class=\"dropdown-menu\">");
   const TINTED_IMPORT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#5b8def\" stroke-width=\"1.5\" " +
     "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 2v8M5 7l3 3 3-3\"/><path d=\"M2 11v2a1 1 0 001 1h10a1 1 0 001-1v-2\"/></svg>";
@@ -1530,14 +1582,14 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   const TINTED_EXPORT = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#22a563\" stroke-width=\"1.5\" " +
     "stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 10V2M5 5l3-3 3 3\"/><path d=\"M2 11v2a1 1 0 001 1h10a1 1 0 001-1v-2\"/></svg>";
 
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\" data-click-close-dropdown>" +
-    TINTED_IMPORT + " Import Channels (JSON)</div>");
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerM3uImport + "\" data-click-close-dropdown>" +
-    TINTED_IMPORT + " Import M3U Playlist</div>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerChannelsImport + "\" data-click-close-dropdown>" +
+    TINTED_IMPORT + " Import Channels (JSON)</button>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.triggerM3uImport + "\" data-click-close-dropdown>" +
+    TINTED_IMPORT + " Import M3U Playlist</button>");
   lines.push("<label class=\"dropdown-option\"><input type=\"checkbox\" id=\"m3u-replace-duplicates\"> Replace duplicates on M3U import</label>");
   lines.push("<div class=\"dropdown-divider\"></div>");
-  lines.push("<div class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.exportChannels + "\" data-click-close-dropdown>" +
-    TINTED_EXPORT + " Export Channels (JSON)</div>");
+  lines.push("<button type=\"button\" class=\"dropdown-item dropdown-item-icon\" data-click-action=\"" + ACTIONS.exportChannels + "\" data-click-close-dropdown>" +
+    TINTED_EXPORT + " Export Channels (JSON)</button>");
   lines.push("</div>");
   lines.push("</div>");
   lines.push("<input type=\"file\" id=\"import-m3u-file\" accept=\".m3u,.m3u8\" style=\"display: none;\" data-change-action=\"" + ACTIONS.importM3u + "\">");
@@ -1548,14 +1600,14 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // Quick Actions dropdown - bulk operations for predefined channels.
   lines.push("<div class=\"dropdown quick-actions-dropdown\">");
   lines.push("<button type=\"button\" class=\"btn btn-secondary btn-sm toolbar-icon-btn\" title=\"Bulk operations for predefined channels\" " +
-    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_BOLT + " Quick Actions &#9662;</button>");
+    "data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_BOLT + " Quick Actions" + chevron + "</button>");
   lines.push("<div class=\"dropdown-menu\">");
 
   // Compute initial toggle counts for predefined channel scopes. The server is the single source of truth - the client renders what we return here.
   const scopeCounts = getPredefinedScopeCounts();
 
-  // One toggle row per predefined scope: checkbox + label + count. Clicking toggles the group via bulkTogglePredefined(). The data-click-prevent-default
-  // attribute stops the native checkbox toggle - the server response drives the update.
+  // One toggle row per predefined scope, whose box's change runs bulkTogglePredefined for its scope toward the state the press left the box in. The box shows
+  // the direction that press asked for while its request runs, a further press on it being ignored, and is drawn from its count again once the request settles.
   const scopes: { count: number; label: string; scope: string; total: number }[] = [
     { count: scopeCounts.all.enabled, label: "All Predefined", scope: "all", total: scopeCounts.all.total },
     { count: scopeCounts.east.enabled, label: "East Variants", scope: "east", total: scopeCounts.east.total },
@@ -1564,12 +1616,8 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
 
   for(const s of scopes) {
 
-    const checked = (s.count === s.total) ? " checked" : "";
-
-    lines.push("<label class=\"provider-option\" data-click-action=\"" + ACTIONS.bulkTogglePredefined + "\" data-scope=\"" + s.scope + "\" data-click-prevent-default>" +
-      "<input type=\"checkbox\" class=\"scope-toggle\" data-scope=\"" + s.scope + "\"" + checked + "> " +
-      s.label + "<span class=\"quick-action-count\" data-scope=\"" + s.scope + "\" data-enabled=\"" + String(s.count) + "\" data-total=\"" + String(s.total) +
-      "\">" + String(s.count) + " of " + String(s.total) + " enabled</span></label>");
+    lines.push(generateBulkToggleRow({ action: ACTIONS.bulkTogglePredefined, box: { "class": "scope-toggle", "data-scope": s.scope }, count: { "data-scope": s.scope },
+      enabled: s.count, label: s.label, total: s.total, unit: " enabled" }));
   }
 
   // Divider before column-gated quick actions. Hidden when neither the channel number nor HDHR column is visible.
@@ -1593,15 +1641,10 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
   // HDHR bulk toggle - tri-state checkbox to enable/disable all channels for the HDHomeRun lineup. Visible when the HDHR column is shown.
   const hdhrVisible = visibleCols.has("hdhrEnabled") ? "" : " style=\"display: none;\"";
   const hdhrCounts = getHdhrCounts(listing);
-  const hdhrCheckedAttr = (hdhrCounts.enabled === hdhrCounts.total) ? " checked" : "";
-  const hdhrIndeterminate = ((hdhrCounts.enabled > 0) && (hdhrCounts.enabled < hdhrCounts.total)) ? " data-indeterminate=\"true\"" : "";
 
   lines.push("<div id=\"quick-action-hdhr\"" + hdhrVisible + ">");
-  lines.push("<label class=\"provider-option\" data-click-action=\"" + ACTIONS.bulkToggleHdhr + "\" data-click-prevent-default>");
-  lines.push("<input type=\"checkbox\" id=\"hdhr-bulk-toggle\"" + hdhrCheckedAttr + hdhrIndeterminate + "> ");
-  lines.push("Include all in HDHR/Plex");
-  lines.push("<span class=\"quick-action-count\" id=\"hdhr-bulk-count\">" + String(hdhrCounts.enabled) + " of " + String(hdhrCounts.total) + "</span>");
-  lines.push("</label>");
+  lines.push(generateBulkToggleRow({ action: ACTIONS.bulkToggleHdhr, box: { id: "hdhr-bulk-toggle" }, count: { id: "hdhr-bulk-count" }, enabled: hdhrCounts.enabled,
+    label: "Include all in HDHR/Plex", total: hdhrCounts.total }));
   lines.push("</div>");
 
   // Bulk tag toggles - tristate checkboxes for each tag in the active vocabulary. Visible when the tags column is shown. Each checkbox shows how many enabled
@@ -1642,16 +1685,8 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
 
     for(const tag of tagsVocabulary) {
 
-      const count = tagCountMap.get(tag) ?? 0;
-      const checkedAttr = (count === totalEnabled) ? " checked" : "";
-      const indeterminate = ((count > 0) && (count < totalEnabled)) ? " data-indeterminate=\"true\"" : "";
-
-      lines.push("<label class=\"provider-option\" data-click-action=\"" + ACTIONS.bulkToggleTag +
-        "\" data-tag-name=\"" + escapeHtml(tag) + "\" data-click-prevent-default>" +
-        "<input type=\"checkbox\" class=\"tag-bulk-toggle\" data-tag=\"" + escapeHtml(tag) + "\"" + checkedAttr + indeterminate + "> " +
-        escapeHtml(tag) +
-        "<span class=\"quick-action-count\" data-tag-count=\"" + escapeHtml(tag) + "\">" +
-        String(count) + " of " + String(totalEnabled) + "</span></label>");
+      lines.push(generateBulkToggleRow({ action: ACTIONS.bulkToggleTag, box: { "class": "tag-bulk-toggle", "data-tag": tag }, count: { "data-tag-count": tag },
+        enabled: tagCountMap.get(tag) ?? 0, label: tag, total: totalEnabled }));
     }
 
     lines.push("</div>");
@@ -1852,17 +1887,22 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
     ...OPTIONAL_COLUMNS
   ];
 
-  // All sortable headers use the same DOM structure: <th data-click-action> wraps a <span class="sort-label"> for the label text. The sort update logic
-  // targets .sort-label to modify only the label - never touching other children like the Tags filter dropdown. Clicking anywhere on the <th> triggers sort;
-  // a click on the Tags filter button never sorts, because the dispatcher resolves the nearest trigger - the button itself - rather than the header.
+  /* All sortable headers use the same DOM structure: <th data-click-action> holds a button of type button, the keyboard's way to the sort, wrapping the label and
+   * its arrow. The button carries no action, so a press on it reaches the header's sort once through the dispatcher's closest trigger, and a click anywhere else
+   * on the header sorts the same way. The arrow sits in a span hidden from screen readers, which hear the order through the sorted header's aria-sort, and the
+   * client's sort writes the arrow and aria-sort alone, never the label, so a focused button keeps its focus. The Tags header's filter and hint buttons sit
+   * outside the label's button, and a click on one of them never sorts, because the dispatcher resolves the nearest trigger - the button itself - rather than the
+   * header.
+   */
   for(const hdr of sortableHeaders) {
 
     const isActive = (sortField === hdr.field);
-    const activeIndicator = isActive ? ((sortDir === "asc") ? " &#9650;" : " &#9660;") : "";
+    const sortAttr = isActive ? " aria-sort=\"" + ((sortDir === "asc") ? "ascending" : "descending") + "\"" : "";
+    const arrow = isActive ? ((sortDir === "asc") ? " &#9650;" : " &#9660;") : "";
 
     lines.push("<th class=\"" + hdr.cssClass + " sortable\" data-sort-field=\"" + hdr.field +
-      "\" data-click-action=\"" + ACTIONS.channelTableSort + "\" data-field=\"" + hdr.field + "\">");
-    lines.push("<span class=\"sort-label\">" + hdr.label + activeIndicator + "</span>");
+      "\" data-click-action=\"" + ACTIONS.channelTableSort + "\" data-field=\"" + hdr.field + "\"" + sortAttr + ">");
+    lines.push("<button type=\"button\" class=\"sort-label\">" + hdr.label + "<span class=\"sort-arrow\" aria-hidden=\"true\">" + arrow + "</span></button>");
 
     // Tags header: additional filter dropdown alongside the sort label. The dropdown is a client-side-only view filter (transient, not persisted) that
     // shows/hides rows based on their data-channel-tags attribute. The dropdown content comes from generateTagFilterContent() - the single source of truth

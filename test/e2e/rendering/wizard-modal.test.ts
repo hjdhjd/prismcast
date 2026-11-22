@@ -82,11 +82,12 @@ describe("generateWizardModal - shell HTML structure", () => {
     assert.match(html, /<div class="wizard-buttons-right">/, "footer includes the right-side button container");
   });
 
-  test("step indicator: server renders step 1 as active and every other step without the active marker (client manages transitions)", async () => {
+  test("step indicator: server renders each step as a disabled button, step 1 alone active and current (client manages transitions)", async () => {
 
     /* The server has no `activeStep` parameter on WizardModalOptions; it always emits step 1 active. The wizard controller in
      * shared.ts is responsible for runtime step transitions - removing/adding `active` on data-step elements as the user clicks Next or Back. This test asserts the
-     * server-side contract: regardless of which step the user is currently on, the initially-rendered HTML marks ONLY step 1 as active.
+     * server-side contract: regardless of which step the user is currently on, the initially-rendered HTML marks ONLY the first step active and current, and
+     * renders every marker disabled, because no step is visited until the controller enables it.
      *
      * A regression that quietly added server-side activeStep handling without coordinating the client controller would surface here as a test divergence. A
      * deliberate move to server-side step rendering would intentionally fail this test, signalling the contract change.
@@ -96,22 +97,24 @@ describe("generateWizardModal - shell HTML structure", () => {
     // Step indicator container with the derived id.
     assert.match(html, /<div class="wizard-steps" id="test-wizard-steps">/, "step indicator container carries wizard-steps class and the derived steps id");
 
-    /* Each of the 4 steps emitted with its data-step index. The first step carries active; the others do not. The regex captures (class) and (step number) so
-     * the loop can assert the class on each indexed step.
+    /* Each step is emitted as a button with its data-step index. The first step carries active and aria-current; the others neither. The regex captures
+     * (class), (step number) and (current) so the loop can assert the class and the current mark on each indexed step, and every match is disabled.
      */
-    const stepPattern =
-      /<div class="(wizard-step(?: active)?)" data-step="(\d+)">[\s\S]*?<span class="step-circle">\d+<\/span>[\s\S]*?<span class="step-label">[^<]+<\/span><\/div>/g;
+    const stepPattern = new RegExp("<button type=\"button\" class=\"(wizard-step(?: active)?)\" data-step=\"(\\d+)\"( aria-current=\"step\")? disabled>[\\s\\S]*?" +
+      "<span class=\"step-circle\">\\d+</span>[\\s\\S]*?<span class=\"step-label\">[^<]+</span></button>", "g");
     const stepMatches = [...html.matchAll(stepPattern)];
 
-    assert.equal(stepMatches.length, 4, "exactly 4 step elements rendered");
+    assert.equal(stepMatches.length, 4, "every step rendered, each a disabled button");
 
     for(const match of stepMatches) {
 
       const classAttr = match[1] ?? "";
       const stepIndex = match[2] ?? "";
-      const expectedActive = (stepIndex === "1") ? "wizard-step active" : "wizard-step";
+      const first = stepIndex === "1";
+      const expectedActive = first ? "wizard-step active" : "wizard-step";
 
       assert.equal(classAttr, expectedActive, "step " + stepIndex + " carries the expected class");
+      assert.equal(match[3] !== undefined, first, "the current mark on step " + stepIndex + " follows whether it is the first");
     }
 
     // Connecting lines between steps: count - 1 = 3 line dividers.

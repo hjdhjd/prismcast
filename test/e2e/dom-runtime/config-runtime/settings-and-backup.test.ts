@@ -6,6 +6,8 @@
  */
 import { describe, test } from "node:test";
 import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
+import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
+import type { PendingSetting } from "../../../../src/routes/config/settings.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
@@ -16,6 +18,8 @@ const { appendFormField, getDisplay, installFetchSpy, resetAllWithService, saveR
   stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { RESTART_SETTINGS_SENTENCE } = await import("../../../../src/routes/config/vocabulary.ts");
 const { createDomTestContext } = await import("../../../helpers/dom.helpers.ts");
+const { generateCollapsibleSection } = await import("../../../../src/routes/config/settings.ts");
+const { getAdvancedSections } = await import("../../../../src/config/userConfig.ts");
 
 describe("config.ts: subtab initialization", () => {
 
@@ -217,6 +221,76 @@ describe("config.ts: window.resetAllToDefaults / resetTabToDefaults", () => {
 
     assert.deepEqual(await resetAllWithService("1"), expected, "with PRISMCAST_SERVICE set to 1");
     assert.deepEqual(await resetAllWithService(undefined), expected, "with PRISMCAST_SERVICE unset");
+  });
+});
+
+describe("config.ts: the Advanced tab's collapsible sections", () => {
+
+  /* Each row works on the page's first collapsible section, read from the page, and reads its header's aria-expanded, whether its content carries the open
+   * class, and the section state the page stored, one boolean per section id.
+   */
+  const SECTION = "document.querySelector('.advanced-section')";
+  const READ = "({ expanded: " + SECTION + ".querySelector('.section-header').getAttribute('aria-expanded'), open: " + SECTION +
+    ".querySelector('.section-content').classList.contains('expanded'), stored: JSON.parse(localStorage.getItem('prismcast-advanced-sections')) })";
+  const sectionId = (ctx: DisposableDomTestContext): string => ctx.evaluate(SECTION + ".dataset.section") as string;
+  const storeState = (ctx: DisposableDomTestContext, open: boolean): void => {
+
+    ctx.evaluate("localStorage.setItem('prismcast-advanced-sections', JSON.stringify({ [" + SECTION + ".dataset.section]: " + String(open) + " }));");
+  };
+
+  test("a press on a section's header opens the section and a second closes it, its aria-expanded and the stored state following", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const id = sectionId(ctx);
+
+    ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
+
+    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [id]: true } }, "a press opens the section and stores it open");
+
+    ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
+
+    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "false", open: false, stored: { [id]: false } }, "and a second closes it and stores it closed");
+  });
+
+  test("a press keeps the state the page stored for every other section", async () => {
+
+    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+
+      page.evaluate("localStorage.setItem('prismcast-advanced-sections', JSON.stringify({ other: true }));");
+    } });
+
+    const id = sectionId(ctx);
+
+    ctx.evaluate(SECTION + ".querySelector('.section-header').click();");
+
+    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [id]: true, other: true } });
+  });
+
+  test("a section stored open opens on load", async () => {
+
+    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => storeState(page, true) });
+
+    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [sectionId(ctx)]: true } });
+  });
+
+  test("a section the server opens for a pending setting stays open on load under a stored closed state", async () => {
+
+    // The section is planted as the server renders it for a context holding one of its settings pending, in the page's own section's place.
+    await using ctx = await setupConfigRuntime({ beforeScripts: (page) => {
+
+      const section = getAdvancedSections().find((candidate) => candidate.id === sectionId(page));
+      const path = section?.settings[0]?.path;
+
+      assert.ok(section && path, "precondition: the page's first section is an Advanced section holding a setting");
+
+      const pending = new Map<string, PendingSetting>([[ path, { kind: "unrealized", path, text: "Held." } ]]);
+
+      page.evaluate(SECTION + ".outerHTML = " + JSON.stringify(generateCollapsibleSection(section, { envOverrides: new Map(), pending })) + ";");
+      storeState(page, false);
+    } });
+
+    assert.deepEqual(ctx.evaluateJson(READ), { expanded: "true", open: true, stored: { [sectionId(ctx)]: false } });
   });
 });
 

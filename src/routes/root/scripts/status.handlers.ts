@@ -138,13 +138,14 @@ export interface ClientState {
  * script runs; the typeof guard behind each getter is defensive in case that load order ever changes.
  *
  * What belongs here versus a bare global: ClientExternals holds the collaborators tests need to stub or observe - the channelTable patch sink, the channelDisplayHtml
- * renderer (asserted for delegation), dropdowns.close, copyToClipboard, showToast and dismissToast, through which shared.ts's one toast owner shows and dismisses
- * every pop-up, processServiceDisplays, shared.ts's one pass that draws each service display span's icon, and the optional hooks named above. The shared
- * client-escape SSOT (window.escapeHtml, installed by shared.ts) is deliberately NOT here: it is a pure, stateless primitive that is always used for real, never
- * stubbed, and it is needed by the pure formatters below (renderDetailCodec, formatLastIssue, formatClients) which take only their StreamSummary - threading a
- * context into them just to reach an escaper would violate the "pure formatters, literal inputs, no externals plumbing" rule. So escapeHtml is referenced as a
- * bare browser global, exactly like Date, Math, and requestAnimationFrame; production resolves it to window.escapeHtml and the test seeds globalThis.escapeHtml.
- * This keeps one access path for the escaper across both renderers and formatters.
+ * renderer (asserted for delegation), dropdowns.close and dropdowns.setOpener, which records the control a menu's close gives the focus back to, copyToClipboard,
+ * showToast and dismissToast, through which shared.ts's one toast owner shows and dismisses every pop-up, processServiceDisplays, shared.ts's one pass that draws
+ * each service display span's icon, and the optional hooks named above. The shared client-escape SSOT (window.escapeHtml, installed by shared.ts) is deliberately
+ * NOT here: it is a pure, stateless primitive that is always used for real, never stubbed, and it is needed by the pure formatters below (renderDetailCodec,
+ * formatLastIssue, formatClients) which take only their StreamSummary - threading a context into them just to reach an escaper would violate the "pure
+ * formatters, literal inputs, no externals plumbing" rule. So escapeHtml is referenced as a bare browser global, exactly like Date, Math, and
+ * requestAnimationFrame; production resolves it to window.escapeHtml and the test seeds globalThis.escapeHtml. This keeps one access path for the escaper across
+ * both renderers and formatters.
  */
 export interface ClientExternals {
 
@@ -152,7 +153,7 @@ export interface ClientExternals {
   readonly channelTable: { readonly applyPatch: (patch: unknown) => void };
   readonly copyToClipboard: (text: string, message: string) => void;
   readonly dismissToast: (toast: HTMLElement) => void;
-  readonly dropdowns: { readonly close: () => void };
+  readonly dropdowns: { readonly close: () => void; readonly setOpener: (menu: HTMLElement, opener: () => HTMLElement | null) => void };
   readonly processServiceDisplays: () => void;
   readonly serviceIconHtml: (domain: string, name: string, iconClass: string, textClass: string, mode: string, iconUrl: string,
     options?: { readonly eager?: boolean; readonly label?: string }) => string;
@@ -808,6 +809,13 @@ function renderStreamsTable(ctx: HandlerContext): void {
     return;
   }
 
+  /* The write below replaces every row, so a stream's button holding the focus goes with it. The render reads which stream's button holds the focus, when the
+   * focus sits in the table's body, and hands the focus to that stream's new button once the rows are written. A focus anywhere else stays where it is, and the
+   * focus on a stream that has ended goes to the page's body, as it does from any removed control.
+   */
+  const active = ctx.document.activeElement;
+  const focusedStream = (active && tbody.contains(active)) ? active.closest(".stream-row")?.getAttribute("data-stream-id") : null;
+
   let html = "";
 
   for(const [ id, s ] of entries) {
@@ -817,9 +825,12 @@ function renderStreamsTable(ctx: HandlerContext): void {
     const rowTint = rowTints[s.health] ?? "transparent";
     const channelDisplay = ctx.externals.channelDisplayHtml(s.logoUrl, streamChannelText(s), "channel-logo", "channel-text");
 
+    // The row keeps its click for the mouse, and its chevron is a button the keyboard reaches. The button carries no action of its own, so the dispatcher resolves
+    // a press on it to the row's action once.
     html += "<tr class=\"stream-row\" data-id=\"" + id + "\" data-click-action=\"toggle-stream-details\" data-stream-id=\"" + id +
       "\" style=\"background-color: " + rowTint + ";\">";
-    html += "<td class=\"chevron\">" + chevron + "</td>";
+    html += "<td class=\"chevron\"><button type=\"button\" class=\"stream-details-toggle\" aria-expanded=\"" + String(Boolean(isExpanded)) + "\" aria-label=\"" +
+      escapeHtml("Details for " + streamChannelText(s)) + "\">" + chevron + "</button></td>";
 
     let nativeBadge = "";
 
@@ -901,6 +912,11 @@ function renderStreamsTable(ctx: HandlerContext): void {
   }
 
   tbody.innerHTML = html;
+
+  if(focusedStream) {
+
+    tbody.querySelector<HTMLElement>(".stream-row[data-stream-id=\"" + focusedStream + "\"] .stream-details-toggle")?.focus({ preventScroll: true });
+  }
 }
 
 // Targeted update for a single stream row. Updates only the cells that change between health ticks (health badge, show name, client count, row tint, and detail
@@ -1281,7 +1297,9 @@ function toggleHealthPopover(ctx: HandlerContext): void {
 }
 
 // Toggle the login alert's menu open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header badge. An empty badge means
-// the alert names no service, so there is no menu to open; otherwise every other dropdown closes first, as the stream popover's toggle closes them.
+// the alert names no service, so there is no menu to open; otherwise every other dropdown closes first, as the stream popover's toggle closes them. An open
+// records the badge as the menu's opener, so a close finding the focus in the menu, and the login box a row's Log in opens, give the focus back to the badge
+// rather than to a button the menu has hidden.
 function toggleLoginAlert(ctx: HandlerContext): void {
 
   const badge = ctx.document.getElementById("login-alert-badge");
@@ -1298,6 +1316,7 @@ function toggleLoginAlert(ctx: HandlerContext): void {
 
   if(!isOpen) {
 
+    ctx.externals.dropdowns.setOpener(menu, () => badge);
     menu.classList.add("show");
   }
 }

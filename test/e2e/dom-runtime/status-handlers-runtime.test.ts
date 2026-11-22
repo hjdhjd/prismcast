@@ -67,6 +67,7 @@ interface ExternalsRecorder {
   copyToClipboardCalls: { message: string; text: string }[];
   dismissToastCalls: HTMLElement[];
   dropdownsCloseCount: number;
+  dropdownsOpeners: { menu: HTMLElement; opener: () => HTMLElement | null }[];
   processServiceDisplaysCalls: { lines: number; menu: number }[];
   showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
   updateBrowseLoginCardCalls: BrowseLoginCardUpdate[];
@@ -102,6 +103,7 @@ function makeHandlerContext(document: Document, options?: {
     copyToClipboardCalls: [],
     dismissToastCalls: [],
     dropdownsCloseCount: 0,
+    dropdownsOpeners: [],
     processServiceDisplaysCalls: [],
     showToastCalls: [],
     updateBrowseLoginCardCalls: [],
@@ -125,7 +127,11 @@ function makeHandlerContext(document: Document, options?: {
     channelTable: { applyPatch: (patch: unknown): void => { recorder.applyPatchCalls.push(patch); } },
     copyToClipboard: (text: string, message: string): void => { recorder.copyToClipboardCalls.push({ message, text }); },
     dismissToast: (toast: HTMLElement): void => { recorder.dismissToastCalls.push(toast); },
-    dropdowns: { close: (): void => { recorder.dropdownsCloseCount++; } },
+    dropdowns: {
+
+      close: (): void => { recorder.dropdownsCloseCount++; },
+      setOpener: (menu: HTMLElement, opener: () => HTMLElement | null): void => { recorder.dropdownsOpeners.push({ menu, opener }); }
+    },
     processServiceDisplays(): void {
 
       recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
@@ -242,7 +248,8 @@ function asDomDocument(ctx: DisposableDomTestContext): Document {
 
 /**
  * Gives a harness's context a dropdowns.close that does what production's does, removing .show from every open dropdown menu, and counts its calls. The
- * recording stub only counts, which cannot show which menus a toggle or an apply leaves open; the rows that read the menus themselves use this instead.
+ * recording stub only counts, which cannot show which menus a toggle or an apply leaves open; the rows that read the menus themselves use this instead. The
+ * harness's recording setOpener stays beside it, so a row reads the openers a toggle records on the harness's recorder.
  * @param harness - The harness whose context the closer joins.
  * @returns The context with the closer, and a reader of how many times it ran.
  */
@@ -260,7 +267,8 @@ function withClosingDropdowns(harness: HandlerContextHarness): { closes: () => n
     }
   };
 
-  return { closes: (): number => count, ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close } } } };
+  return { closes: (): number => count,
+    ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close, setOpener: harness.ctx.externals.dropdowns.setOpener } } } };
 }
 
 /**
@@ -1456,6 +1464,50 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
     })();
   });
 
+  test("each row's first cell holds a button saying whether its stream's details are open and naming the channel, and the row keeps its action", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: {
+
+          expandedStreams: { "beta": true },
+          streamData: { "alpha": makeStream({ channel: "NBC", id: "alpha" }), "beta": makeStream({ channel: "News \"Live\" & More", id: "beta" }) }
+        }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const rows = Array.from(ctx.document.querySelectorAll(".stream-row")).map((row) => {
+
+        const button = row.firstElementChild.firstElementChild;
+
+        return { action: row.getAttribute("data-click-action"), expanded: button.getAttribute("aria-expanded"), label: button.getAttribute("aria-label"),
+          streamId: row.getAttribute("data-stream-id"), tag: button.tagName, text: button.textContent, type: button.getAttribute("type") };
+      });
+
+      assert.deepEqual(rows, [
+        { action: "toggle-stream-details", expanded: "false", label: "Details for NBC", streamId: "alpha", tag: "BUTTON", text: "▶", type: "button" },
+        { action: "toggle-stream-details", expanded: "true", label: "Details for News \"Live\" & More", streamId: "beta", tag: "BUTTON", text: "▼", type: "button" }
+      ]);
+    })();
+  });
+
+  test("a stream opened by URL names its site in its button's label, as its row does", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "alpha": makeStream({ id: "alpha", url: "https://www.network.test/live" }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      assert.equal(ctx.evaluate("document.querySelector('.stream-details-toggle').getAttribute('aria-label')"), "Details for network.test");
+    })();
+  });
+
   test("preserves Object.entries insertion order so streams appear in the order they were added", () => {
 
     /* JavaScript's Object preserves insertion order for non-integer string keys; integer-like keys come first, in ascending numeric order. The renderer iterates
@@ -2012,6 +2064,115 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
 
       assert.equal(harness.ctx.state.expandedStreams["alpha"], false, "expanded state flipped back to false");
       assert.ok(ctx.document.querySelector(".stream-details[data-id=\"alpha\"]") === null, "details row must be removed after second toggle");
+    })();
+  });
+
+  /* The focus rows read the page through these: a stream's button by its row's stream id, and whether that button holds the focus. Each render replaces the
+   * rows, so each call queries the button afresh.
+   */
+  const streamButton = (id: string): string => "document.querySelector('.stream-row[data-stream-id=\"" + id + "\"] .stream-details-toggle')";
+  const holdsFocus = (ctx: DisposableDomTestContext, id: string): unknown => ctx.evaluate("document.activeElement === " + streamButton(id));
+
+  test("with the focus on a stream's button, a toggle, another stream's start and another stream's end each hand it to that stream's new button", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "alpha": makeStream({ id: "alpha" }), "beta": makeStream({ id: "beta" }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+
+      const focused = ctx.evaluate(streamButton("beta"));
+
+      ctx.evaluate(streamButton("beta") + ".focus();");
+      handlers.toggleStreamDetails("beta", harness.ctx);
+
+      assert.notEqual(ctx.evaluate(streamButton("beta")), focused, "precondition: the toggle rebuilt the stream's row");
+      assert.equal(holdsFocus(ctx, "beta"), true, "the toggle hands the focus to the stream's new button");
+      assert.equal(ctx.evaluate(streamButton("beta") + ".getAttribute('aria-expanded')"), "true", "which reads open");
+
+      handlers.handleStreamAdded(makeStream({ id: "gamma" }), harness.ctx);
+
+      assert.equal(holdsFocus(ctx, "beta"), true, "another stream's start leaves the focus there");
+
+      handlers.handleStreamRemoved({ id: "alpha" }, harness.ctx);
+
+      assert.equal(holdsFocus(ctx, "beta"), true, "and so does another stream's end");
+    })();
+  });
+
+  test("a health update patching the focused stream's row leaves the same button focused", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "alpha": makeStream({ channel: "NBC", id: "alpha" }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+      ctx.evaluate(streamButton("alpha") + ".focus();");
+
+      const focused = ctx.evaluate("document.activeElement");
+
+      handlers.updateStreamRow(makeStream({ channel: "NBC", health: "stalled", id: "alpha" }), harness.ctx);
+
+      assert.equal(ctx.evaluate("document.activeElement"), focused, "the patched row keeps its button, which keeps the focus");
+      assert.equal(holdsFocus(ctx, "alpha"), true, "and that button is the stream's");
+    })();
+  });
+
+  test("a focus outside the table stays where it is through a render", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "alpha": makeStream({ id: "alpha" }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+      ctx.evaluate("document.getElementById('stream-count').focus();");
+
+      handlers.toggleStreamDetails("alpha", harness.ctx);
+
+      assert.equal(ctx.evaluate("document.activeElement.id"), "stream-count", "the stream count button keeps the focus");
+    })();
+  });
+
+  test("a stream that ends while its button holds the focus leaves the focus on the page's body", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), {
+
+        state: { streamData: { "alpha": makeStream({ id: "alpha" }), "beta": makeStream({ id: "beta" }) } }
+      });
+
+      handlers.renderStreamsTable(harness.ctx);
+      ctx.evaluate(streamButton("beta") + ".focus();");
+      handlers.handleStreamRemoved({ id: "beta" }, harness.ctx);
+
+      assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "no other stream's button takes the focus");
+    })();
+  });
+
+  test("the render hands the focus back without scrolling the page", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { state: { streamData: { "alpha": makeStream({ id: "alpha" }) } } });
+
+      handlers.renderStreamsTable(harness.ctx);
+      ctx.evaluate(streamButton("alpha") + ".focus();");
+
+      // Every focus from here on records the options it was asked with.
+      ctx.evaluate("(() => { const focus = HTMLElement.prototype.focus; window.harnessFocuses = []; HTMLElement.prototype.focus = function(options) { " +
+        "window.harnessFocuses.push(options ?? null); return focus.call(this, options); }; })();");
+      handlers.toggleStreamDetails("alpha", harness.ctx);
+
+      assert.deepEqual(ctx.evaluateJson("window.harnessFocuses"), [{ preventScroll: true }], "the one focus the render gives keeps the page where it stands");
     })();
   });
 });
@@ -3022,6 +3183,25 @@ describe("status.handlers: toggleLoginAlert (window-bound trampoline)", () => {
 
       assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
       assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "the menu stays closed");
+    })();
+  });
+
+  test("an open records the badge as the menu's opener, so a close or a login box an item opens gives the focus back to the badge", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const closing = withClosingDropdowns(harness);
+
+      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
+      handlers.toggleLoginAlert(closing.ctx);
+
+      const records = harness.recorder.dropdownsOpeners;
+
+      assert.equal(records.length, 1, "the open records one opener");
+      assert.ok(records[0]!.menu === asDomDocument(ctx).getElementById("login-alert-menu"), "for the login alert's menu");
+      assert.ok(records[0]!.opener() === asDomDocument(ctx).getElementById("login-alert-badge"), "answering the badge");
     })();
   });
 });

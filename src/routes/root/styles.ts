@@ -145,9 +145,9 @@ export function generateLandingPageStyles(): string {
     ".wizard-close { background: none; border: none; font-size: 20px; cursor: pointer; color: var(--text-muted); padding: 4px 8px; }",
     ".wizard-close:hover { color: var(--text-primary); }",
 
-    // Step indicator.
+    // Step indicator. Each marker is a button, drawn as the circle and label it holds in the page's font and color rather than a button's own.
     ".wizard-steps { display: flex; align-items: center; justify-content: center; padding: 16px 20px; gap: 4px; }",
-    ".wizard-step { display: flex; flex-direction: column; align-items: center; gap: 4px; }",
+    ".wizard-step { display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: none; color: inherit; font: inherit; padding: 0; }",
     ".wizard-step-line { width: 32px; height: 2px; background: var(--border-default); margin-bottom: 18px; }",
     ".step-circle { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; ",
     "font-size: 13px; font-weight: 600; border: 2px solid var(--border-default); color: var(--text-muted); background: var(--surface-overlay); }",
@@ -223,11 +223,12 @@ export function generateLandingPageStyles(): string {
     ".wizard-description { width: 100%; font-size: 13px; color: var(--text-secondary); margin-top: 6px; }",
     ".wizard-hint { font-size: 13px; color: var(--text-secondary); margin: 0 0 10px 0; }",
 
-    // Provider picker grid and cards. Used by Browse Channels step 1 and Setup Wizard step 1 for selecting providers.
+    // Service picker grid and cards, the first step of Browse Channels. Each card is a button filling its grid cell, drawn in the page's font family and line
+    // height with its text aligned left rather than a button's own.
     ".wizard-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }",
     ".wizard-provider-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--border-default); ",
     "border-radius: var(--radius-md); cursor: pointer; transition: all 0.15s; font-size: 14px; font-weight: 500; color: var(--text-primary); ",
-    "white-space: nowrap; }",
+    "white-space: nowrap; width: 100%; box-sizing: border-box; background: none; font-family: inherit; line-height: inherit; text-align: left; }",
     ".wizard-provider-card:hover { background: var(--surface-hover); border-color: var(--interactive-primary); }",
 
     // Spinner shown while discovering channels or performing async operations within a wizard step.
@@ -282,6 +283,8 @@ export function generateLandingPageStyles(): string {
     ".streams-table .stream-row { cursor: pointer; }",
     ".streams-table .stream-row:hover { background: var(--table-row-hover); }",
     ".streams-table .chevron { width: 20px; color: var(--text-muted); font-size: 10px; }",
+    // A row's chevron is a button drawn as the chevron it holds, with the row's pointer.
+    ".streams-table .stream-details-toggle { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
     // The cell is wide enough for a channel's logo, a badge, its duration and the source icon that follows it on the one line.
     ".streams-table .stream-info { width: 200px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }",
     ".streams-table .stream-duration { font-weight: 400; color: var(--text-secondary); }",
@@ -365,6 +368,11 @@ export function generateLandingPageStyles(): string {
     ".channel-table th.sortable { cursor: pointer; user-select: none; }",
     ".channel-table th.sortable:hover { background: var(--surface-hover); }",
 
+    // A sortable header's label is a button drawn as the label it holds, with its header's pointer. The header clips its overflow over a 2px padding, so the
+    // button's focus ring is drawn inside its edge.
+    ".channel-table .sort-label { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
+    ".channel-table .sort-label:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
+
     // Column picker dropdown. The Actions header uses flex layout to push the ellipsis button to the far right.
     ".channel-table th.col-actions { display: flex; align-items: center; justify-content: space-between; }",
     ".column-picker { position: relative; }",
@@ -425,7 +433,8 @@ export function generateLandingPageStyles(): string {
     // context. The display override preserves table-cell layout (the .dropdown class defaults to display: inline-block for div-based dropdowns).
     "td.dropdown { display: table-cell; }",
 
-    ".tag-editable { cursor: pointer; }",
+    // A Tag Manager pill is a button, drawn as its badge in the page's font family and line height rather than a button's own.
+    ".tag-editable { cursor: pointer; font-family: inherit; line-height: inherit; }",
     ".tag-editable:hover { background: var(--surface-hover); }",
     ".tag-rename-input { font-size: 11px; padding: 1px 4px; border: 1px solid var(--interactive-primary); border-radius: 10px; " +
       "outline: none; width: 120px; }",
@@ -462,8 +471,10 @@ export function generateLandingPageStyles(): string {
     // Quick Actions tag section label.
     ".quick-action-section-label { font-size: 11px; text-transform: uppercase; color: var(--text-tertiary); padding: 4px 12px 2px; letter-spacing: 0.5px; }",
 
-    // Inline editable cells. Cursor and hover indicate clickability. The inline input replaces the cell content during editing.
+    // Inline editable cells. Cursor and hover indicate clickability. The inline input replaces the cell content during editing. The cell's button, the keyboard's
+    // way to its editor, is drawn as what it holds, with the cell's pointer.
     ".editable-cell { cursor: pointer; }",
+    ".editable-cell-button { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
     ".editable-cell input.inline-edit { width: 100%; padding: 2px 4px; font-size: 13px; border: 1px solid var(--interactive-primary); " +
       "border-radius: 3px; outline: none; background: var(--form-input-bg); color: var(--text-primary); box-sizing: border-box; }",
     ".no-provider-label { color: var(--text-tertiary); font-size: 12px; }",
@@ -517,7 +528,6 @@ export function generateLandingPageStyles(): string {
     // Override hover to preserve the login icon's needs-login red - without it, the generic .btn-icon-login:hover rule above would swap the red for the
     // interactive-primary color on hover.
     ".btn-icon-login.health-failed:hover { color: var(--interactive-delete); }",
-    ".copy-dropdown .dropdown-item { font-size: 12px; }",
 
     // JS tooltip styling. The tooltip element is appended to <body> and positioned via getBoundingClientRect() so it's immune to overflow and stacking contexts.
     // Only activated when the primary input can't hover (hover: none), targeting iPadOS where Safari doesn't show native title tooltips. On pure-touch
@@ -551,8 +561,13 @@ export function generateLandingPageStyles(): string {
     ".source-panel-health[hidden] { display: none; }",
     ".source-panel-sentence { margin: 0; font-size: 13px; color: var(--text-primary); }",
     "@media (max-width: 768px) { .source-panel .login-alert-row { flex-wrap: wrap; white-space: normal; } }",
-    ".dropdown-item { padding: 6px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); }",
+
+    // A menu's item is a button drawn as the full-width row it holds, in the page's font and line height rather than a button's own. A tall menu scrolls inside
+    // itself and clips its overflow, so the item's focus ring is drawn inside its edge.
+    ".dropdown-item { padding: 6px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); display: block; width: 100%; box-sizing: border-box; ",
+    "background: none; border: none; font-family: inherit; line-height: inherit; text-align: left; }",
     ".dropdown-item:hover { background: var(--surface-sunken); }",
+    ".dropdown-item:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }",
     ".dropdown-item-icon { display: flex; align-items: center; gap: 6px; }",
     ".dropdown-item-icon svg { flex-shrink: 0; }",
     ".dropdown-option { display: block; padding: 2px 12px 6px 24px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }",
@@ -630,9 +645,9 @@ export function generateLandingPageStyles(): string {
     ".source-foot-line { margin: 0 0 12px 0; font-size: 13px; color: var(--text-secondary); }",
     "@media (max-width: 768px) { .source-row-main { flex-wrap: wrap; } .source-row-text { flex-basis: 100%; order: 1; } .source-settings-toggle { margin-left: auto; } }",
 
-    // Advanced toggle styles.
-    ".advanced-toggle { color: var(--interactive-primary); cursor: pointer; font-size: 13px; margin-top: 5px; margin-bottom: 15px; }",
-    ".advanced-toggle:hover { text-decoration: underline; }",
+    // The add form's Show Advanced Options button stands on a line of its own in the page's font and line height, as the form's other lines do, and .btn-link
+    // draws it as link text.
+    ".advanced-toggle { display: block; font-family: inherit; font-size: 13px; line-height: inherit; margin-top: 5px; margin-bottom: 15px; padding: 0; }",
     ".advanced-fields { display: none; }",
     ".advanced-fields.show { display: block; }",
 

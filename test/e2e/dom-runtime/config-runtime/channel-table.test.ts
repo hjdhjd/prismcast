@@ -14,9 +14,9 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount, holdRequests,
-  installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, setupConfigRuntime, showChannelsTab,
-  valueOf } =
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedExpanded, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked,
+  heldRequestCount, holdRequests, installFetchSpy, isFocused, openEditForm, openEditor, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled,
+  setupConfigRuntime, showChannelsTab, valueOf } =
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
@@ -25,6 +25,22 @@ const { patchJson, postJson } = await import("../../../helpers/integration.helpe
 const { mutateChannels, promoteSource } = await import("../../../../src/config/userChannels.ts");
 const { getServiceGroup, getSourceLabel, getTuneWalk } = await import("../../../../src/config/services.ts");
 const { buildChannelTablePatch } = await import("../../../../src/routes/config/channels/table.ts");
+
+// The abc row's number button and tags button, as script expressions that find each anew in the row the page holds.
+const NUMBER_BUTTON = "document.querySelector('#display-row-abc .col-chnum .editable-cell-button')";
+const TAGS_BUTTON = "document.querySelector('#display-row-abc .col-tags .editable-cell-button')";
+
+/**
+ * Records every focus call the page makes from here on in window.harnessFocusCalls: whether the element is a cell's button, and the preventScroll it asked for,
+ * null when it asked none.
+ * @param ctx - The DOM test context.
+ */
+function recordFocusCalls(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
+    "window.harnessFocusCalls.push({ button: this.matches('.editable-cell-button'), preventScroll: options?.preventScroll ?? null }); " +
+    "return focus.call(this, options); }; })();");
+}
 
 describe("config.ts: window.revertChannel", () => {
 
@@ -191,6 +207,19 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     assert.equal(station(), "77777", "the answer rendered before the status patch should leave its row");
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "a row that carries the save the answer was for");
   });
+
+  test("a box holding the focus keeps it through its save's render, on the box the rebuilt row holds", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const box = "document.querySelector('#display-row-abc .col-hdhr input')";
+
+    ctx.evaluate("(() => { const cb = " + box + "; window.harnessOldBox = cb; cb.focus(); cb.checked = false; window.toggleHdhr(cb); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessOldBox.isConnected"), false, "precondition: the save rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + box), true, "the rebuilt row's box holds the focus");
+  });
 });
 
 describe("config.ts: window.startInlineEdit (channel number / station ID)", () => {
@@ -288,6 +317,172 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
 
     assert.equal(body.channelNumber, null, "empty channelNumber must serialize as null (the clear signal)");
   });
+
+  test("a press on a cell's button opens the cell's editor in place of the button", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); })();");
+
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-chnum').firstElementChild.matches('input.inline-edit')"), true,
+      "the cell holds the editor where its button stood");
+    assert.equal(ctx.evaluate("document.activeElement.matches('#display-row-abc .col-chnum > input.inline-edit')"), true, "and the editor takes the focus");
+  });
+
+  test("Escape with a typed value restores the cell with the focus on its button, and the blur the input's removal can fire sends nothing", async () => {
+
+    // The page's synthetic DOM fires no blur as a focused input leaves the page, and a browser can, so the row dispatches the blur itself.
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+    ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); window.harnessInput = document.activeElement; " +
+      "window.harnessInput.value = '777'; window.harnessInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); " +
+      "window.harnessInput.dispatchEvent(new FocusEvent('blur')); })();");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0, "nothing is sent");
+    assert.equal(ctx.evaluate("document.activeElement === " + NUMBER_BUTTON), true, "the cell's restored button holds the focus");
+  });
+
+  test("Enter with a changed value ends with the focus on the saved row's button, its focus asking no scroll of its own, " +
+    "its label carrying the new value", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); window.harnessOldButton = button; })();");
+    recordFocusCalls(ctx);
+    ctx.evaluate("(() => { const input = document.activeElement; input.value = '777'; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-chnum').getAttribute('data-value')"), "777", "precondition: the row is the save's render");
+    assert.equal(ctx.evaluate("document.activeElement === " + NUMBER_BUTTON), true, "the saved row's button holds the focus");
+    assert.equal(ctx.evaluate(NUMBER_BUTTON + ".getAttribute('aria-label')"), "Channel number for ABC: 777", "and the label reads the saved value");
+    assert.deepEqual((ctx.evaluateJson("window.harnessFocusCalls") as { button: boolean; preventScroll: boolean | null }[]).at(-1),
+      { button: true, preventScroll: true }, "with a focus that asks no scroll of its own");
+  });
+
+  test("a blur's save leaves the focus where the user moved it", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("(() => { document.querySelector('#display-row-abc .col-chnum').click(); const input = document.activeElement; input.value = '778'; " +
+      "document.getElementById('show-disabled-toggle').focus(); input.dispatchEvent(new FocusEvent('blur')); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-chnum').getAttribute('data-value')"), "778", "precondition: the blur saved the value");
+    assert.equal(isFocused(ctx, "show-disabled-toggle"), true, "the control the user moved to keeps the focus");
+  });
+
+  test("Escape while an Enter's save is in flight, the answer then rebuilding the row, leaves the focus on the cell's button the rebuilt row holds", async () => {
+
+    // The save's answer is held, so Escape restores the cell with the focus on its button before the answer rebuilds the row around that button.
+    await using ctx = await setupConfigRuntime();
+
+    const cellSave: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
+
+    holdRequests(ctx, [cellSave]);
+    ctx.evaluate("(() => { const button = " + NUMBER_BUTTON + "; button.focus(); button.click(); const input = document.activeElement; input.value = '779'; " +
+      "input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); " +
+      "window.harnessRestored = document.activeElement; })();");
+    await ctx.flushAsync();
+
+    assert.equal(heldRequestCount(ctx, cellSave), 1, "precondition: the save's answer is held");
+    assert.equal(ctx.evaluate("window.harnessRestored === " + NUMBER_BUTTON), true, "precondition: Escape left the focus on the restored cell's button");
+
+    await releaseHeld(ctx, cellSave);
+
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-chnum').getAttribute('data-value')"), "779", "precondition: the row is the save's render");
+    assert.equal(ctx.evaluate("window.harnessRestored.isConnected"), false, "precondition: the answer rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + NUMBER_BUTTON), true, "the rebuilt row's button holds the focus");
+  });
+});
+
+describe("config.ts: window.toggleInlineTagDropdown (the tags cell)", () => {
+
+  test("Escape on the open dropdown closes it through the save hook, which sends the change it holds", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+    ctx.evaluate("window.toggleInlineTagDropdown(document.querySelector('#display-row-abc td.col-tags'));");
+
+    const tag = ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll('#inline-tag-portal .inline-tag-checkbox')).find((b) => !b.checked); " +
+      "box.checked = true; box.focus(); return box.getAttribute('data-tag'); })()") as string;
+
+    ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').classList.contains('show')"), false, "Escape closes the dropdown");
+    assert.equal(calls.length, 1, "the close sends one save");
+    assert.equal(calls[0]!.url, "/config/channels/abc");
+    assert.equal(calls[0]!.method, "PATCH");
+    assert.ok((JSON.parse(calls[0]!.body ?? "{}") as { tags: string[] }).tags.includes(tag), "carrying the tag the box added");
+  });
+
+  // A key's press on the abc row's tags button: the focus on it and the click a browser makes of the key, whose detail reads 0.
+  const pressTags = "(() => { const button = " + TAGS_BUTTON + "; button.focus(); button.click(); })();";
+  const escape = "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));";
+
+  test("a key's press on the cell's button opens the dropdown onto its first box, and Escape with no change lands on the button", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+    ctx.evaluate(pressTags);
+
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#inline-tag-portal .inline-tag-checkbox')"), true, "the first box takes the focus");
+
+    ctx.evaluate(escape);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement === " + TAGS_BUTTON), true, "Escape lands on the cell's button");
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0, "and a dropdown holding no change sends nothing");
+  });
+
+  test("a change then Escape sends its save and lands on the button of the row the save rebuilt", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate(pressTags + "window.harnessOldTags = " + TAGS_BUTTON + ";");
+    ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"News\"]'); box.checked = true; box.focus(); })();");
+    ctx.evaluate(escape);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('#display-row-abc .col-tags').getAttribute('data-tags')"), "Local,News",
+      "precondition: the row is the save's render");
+    assert.equal(ctx.evaluate("window.harnessOldTags.isConnected"), false, "precondition: the save rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + TAGS_BUTTON), true, "the rebuilt row's button holds the focus");
+  });
+
+  test("a save that leaves its row out of the narrowed tag filter lands on the tags button of the next row the filter shows", async () => {
+
+    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save takes Local off abc.
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
+      "channelTable.applyTagColumnFilter();");
+    ctx.evaluate(pressTags);
+    ctx.evaluate("(() => { const box = document.querySelector('#inline-tag-portal .inline-tag-checkbox[data-tag=\"Local\"]'); box.checked = false; box.focus(); })();");
+    ctx.evaluate(escape);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the saved row");
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-nbc .col-tags .editable-cell-button')"), true,
+      "the next row the filter shows holds the focus");
+  });
+
+  test("a mouse's open of the dropdown moves no focus", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    recordFocusCalls(ctx);
+    ctx.evaluate("document.querySelector('#display-row-abc td.col-tags').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+
+    assert.equal(ctx.evaluate("document.getElementById('inline-tag-portal').classList.contains('show')"), true, "precondition: the dropdown opened");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls"), [], "no control is focused");
+  });
 });
 
 describe("config.ts: the Show Advanced Options toggle and toggleProfileReference", () => {
@@ -303,11 +498,29 @@ describe("config.ts: the Show Advanced Options toggle and toggleProfileReference
 
     assert.equal(advancedOpen(ctx), true, "the first click should open the section");
     assert.equal(advancedLabel(ctx), "Hide Advanced Options", "the label should offer to hide the open section");
+    assert.equal(advancedExpanded(ctx), "true", "the toggle should say its section is open");
 
     clickRowAction(ctx, "add-channel-form", ACTIONS.toggleAdvancedFields);
 
     assert.equal(advancedOpen(ctx), false, "the second click should close the section");
     assert.equal(advancedLabel(ctx), "Show Advanced Options", "the label should offer to show the closed section");
+    assert.equal(advancedExpanded(ctx), "false", "the toggle should say its section is closed");
+  });
+
+  test("a service pill opens the Show Advanced Options section through its toggle's path, its label and aria-expanded following, and keeps it open", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
+
+    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx), advancedExpanded(ctx) ], [ true, "Hide Advanced Options", "true" ],
+      "a pill opens the closed section");
+
+    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
+    clickRowAction(ctx, "add-channel-form", ACTIONS.selectServicePill);
+
+    assert.deepEqual([ advancedOpen(ctx), advancedLabel(ctx), advancedExpanded(ctx) ], [ true, "Hide Advanced Options", "true" ],
+      "and a pill chosen again leaves it open");
   });
 
   test("toggleProfileReference toggles display between 'block' and 'none'", async () => {
@@ -400,6 +613,26 @@ describe("config.ts: window.copyStreamUrl", () => {
     await ctx.flushAsync();
 
     assert.match(ctx.evaluate("window.harnessClipboardWrite") as string, /\/stream\/sports$/);
+  });
+
+  test("a copy menu a key opened, its row then rebuilt by an update, closes by Escape onto the copy button the new row holds", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    const copyButton = "document.querySelector('#display-row-abc .btn-icon-copy')";
+
+    ctx.evaluate("(() => { window.harnessOldCopy = " + copyButton + "; window.harnessOldCopy.focus(); window.harnessOldCopy.click(); })();");
+
+    assert.equal(ctx.evaluate("document.activeElement.textContent"), "Copy HLS URL", "precondition: a key's open gives the menu's first item the focus");
+
+    excludeFromHdhr(ctx, "abc");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessOldCopy.isConnected"), false, "precondition: the update rebuilt the row");
+
+    ctx.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+
+    assert.equal(ctx.evaluate("document.activeElement === " + copyButton), true, "the focus goes to the copy button the rebuilt row holds");
   });
 });
 
@@ -613,17 +846,20 @@ describe("config.ts: Escape and the focus in the edit form", () => {
       "' })); })();");
   };
 
-  // Reads whether a row's Edit button holds the focus.
-  const editButtonFocused = (ctx: DisposableDomTestContext, key: string): boolean => {
+  /* Reads whether the editor's close carried the focus to a row's control through channelTable.focusRowControl, whose walk every carry through a rebuild takes:
+   * the control holds the focus, and the last focus call recordFocusCalls recorded asked for no scroll of its own, as that walk's focus does.
+   */
+  const carriedTo = (ctx: DisposableDomTestContext, key: string, selector: string): boolean => {
 
-    return ctx.evaluate("document.activeElement === document.querySelector('#display-row-" + key + " [data-click-action=\"" + ACTIONS.showEditForm + "\"]')") as boolean;
+    return ctx.evaluate("(document.activeElement === document.querySelector('#display-row-" + key + " " + selector + "')) && " +
+      "(window.harnessFocusCalls?.at(-1)?.preventScroll === true)") as boolean;
   };
 
-  // Reads whether a row's Sources cell holds the focus.
-  const sourcesCellFocused = (ctx: DisposableDomTestContext, key: string): boolean => {
+  // Reads whether the editor's close carried the focus to a row's Edit button.
+  const editButtonFocused = (ctx: DisposableDomTestContext, key: string): boolean => carriedTo(ctx, key, "[data-click-action=\"" + ACTIONS.showEditForm + "\"]");
 
-    return ctx.evaluate("document.activeElement === document.querySelector('#display-row-" + key + " .sources-cell')") as boolean;
-  };
+  // Reads whether the editor's close carried the focus to a row's Sources cell.
+  const sourcesCellFocused = (ctx: DisposableDomTestContext, key: string): boolean => carriedTo(ctx, key, ".sources-cell");
 
   // Records any native question the page asks, which the editor's discard question is not.
   const noNativeQuestion = (ctx: DisposableDomTestContext): void => {
@@ -744,14 +980,14 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.closeChannelEditor);
     clickRowAction(ctx, "channel-discard", ACTIONS.discardChannelEdits);
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
     assert.equal(ctx.evaluate("window.modalDialog._served !== null"), false, "no modal should hold the keys");
-    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')"), true,
-      "the focus should go back to Edit");
+    assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
 
   test("the question closes with the editor when the channel is removed under it", async () => {
@@ -778,12 +1014,12 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(isFocused(ctx, "channel-discard-keep"), true, "precondition: the question holds the focus");
 
+    recordFocusCalls(ctx);
     ctx.evaluate("hideEditForm('abc');");
 
     assert.equal(getDisplay(ctx, "channel-discard"), "none", "the question should close");
     assert.equal(openEditor(ctx), null, "the editor should close");
-    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#display-row-abc [data-click-action=\"" + ACTIONS.showEditForm + "\"]')"), true,
-      "the focus should go back to Edit");
+    assert.equal(editButtonFocused(ctx, "abc"), true, "the focus should go back to Edit");
   });
 
   test("Cancel discards a changed editor with no question", async () => {
@@ -821,6 +1057,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-url-abc').focus();");
+    recordFocusCalls(ctx);
     pressKey(ctx, "edit-url-abc", "Escape");
 
     assert.equal(openEditor(ctx), null, "precondition: Escape closed the editor");
@@ -836,6 +1073,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
     ctx.evaluate("document.querySelector('#channel-editor [data-click-action=\"" + ACTIONS.hideEditForm + "\"]').focus();");
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: Cancel applied the held update");
@@ -851,6 +1089,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "precondition: nothing holds the focus, as after such a click");
 
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(editButtonFocused(ctx, "abc"), true, "the row's Edit button should hold the focus");
@@ -862,11 +1101,31 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Saved Name';");
+    recordFocusCalls(ctx);
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
     await ctx.flushAsync();
 
     assert.match(ctx.document.querySelector("#display-row-abc .channel-name-cell")?.textContent ?? "", /Saved Name/, "precondition: the patch rebuilt the row");
     assert.equal(editButtonFocused(ctx, "abc"), true, "the rebuilt row's Edit button should hold the focus");
+  });
+
+  test("a save whose patch leaves its row out of the narrowed tag filter gives the focus to the Edit button of the next row the filter shows", async () => {
+
+    // The filter shows the Local rows alone, abc and nbc, with cnn's News row between them hidden, and the save turns abc's tags from Local to News through the
+    // form's own tag boxes, so its patch renders the row the filter hides.
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("for(const box of document.querySelectorAll('.tag-filter-checkbox')) box.checked = box.getAttribute('data-tag') === 'Local'; " +
+      "channelTable.applyTagColumnFilter();");
+    await openEditForm(ctx, "abc");
+    ctx.evaluate("for(const box of document.querySelectorAll('#edit-channel-form-abc .tag-checkbox')) { box.checked = box.getAttribute('data-tag') === 'News'; " +
+      "box.dispatchEvent(new Event('change', { bubbles: true })); }");
+    recordFocusCalls(ctx);
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('display-row-abc').classList.contains('tag-filtered')"), true, "precondition: the filter hides the saved row");
+    assert.equal(editButtonFocused(ctx, "nbc"), true, "the next row the filter shows holds the focus");
   });
 
   test("a revert gives the focus to the Edit button of the row its patch rebuilt", async () => {
@@ -877,6 +1136,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     await ctx.flushAsync();
     ctx.evaluate("window.confirm = () => true;");
     await openEditForm(ctx, "abc");
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.revertChannel);
     await ctx.flushAsync();
 
@@ -897,6 +1157,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
     excludeFromHdhr(ctx, "abc");
     await ctx.flushAsync();
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(rowHdhrRendered(ctx, "abc"), false, "precondition: Cancel applied the held update");
@@ -915,6 +1176,7 @@ describe("config.ts: Escape and the focus in the edit form", () => {
 
     assert.equal(hdhrBoxChecked(ctx, "abc"), false, "precondition: the update reloaded the untouched form");
 
+    recordFocusCalls(ctx);
     clickRowAction(ctx, "channel-editor", ACTIONS.hideEditForm);
 
     assert.equal(sourcesCellFocused(ctx, "abc"), true, "the Sources cell that opened the editor should hold the focus");

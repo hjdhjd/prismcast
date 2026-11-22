@@ -781,6 +781,83 @@ describe("generateChannelsPanel", () => {
     }
   });
 
+  /**
+   * Reads the Quick Actions menu from the panel and each toggle row in it, as its box and its count.
+   * @returns The menu's markup and its toggle rows.
+   */
+  const quickActions = (): { menu: string; rows: { box: string; count: string }[] } => {
+
+    const html = generateChannelsPanel();
+    const menu = html.slice(html.indexOf("<div class=\"dropdown quick-actions-dropdown\">"), html.indexOf("<div class=\"channel-summary\">"));
+    const rows = Array.from(menu.matchAll(/<label[^>]*>(<input type="checkbox"[^>]*>)[^<]*(<span class="quick-action-count"[^>]*>[^<]*<\/span>)<\/label>/gu),
+      ([ , box = "", count = "" ]) => ({ box, count }));
+
+    return { menu, rows };
+  };
+
+  test("each Quick Actions toggle's box carries its bulk action as its change action, beside the arguments its handler reads", () => {
+
+    const { rows } = quickActions();
+    const boxes = rows.map(({ box }) => box);
+    const scopes = [ "all", "east", "pacific" ];
+    const tagBoxes = boxes.filter((box) => box.includes("class=\"tag-bulk-toggle\""));
+
+    for(const scope of scopes) {
+
+      assert.equal(boxes.filter((box) => box.includes("class=\"scope-toggle\" data-scope=\"" + scope + "\"") &&
+        box.includes("data-change-action=\"" + ACTIONS.bulkTogglePredefined + "\"")).length, 1, "the " + scope + " scope's box runs the predefined toggle");
+    }
+
+    assert.equal(boxes.filter((box) => box.includes("id=\"hdhr-bulk-toggle\"") && box.includes("data-change-action=\"" + ACTIONS.bulkToggleHdhr + "\"")).length, 1,
+      "the HDHomeRun box runs the HDHomeRun toggle");
+    assert.ok(tagBoxes.length > 0, "precondition: the predefined tags render tag toggles");
+    assert.ok(tagBoxes.every((box) => /data-tag="[^"]+"/u.test(box) && box.includes("data-change-action=\"" + ACTIONS.bulkToggleTag + "\"")),
+      "each tag's box names its tag and runs the tag toggle");
+    assert.equal(rows.length, scopes.length + 1 + tagBoxes.length, "and no other toggle row renders");
+  });
+
+  test("no Quick Actions label carries a click action or a prevented default, so a press on a row's text reaches its box", () => {
+
+    const labels = quickActions().menu.match(/<label[^>]*>/gu) ?? [];
+
+    assert.ok(labels.length > 4, "precondition: the menu renders its toggle rows");
+    assert.deepEqual(labels.filter((label) => label.includes("data-click-action") || label.includes("data-click-prevent-default")), [],
+      "no label carries a click action or a prevented default");
+  });
+
+  test("every Quick Actions count carries the numbers its text shows, and its box renders checked only when every channel of a nonzero total counts", () => {
+
+    // The menu renders as served and again with every predefined channel disabled, which in the fresh data directory is every channel, so the HDHomeRun and tag
+    // counts are out of a zero total and the rule is read where every channel of the total counting still leaves the box unchecked.
+    const served = quickActions().rows;
+    const originalDisabled = CONFIG.channels.disabledPredefined;
+    let emptied: typeof served = [];
+
+    try {
+
+      CONFIG.channels.disabledPredefined = getChannelListing().map(({ key }) => key);
+      emptied = quickActions().rows;
+    } finally {
+
+      CONFIG.channels.disabledPredefined = originalDisabled;
+    }
+
+    assert.ok(served.length > 4, "precondition: the menu renders its toggle rows");
+    assert.ok(emptied.some(({ count }) => count.includes(" data-total=\"0\"")), "precondition: a count renders a zero total");
+
+    for(const { box, count } of [ ...served, ...emptied ]) {
+
+      const numbers = /data-enabled="(\d+)" data-total="(\d+)">(\d+) of (\d+)/u.exec(count);
+
+      assert.ok(numbers, "the count carries its numbers: " + count);
+
+      const [ , enabled, total, shownEnabled, shownTotal ] = numbers.map(Number);
+
+      assert.deepEqual([ shownEnabled, shownTotal ], [ enabled, total ], "the count's text shows its numbers: " + count);
+      assert.equal(/ checked[ >]/u.test(box), (Number(total) > 0) && (enabled === total), "the box's checked follows its count: " + box + count);
+    }
+  });
+
   test("every sortable header names a field the server sorts by", () => {
 
     // A header's field is the sort preference its click saves, and the display-prefs endpoint refuses a field outside the server's sort fields, so a header naming
@@ -791,6 +868,41 @@ describe("generateChannelsPanel", () => {
 
     assert.ok(fields.length > 0, "precondition: the panel renders sortable headers");
     assert.deepEqual(fields.filter((field) => !sortFields.has(field)), [], "every sortable header's field is one of the server's sort fields");
+  });
+
+  test("each sortable header holds its label in a button with the arrow hidden beside it, the sorted header alone naming its order and showing its arrow", () => {
+
+    const original = { direction: CONFIG.channels.channelSortDirection, field: CONFIG.channels.channelSortField };
+
+    try {
+
+      for(const [ direction, order, arrow ] of [ [ "asc", "ascending", " &#9650;" ], [ "desc", "descending", " &#9660;" ] ] as const) {
+
+        CONFIG.channels.channelSortDirection = direction;
+        CONFIG.channels.channelSortField = "name";
+
+        // Each header reads from its opening tag to its close, the panel's lines included.
+        const headers = Array.from(generateChannelsPanel().matchAll(/<th class="[^"]*\bsortable\b[^"]*"[^>]*>(?:(?!<\/th>)[\s\S])*/gu), ([header]) => header);
+
+        assert.ok(headers.length > 1, "precondition: the panel renders sortable headers");
+
+        for(const header of headers) {
+
+          const field = /data-field="([^"]*)"/u.exec(header)?.[1] ?? "";
+          const sorted = field === "name";
+
+          assert.match(header, /^<th [^>]*>\n<button type="button" class="sort-label">/u, "the " + field + " header opens on its button");
+          assert.ok(header.includes("<span class=\"sort-arrow\" aria-hidden=\"true\">" + (sorted ? arrow : "") + "</span></button>"),
+            "the " + field + " header's arrow sits hidden inside its button");
+          assert.ok(header.startsWith("data-field=\"" + field + "\"" + (sorted ? " aria-sort=\"" + order + "\"" : "") + ">", header.indexOf("data-field=")),
+            "the " + field + " header names its order after its field when it is the sorted one, and no order otherwise");
+        }
+      }
+    } finally {
+
+      CONFIG.channels.channelSortDirection = original.direction;
+      CONFIG.channels.channelSortField = original.field;
+    }
   });
 });
 

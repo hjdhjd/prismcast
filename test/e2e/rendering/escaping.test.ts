@@ -114,7 +114,7 @@ describe("HTML escaping guarantees - table renderer", () => {
   test("a tag name with HTML special characters renders with every dangerous char escaped in the tag manager body", async () => {
 
     /* The tag manager body in generateTagManagerBody emits each tag's name in multiple positions per entry: once in the wrapper's data-tag="...", once in the
-     * rename span's data-tag-name="...", once in the delete button's data-tag-name="...", and once as the visible label inside <span>. All positions go
+     * rename pill's data-tag-name="...", once in the delete button's data-tag-name="...", and once as the visible label inside the pill. All positions go
      * through escapeHtml. A user who creates a tag with embedded special characters (the pattern attribute on the input does limit this, but the renderer must
      * still be safe against bypassed validation - persisted state can outlive any client-side check) needs every position to be safe.
      *

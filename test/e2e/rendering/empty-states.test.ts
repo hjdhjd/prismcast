@@ -85,7 +85,7 @@ describe("empty-state rendering across tabs", () => {
 
     assert.ok(filterContent.length > 0, "tag filter dropdown content is non-empty (predefined tags present)");
     assert.match(filterContent, /<input type="checkbox" class="tag-filter-checkbox" data-tag="[^"]+" checked/, "filter content carries at least one tag checkbox");
-    assert.match(filterContent, /<div class="dropdown-item" id="tag-filter-toggle"/, "Show None toggle is rendered when vocabulary is non-empty");
+    assert.match(filterContent, /<button type="button" class="dropdown-item" id="tag-filter-toggle"/, "Show None toggle is rendered when vocabulary is non-empty");
 
     assert.ok(managerBody.length > 0, "tag manager body is non-empty (predefined tags present)");
     assert.match(managerBody, /<div class="tag-manager-item" data-tag="[^"]+">/, "manager body carries at least one tag-manager-item");

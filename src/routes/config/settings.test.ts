@@ -190,7 +190,8 @@ describe("generateAdvancedTabContent", () => {
 
     const html = generateAdvancedTabContent(NO_CONTEXT);
 
-    assert.match(html, /data-click-action="toggle-section"/, "section headers wire up the toggle-section action");
+    assert.match(html, /<button type="button" class="section-header"[^>]* data-click-action="toggle-section"/,
+      "section headers are buttons wired to the toggle-section action");
     assert.match(html, /class="section-chevron"/, "chevron indicator is rendered");
   });
 
@@ -253,7 +254,14 @@ describe("generateCollapsibleSection", () => {
     const section: AdvancedSection = { displayName: "Foo", id: "foo", settings: [] };
     const html = generateCollapsibleSection(section, NO_CONTEXT);
 
-    assert.match(html, /data-click-action="toggle-section" data-section-id="foo"/, "toggle-section action is wired");
+    assert.match(html, /<button type="button" class="section-header"[^>]* data-click-action="toggle-section" data-section-id="foo">/, "toggle-section action is wired");
+  });
+
+  test("the header's chevron is hidden from a screen reader, which reads the header by its title and count", () => {
+
+    const html = generateCollapsibleSection({ displayName: "Foo", id: "foo", settings: [] }, NO_CONTEXT);
+
+    assert.ok(html.includes("<span class=\"section-chevron\" aria-hidden=\"true\">&#9654;</span>"));
   });
 
   test("uses singular 'setting' for exactly 1 setting (boundary)", () => {
@@ -866,9 +874,11 @@ describe("the pending view of the gap", () => {
     const inside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "hls.maxSegments", entry("hls.maxSegments") ]]) });
     const outside = generateCollapsibleSection(section, { envOverrides: new Map(), pending: new Map([[ "server.port", entry("server.port") ]]) });
 
-    assert.ok(inside.includes("class=\"section-header expanded\""), "the section's header renders open");
-    assert.ok(inside.includes("class=\"section-content expanded\""), "the section's content renders open");
-    assert.equal(outside.includes("expanded"), false, "a section whose own settings hold nothing pending renders collapsed");
+    assert.ok(inside.includes("class=\"section-header\" aria-expanded=\"true\" aria-controls=\"advanced-section-hls\""),
+      "the section's header renders open, naming its content");
+    assert.ok(inside.includes("<div id=\"advanced-section-hls\" class=\"section-content expanded\">"), "the section's content renders open under that id");
+    assert.ok(outside.includes("class=\"section-header\" aria-expanded=\"false\""), "a section whose own settings hold nothing pending renders its header closed");
+    assert.equal(outside.includes("section-content expanded"), false, "and its content collapsed");
   });
 
   test("the response builder maps every bucket by path, each refusal with its reason, and the restart members", () => {

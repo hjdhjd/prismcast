@@ -151,32 +151,141 @@ export function generateSharedUtilitiesScript(): string {
     "    toast.addEventListener('animationend', () => { toast.remove(); });",
     "  }",
 
-    /* Client-side namespace SSOT for all dropdown operations - close, and before-close hook registration. Private state (the hook array and both functions)
-     * lives in module-scope closures so the scroll/resize listener references stay stable across open/close cycles. The namespace object exposes the two
-     * operations as property references into those module-scope functions, which keeps both entries structurally symmetric and preserves identity for
-     * addEventListener / removeEventListener. Consumers call dropdowns.close() to close all open menus and dropdowns.addHook(fn) to register a before-close
-     * callback - for example, the inline tag editor registers a batch-save callback so pending changes flush on any close path (click outside, scroll,
-     * resize, next toggle). Registration is de-duplicated so accidental double-registration is a no-op.
+    // The controls Tab reaches inside a container, in document order: enabled, not taken out of the tab order, and shown, which a stylesheet can decide as well as
+    // the markup. The modal dialogs read a modal's, and the menus a menu's.
+    "  function tabStops(container) {",
+    "    return Array.from(container.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')).filter((control) => {",
+    "      if(control.disabled || (control.type === 'hidden') || (control.getAttribute('tabindex') === '-1')) return false;",
+    "      for(let node = control; node !== container; node = node.parentElement) {",
+    "        if(window.getComputedStyle(node).display === 'none') return false;",
+    "      }",
+    "      return true;",
+    "    });",
+    "  }",
+
+    /* Client-side namespace SSOT for all dropdown operations: closing every menu, registering a before-close hook, and recording and reading each menu's opener.
+     * Private state (the hooks, the openers and the menu toggleDropdown shows) lives in module-scope closures so the scroll and resize listener references stay
+     * stable across open/close cycles, and the namespace object exposes the operations as property references into those functions, which preserves identity for
+     * addEventListener / removeEventListener. Consumers call dropdowns.close() to close every open menu and dropdowns.addHook(fn) to register a before-close
+     * callback, which runs on every close before any menu hides, as the inline tag editor's batch save does. Registration is de-duplicated, so a repeat
+     * registration is a no-op.
      *
-     * This is the "closure-backed" variant of the client-side namespace pattern. The channelTable namespace uses the this.*-backed
-     * variant because its methods are only ever called as methods, never as detached listener references; dropdowns cannot use that variant because close()
-     * must survive being passed to addEventListener and later matched in removeEventListener.
+     * A menu's opener is a function answering the control the focus goes back to, read when it is needed because a rebuild can replace that control while the
+     * menu is open. A record stands until the menu's next open writes another, so a control in a menu that has closed still answers its opener: a close that finds
+     * the focus in a shown menu hands it to that menu's opener, and a dialog a menu's item opens reads the opener through openerOf, so its close gives the focus to
+     * the menu's button rather than to an item the menu has hidden.
+     *
+     * This is the "closure-backed" variant of the client-side namespace pattern. The channelTable namespace uses the this.*-backed variant because its methods are
+     * only ever called as methods, never as detached listener references; dropdowns cannot use that variant because close() must survive being passed to
+     * addEventListener and later matched in removeEventListener.
      */
     "  const dropdownHooks = [];",
+    "  const dropdownOpeners = new WeakMap();",
+    "  let shownMenu = null;",
     "  function addDropdownHook(fn) {",
     "    if(!dropdownHooks.includes(fn)) dropdownHooks.push(fn);",
     "  }",
+    "  function setDropdownOpener(menu, opener) {",
+    "    dropdownOpeners.set(menu, opener);",
+    "  }",
+
+    // The control a menu's recorded opener answers at the call, null with no record or no control.
+    "  function openerControl(menu) {",
+    "    return dropdownOpeners.get(menu)?.() ?? null;",
+    "  }",
+
+    // The element the recorded opener of the menu holding a control answers, or the control itself when no menu holding it has a record or the opener answers none.
+    // A value that is no element passes as it is, because a dialog can open with no opener.
+    "  function dropdownOpenerOf(control) {",
+    "    if(!(control instanceof Element)) return control;",
+    "    const menu = control.closest('.dropdown-menu');",
+    "    return (menu ? openerControl(menu) : null) ?? control;",
+    "  }",
+
+    // Close every shown menu once the hooks have run. A menu holding the focus as it closes hands it to its opener's control while that control stands on the page,
+    // because the menu hides the control that held it.
     "  function closeAllDropdowns() {",
     "    for(const hook of dropdownHooks) hook();",
-    "    const menus = document.querySelectorAll('.dropdown-menu.show');",
+    "    shownMenu = null;",
+    "    const menus = Array.from(document.querySelectorAll('.dropdown-menu.show'));",
+    "    const holder = menus.find((menu) => menu.contains(document.activeElement));",
     "    for(const menu of menus) menu.classList.remove('show');",
-    "    window.removeEventListener('scroll', closeAllDropdowns, true);",
+    "    window.removeEventListener('scroll', closeOnScroll, true);",
     "    window.removeEventListener('resize', closeAllDropdowns);",
+    "    const opener = holder ? openerControl(holder) : null;",
+    "    if(opener?.isConnected) opener.focus({ preventScroll: true });",
+    "  }",
+
+    // A scroll closes the menus, because a portaled menu stays where it was placed while its button moves, unless the scroll is a shown menu's own, so a menu taller
+    // than the window scrolls inside itself and stays open.
+    "  function closeOnScroll(event) {",
+    "    if((event.target instanceof Element) && event.target.closest('.dropdown-menu.show')) return;",
+    "    closeAllDropdowns();",
     "  }",
     "  window.dropdowns = {",
     "    addHook: addDropdownHook,",
-    "    close: closeAllDropdowns",
+    "    close: closeAllDropdowns,",
+    "    openerOf: dropdownOpenerOf,",
+    "    setOpener: setDropdownOpener",
     "  };",
+
+    /* The keys of the menu toggleDropdown shows, read in the capture phase so they reach the menu before any control's own listener. Escape, unless an input
+     * method is composing or something already handled it, is marked handled, so a dialog's Escape leaves it alone, and closes the menus: the close hands back a
+     * focus the menu held, and a focus on the page's body, where a Safari click leaves it, goes to the menu's opener too. Tab on the menu's last stop or Shift+Tab
+     * on its first closes them the same way, because the menu sits at the end of the page and the browser's next stop would leave it open behind the focus.
+     *
+     * Down, Up, Home, End, Page Down, Page Up and Space are read while the focus is in the menu, on its opener's control or on the page's body, with no Alt,
+     * Control or Meta held, unless an input method is composing or something already handled them, and each key it reads is marked handled, so the page never
+     * scrolls under a menu its scroll would close. Down and Up move to the next and the previous stop and stay at either end, Home and End move to the first and the
+     * last, and from the opener, the body or a control that is no stop, Down and Home enter at the first and Up and End at the last. The step is a plain focus,
+     * as Tab's is, so a menu taller than the window scrolls inside itself. Page Down and Page Up scroll the menu down and up by its own height and move no focus,
+     * so a menu taller than the window shows its next or its previous part and one that fits stays still. Space is read on the page's body alone, where the
+     * browser would scroll the page by it, and does nothing there.
+     *
+     * A focused control keeps the keys it uses as its own: a text-like input, textarea or select keeps Down, Up, Home and End, so a number input in a menu keeps
+     * its arrows, and a textarea or select keeps Page Down and Page Up, which a single-line input makes no use of and leaves to the menu. Every control keeps
+     * Space, so a button, a checkbox or the menu's toggle still presses with it and an input still types it. Every other key, a Tab between the stops among
+     * them, is the browser's or the control's.
+     */
+    "  document.addEventListener('keydown', (event) => {",
+    "    const menu = shownMenu;",
+    "    if(!menu) return;",
+    "    if(event.key === 'Escape') {",
+    "      if(event.isComposing || event.defaultPrevented) return;",
+    "      event.preventDefault();",
+    "      const onBody = document.activeElement === document.body;",
+    "      closeAllDropdowns();",
+    "      const opener = onBody ? openerControl(menu) : null;",
+    "      if(opener?.isConnected) opener.focus({ preventScroll: true });",
+    "      return;",
+    "    }",
+    "    if([ ' ', 'ArrowDown', 'ArrowUp', 'End', 'Home', 'PageDown', 'PageUp' ].includes(event.key)) {",
+    "      if(event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;",
+    "      const focused = document.activeElement;",
+    "      if(!menu.contains(focused) && (focused !== openerControl(menu)) && (focused !== document.body)) return;",
+    "      const page = { PageDown: 1, PageUp: -1 }[event.key];",
+    "      const textLike = (focused.tagName === 'INPUT') && ![ 'button', 'checkbox', 'radio', 'reset', 'submit' ].includes(focused.type);",
+    "      const ownKeys = (event.key === ' ') ? (focused !== document.body) : ([ 'SELECT', 'TEXTAREA' ].includes(focused.tagName) || (textLike && !page));",
+    "      if(ownKeys) return;",
+    "      event.preventDefault();",
+    "      if(event.key === ' ') return;",
+    "      if(page) {",
+    "        menu.scrollTop += page * menu.clientHeight;",
+    "        return;",
+    "      }",
+    "      const stops = tabStops(menu);",
+    "      const at = stops.indexOf(focused);",
+    "      const last = stops.length - 1;",
+    "      const to = { ArrowDown: (at < 0) ? 0 : Math.min(at + 1, last), ArrowUp: (at < 0) ? last : Math.max(at - 1, 0), End: last, Home: 0 }[event.key];",
+    "      stops[to]?.focus();",
+    "      return;",
+    "    }",
+    "    if((event.key !== 'Tab') || !menu.contains(document.activeElement)) return;",
+    "    const stops = tabStops(menu);",
+    "    if(document.activeElement !== (event.shiftKey ? stops[0] : stops.at(-1))) return;",
+    "    event.preventDefault();",
+    "    closeAllDropdowns();",
+    "  }, { capture: true });",
 
     /* Safe localStorage wrappers. localStorage access can throw in private browsing mode or when storage quota is exceeded. Centralizing the try/catch here
      * means every call site treats localStorage as best-effort persistence without repeating the same try/catch at every site. Failures are silently ignored
@@ -254,13 +363,16 @@ export function generateSharedUtilitiesScript(): string {
     "    return switchFn;",
     "  };",
 
-    // Copy text to the clipboard and show a toast. Uses the modern Clipboard API when available (secure contexts), falling back to execCommand for plain HTTP
-    // access via IP address.
+    /* Copy text to the clipboard and show a toast. Uses the modern Clipboard API when available (secure contexts), which moves no focus, falling back to execCommand
+     * for plain HTTP access via IP address. The fallback selects a hidden textarea, which a browser focuses, so the element that held the focus takes it back once
+     * the textarea is gone, and a copy by key from a menu or the playlist hint keeps its place.
+     */
     "  window.copyToClipboard = async (text, successMessage) => {",
     "    if(navigator.clipboard?.writeText) {",
     "      try { await navigator.clipboard.writeText(text); showToast(successMessage, 'success'); }",
     "      catch(e) { showToast('Failed to copy to clipboard.', 'error'); }",
     "    } else {",
+    "      const focused = document.activeElement;",
     "      const ta = document.createElement('textarea');",
     "      ta.value = text;",
     "      ta.style.position = 'fixed';",
@@ -270,19 +382,30 @@ export function generateSharedUtilitiesScript(): string {
     "      try { document.execCommand('copy'); showToast(successMessage, 'success'); }",
     "      catch(e) { showToast('Failed to copy to clipboard.', 'error'); }",
     "      document.body.removeChild(ta);",
+    "      if(focused?.isConnected) focused.focus({ preventScroll: true });",
     "    }",
     "  };",
 
-    // Layer 1: Portal positioning. Positions a menu element below an anchor with viewport edge clamping and above-anchor flip. Uses position: absolute with
-    // scroll offsets for reliable behavior at all browser zoom levels. The menu must be visible (display: block) for offsetWidth/offsetHeight measurement.
-    // This is the single source of truth for all portal positioning math.
+    /* Layer 1: Portal positioning, the single source of truth for all portal positioning math. A menu opens below its anchor, or above it when the room below is
+     * short, held 4px inside the window's edges, at absolute coordinates carrying the scroll offsets for reliable behavior at all browser zoom levels. The menu must
+     * be visible (display: block) for offsetWidth/offsetHeight measurement. Before it measures, the menu's whole box, its padding and border read from its computed
+     * style among it, is capped at the window's height less the 4px held at each edge, so a menu taller than the window scrolls inside itself with its last control
+     * whole, and a scroll that reaches its end stays in the menu rather than scrolling the page, which would close it. A menu that fits opens where it would with no
+     * cap.
+     */
     "  function positionPortal(menu, anchor) {",
+    "    const frame = window.getComputedStyle(menu);",
+    "    const edges = parseFloat(frame.paddingTop) + parseFloat(frame.paddingBottom) + parseFloat(frame.borderTopWidth) + parseFloat(frame.borderBottomWidth);",
+    "    menu.style.maxHeight = (window.innerHeight - edges - 8) + 'px';",
+    "    menu.style.overflowY = 'auto';",
+    "    menu.style.overscrollBehavior = 'contain';",
     "    const rect = anchor.getBoundingClientRect();",
     "    let top = rect.bottom + 2;",
     "    let left = rect.left;",
     "    if((left + menu.offsetWidth) > (window.innerWidth - 4)) left = rect.right - menu.offsetWidth;",
     "    if(left < 4) left = 4;",
     "    if((top + menu.offsetHeight) > (window.innerHeight - 4)) top = rect.top - menu.offsetHeight - 2;",
+    "    if(top < 4) top = 4;",
     "    const sx = window.scrollX || 0;",
     "    const sy = window.scrollY || 0;",
     "    menu.style.top = (top + sy) + 'px';",
@@ -291,10 +414,13 @@ export function generateSharedUtilitiesScript(): string {
 
     "  window.positionPortal = positionPortal;",
 
-    // Layer 2: Dropdown toggle with lifecycle hooks. Manages portal append, toggle state, scroll/resize dismissal, and optional lifecycle callbacks. The
-    // zero-argument form (toggleDropdown(btn)) works unchanged for standard dropdowns. The options form adds: menu (explicit menu element), onOpen (called
-    // after show but before positioning so content can be set and measured correctly for viewport clamping). btn._portalMenu caches the resolved menu on
-    // first open because once the menu is portaled to document.body, btn.nextElementSibling no longer points to it.
+    /* Layer 2: Dropdown toggle with lifecycle hooks. Manages portal append, toggle state, scroll/resize dismissal, and optional lifecycle callbacks. The plain form
+     * (toggleDropdown(btn)) serves a standard dropdown, whose menu follows its button. The options form adds: event (the click that opened the menu, whose detail
+     * reads 0 for a key's press, so the menu's first control takes the focus once the menu is placed, while a mouse's open moves none), menu (explicit menu
+     * element), onOpen (called after show but before positioning so content can be set and measured correctly for viewport clamping), and opener (a function
+     * answering the control the focus goes back to as the menu closes, the button when absent). btn._portalMenu caches the resolved menu on first open because
+     * the portal moves the menu to document.body, out of btn.nextElementSibling's place.
+     */
     "  window.toggleDropdown = (btn, opts) => {",
     "    const o = opts || {};",
     "    const menu = btn._portalMenu || o.menu || btn.nextElementSibling;",
@@ -309,10 +435,13 @@ export function generateSharedUtilitiesScript(): string {
     "      menu.style.marginTop = '0';",
     "      menu._portaled = true;",
     "    }",
+    "    setDropdownOpener(menu, o.opener ?? (() => btn));",
+    "    shownMenu = menu;",
     "    menu.classList.add('show');",
     "    if(o.onOpen) o.onOpen(menu);",
     "    positionPortal(menu, btn);",
-    "    window.addEventListener('scroll', closeAllDropdowns, true);",
+    "    if(o.event?.detail === 0) tabStops(menu)[0]?.focus({ preventScroll: true });",
+    "    window.addEventListener('scroll', closeOnScroll, true);",
     "    window.addEventListener('resize', closeAllDropdowns);",
     "  };",
 
@@ -408,10 +537,11 @@ export function generateSharedUtilitiesScript(): string {
     "  };",
 
     /* The page's modal dialogs, one namespace as the channel table's is, every method called as a method of window.modalDialog. The stack holds each open modal with
-     * the control that opened it, which the caller passes because the focused element cannot name it: a click on a menu item or a Safari button click focuses nothing.
-     * A modal is rendered when its display is not none and no inactive tab panel or channels subtab panel holds it, read from the structure because a fixed element has
-     * no offsetParent. The top rendered modal is the served one, and it alone takes the scroll lock, the first focus and the keys, so a modal open in a hidden tab, as a
-     * first visit's wizard on the Overview is, holds nothing until refresh finds it shown. A browser Back that hides a modal's tab lets go of it the same way.
+     * the control its close gives the focus back to. The caller passes it because the focused element cannot name it, a Safari button click focusing nothing, and a
+     * control inside a menu is stored as its menu's opener, because the menu has hidden the control by the time the modal closes. A modal is rendered when its
+     * display is not none and no inactive tab panel or channels subtab panel holds it, read from the structure because a fixed element has no offsetParent. The top
+     * rendered modal is the served one, and it alone takes the scroll lock, the first focus and the keys, so a modal open in a hidden tab, as a first visit's wizard
+     * on the Overview is, holds nothing until refresh finds it shown. A browser Back that hides a modal's tab lets go of it the same way.
      */
     "  window.modalDialog = {",
 
@@ -421,36 +551,65 @@ export function generateSharedUtilitiesScript(): string {
     // The modal holding the scroll lock and the keys, and null with none.
     "    _served: null,",
 
+    // The control outside its content that the served modal's first focus went to, because the content held no control when the modal was served, and null
+    // otherwise.
+    "    _fallback: null,",
+
     "    _rendered(modal) {",
     "      const tab = document.documentElement.getAttribute('" + MAIN_TAB_GROUP.attribute + "');",
     "      const subtab = document.documentElement.getAttribute('" + CHANNELS_SUBTAB_GROUP.attribute + "');",
     "      return (modal.style.display !== 'none') && !modal.closest('.tab-panel:not(#panel-' + tab + '), .channels-subtab-panel:not(#channels-subtab-' + subtab + ')');",
     "    },",
 
-    // The controls Tab reaches inside a modal, in document order: enabled, not taken out of the tab order, and shown, which a stylesheet can decide as well as the
-    // markup.
+    // The controls Tab reaches inside a modal, through the one reading the menus share.
     "    _tabStops(modal) {",
-    "      return Array.from(modal.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')).filter((control) => {",
-    "        if(control.disabled || (control.type === 'hidden') || (control.getAttribute('tabindex') === '-1')) return false;",
-    "        for(let node = control; node !== modal; node = node.parentElement) {",
-    "          if(window.getComputedStyle(node).display === 'none') return false;",
-    "        }",
-    "        return true;",
-    "      });",
+    "      return tabStops(modal);",
     "    },",
 
-    // Give a newly served modal the focus, unless it already holds it: the first control in its content, or with none there its first control.
+    // Give a newly served modal the focus, unless it already holds it: the first control in its content, or with none there its first control, which is kept as
+    // the modal's fallback so that content drawing after the modal opened can take the focus from it.
     "    _focusFirst(modal) {",
     "      if(modal.contains(document.activeElement)) return;",
     "      const stops = this._tabStops(modal);",
-    "      (stops.find((stop) => stop.closest('.wizard-content')) ?? stops[0])?.focus();",
+    "      const first = stops.find((stop) => stop.closest('.wizard-content'));",
+    "      if(first) {",
+    "        first.focus();",
+    "        return;",
+    "      }",
+    "      this._fallback = stops[0] ?? null;",
+    "      this._fallback?.focus();",
     "    },",
 
-    // Show a modal and put it on the stack with the control that opened it. A repeat open keeps the opener it has.
+    /* Place a focus the served modal lost as it drew new content: a pressed marker turned current and disabled, a picked card gone with its grid, a Back or
+     * Next its step hides, or a Tag Manager control its change took away. A modal whose focus sits on none of its tab stops, a focus inside it on a control Tab
+     * cannot reach counting as on none, gives it to its content's first tab stop, else to its first shown primary button, as a step with no control of its own
+     * offers, else moves nothing. A focus still on the modal's fallback counts as lost too, so content that draws after the modal opened takes the focus from the
+     * control the open gave it, while a focus a person moved to any other stop meanwhile stays. Only content takes a focus from the fallback, which stands ahead
+     * of a shown primary button here as it does at the open. The fallback is forgotten once the focus is placed or found off it. A modal that is not served, as
+     * Browse beneath a login box is, leaves the focus alone. The focus scrolls its control into view, because the scroll lock holds the page and the modal's
+     * content scrolls on its own.
+     */
+    "    focusContent(modal) {",
+    "      if(!this._served || (modal !== this._served)) return;",
+    "      const stops = this._tabStops(modal);",
+    "      const onFallback = (this._fallback !== null) && (document.activeElement === this._fallback);",
+    "      if(!onFallback) {",
+    "        this._fallback = null;",
+    "        if(stops.includes(document.activeElement)) return;",
+    "      }",
+    "      const inContent = stops.find((stop) => stop.closest('.wizard-content'));",
+    "      const target = inContent ?? (onFallback ? null : stops.find((stop) => stop.classList.contains('btn-primary')));",
+    "      if(!target) return;",
+    "      this._fallback = null;",
+    "      target.focus();",
+    "    },",
+
+    // Show a modal and put it on the stack with the control its close gives the focus back to: the opener given, or for a control inside a menu, the control that
+    // menu's opener answers. A repeat open keeps the opener it has.
     "    open(modal, opener) {",
     "      if(this._open.some((entry) => entry.modal === modal)) return;",
     "      modal.style.display = 'flex';",
-    "      this._open.push({ modal, opener });",
+    "      this._open.push({ modal, opener: window.dropdowns.openerOf(opener) });",
     "      this.refresh();",
     "    },",
 
@@ -468,11 +627,12 @@ export function generateSharedUtilitiesScript(): string {
     "    },",
 
     // Read which modal is served, on every change to the stack, on tabactivated and after a subtab switch, and move the scroll lock and the first focus with the
-    // answer.
+    // answer. The fallback belongs to the modal that was served, so a change of the served modal, its close among them, forgets it before the first focus moves.
     "    refresh() {",
     "      const served = this._open.findLast((entry) => this._rendered(entry.modal))?.modal ?? null;",
     "      if(served === this._served) return;",
     "      this._served = served;",
+    "      this._fallback = null;",
     "      document.body.style.overflow = served ? 'hidden' : '';",
     "      if(served) this._focusFirst(served);",
     "    },",
@@ -483,11 +643,13 @@ export function generateSharedUtilitiesScript(): string {
     "    },",
 
     // Tab and Shift+Tab wrap at the served modal's ends and bring back a focus that left it, leaving every step between the ends to the browser. Escape is the X: it
-    // clicks the modal's close button unless an input method is composing or a control already handled the key, and a modal with no X keeps Escape to itself.
+    // clicks the modal's close button unless an input method is composing or a control already handled the key, and a modal with no X keeps Escape to itself. A
+    // Tab also forgets the modal's fallback, because a person steering the focus by key keeps it wherever they bring it, the fallback control included.
     "    _onKeydown(event) {",
     "      const modal = this._served;",
     "      if(!modal) return;",
     "      if(event.key === 'Tab') {",
+    "        this._fallback = null;",
     "        const stops = this._tabStops(modal);",
     "        const [ from, to ] = event.shiftKey ? [ stops[0], stops.at(-1) ] : [ stops.at(-1), stops[0] ];",
     "        if(modal.contains(document.activeElement) && (document.activeElement !== from)) return;",
@@ -826,9 +988,11 @@ export function generateSharedUtilitiesScript(): string {
     // with validation, error display, and open/close lifecycle. Each wizard instance provides its own renderStep and validateStep callbacks. The controller exposes
     // a state object for the caller to store wizard-specific data (e.g., selected providers, form values). State is reset to {} on close.
     //
-    // Config shape: { contentId, errorId?, modalId, onClose?, onRender, onValidate, stepsId?, titleId? }
+    // Config shape: { contentId, errorId?, forgetsOnBack?, modalId, onClose?, onRender, onValidate, stepsId?, titleId? }
     //   - contentId:  ID of the wizard-content div. Accepted for shape parity with the server-side wizard shell but not read by this controller.
     //   - errorId:    ID of the wizard-error div (optional, omit for modals without validation).
+    //   - forgetsOnBack: Optional. When true, going back to a step forgets every step after it, for a wizard whose later steps depend on what an earlier one
+    //                 chose, so a later step's marker is pressable again only once next() reaches that step anew.
     //   - modalId:    ID of the wizard-modal root div.
     //   - onClose:    Optional callback invoked when close() is called, before hiding the modal.
     //   - onRender:   function(step) called to render step content into the content div.
@@ -853,14 +1017,18 @@ export function generateSharedUtilitiesScript(): string {
     "    }",
 
     // Update the step indicator DOM. Iterates the rendered steps, setting active/completed/clickable classes and attaching click handlers for visited steps; a
-    // modal that renders no steps has nothing to update.
+    // modal that renders no steps has nothing to update. Each marker is a button, disabled unless it is clickable, so the current step and any not yet visited
+    // stay out of the tab order and take no press, and the current one alone says it is the current step.
     "    function updateStepIndicator() {",
     "      for(const step of renderedSteps()) {",
     "        const stepNum = parseInt(step.getAttribute('data-step'), 10);",
+    "        const clickable = (stepNum !== currentStep) && (stepNum <= highestStep);",
     "        step.classList.remove('active', 'completed', 'clickable');",
     "        if(stepNum < currentStep) step.classList.add('completed');",
     "        if(stepNum === currentStep) step.classList.add('active');",
-    "        if((stepNum !== currentStep) && (stepNum <= highestStep)) step.classList.add('clickable');",
+    "        if(clickable) step.classList.add('clickable');",
+    "        step.disabled = !clickable;",
+    "        if(stepNum === currentStep) { step.setAttribute('aria-current', 'step'); } else { step.removeAttribute('aria-current'); }",
     "        step.onclick = () => ctrl.goToStep(stepNum);",
     "      }",
     "    }",
@@ -872,17 +1040,26 @@ export function generateSharedUtilitiesScript(): string {
     "      if(el) { el.textContent = ''; el.style.display = 'none'; }",
     "    }",
 
-    // Render the current step. Clears errors, updates the step indicator, and delegates to the caller's onRender callback.
+    // Render the current step. Clears errors, updates the step indicator, and delegates to the caller's onRender callback. The step drawn can take the focus
+    // away from the control that held it, a pressed marker turning current or a Back or Next the step hides, so the modal then places a lost focus on the step.
     "    function render() {",
     "      clearError();",
     "      updateStepIndicator();",
     "      config.onRender(currentStep);",
+    "      window.modalDialog.focusContent(document.getElementById(config.modalId));",
     "    }",
 
     // Advance to a target step. Called by both next() and goToStep() after validation succeeds.
     "    function advance(target) {",
     "      currentStep = target;",
     "      if(currentStep > highestStep) highestStep = currentStep;",
+    "      render();",
+    "    }",
+
+    // Return to an earlier step, for back() and goToStep(). A wizard that forgets on back lowers its highest visited step to the one returned to.
+    "    function retreat(target) {",
+    "      currentStep = target;",
+    "      if(config.forgetsOnBack) highestStep = target;",
     "      render();",
     "    }",
 
@@ -904,7 +1081,7 @@ export function generateSharedUtilitiesScript(): string {
 
     // Navigate backward one step.
     "      back() {",
-    "        if(currentStep > 1) { currentStep--; render(); }",
+    "        if(currentStep > 1) retreat(currentStep - 1);",
     "      },",
 
     // Close the modal. Invokes the optional onClose callback before hiding, then resets state.
@@ -928,8 +1105,7 @@ export function generateSharedUtilitiesScript(): string {
     "        if(n > currentStep) {",
     "          return validateAndAdvance(n);",
     "        }",
-    "        currentStep = n;",
-    "        render();",
+    "        retreat(n);",
     "      },",
 
     // Hide a button by ID.
@@ -1030,6 +1206,10 @@ export function generateSharedUtilitiesScript(): string {
      */
     "    _heldRows: new Map(),",
 
+    // The focus insertRow noted as it took away the row holding it, as the channel's key, the index of the cell holding the control, the control's action and
+    // whether the window showed the control, which applyPatch lands and clears as it ends, null while none waits.
+    "    _carry: null,",
+
     /* The page's record of the server's renders, which applyPatch reads each patch's place against. The runs are the processes whose patches the page has seen,
      * in the order it first saw each, the last being the newest, so a run's place in the list is its age. The row renders hold, by channel key, the render of
      * the last update or remove applied for the key, and the counts render is that of the last patch whose counts applied. The page keeps one record across
@@ -1053,6 +1233,44 @@ export function generateSharedUtilitiesScript(): string {
     "      return (run > otherRun) || ((run === otherRun) && (render.order > other.order));",
     "    },",
 
+    // The control a selector names in a channel's display row, found anew because an update can rebuild the row, or null with no such row or control. Every read of a
+    // row's control that a rebuild can replace goes through here, and it is public because the config script's reads do too.
+    "    rowControl(key, selector) {",
+    "      return document.getElementById('display-row-' + key)?.querySelector(selector) ?? null;",
+    "    },",
+
+    /* Give the control a selector names in a channel's display row the focus while the row shows, a row the stylesheet hides handing it to the same control of its
+     * nearest shown neighbor. Every carry of a focus through a rebuild of a row goes through _focusInRows, the walk this shares with applyPatch's landing.
+     */
+    "    focusRowControl(key, selector) {",
+    "      this._focusInRows(key, (row) => row.querySelector(selector));",
+    "    },",
+
+    /* Give the control controlOf finds in a channel's display row the focus while the row shows, and have the page follow it unless follow is false: the focus
+     * asks for no scroll of its own, so a browser that centers a focused control does not, and scrollIntoView at the nearest edge then moves the page only when the
+     * control is out of view, as a row a change re-sorted can be. The page follows only while no menu is shown, because a scroll of the page closes a shown menu,
+     * so a menu a person has open stays open as the focus lands. A row the stylesheet hides, as Show disabled and the tag filter do, hands the focus to the
+     * control controlOf finds in the nearest shown row after it that holds one, else in the nearest shown row before it that holds one, else nothing moves, and a
+     * row a patch removed has no place among the rows, so nothing moves. A row shows when its own computed display is not none, which is how the stylesheet hides
+     * one.
+     */
+    "    _focusInRows(key, controlOf, follow = true) {",
+    "      const row = document.getElementById('display-row-' + key);",
+    "      if(!row) return;",
+    "      const shows = (each) => window.getComputedStyle(each).display !== 'none';",
+    "      const rows = Array.from(row.parentElement.children);",
+    "      const at = rows.indexOf(row);",
+    "      const order = shows(row) ? [row] : [ ...rows.slice(at + 1), ...rows.slice(0, at).toReversed() ];",
+    "      for(const each of order) {",
+    "        const control = shows(each) ? controlOf(each) : null;",
+    "        if(control) {",
+    "          control.focus({ preventScroll: true });",
+    "          if(follow && !shownMenu) control.scrollIntoView({ block: 'nearest' });",
+    "          return;",
+    "        }",
+    "      }",
+    "    },",
+
     // The channel whose form the editor shell holds, null when it holds none. One shell serves every channel, so every read of an open editor compares this key. It is
     // public because the config script's load and close compare it too.
     "    editorKey() {",
@@ -1070,7 +1288,7 @@ export function generateSharedUtilitiesScript(): string {
     // changed whenever it is open, because its save sends only the field typed and only when it changed. It is public because the config script's showEditForm reads
     // it as a loaded form lands, and a script reaches this namespace only through its public members.
     "    editorState(key) {",
-    "      if(document.getElementById('display-row-' + key)?.querySelector('input.inline-edit')) return 'changed';",
+    "      if(this.rowControl(key, 'input.inline-edit')) return 'changed';",
     "      const form = this._editorForm(key);",
     "      if(!form) return 'none';",
     "      return (this._formState(form) === form._formAtOpen) ? 'untouched' : 'changed';",
@@ -1121,6 +1339,11 @@ export function generateSharedUtilitiesScript(): string {
      * closes. An update for a row whose edit form is open and untouched applies its display row behind the open form and has showEditForm load the form again
      * on the new render, the open form staying in place, its advanced section and its focus as the user leaves them, until the new one lands. A remove that
      * applies takes any open editor with the row and drops a held entry, because a save from an editor left open would write the removed channel back.
+     *
+     * A focus on a control of a row the patch rebuilds goes to the control of the same cell and action in the row that replaces it, which insertRow notes before
+     * it removes the row the patch rebuilds. The note lands once the post-update has run, because the tag filter's class reaches a rebuilt row only at the
+     * refilter, and a landing ahead of it would focus a row the filter then hides. An apply nested in another, the held entry an older arrival applies in its
+     * place, lands the note at its own end, after its own refilter over every row, so the enclosing apply finds none.
      */
     "    applyPatch(patch) {",
     "      if(!patch) return;",
@@ -1155,43 +1378,36 @@ export function generateSharedUtilitiesScript(): string {
     "        this.drawOwnOrders();",
     "      }",
 
-    // Apply scope toggle counts from server-computed values. Iterates the server payload directly so this block stays symmetric with the tagCounts and logos
-    // blocks below, and so the client does not hardcode the set of scope names.
+    // Apply scope toggle counts from server-computed values, each count's numbers and text and then its box, drawn from them. Iterates the server payload
+    // directly so this block stays symmetric with the tagCounts and logos blocks below, and so the client does not hardcode the set of scope names.
     "      if(countsApply && patch.scopeCounts) {",
     "        for(const [ s, sc ] of Object.entries(patch.scopeCounts)) {",
     "          const cb = document.querySelector('.scope-toggle[data-scope=\"' + s + '\"]');",
     "          const span = document.querySelector('.quick-action-count[data-scope=\"' + s + '\"]');",
-    "          if(cb) {",
-    "            cb.checked = (sc.enabled === sc.total);",
-    "            cb.indeterminate = (sc.enabled > 0) && (sc.enabled < sc.total);",
-    "          }",
     "          if(span) { span.setAttribute('data-enabled', sc.enabled); span.setAttribute('data-total', sc.total); " +
     "span.textContent = sc.enabled + ' of ' + sc.total + ' enabled'; }",
+    "          if(cb) this.drawBulkToggle(cb);",
     "        }",
     "      }",
 
-    // Apply HDHR bulk toggle counts from server-computed values.
+    // Apply HDHR bulk toggle counts from server-computed values, the count and then its box.
     "      if(countsApply && patch.hdhrCounts) {",
     "        const hc = patch.hdhrCounts;",
     "        const htoggle = document.getElementById('hdhr-bulk-toggle');",
     "        const hcount = document.getElementById('hdhr-bulk-count');",
-    "        if(htoggle) {",
-    "          htoggle.checked = (hc.enabled === hc.total) && (hc.total > 0);",
-    "          htoggle.indeterminate = (hc.enabled > 0) && (hc.enabled < hc.total);",
-    "        }",
-    "        if(hcount) hcount.textContent = hc.enabled + ' of ' + hc.total;",
+    "        if(hcount) { hcount.setAttribute('data-enabled', hc.enabled); hcount.setAttribute('data-total', hc.total); " +
+    "hcount.textContent = hc.enabled + ' of ' + hc.total; }",
+    "        if(htoggle) this.drawBulkToggle(htoggle);",
     "      }",
 
-    // Apply tag bulk toggle counts from server-computed values.
+    // Apply tag bulk toggle counts from server-computed values, each count and then its box.
     "      if(countsApply && patch.tagCounts) {",
     "        for(const [ tagName, tc ] of Object.entries(patch.tagCounts)) {",
     "          const ttoggle = document.querySelector('.tag-bulk-toggle[data-tag=\"' + tagName + '\"]');",
     "          const tcount = document.querySelector('[data-tag-count=\"' + tagName + '\"]');",
-    "          if(ttoggle) {",
-    "            ttoggle.checked = (tc.count === tc.total) && (tc.total > 0);",
-    "            ttoggle.indeterminate = (tc.count > 0) && (tc.count < tc.total);",
-    "          }",
-    "          if(tcount) tcount.textContent = tc.count + ' of ' + tc.total;",
+    "          if(tcount) { tcount.setAttribute('data-enabled', tc.count); tcount.setAttribute('data-total', tc.total); " +
+    "tcount.textContent = tc.count + ' of ' + tc.total; }",
+    "          if(ttoggle) this.drawBulkToggle(ttoggle);",
     "        }",
     "      }",
 
@@ -1212,6 +1428,16 @@ export function generateSharedUtilitiesScript(): string {
     "      if(patch.rows && (patch.rows.length > 0)) this.refilter();",
     "      if(patch.rows && (patch.rows.length > 0)) processServiceDisplays();",
     "      if(patch.logos || (patch.rows && (patch.rows.length > 0))) this.processLogos();",
+
+    // Land the focus insertRow noted on the control of the same cell and action, through the walk a hidden row hands the focus to its neighbor by, the page
+    // following it only where the window showed the control as its row went.
+    "      const carry = this._carry;",
+    "      this._carry = null;",
+    "      if(!carry) return;",
+    "      this._focusInRows(carry.key, (row) => {",
+    "        const cell = row.children[carry.cellAt];",
+    "        return cell ? (tabStops(cell).find((control) => this._actionOf(control, cell) === carry.action) ?? null) : null;",
+    "      }, carry.follow);",
     "    },",
 
     // Apply one row entry of a patch under the order applyPatch states, the render being its patch's, or undefined for a patch that carries none.
@@ -1268,13 +1494,49 @@ export function generateSharedUtilitiesScript(): string {
     "      }",
     "    },",
 
-    // Insert or replace a channel's display row in the table, removing the existing display row with the same key first (handles edits and overrides of builtin
-    // channels). Uses the current table sort field and direction for correct insertion order.
+    /* Draw a Quick Actions toggle's box from the numbers its row's count carries: checked when every channel of a nonzero total counts, and partial when some do.
+     * The apply calls this as its counts land, the config script as the page loads and as a toggle's request settles, because a press leaves the box on the
+     * direction it asked for and a refused, failed or declined toggle leaves the count where it stood, so every writer draws a box by this one rule.
+     */
+    "    drawBulkToggle(box) {",
+    "      const count = box.closest('label').querySelector('.quick-action-count');",
+    "      const enabled = Number(count.dataset.enabled);",
+    "      const total = Number(count.dataset.total);",
+    "      box.checked = (total > 0) && (enabled === total);",
+    "      box.indeterminate = (enabled > 0) && (enabled < total);",
+    "    },",
+
+    // The action a press on a control inside a row's cell dispatches, read as the dispatcher reads a press: the nearest element at or above the control carrying a
+    // click or change action, inside the cell, or null with none there.
+    "    _actionOf(control, cell) {",
+    "      const trigger = control.closest('[data-click-action], [data-change-action]');",
+    "      return (trigger && cell.contains(trigger)) ? (trigger.dataset.clickAction ?? trigger.dataset.changeAction) : null;",
+    "    },",
+
+    /* Insert or replace a channel's display row in the table, removing the existing display row with the same key first (handles edits and overrides of builtin
+     * channels). Uses the current table sort field and direction for correct insertion order.
+     *
+     * A focus on a control of the row this removes is noted before it goes, for applyPatch to land on the new row's control of the same cell and action. The
+     * cell and the action name the control rather than its place among the row's controls, because a row's controls change between renders, Disable giving way
+     * to Enable in a cell that holds fewer controls once the channel is disabled. The action is the one a press on the control dispatches, read the dispatcher's
+     * way, because the number, station ID and tags cells' buttons carry none of their own and a press on one reaches its cell's. The note keeps whether the window
+     * showed the control, so the page follows a focus a person can see and never brings back one a person scrolled away from, as a background redraw of the
+     * row would.
+     */
     "    insertRow(displayRow, key) {",
     "      const table = document.querySelector('.channel-table');",
     "      const tbody = table?.querySelector('tbody');",
     "      if(!table || !tbody || !displayRow) return;",
-    "      document.getElementById('display-row-' + key)?.remove();",
+    "      const old = document.getElementById('display-row-' + key);",
+    "      const cells = old ? Array.from(old.children) : [];",
+    "      const held = document.activeElement;",
+    "      const cell = cells.find((each) => each.contains(held));",
+    "      const action = cell ? this._actionOf(held, cell) : null;",
+    "      if(action) {",
+    "        const box = held.getBoundingClientRect();",
+    "        this._carry = { action, cellAt: cells.indexOf(cell), follow: (box.bottom > 0) && (box.top < window.innerHeight), key };",
+    "      }",
+    "      old?.remove();",
     "      const temp = document.createElement('tbody');",
     "      temp.innerHTML = displayRow;",
     "      const newDisplayRow = temp.firstElementChild;",
@@ -1426,14 +1688,13 @@ export function generateSharedUtilitiesScript(): string {
     "        tbody.appendChild(entry.displayRow);",
     "      }",
 
-    // Update header sort indicators. Targets .sort-label within each th so other children (like tag filter dropdowns) are untouched.
+    // Update each header's sort state: the sorted header's arrow and aria-sort, and neither on any other. The label and its button are never written, so a header's
+    // focused button keeps its focus through the sort it pressed.
     "      for(const th of table.querySelectorAll('th.sortable')) {",
-    "        const hField = th.getAttribute('data-sort-field');",
-    "        const sortLabel = th.querySelector('.sort-label');",
-    "        if(!sortLabel) continue;",
-    "        const label = sortLabel.textContent.replace(/[\\u25B2\\u25BC]/g, '').trim();",
-    "        if(hField === field) sortLabel.innerHTML = label + ((dir === 'asc') ? ' &#9650;' : ' &#9660;');",
-    "        else sortLabel.textContent = label;",
+    "        const sorted = th.getAttribute('data-sort-field') === field;",
+    "        th.querySelector('.sort-arrow').textContent = sorted ? ((dir === 'asc') ? ' \\u25B2' : ' \\u25BC') : '';",
+    "        if(sorted) { th.setAttribute('aria-sort', (dir === 'asc') ? 'ascending' : 'descending'); }",
+    "        else { th.removeAttribute('aria-sort'); }",
     "      }",
     "      void persistDisplayPrefs({ sortDirection: dir, sortField: field });",
     "    },",
@@ -1459,7 +1720,7 @@ export function generateSharedUtilitiesScript(): string {
      */
     "  window.registerAction('" + ACTIONS.applyTagColumnFilter + "', () => channelTable.applyTagColumnFilter());",
     "  window.registerAction('" + ACTIONS.channelTableSort + "', (target) => channelTable.sort(target.dataset.field));",
-    "  window.registerAction('" + ACTIONS.toggleDropdown + "', (target) => toggleDropdown(target));",
+    "  window.registerAction('" + ACTIONS.toggleDropdown + "', (target, event) => toggleDropdown(target, { event }));",
 
     "})();",
     "</script>"

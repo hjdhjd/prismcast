@@ -167,6 +167,62 @@ function valueOf(ctx: DisposableDomTestContext, id: string): string {
   return ctx.evaluate("document.getElementById('" + id + "').value") as string;
 }
 
+/**
+ * Dispatches a cancelable keydown from an element, or from the focused element, as a key press reaches the document.
+ * @param ctx - The DOM test context.
+ * @param init - The key event's fields, as a source text object literal's body.
+ * @param from - The expression naming the element the event starts at.
+ * @returns Whether a listener prevented the default.
+ */
+function press(ctx: DisposableDomTestContext, init: string, from = "(document.activeElement || document.body)"): boolean {
+
+  return ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " + init + " }); " + from + ".dispatchEvent(event); " +
+    "return event.defaultPrevented; })()") as boolean;
+}
+
+/**
+ * Wraps every element's focus so a row reads each call the page makes, its element's id and the preventScroll it asked for, null when it asked none, in
+ * window.harnessFocusCalls.
+ * @param ctx - The DOM test context.
+ */
+function recordFocusCalls(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
+    "window.harnessFocusCalls.push({ id: this.id, preventScroll: options?.preventScroll ?? null }); return focus.call(this, options); }; })();");
+}
+
+/**
+ * Reads the focus calls recorded since the last reset, then resets them.
+ * @param ctx - The DOM test context.
+ * @returns Each call's element id and preventScroll.
+ */
+function takeFocusCalls(ctx: DisposableDomTestContext): { id: string; preventScroll: boolean | null }[] {
+
+  return ctx.evaluateJson("(() => { const calls = window.harnessFocusCalls; window.harnessFocusCalls = []; return calls; })()") as
+    { id: string; preventScroll: boolean | null }[];
+}
+
+/**
+ * Plants a button and the menu it toggles at the end of the page and shows the menu through toggleDropdown with no event, as a mouse's open does, so no focus
+ * moves and a row reads what the page does while a menu is shown.
+ * @param ctx - The DOM test context.
+ */
+function showMenu(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sm-btn\">Menu</button><div class=\"dropdown-menu\" id=\"sm-menu\"><button>Item</button>" +
+    "</div>'); window.toggleDropdown(document.getElementById('sm-btn'), { menu: document.getElementById('sm-menu') });");
+}
+
+/**
+ * Reads whether the menu showMenu planted shows.
+ * @param ctx - The DOM test context.
+ * @returns Whether it does.
+ */
+function plantedMenuShown(ctx: DisposableDomTestContext): boolean {
+
+  return ctx.evaluate("document.getElementById('sm-menu').classList.contains('show')") as boolean;
+}
+
 describe("shared.ts: showToast", () => {
 
   test("appends a toast element to #toast-container with the message text and the type class", async () => {
@@ -568,6 +624,73 @@ describe("shared.ts: positionPortal", () => {
     assert.match(top, /^-?\d+px$/, "menu.style.top should be a pixel string");
     assert.match(left, /^-?\d+px$/, "menu.style.left should be a pixel string");
   });
+
+  // The geometry a placement row stubs: the menu's height, the page's vertical scroll and the window's height.
+  interface Geometry {
+
+    readonly menuHeight: number;
+    readonly scrollY: number;
+    readonly windowHeight: number;
+  }
+
+  // The style a placement writes on the menu, each property read as its inline value.
+  interface PlacedStyle {
+
+    readonly boxSizing: string;
+    readonly left: string;
+    readonly maxHeight: string;
+    readonly overflowY: string;
+    readonly overscrollBehavior: string;
+    readonly top: string;
+  }
+
+  /**
+   * Plants an anchor and a menu whose geometry the page cannot lay out, each stubbed: the anchor's box, the menu's height, the window's height and its scroll.
+   * The menu carries 4px of vertical padding and a 1px border, the frame the page's dropdown menu draws with.
+   * @param ctx - The DOM test context.
+   * @param geometry - The menu's height, the window's height and the page's vertical scroll.
+   * @returns The style the placement wrote on the menu.
+   */
+  function placeMenu(ctx: DisposableDomTestContext, geometry: Geometry): PlacedStyle {
+
+    ctx.evaluate(
+      "document.body.insertAdjacentHTML('beforeend', '<button id=\"pp-anchor\"></button><div id=\"pp-menu\" style=\"padding: 4px 0; border: 1px solid;\"></div>');" +
+      "document.getElementById('pp-anchor').getBoundingClientRect = () => ({ bottom: 330, height: 30, left: 60, right: 140, top: 300, width: 80 });" +
+      "Object.defineProperty(document.getElementById('pp-menu'), 'offsetHeight', { configurable: true, value: " + String(geometry.menuHeight) + " });" +
+      "Object.defineProperty(window, 'innerHeight', { configurable: true, value: " + String(geometry.windowHeight) + " });" +
+      "Object.defineProperty(window, 'scrollY', { configurable: true, value: " + String(geometry.scrollY) + " });" +
+      "window.positionPortal(document.getElementById('pp-menu'), document.getElementById('pp-anchor'));"
+    );
+
+    return ctx.evaluateJson("(() => { const style = document.getElementById('pp-menu').style; return { boxSizing: style.boxSizing ?? '', left: style.left, " +
+      "maxHeight: style.maxHeight, overflowY: style.overflowY, overscrollBehavior: style.overscrollBehavior ?? '', top: style.top }; })()") as PlacedStyle;
+  }
+
+  test("a menu taller than the room below and above its anchor opens 4px inside the window's top, its whole box capped at the window less 4px at each edge, " +
+    "and scrolls inside itself with its end contained", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    // The window is 600px and the menu 900px, so it fits neither below the anchor's bottom at 330 nor above its top at 300. The cap is the window less 8px for the
+    // edges and 10px for the menu's padding and border, and the menu's own box model is left as the page draws it.
+    const style = placeMenu(ctx, { menuHeight: 900, scrollY: 100, windowHeight: 600 });
+
+    assert.equal(style.top, "104px", "the menu's top is held 4px inside the window, the page's scroll added");
+    assert.equal(style.maxHeight, "582px", "the menu's whole box, its padding and border among it, fits the window less 4px at each edge");
+    assert.equal(style.boxSizing, "", "and the box model is the page's own");
+    assert.equal(style.overflowY, "auto", "a menu taller than its cap scrolls inside itself");
+    assert.equal(style.overscrollBehavior, "contain", "and a scroll that reaches its end stays in the menu");
+  });
+
+  test("a menu that fits below its anchor opens just under it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    const style = placeMenu(ctx, { menuHeight: 100, scrollY: 0, windowHeight: 600 });
+
+    assert.equal(style.top, "332px", "the menu opens 2px under the anchor's bottom");
+    assert.equal(style.left, "60px", "at the anchor's left edge");
+  });
 });
 
 describe("shared.ts: toggleDropdown", () => {
@@ -625,6 +748,512 @@ describe("shared.ts: toggleDropdown", () => {
 
     assert.equal(ctx.evaluate("window.harnessOnOpenSawShow"), true, "onOpen should observe the menu with .show already added");
   });
+
+  test("a scroll inside the shown menu leaves it open, and a scroll of the page or of another element closes it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"sc-btn\">trigger</button><div class=\"dropdown-menu\" id=\"sc-menu\">" +
+      "<div id=\"sc-inner\"></div></div><div id=\"sc-other\"></div>');");
+
+    const open = (): void => {
+
+      ctx.evaluate("window.toggleDropdown(document.getElementById('sc-btn'), { menu: document.getElementById('sc-menu') });");
+    };
+    const shown = (): boolean => ctx.document.getElementById("sc-menu")?.classList.contains("show") ?? false;
+
+    open();
+    ctx.evaluate("document.getElementById('sc-menu').dispatchEvent(new Event('scroll'));");
+
+    assert.equal(shown(), true, "the menu's own scroll leaves it open");
+
+    ctx.evaluate("document.getElementById('sc-inner').dispatchEvent(new Event('scroll'));");
+
+    assert.equal(shown(), true, "and so does a scroll of an element inside it");
+
+    ctx.evaluate("document.dispatchEvent(new Event('scroll'));");
+
+    assert.equal(shown(), false, "a scroll of the page closes it");
+
+    open();
+    ctx.evaluate("document.getElementById('sc-other').dispatchEvent(new Event('scroll'));");
+
+    assert.equal(shown(), false, "and so does a scroll of an element outside every menu");
+  });
+
+  /**
+   * Plants a toggle carrying the shared toggle action with its menu after it, holding a disabled button, a hidden one and three enabled, and a button outside
+   * them, and records every focus call from there on.
+   * @param ctx - The DOM test context.
+   */
+  function plantKeyMenu(ctx: DisposableDomTestContext): void {
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"km-out\">Outside</button><div class=\"dropdown\"><button id=\"km-btn\" " +
+      "data-click-action=\"" + ACTIONS.toggleDropdown + "\">Menu</button><div class=\"dropdown-menu\" id=\"km-menu\"><button id=\"km-off\" disabled>Off</button>" +
+      "<button id=\"km-hidden\" style=\"display: none;\">Hidden</button><button id=\"km-a\">A</button><button id=\"km-b\">B</button><button id=\"km-c\">C</button>" +
+      "</div></div>');");
+    recordFocusCalls(ctx);
+  }
+
+  // A key's press on the toggle: the focus on it and the click a browser makes of Enter or Space, whose detail reads 0.
+  const openByKey = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate("document.getElementById('km-btn').focus(); document.getElementById('km-btn').click();");
+  };
+
+  // A mouse's click on the toggle, whose detail reads 1.
+  const openByMouse = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate("document.getElementById('km-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+  };
+
+  const menuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('km-menu').classList.contains('show')") as boolean;
+  const focusedId = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.activeElement ? document.activeElement.id : ''") as string;
+
+  test("a key's press opens the menu with the focus on its first enabled shown control, the page left unscrolled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.equal(menuShown(ctx), true);
+    assert.equal(focusedId(ctx), "km-a", "the disabled and hidden controls are passed over");
+    assert.deepEqual(takeFocusCalls(ctx).at(-1), { id: "km-a", preventScroll: true }, "and the focus scrolls nothing");
+  });
+
+  test("a mouse's open moves no focus", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    ctx.evaluate("document.getElementById('km-out').focus();");
+    takeFocusCalls(ctx);
+    openByMouse(ctx);
+
+    assert.equal(menuShown(ctx), true);
+    assert.deepEqual(takeFocusCalls(ctx), [], "no control is focused");
+    assert.equal(focusedId(ctx), "km-out");
+  });
+
+  test("Escape on an item closes the menu onto its toggle, marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.equal(press(ctx, "key: 'Escape'"), true, "the Escape is marked handled");
+    assert.equal(menuShown(ctx), false, "the menu closes");
+    assert.equal(focusedId(ctx), "km-btn", "and its toggle takes the focus");
+    assert.deepEqual(takeFocusCalls(ctx).at(-1), { id: "km-btn", preventScroll: true }, "without scrolling the page");
+  });
+
+  test("Escape with the focus on the page's body, as a Safari click leaves it, closes the menu onto its toggle", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    ctx.evaluate("document.activeElement?.blur();");
+    openByMouse(ctx);
+
+    assert.equal(press(ctx, "key: 'Escape'", "document.body"), true, "the Escape is marked handled");
+    assert.equal(menuShown(ctx), false, "the menu closes");
+    assert.equal(focusedId(ctx), "km-btn", "and its toggle takes the focus");
+  });
+
+  test("an Escape already handled, or one an input method is composing, leaves the menu open", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByMouse(ctx);
+    ctx.evaluate("document.getElementById('km-a').focus();");
+    press(ctx, "key: 'Escape', isComposing: true");
+
+    assert.equal(menuShown(ctx), true, "a composing Escape is the input method's");
+
+    ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }); event.preventDefault(); " +
+      "document.activeElement.dispatchEvent(event); })();");
+
+    assert.equal(menuShown(ctx), true, "a handled Escape is left alone");
+    assert.equal(focusedId(ctx), "km-a", "and the focus stays where it was");
+  });
+
+  test("Tab on the menu's last stop and Shift+Tab on its first close it onto its toggle, marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.equal(press(ctx, "key: 'Tab', shiftKey: true"), true, "Shift+Tab on the first stop is marked handled");
+    assert.equal(menuShown(ctx), false, "and closes the menu");
+    assert.equal(focusedId(ctx), "km-btn", "onto its toggle");
+
+    openByKey(ctx);
+    ctx.evaluate("document.getElementById('km-c').focus();");
+
+    assert.equal(press(ctx, "key: 'Tab'"), true, "Tab on the last stop is marked handled");
+    assert.equal(menuShown(ctx), false, "and closes the menu");
+    assert.equal(focusedId(ctx), "km-btn", "onto its toggle");
+  });
+
+  test("a Tab between the menu's stops is the browser's, and the menu stays open", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+    ctx.evaluate("document.getElementById('km-b').focus();");
+
+    assert.equal(press(ctx, "key: 'Tab'"), false, "the step is the browser's");
+    assert.equal(press(ctx, "key: 'Tab', shiftKey: true"), false, "and so is Shift+Tab's");
+    assert.equal(menuShown(ctx), true, "and the menu stays open");
+  });
+
+  test("dropdowns.close() hands the focus to the toggle when the menu held it, and leaves a focus outside the menu where it is", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.equal(focusedId(ctx), "km-a", "precondition: the key's open put the focus in the menu");
+
+    ctx.evaluate("window.dropdowns.close();");
+
+    assert.equal(focusedId(ctx), "km-btn", "a focus the menu held goes to its toggle");
+
+    ctx.evaluate("document.getElementById('km-out').focus();");
+    openByMouse(ctx);
+    takeFocusCalls(ctx);
+    ctx.evaluate("window.dropdowns.close();");
+
+    assert.equal(menuShown(ctx), false);
+    assert.equal(focusedId(ctx), "km-out", "a focus outside the menu stays");
+    assert.deepEqual(takeFocusCalls(ctx), [], "and nothing is focused");
+  });
+
+  test("a key's open of a menu holding no control leaves the focus on its toggle", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
+      "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
+    ctx.evaluate("document.getElementById('em-btn').focus(); document.getElementById('em-btn').click();");
+
+    assert.equal(ctx.evaluate("document.getElementById('em-menu').classList.contains('show')"), true, "the menu opens");
+    assert.equal(focusedId(ctx), "em-btn", "and the focus stays on its toggle");
+  });
+
+  test("Escape with the focus on a control outside the menu closes the menu and leaves the focus on that control", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    ctx.evaluate("document.getElementById('km-out').focus();");
+    openByMouse(ctx);
+
+    assert.equal(press(ctx, "key: 'Escape'"), true, "the Escape is marked handled");
+    assert.equal(menuShown(ctx), false, "the menu closes");
+    assert.equal(focusedId(ctx), "km-out", "and the focus stays where it was");
+  });
+
+  // Presses a key at the focused control and reads whether it was marked handled and where the focus went.
+  const step = (ctx: DisposableDomTestContext, key: string): { focused: string; handled: boolean } => {
+
+    const handled = press(ctx, "key: '" + key + "'");
+
+    return { focused: focusedId(ctx), handled };
+  };
+
+  // The stop of the planted key menu each key enters at from outside it: Down and Home the first, Up and End the last.
+  const ENTRY_STOPS = [ [ "ArrowDown", "km-a" ], [ "Home", "km-a" ], [ "ArrowUp", "km-c" ], [ "End", "km-c" ] ] as const;
+
+  test("Down and Up step to the next and the previous stop, each marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-b", handled: true }, "Down moves to the next stop");
+    assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-c", handled: true }, "and again");
+    assert.deepEqual(step(ctx, "ArrowUp"), { focused: "km-b", handled: true }, "Up moves to the previous stop");
+    assert.equal(menuShown(ctx), true, "and the menu stays open");
+  });
+
+  test("Up on the first stop and Down on the last stay where they are, each still marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    assert.deepEqual(step(ctx, "ArrowUp"), { focused: "km-a", handled: true }, "Up on the first stop stays there");
+
+    ctx.evaluate("document.getElementById('km-c').focus();");
+
+    assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-c", handled: true }, "Down on the last stop stays there");
+  });
+
+  test("Home and End move to the first and the last stop, each marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+    ctx.evaluate("document.getElementById('km-b').focus();");
+
+    assert.deepEqual(step(ctx, "End"), { focused: "km-c", handled: true }, "End moves to the last stop");
+    assert.deepEqual(step(ctx, "Home"), { focused: "km-a", handled: true }, "Home moves to the first stop");
+  });
+
+  /**
+   * Plants a toggle carrying the shared toggle action with its menu after it, holding a text input, a number input, a checkbox and a button, and opens it by key,
+   * the focus on its text input.
+   * @param ctx - The DOM test context.
+   */
+  function openInputMenu(ctx: DisposableDomTestContext): void {
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"im-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
+      "\">Menu</button><div class=\"dropdown-menu\" id=\"im-menu\"><input type=\"text\" id=\"im-text\"><input type=\"number\" id=\"im-number\">" +
+      "<input type=\"checkbox\" id=\"im-check\"><button id=\"im-a\">A</button></div></div>');");
+    ctx.evaluate("document.getElementById('im-btn').focus(); document.getElementById('im-btn').click();");
+  }
+
+  test("a text input and a number input in a menu keep Down, Up, Home and End as their own, unhandled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openInputMenu(ctx);
+
+    for(const id of [ "im-text", "im-number" ]) {
+
+      ctx.evaluate("document.getElementById('" + id + "').focus();");
+
+      for(const key of [ "ArrowDown", "ArrowUp", "Home", "End" ]) {
+
+        assert.deepEqual(step(ctx, key), { focused: id, handled: false }, id + " keeps " + key);
+      }
+    }
+  });
+
+  test("a checkbox in a menu keeps no arrow: Down steps from it to the next stop, marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openInputMenu(ctx);
+    ctx.evaluate("document.getElementById('im-check').focus();");
+
+    assert.deepEqual(step(ctx, "ArrowDown"), { focused: "im-a", handled: true });
+  });
+
+  test("from the menu's toggle, Down and Home enter the menu at its first stop and Up and End at its last, each marked handled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    ctx.evaluate("document.getElementById('km-btn').focus();");
+    openByMouse(ctx);
+
+    for(const [ key, stop ] of ENTRY_STOPS) {
+
+      ctx.evaluate("document.getElementById('km-btn').focus();");
+
+      assert.deepEqual(step(ctx, key), { focused: stop, handled: true }, key + " from the toggle");
+    }
+  });
+
+  test("from the page's body, as a Safari click leaves the focus, Down and Home enter the menu at its first stop and Up and End at its last", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    ctx.evaluate("document.activeElement?.blur();");
+    openByMouse(ctx);
+
+    for(const [ key, stop ] of ENTRY_STOPS) {
+
+      ctx.evaluate("document.activeElement?.blur();");
+
+      assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "precondition: the body holds the focus");
+      assert.deepEqual(step(ctx, key), { focused: stop, handled: true }, key + " from the body");
+    }
+  });
+
+  test("a menu holding no stop takes Down, Up, Home and End, marked handled, and moves nothing", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"em-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
+      "\">Menu</button><div class=\"dropdown-menu\" id=\"em-menu\"><div class=\"dropdown-divider\"></div></div></div>');");
+    ctx.evaluate("document.getElementById('em-btn').focus(); document.getElementById('em-btn').click();");
+
+    for(const key of [ "ArrowDown", "ArrowUp", "Home", "End" ]) {
+
+      assert.deepEqual(step(ctx, key), { focused: "em-btn", handled: true }, key + " is taken");
+    }
+  });
+
+  test("a key with Alt, Control or Meta held, one an input method is composing, one already handled, or one with the focus outside the menu is left alone", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantKeyMenu(ctx);
+    openByKey(ctx);
+
+    for(const init of [ "key: 'ArrowDown', altKey: true", "key: 'ArrowDown', ctrlKey: true", "key: 'ArrowDown', metaKey: true", "key: 'End', isComposing: true" ]) {
+
+      assert.equal(press(ctx, init), false, init + " is not marked handled");
+      assert.equal(focusedId(ctx), "km-a", init + " moves nothing");
+    }
+
+    ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }); event.preventDefault(); " +
+      "document.activeElement.dispatchEvent(event); })();");
+
+    assert.equal(focusedId(ctx), "km-a", "a handled key moves nothing");
+
+    ctx.evaluate("document.getElementById('km-out').focus();");
+
+    assert.deepEqual(step(ctx, "ArrowDown"), { focused: "km-out", handled: false }, "a focus outside the menu keeps the key");
+    assert.equal(menuShown(ctx), true, "and the menu stays open");
+  });
+
+  /**
+   * Plants a button outside every menu and a toggle carrying the shared toggle action with its menu after it, holding a text input, a textarea, a select, a
+   * checkbox and a button, opens the menu as a mouse's click does, and plants the menu's height as a browser would measure it, since the DOM lays nothing out.
+   * @param ctx - The DOM test context.
+   */
+  function openFormMenu(ctx: DisposableDomTestContext): void {
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"fm-out\">Outside</button><div class=\"dropdown\"><button id=\"fm-btn\" " +
+      "data-click-action=\"" + ACTIONS.toggleDropdown + "\">Menu</button><div class=\"dropdown-menu\" id=\"fm-menu\"><input type=\"text\" id=\"fm-text\">" +
+      "<textarea id=\"fm-area\"></textarea><select id=\"fm-select\"><option>One</option></select><input type=\"checkbox\" id=\"fm-check\">" +
+      "<button id=\"fm-a\">A</button></div></div>');");
+    ctx.evaluate("document.getElementById('fm-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+    ctx.evaluate("Object.defineProperty(document.getElementById('fm-menu'), 'clientHeight', { value: 200 });");
+  }
+
+  // Puts the focus on a control the form menu's row planted, or on the page's body for an empty id, whose own id reads empty.
+  const focusOn = (ctx: DisposableDomTestContext, id: string): void => {
+
+    ctx.evaluate((id === "") ? "document.activeElement?.blur();" : "document.getElementById('" + id + "').focus();");
+  };
+
+  // Presses a key at the focused control through press and reads whether it was marked handled, where the focus went and the form menu's scroll.
+  const pressInFormMenu = (ctx: DisposableDomTestContext, init: string): { focused: string; handled: boolean; scrollTop: number } => {
+
+    const handled = press(ctx, init);
+
+    return { focused: focusedId(ctx), handled, scrollTop: ctx.evaluate("document.getElementById('fm-menu').scrollTop") as number };
+  };
+
+  const formMenuShown = (ctx: DisposableDomTestContext): boolean => ctx.evaluate("document.getElementById('fm-menu').classList.contains('show')") as boolean;
+
+  test("Page Down and Page Up from a stop, a text input, the toggle and the page's body scroll the menu down and up by its height, each marked handled and " +
+    "moving no focus", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openFormMenu(ctx);
+
+    for(const id of [ "fm-a", "fm-text", "fm-btn", "" ]) {
+
+      focusOn(ctx, id);
+
+      assert.deepEqual(pressInFormMenu(ctx, "key: 'PageDown'"), { focused: id, handled: true, scrollTop: 200 }, "Page Down from '" + id + "' scrolls down a height");
+      assert.deepEqual(pressInFormMenu(ctx, "key: 'PageDown'"), { focused: id, handled: true, scrollTop: 400 }, "and again");
+      assert.deepEqual(pressInFormMenu(ctx, "key: 'PageUp'"), { focused: id, handled: true, scrollTop: 200 }, "Page Up from '" + id + "' scrolls up a height");
+      assert.deepEqual(pressInFormMenu(ctx, "key: 'PageUp'"), { focused: id, handled: true, scrollTop: 0 }, "and again");
+    }
+
+    assert.equal(formMenuShown(ctx), true, "and the menu stays open");
+  });
+
+  test("a textarea and a select in a menu keep Page Down and Page Up as their own, unhandled, and the menu's scroll stays", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openFormMenu(ctx);
+
+    for(const id of [ "fm-area", "fm-select" ]) {
+
+      focusOn(ctx, id);
+
+      for(const key of [ "PageDown", "PageUp" ]) {
+
+        assert.deepEqual(pressInFormMenu(ctx, "key: '" + key + "'"), { focused: id, handled: false, scrollTop: 0 }, id + " keeps " + key);
+      }
+    }
+  });
+
+  test("Space on the page's body is marked handled while a menu is open, moving nothing and leaving the menu open", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openFormMenu(ctx);
+    focusOn(ctx, "");
+
+    assert.deepEqual(pressInFormMenu(ctx, "key: ' '"), { focused: "", handled: true, scrollTop: 0 });
+    assert.equal(formMenuShown(ctx), true, "and the menu stays open");
+  });
+
+  test("Space on a menu's button, checkbox and text input and on its toggle is the control's, unhandled", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openFormMenu(ctx);
+
+    for(const id of [ "fm-a", "fm-check", "fm-text", "fm-btn" ]) {
+
+      focusOn(ctx, id);
+
+      assert.deepEqual(pressInFormMenu(ctx, "key: ' '"), { focused: id, handled: false, scrollTop: 0 }, id + " keeps Space");
+    }
+  });
+
+  test("a paging key or Space with Alt, Control or Meta held, one an input method is composing, one already handled, one with the focus outside the menu, " +
+    "or one with no menu shown is left alone", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    openFormMenu(ctx);
+    focusOn(ctx, "");
+
+    for(const key of [ "PageDown", "PageUp", " " ]) {
+
+      for(const held of [ "altKey: true", "ctrlKey: true", "metaKey: true", "isComposing: true" ]) {
+
+        const init = "key: '" + key + "', " + held;
+
+        assert.deepEqual(pressInFormMenu(ctx, init), { focused: "", handled: false, scrollTop: 0 }, init + " is not marked handled and moves nothing");
+      }
+    }
+
+    ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'PageDown' }); event.preventDefault(); " +
+      "document.body.dispatchEvent(event); })();");
+
+    assert.equal(ctx.evaluate("document.getElementById('fm-menu').scrollTop"), 0, "a handled key moves nothing");
+
+    focusOn(ctx, "fm-out");
+
+    for(const key of [ "PageDown", "PageUp", " " ]) {
+
+      assert.deepEqual(pressInFormMenu(ctx, "key: '" + key + "'"), { focused: "fm-out", handled: false, scrollTop: 0 }, "a focus outside the menu keeps '" + key + "'");
+    }
+
+    assert.equal(formMenuShown(ctx), true, "precondition: the menu stays open through every key left alone");
+
+    ctx.evaluate("window.dropdowns.close();");
+    focusOn(ctx, "");
+
+    for(const key of [ "PageDown", "PageUp", " " ]) {
+
+      assert.deepEqual(pressInFormMenu(ctx, "key: '" + key + "'"), { focused: "", handled: false, scrollTop: 0 }, "with no menu shown, '" + key + "' is left alone");
+    }
+  });
 });
 
 describe("shared.ts: copyToClipboard", () => {
@@ -675,6 +1304,26 @@ describe("shared.ts: copyToClipboard", () => {
 
     assert.deepEqual(ctx.evaluateJson("window.harnessExecCalls"), ["copy"], "execCommand should be called with 'copy' once");
     assert.ok(ctx.document.querySelector("textarea[style*=\"opacity: 0\"]") === null, "the temporary textarea should be removed after copying");
+  });
+
+  test("the fallback gives the focus back, unscrolled, to the control that held it before its textarea took it", async () => {
+
+    // A browser focuses a textarea its select() selects, and the page's synthetic DOM does not, so the row wraps select() to focus first as a browser does.
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate(
+      "Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });" +
+      "document.execCommand = () => true;" +
+      "(() => { const select = HTMLTextAreaElement.prototype.select; " +
+      "HTMLTextAreaElement.prototype.select = function() { this.focus(); return select.call(this); }; })();" +
+      "document.body.insertAdjacentHTML('beforeend', '<button id=\"cp-held\">Copy</button>'); document.getElementById('cp-held').focus();"
+    );
+    recordFocusCalls(ctx);
+    ctx.evaluate("window.copyToClipboard('fallback text', 'Copied.');");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement?.id"), "cp-held", "the control that held the focus holds it again");
+    assert.deepEqual(takeFocusCalls(ctx).at(-1), { id: "cp-held", preventScroll: true }, "without scrolling the page");
   });
 });
 
@@ -923,19 +1572,6 @@ describe("shared.ts: window.modalDialog", () => {
       "document.getElementById('" + id + "-x').addEventListener('click', () => { window.harnessXClicks['" + id + "']++; });");
   }
 
-  /**
-   * Dispatches a cancelable keydown from an element, or from the focused element, as a key press reaches the document.
-   * @param ctx - The DOM test context.
-   * @param init - The key event's fields, as a source text object literal's body.
-   * @param from - The expression naming the element the event starts at.
-   * @returns Whether a listener prevented the default.
-   */
-  function press(ctx: DisposableDomTestContext, init: string, from = "(document.activeElement || document.body)"): boolean {
-
-    return ctx.evaluate("(() => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, " + init + " }); " + from + ".dispatchEvent(event); " +
-      "return event.defaultPrevented; })()") as boolean;
-  }
-
   const activeId = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.activeElement ? document.activeElement.id : ''") as string;
   const displayOf = (ctx: DisposableDomTestContext, id: string): string => ctx.evaluate("document.getElementById('" + id + "').style.display") as string;
   const scrollLock = (ctx: DisposableDomTestContext): string => ctx.evaluate("document.body.style.overflow") as string;
@@ -1000,6 +1636,41 @@ describe("shared.ts: window.modalDialog", () => {
     ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
 
     assert.equal(activeId(ctx), "opener-a", "a second close changes nothing");
+  });
+
+  test("a dialog a menu's item opens gives the focus on its close to that menu's toggle, because the menu has hidden the item", async () => {
+
+    // The item closes its menu as its close modifier does and then opens the dialog from itself, the order the dispatcher runs a menu item's modifier and action in.
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"dm-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
+      "\">Menu</button><div class=\"dropdown-menu\"><button id=\"dm-item\">Open</button></div></div>');");
+    ctx.evaluate("document.getElementById('dm-btn').focus(); document.getElementById('dm-btn').click();");
+
+    assert.equal(activeId(ctx), "dm-item", "precondition: a key opened the menu onto its item");
+
+    ctx.evaluate("window.dropdowns.close(); window.modalDialog.open(document.getElementById('m1'), document.getElementById('dm-item'));");
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "dm-btn", "the dialog's close lands on the menu's toggle");
+  });
+
+  test("an Escape after a menu has closed is the served dialog's, so it reaches the dialog's X", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\">");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"dropdown\"><button id=\"de-btn\" data-click-action=\"" + ACTIONS.toggleDropdown +
+      "\">Menu</button><div class=\"dropdown-menu\"><button id=\"de-item\">Open</button></div></div>');");
+    ctx.evaluate("document.getElementById('de-btn').focus(); document.getElementById('de-btn').click();");
+    ctx.evaluate("window.dropdowns.close(); window.modalDialog.open(document.getElementById('m1'), document.getElementById('de-item'));");
+
+    assert.equal(activeId(ctx), "m1-first", "precondition: the dialog holds the focus");
+
+    press(ctx, "key: 'Escape'");
+
+    assert.equal(ctx.evaluate("window.harnessXClicks.m1"), 1, "the Escape reaches the dialog's X");
   });
 
   test("an opener a rebuild took off the page gets no focus", async () => {
@@ -1168,14 +1839,173 @@ describe("shared.ts: window.modalDialog", () => {
     assert.equal(activeId(ctx), "high-x", "the served modal keeps the focus");
     assert.equal(scrollLock(ctx), "hidden", "and the lock");
   });
+
+  test("a dialog whose content holds no control opens on its X, ahead of a shown primary button in its footer", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
+      "<button class=\"btn btn-primary\" id=\"m1-go\">Go</button></div>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-x");
+  });
+
+  test("a dialog served while the focus sits inside it on an element Tab cannot reach keeps the focus there", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<input id=\\\"m1-first\\\"><div id=\\\"m1-region\\\" tabindex=\\\"-1\\\">Region</div>");
+    ctx.evaluate("document.getElementById('m1-region').focus(); window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-region");
+  });
+
+  /**
+   * Draws a modal's content anew once it is open, as a read that lands after the open does, and has the modal place the focus as each such draw asks it to.
+   * @param ctx - The DOM test context.
+   * @param id - The modal's id.
+   * @param content - The content's new markup.
+   */
+  function drawLate(ctx: DisposableDomTestContext, id: string, content: string): void {
+
+    ctx.evaluate("document.querySelector('#" + id + " .wizard-content').innerHTML = '" + content + "'; " +
+      "window.modalDialog.focusContent(document.getElementById('" + id + "'));");
+  }
+
+  test("a dialog opened on content holding no control focuses its X, and a control its content draws once open takes the focus from it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1", "<div class=\\\"wizard-spinner\\\">Loading.</div>");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X");
+
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-list", "the content drawn after the open takes the focus");
+  });
+
+  test("a focus a person moves off the X before the content draws stays where they put it, and one brought back to the X after that draw stays too", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
+      "<button class=\"btn btn-secondary\" id=\"m1-cancel\">Cancel</button></div>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    ctx.evaluate("document.getElementById('m1-cancel').focus();");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-cancel", "a focus moved to another stop stays there");
+
+    ctx.evaluate("document.getElementById('m1-x').focus();");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\"><input id=\\\"m1-more\\\">");
+
+    assert.equal(activeId(ctx), "m1-x", "and a focus brought back to the X stays there at the next draw");
+  });
+
+  test("a dialog closed and opened again on content holding a control takes its first focus there, and keeps a focus then moved to its X at a later draw", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"opener\">Open</button>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+
+    assert.equal(activeId(ctx), "m1-x", "precondition: the first open falls back to the X");
+
+    ctx.evaluate("window.modalDialog.close(document.getElementById('m1'));");
+    ctx.evaluate("document.querySelector('#m1 .wizard-content').innerHTML = '<input id=\"m1-list\">'; " +
+      "window.modalDialog.open(document.getElementById('m1'), document.getElementById('opener'));");
+
+    assert.equal(activeId(ctx), "m1-list", "the open again focuses its content's first control");
+
+    ctx.evaluate("document.getElementById('m1-x').focus();");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-x", "and a focus moved to the X stays there at the next draw");
+  });
+
+  test("a dialog served above one whose first focus fell to its X never reads its own X as that fallback", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "low");
+    seedModal(ctx, "high", "<input id=\\\"high-first\\\">");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('low'));");
+
+    assert.equal(activeId(ctx), "low-x", "precondition: the dialog beneath falls back to its X");
+
+    ctx.evaluate("window.modalDialog.open(document.getElementById('high'));");
+    ctx.evaluate("document.getElementById('high-x').focus();");
+    drawLate(ctx, "high", "<input id=\\\"high-first\\\">");
+
+    assert.equal(activeId(ctx), "high-x", "a focus moved to the served dialog's X stays there at its next draw");
+  });
+
+  test("a person who tabs off the X and back before the content draws keeps the focus on the X", async () => {
+
+    // The synthetic DOM moves no focus for a Tab, so the row sends the key the modal reads and then moves the focus as a browser would have.
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
+      "<button class=\"btn btn-secondary\" id=\"m1-cancel\">Cancel</button></div>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X");
+
+    ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }));");
+    ctx.evaluate("document.getElementById('m1-cancel').focus();");
+    ctx.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' }));");
+    ctx.evaluate("document.getElementById('m1-x').focus();");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-x", "the focus a person brought back to the X by key stays there as the content draws");
+  });
+
+  test("a fallback whose content still holds no control stays ahead of a shown primary button", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("document.getElementById('m1').insertAdjacentHTML('beforeend', '<div class=\"wizard-buttons\">" +
+      "<button class=\"btn btn-primary\" id=\"m1-next\">Next</button></div>');");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+
+    assert.equal(activeId(ctx), "m1-x", "precondition: the first focus falls to the X, ahead of the primary button");
+
+    drawLate(ctx, "m1", "<p>Nothing to show.</p>");
+
+    assert.equal(activeId(ctx), "m1-x", "a draw holding no control leaves the focus on the X");
+  });
+
+  test("a fallback is forgotten once the content takes the focus from it, so a focus then brought back to the X stays at a later draw", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedModal(ctx, "m1");
+    ctx.evaluate("window.modalDialog.open(document.getElementById('m1'));");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-list", "precondition: the content takes the focus from the X");
+
+    ctx.evaluate("document.getElementById('m1-x').focus();");
+    drawLate(ctx, "m1", "<input id=\\\"m1-list\\\">");
+
+    assert.equal(activeId(ctx), "m1-x", "the X is no fallback once the focus was placed, so a focus brought back to it stays");
+  });
 });
 
 describe("shared.ts: createWizardController", () => {
 
   /**
    * Inserts a minimal wizard modal DOM into the page so the controller has elements to bind against. Mirrors the structural layout that generateWizardModal
-   * produces, the steps it renders being the ones the controller counts. Each test calls this with its own modal id so multiple modals can coexist without
-   * selector collisions.
+   * produces, the steps it renders being the ones the controller counts: each step a disabled button, the first active and current, and the content its
+   * wizard-content area. Each test calls this with its own modal id so multiple modals can coexist without selector collisions.
    */
   function seedWizardDom(ctx: DisposableDomTestContext, id: string, steps: number): void {
 
@@ -1183,14 +2013,15 @@ describe("shared.ts: createWizardController", () => {
 
     for(let i = 1; i <= steps; i++) {
 
-      stepsHtml.push("<div class=\"wizard-step\" data-step=\"" + String(i) + "\"><span class=\"step-circle\">" + String(i) + "</span></div>");
+      stepsHtml.push("<button type=\"button\" class=\"wizard-step" + ((i === 1) ? " active" : "") + "\" data-step=\"" + String(i) + "\"" +
+        ((i === 1) ? " aria-current=\"step\"" : "") + " disabled><span class=\"step-circle\">" + String(i) + "</span></button>");
     }
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', '" +
       "<div id=\"" + id + "\" style=\"display:none;\">" +
       "<div class=\"wizard-steps\" id=\"" + id + "-steps\">" + stepsHtml.join("") + "</div>" +
-      "<div id=\"" + id + "-content\"></div>" +
+      "<div class=\"wizard-content\" id=\"" + id + "-content\"></div>" +
       "<div id=\"" + id + "-error\" style=\"display:none\"></div>" +
       "<button data-wizard-role=\"back\" id=\"" + id + "-back\">Back</button>" +
       "<button data-wizard-role=\"next\" id=\"" + id + "-next\">Next</button>" +
@@ -1405,9 +2236,233 @@ describe("shared.ts: createWizardController", () => {
     assert.equal(ctx.evaluate("document.querySelector('#wizF-steps .wizard-step[data-step=\"4\"]').classList.contains('active')"), true,
       "the fourth step's indicator is the active one");
   });
+
+  /**
+   * Reads each of a wizard's step markers as whether it takes a press and whether it says it is the current step.
+   * @param ctx - The DOM test context.
+   * @param id - The wizard modal's id.
+   * @returns Each marker's reading, in step order.
+   */
+  function markersOf(ctx: DisposableDomTestContext, id: string): string[] {
+
+    return ctx.evaluateJson("Array.from(document.querySelectorAll('#" + id + "-steps .wizard-step')).map((marker) => (marker.disabled ? 'disabled' : 'pressable') + " +
+      "((marker.getAttribute('aria-current') === 'step') ? ' current' : ''))") as string[];
+  }
+
+  test("a step marker takes a press only on a visited step other than the current one, which alone says it is current, through next, back and goToStep", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizM", 3);
+    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizM-content', errorId: 'wizM-error', modalId: 'wizM', onRender: () => {}, " +
+      "onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl.open();");
+
+    assert.deepEqual(markersOf(ctx, "wizM"), [ "disabled current", "disabled", "disabled" ], "the first step is current and none is visited");
+
+    ctx.evaluate("window.harnessCtrl.next();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(markersOf(ctx, "wizM"), [ "pressable", "disabled current", "disabled" ], "next makes the step left behind pressable");
+
+    ctx.evaluate("window.harnessCtrl.next();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(markersOf(ctx, "wizM"), [ "pressable", "pressable", "disabled current" ]);
+
+    ctx.evaluate("window.harnessCtrl.back();");
+
+    assert.deepEqual(markersOf(ctx, "wizM"), [ "pressable", "disabled current", "pressable" ], "back keeps a visited later step pressable");
+
+    ctx.evaluate("window.harnessCtrl.goToStep(1);");
+
+    assert.deepEqual(markersOf(ctx, "wizM"), [ "disabled current", "pressable", "pressable" ], "goToStep moves the current step");
+  });
+
+  test("a wizard that forgets on back draws its later marker unpressable after back and after goToStep, and a press on it leaves the first step", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizG", 2);
+    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizG-content', errorId: 'wizG-error', forgetsOnBack: true, modalId: 'wizG', " +
+      "onRender: () => {}, onValidate: () => '' });");
+
+    // Each way back is followed by a forward goToStep, which a step the wizard forgot turns away at its guard.
+    const goBack = async (way: string): Promise<void> => {
+
+      ctx.evaluate("window.harnessCtrl.open(); window.harnessCtrl.next();");
+      await ctx.flushAsync();
+      ctx.evaluate("window.harnessCtrl." + way + ";");
+
+      assert.equal(markersOf(ctx, "wizG")[1], "disabled", "the second step is unvisited after " + way);
+
+      ctx.evaluate("window.harnessCtrl.goToStep(2);");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 1, "a press on it leaves the first step drawn after " + way);
+
+      ctx.evaluate("window.harnessCtrl.close();");
+    };
+
+    await goBack("back()");
+    await goBack("goToStep(1)");
+  });
+
+  test("a wizard that keeps its steps on back keeps its later marker clickable, and a press on it goes there", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizH", 2);
+    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizH-content', errorId: 'wizH-error', modalId: 'wizH', onRender: () => {}, " +
+      "onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl.open(); window.harnessCtrl.next();");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessCtrl.back();");
+
+    const marker = "document.querySelector('#wizH-steps .wizard-step[data-step=\"2\"]')";
+
+    assert.equal(ctx.evaluate(marker + ".classList.contains('clickable')"), true, "the second step stays visited");
+
+    ctx.evaluate(marker + ".onclick();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessCtrl.getStep()"), 2);
+  });
+
+  test("on a served wizard, Back onto a step that hides it and Next onto one that hides it each land on the step's first control, scrolled into view", async () => {
+
+    // Back hides on the first step and Next on the last, as the Custom Profiles wizard's do, so each press leaves the focus on a control the step took away.
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizS", 3);
+    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizS-content', errorId: 'wizS-error', modalId: 'wizS', " +
+      "onRender: (step) => { document.getElementById('wizS-content').innerHTML = '<input id=\"wizS-field-' + step + '\">'; " +
+      "window.harnessCtrl[(step > 1) ? 'show' : 'hide']('wizS-back'); window.harnessCtrl[(step < 3) ? 'show' : 'hide']('wizS-next'); }, onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl.open();");
+    recordFocusCalls(ctx);
+    ctx.evaluate("document.getElementById('wizS-next').focus(); document.getElementById('wizS-next').click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizS-next", "a Next the step keeps keeps the focus");
+
+    takeFocusCalls(ctx);
+    ctx.evaluate("document.getElementById('wizS-next').click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizS-field-3", "Next onto the last step lands on its first control");
+    assert.deepEqual(takeFocusCalls(ctx), [{ id: "wizS-field-3", preventScroll: null }], "the dialog's content scrolls the control into view");
+
+    ctx.evaluate("document.getElementById('wizS-back').focus(); document.getElementById('wizS-back').click(); document.getElementById('wizS-back').click();");
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizS-field-1", "Back onto the first step lands on its first control");
+    assert.deepEqual(takeFocusCalls(ctx).at(-1), { id: "wizS-field-1", preventScroll: null }, "scrolled into view as well");
+  });
+
+  test("on a served wizard whose last step holds no control, Next onto it lands on the footer's shown primary button", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    seedWizardDom(ctx, "wizP", 2);
+    ctx.evaluate("document.getElementById('wizP').insertAdjacentHTML('beforeend', '<button class=\"btn btn-primary\" id=\"wizP-finish\" style=\"display: none;\">Finish" +
+      "</button>');");
+    ctx.evaluate("window.harnessCtrl = window.createWizardController({ contentId: 'wizP-content', errorId: 'wizP-error', modalId: 'wizP', " +
+      "onRender: (step) => { document.getElementById('wizP-content').innerHTML = (step === 1) ? '<input id=\"wizP-field\">' : '<p>Ready.</p>'; " +
+      "window.harnessCtrl[(step === 1) ? 'show' : 'hide']('wizP-next'); window.harnessCtrl[(step === 2) ? 'show' : 'hide']('wizP-finish'); }, onValidate: () => '' });");
+    ctx.evaluate("window.harnessCtrl.open(); document.getElementById('wizP-next').focus(); document.getElementById('wizP-next').click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "wizP-finish");
+  });
 });
 
 describe("shared.ts: window.channelTable namespace", () => {
+
+  /**
+   * Plants display rows in the page's channel table in place of its own, each named by a letter, a row the tag filter takes out carrying the class the page's
+   * sheet hides by, and records every focus and scrollIntoView call from there on.
+   * @param ctx - The DOM test context.
+   * @param rows - Each row's letter, whether the tag filter takes it out, and whether it holds the control.
+   */
+  function plantRows(ctx: DisposableDomTestContext, rows: readonly { readonly control: boolean; readonly filtered: boolean; readonly letter: string }[]): void {
+
+    const html = rows.map(({ control, filtered, letter }) => "<tr id=\"display-row-fr-" + letter + "\"" + (filtered ? " class=\"tag-filtered\"" : "") + "><td>" +
+      (control ? "<button class=\"fr-control\" id=\"fr-" + letter + "-control\">" + letter + "</button>" : letter) + "</td></tr>").join("");
+
+    ctx.evaluate("document.querySelector('.channel-table tbody').innerHTML = " + JSON.stringify(html) + ";");
+    recordFocusCalls(ctx);
+    ctx.evaluate("(() => { window.harnessScrollCalls = []; const scroll = Element.prototype.scrollIntoView; Element.prototype.scrollIntoView = function(options) { " +
+      "window.harnessScrollCalls.push({ block: options?.block ?? null, id: this.id }); return scroll.call(this, options); }; })();");
+  }
+
+  // Reads the scrollIntoView calls recorded since the last reset, each as the block it asked for and its element's id, then resets them.
+  const takeScrollCalls = (ctx: DisposableDomTestContext): { block: string | null; id: string }[] => {
+
+    return ctx.evaluateJson("(() => { const calls = window.harnessScrollCalls; window.harnessScrollCalls = []; return calls; })()") as
+      { block: string | null; id: string }[];
+  };
+
+  // Calls focusRowControl on a planted row and reads the focus and scrollIntoView calls it made.
+  const focusRowControl = (ctx: DisposableDomTestContext, letter: string): { focus: ReturnType<typeof takeFocusCalls>; scroll: ReturnType<typeof takeScrollCalls> } => {
+
+    ctx.evaluate("window.channelTable.focusRowControl('fr-" + letter + "', '.fr-control');");
+
+    return { focus: takeFocusCalls(ctx), scroll: takeScrollCalls(ctx) };
+  };
+
+  test("focusRowControl gives a shown row's control the focus with no scroll of its own, then scrolls it into view at the nearest edge", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
+
+    assert.deepEqual(focusRowControl(ctx, "a"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-a-control" }] });
+  });
+
+  test("focusRowControl hands a hidden row's focus to the nearest shown row after it holding the control, passing over a shown row with none", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: true, letter: "b" }, { control: false, filtered: false, letter: "c" },
+      { control: true, filtered: true, letter: "d" }, { control: true, filtered: false, letter: "e" } ]);
+
+    assert.deepEqual(focusRowControl(ctx, "b"), { focus: [{ id: "fr-e-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-e-control" }] });
+  });
+
+  test("focusRowControl hands a hidden row's focus with no shown row after it holding the control to the nearest shown row before it holding one", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" },
+      { control: false, filtered: false, letter: "d" }, { control: true, filtered: true, letter: "e" } ]);
+
+    assert.deepEqual(focusRowControl(ctx, "c"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-a-control" }] });
+  });
+
+  test("focusRowControl moves nothing for a hidden row with no shown row holding the control around it, or for a row the page does not hold", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantRows(ctx, [ { control: true, filtered: true, letter: "a" }, { control: false, filtered: false, letter: "b" }, { control: true, filtered: true, letter: "c" } ]);
+
+    assert.deepEqual(focusRowControl(ctx, "a"), { focus: [], scroll: [] }, "a hidden row with no shown row holding the control moves nothing");
+    assert.deepEqual(focusRowControl(ctx, "gone"), { focus: [], scroll: [] }, "and so does a row the page does not hold");
+  });
+
+  test("focusRowControl with a menu shown gives the control the focus and scrolls nothing, and a call once the menu has closed scrolls to its control", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    plantRows(ctx, [ { control: true, filtered: false, letter: "a" }, { control: true, filtered: false, letter: "b" } ]);
+    showMenu(ctx);
+
+    assert.deepEqual(focusRowControl(ctx, "a"), { focus: [{ id: "fr-a-control", preventScroll: true }], scroll: [] }, "a shown menu holds the page still");
+    assert.equal(plantedMenuShown(ctx), true, "and stays open");
+
+    ctx.evaluate("window.dropdowns.close();");
+
+    assert.deepEqual(focusRowControl(ctx, "b"), { focus: [{ id: "fr-b-control", preventScroll: true }], scroll: [{ block: "nearest", id: "fr-b-control" }] },
+      "with the menu closed the page follows the control");
+  });
 
   test("removeRow detaches the display row and closes the editor the shell holds for the given key, saying why", async () => {
 
@@ -1479,15 +2534,16 @@ describe("shared.ts: window.channelTable namespace", () => {
 
   test("applyPatch processes scopeCounts to update scope-toggle checkboxes and quick-action-count spans", async () => {
 
-    /* scopeCounts entry shape: { scopeName: { enabled: number, total: number } }. checkbox.checked = (enabled === total); checkbox.indeterminate = partial.
-     * The count span text is formatted as "{enabled} of {total} enabled".
+    /* scopeCounts entry shape: { scopeName: { enabled: number, total: number } }. The count span carries the numbers as data-enabled and data-total, and the box,
+     * which shares the count's label as a served row's does, is drawn from them: checked when every channel of a nonzero total counts, indeterminate when some
+     * do. The count span text is formatted as "{enabled} of {total} enabled".
      */
     await using ctx = await setupSharedRuntime();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" class=\"scope-toggle\" data-scope=\"east\">' + " +
-      "'<span class=\"quick-action-count\" data-scope=\"east\"></span>');"
+      "'<label><input type=\"checkbox\" class=\"scope-toggle\" data-scope=\"east\">' + " +
+      "'<span class=\"quick-action-count\" data-scope=\"east\"></span></label>');"
     );
 
     ctx.evaluate("window.channelTable.applyPatch({ scopeCounts: { east: { enabled: 5, total: 10 } } });");
@@ -1498,49 +2554,68 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(cb.checked, false, "5 of 10 → not all checked");
     assert.equal(cb.indeterminate, true, "5 of 10 → indeterminate");
     assert.equal(span?.textContent, "5 of 10 enabled");
+    assert.deepEqual([ span.getAttribute("data-enabled"), span.getAttribute("data-total") ], [ "5", "10" ], "the count carries its numbers");
+
+    ctx.evaluate("window.channelTable.applyPatch({ scopeCounts: { east: { enabled: 0, total: 0 } } });");
+
+    assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
 
   test("applyPatch processes hdhrCounts to update the bulk hdhr toggle and count", async () => {
 
-    /* HDHR bulk toggle and count update from patch.hdhrCounts. Asserts the field-name and DOM-id mapping (hdhr-bulk-toggle / hdhr-bulk-count).
+    /* HDHR bulk toggle and count update from patch.hdhrCounts. Asserts the field-name and DOM-id mapping (hdhr-bulk-toggle / hdhr-bulk-count), with the count in
+     * the box's label and carrying the quick-action-count class, as a served row's does, so the box is drawn from the count's numbers.
      */
     await using ctx = await setupSharedRuntime();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" id=\"hdhr-bulk-toggle\">' + " +
-      "'<span id=\"hdhr-bulk-count\"></span>');"
+      "'<label><input type=\"checkbox\" id=\"hdhr-bulk-toggle\">' + " +
+      "'<span class=\"quick-action-count\" id=\"hdhr-bulk-count\"></span></label>');"
     );
 
     ctx.evaluate("window.channelTable.applyPatch({ hdhrCounts: { enabled: 10, total: 10 } });");
 
     const cb = ctx.document.getElementById("hdhr-bulk-toggle") as unknown as { checked: boolean; indeterminate: boolean };
+    const count = ctx.document.getElementById("hdhr-bulk-count");
 
     assert.equal(cb.checked, true);
     assert.equal(cb.indeterminate, false);
-    assert.equal(ctx.document.getElementById("hdhr-bulk-count")?.textContent, "10 of 10");
+    assert.equal(count?.textContent, "10 of 10");
+    assert.deepEqual([ count.getAttribute("data-enabled"), count.getAttribute("data-total") ], [ "10", "10" ], "the count carries its numbers");
+
+    ctx.evaluate("window.channelTable.applyPatch({ hdhrCounts: { enabled: 0, total: 0 } });");
+
+    assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
 
   test("applyPatch processes tagCounts to update per-tag bulk toggles and counts", async () => {
 
-    /* tagCounts entry shape: { tagName: { count: number, total: number } }. Each tag's bulk-toggle checkbox tracks all-checked / partial state and the count
-     * span shows "{count} of {total}".
+    /* tagCounts entry shape: { tagName: { count: number, total: number } }. Each tag's bulk-toggle checkbox tracks all-checked / partial state, drawn from the
+     * numbers its count carries, the count sitting in the box's label with the quick-action-count class as a served row's does, and the count span shows
+     * "{count} of {total}".
      */
     await using ctx = await setupSharedRuntime();
 
     ctx.evaluate(
       "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" class=\"tag-bulk-toggle\" data-tag=\"news\">' + " +
-      "'<span data-tag-count=\"news\"></span>');"
+      "'<label><input type=\"checkbox\" class=\"tag-bulk-toggle\" data-tag=\"news\">' + " +
+      "'<span class=\"quick-action-count\" data-tag-count=\"news\"></span></label>');"
     );
 
     ctx.evaluate("window.channelTable.applyPatch({ tagCounts: { news: { count: 3, total: 8 } } });");
 
     const cb = ctx.document.querySelector(".tag-bulk-toggle[data-tag=\"news\"]") as unknown as { checked: boolean; indeterminate: boolean };
+    const count = ctx.document.querySelector("[data-tag-count=\"news\"]");
 
     assert.equal(cb.checked, false);
     assert.equal(cb.indeterminate, true);
-    assert.equal(ctx.document.querySelector("[data-tag-count=\"news\"]")?.textContent, "3 of 8");
+    assert.equal(count?.textContent, "3 of 8");
+    assert.deepEqual([ count.getAttribute("data-enabled"), count.getAttribute("data-total") ], [ "3", "8" ], "the count carries its numbers");
+
+    ctx.evaluate("window.channelTable.applyPatch({ tagCounts: { news: { count: 0, total: 0 } } });");
+
+    assert.deepEqual([ cb.checked, cb.indeterminate ], [ false, false ], "0 of 0 → unchecked");
   });
 
   test("applyPatch processes logos by stamping data-logo on the parent td of the matching display row", async () => {
@@ -1667,6 +2742,38 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(second.sortField, "name");
     assert.equal(second.sortDirection, "desc", "second click on the same field should flip direction to desc");
   });
+
+  test("a press on a header's focused button sorts through the header each way, one save each, its order and arrow following and the button keeping the focus",
+    async () => {
+
+      // The press is the click a browser makes of Enter or Space on the focused button, through the page's dispatcher, and the header pressed is one the page was
+      // not served sorted by, so the header that was loses its order.
+      await using ctx = await setupSharedRuntime();
+
+      const served = ctx.evaluate("document.querySelector('.channel-table th[aria-sort]')?.getAttribute('data-field') ?? null") as string | null;
+      const field = (served === "name") ? "key" : "name";
+      const header = "document.querySelector('.channel-table th[data-field=\"" + field + "\"]')";
+
+      assert.ok(served, "precondition: the page is served with a sorted header");
+
+      ctx.evaluate("window.harnessSaves = []; window.fetch = (url, opts) => { " +
+        "if(url === '/config/channels/display-prefs') window.harnessSaves.push(JSON.parse(opts.body)); " +
+        "return Promise.resolve({ json: () => Promise.resolve({ success: true }) }); };");
+      ctx.evaluate("window.harnessButton = " + header + ".querySelector('button'); window.harnessButton.focus();");
+
+      for(const [ direction, order, arrow ] of [ [ "asc", "ascending", " ▲" ], [ "desc", "descending", " ▼" ] ] as const) {
+
+        ctx.evaluate("window.harnessButton.click();");
+
+        assert.deepEqual(ctx.evaluateJson("window.harnessSaves.at(-1)"), { sortDirection: direction, sortField: field }, "the press sorts by its header " + order);
+        assert.equal(ctx.evaluate("window.harnessSaves.length"), (direction === "asc") ? 1 : 2, "one save per press");
+        assert.equal(ctx.evaluate(header + ".getAttribute('aria-sort')"), order, "the header names its order");
+        assert.equal(ctx.evaluate(header + ".querySelector('.sort-arrow').textContent"), arrow, "and shows its arrow");
+        assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.channel-table th[aria-sort]'), (th) => th.getAttribute('data-field'))"), [field],
+          "no other header keeps an order");
+        assert.equal(ctx.evaluate("document.activeElement === window.harnessButton"), true, "the pressed button keeps the focus");
+      }
+    });
 
   test("a sort the server refuses shows its refusal as an error toast and keeps the table sorted as clicked", async () => {
 
@@ -2465,6 +3572,178 @@ describe("shared.ts: channelTable.applyTagColumnFilter and the rows a patch rebu
 
     assert.equal(ctx.document.getElementById("display-row-tca1")?.classList.contains("tag-filtered"), false, "the row holding the checked tag should show");
     assert.equal(ctx.document.getElementById("display-row-tca2")?.classList.contains("tag-filtered"), true, "the row holding only the unchecked tag should hide");
+  });
+});
+
+describe("shared.ts: channelTable carries a focus through the row a patch rebuilds", () => {
+
+  /* Every patch here is the booted server's own render of the channels, or a removal, applied through channelTable.applyPatch. Each row focuses a control the
+   * page serves, keeps that element as window.harnessHeld, and records every focus call from there on, and the controls a patch rebuilds are found anew in the
+   * row the page then holds. The channel store outlives a row's page, so a row that disables a channel enables it again as it ends.
+   */
+  const STATION_BUTTON = ".col-stationid .editable-cell-button";
+  const EDIT_BUTTON = "[data-click-action=\"" + ACTIONS.showEditForm + "\"]";
+  const LOGIN_BUTTON = "[data-click-action=\"" + ACTIONS.toggleChannelLoginPanel + "\"]";
+
+  // A control of a channel's display row, as a script expression that finds it in the row the page holds when it runs.
+  const rowControl = (key: string, selector: string): string => "document.querySelector('#display-row-" + key + " " + selector + "')";
+
+  // Focuses a control, keeps the element, and starts recording focus calls.
+  const holdFocus = (ctx: DisposableDomTestContext, control: string): void => {
+
+    ctx.evaluate("(() => { const control = " + control + "; control.focus(); window.harnessHeld = control; })();");
+    recordFocusCalls(ctx);
+  };
+
+  // Counts every scrollIntoView call from here on in window.harnessScrolls, passing each on to the DOM's own.
+  const countScrolls = (ctx: DisposableDomTestContext): void => {
+
+    ctx.evaluate("(() => { window.harnessScrolls = 0; const scroll = Element.prototype.scrollIntoView; Element.prototype.scrollIntoView = function(options) { " +
+      "window.harnessScrolls++; return scroll.call(this, options); }; })();");
+  };
+
+  // Reads whether a row's computed display shows it.
+  const rowShows = (ctx: DisposableDomTestContext, key: string): boolean => ctx.evaluate("window.getComputedStyle(document.getElementById('display-row-" + key +
+    "')).display !== 'none'") as boolean;
+
+  test("a patch rebuilding the row whose control holds the focus gives it, once, to the control of the same cell and action in the rebuilt row", async () => {
+
+    // The station ID cell's button carries no action of its own, and a press on it reaches its cell's, the same action the channel number cell's button reaches.
+    await using ctx = await setupSharedRuntime();
+
+    holdFocus(ctx, rowControl("abc", STATION_BUTTON));
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "61616" }));
+
+    assert.equal(ctx.evaluate("window.harnessHeld.isConnected"), false, "precondition: the patch rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + rowControl("abc", STATION_BUTTON)), true, "the rebuilt row's station ID button holds the focus");
+    assert.deepEqual(takeFocusCalls(ctx), [{ id: "", preventScroll: true }], "with one focus call that scrolls nothing of its own");
+  });
+
+  test("a patch rebuilding the row of a focused control the window shows scrolls to it, and of one the window does not lands the focus with no scroll",
+    async () => {
+
+      // The DOM lays nothing out, so the row places the held control's box by hand: inside the window, then far below it, as after a person scrolled away.
+      await using ctx = await setupSharedRuntime();
+
+      countScrolls(ctx);
+
+      for(const [ top, scrolls ] of [ [ 10, 1 ], [ 100000, 0 ] ] as const) {
+
+        holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
+        ctx.evaluate("window.harnessScrolls = 0; window.harnessHeld.getBoundingClientRect = () => ({ bottom: " + String(top + 20) + ", top: " + String(top) + " });");
+        applyPatch(ctx, buildChannelTablePatch(["abc"]));
+
+        assert.equal(ctx.evaluate("document.activeElement === " + rowControl("abc", EDIT_BUTTON)), true,
+          "at " + String(top) + ", the rebuilt row's Edit holds the focus");
+        assert.equal(ctx.evaluate("window.harnessScrolls"), scrolls, "at " + String(top) + ", the times the page scrolled to it");
+      }
+    });
+
+  test("a patch rebuilding the row of a focused control the window shows, a menu shown, lands the focus, scrolls nothing and leaves the menu open", async () => {
+
+    // The DOM lays nothing out, so the row places the held control's box inside the window by hand, where with no menu shown the page would follow it.
+    await using ctx = await setupSharedRuntime();
+
+    countScrolls(ctx);
+    holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
+    showMenu(ctx);
+    ctx.evaluate("window.harnessHeld.getBoundingClientRect = () => ({ bottom: 30, top: 10 });");
+    applyPatch(ctx, buildChannelTablePatch(["abc"]));
+
+    assert.equal(ctx.evaluate("window.harnessHeld.isConnected"), false, "precondition: the patch rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + rowControl("abc", EDIT_BUTTON)), true, "the rebuilt row's Edit holds the focus");
+    assert.equal(ctx.evaluate("window.harnessScrolls"), 0, "the page does not scroll to it");
+    assert.equal(plantedMenuShown(ctx), true, "and the menu stays open");
+  });
+
+  test("a focus outside the row a patch rebuilds stays where it is, and nothing is focused", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    holdFocus(ctx, rowControl("cnn", EDIT_BUTTON));
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "62626" }));
+
+    assert.equal(renderedStationId(ctx, "abc"), "62626", "precondition: the patch rebuilt abc's row");
+    assert.equal(ctx.evaluate("document.activeElement === window.harnessHeld"), true, "the control outside it keeps the focus");
+    assert.deepEqual(takeFocusCalls(ctx), [], "and nothing is focused");
+  });
+
+  test("a focused control whose action the rebuilt row's cell lacks moves nothing while the rebuilt row shows", async () => {
+
+    // A disabled channel's row holds no login icon, and with disabled channels shown the rebuilt row stays in view.
+    await using ctx = await setupSharedRuntime();
+
+    try {
+
+      await disablePredefinedChannels(["abc"]);
+      ctx.evaluate("document.querySelector('.channel-table').classList.remove('hide-disabled');");
+      holdFocus(ctx, rowControl("abc", LOGIN_BUTTON));
+      applyPatch(ctx, buildChannelTablePatch(["abc"]));
+
+      assert.equal(rowShows(ctx, "abc"), true, "precondition: the rebuilt row shows");
+      assert.equal(ctx.evaluate(rowControl("abc", LOGIN_BUTTON) + " === null"), true, "precondition: and holds no login icon");
+      assert.deepEqual(takeFocusCalls(ctx), [], "nothing is focused");
+    } finally {
+
+      await enablePredefinedChannels(["abc"]);
+    }
+  });
+
+  test("a rebuilt row the stylesheet hides hands the focus to the same cell's control of that action in the nearest shown row after it", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    try {
+
+      await disablePredefinedChannels(["abc"]);
+      holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
+      applyPatch(ctx, buildChannelTablePatch(["abc"]));
+
+      assert.equal(rowShows(ctx, "abc"), false, "precondition: the disabled row hides");
+      assert.equal(ctx.evaluate("document.activeElement === " + rowControl("cnn", EDIT_BUTTON)), true, "the next shown row's Edit button holds the focus");
+      assert.equal(takeFocusCalls(ctx).length, 1, "with one focus call");
+    } finally {
+
+      await enablePredefinedChannels(["abc"]);
+    }
+  });
+
+  test("a removal of the row whose control holds the focus moves nothing", async () => {
+
+    await using ctx = await setupSharedRuntime();
+
+    holdFocus(ctx, rowControl("abc", EDIT_BUTTON));
+    applyPatch(ctx, { rows: [{ action: "remove", key: "abc" }] });
+
+    assert.equal(ctx.document.getElementById("display-row-abc"), null, "precondition: the row is gone");
+    assert.deepEqual(takeFocusCalls(ctx), [], "nothing is focused");
+  });
+
+  test("an older update that applies the held entry in its place carries the focus once, the nested apply landing it and the enclosing one finding none", async () => {
+
+    // The row places the focus on the station ID button by hand while the untouched editor stands, so the held entry's apply, nested in the older update's,
+    // rebuilds the row holding it.
+    await using ctx = await setupSharedRuntime();
+
+    const older = await fetchChannelPatch(ctx, "abc", { stationId: "63636" });
+
+    await openEditForm(ctx, "abc");
+
+    const openName = valueOf(ctx, "edit-name-abc");
+
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
+    applyPatch(ctx, await fetchChannelPatch(ctx, "abc", { stationId: "64646" }));
+    ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(openName) + ";");
+
+    assert.equal(ctx.evaluate("window.channelTable.editorState('abc')"), "untouched", "precondition: the form reads as it opened");
+
+    holdFocus(ctx, rowControl("abc", STATION_BUTTON));
+    applyPatch(ctx, older);
+
+    assert.equal(renderedStationId(ctx, "abc"), "64646", "precondition: the held entry applied in the older update's place");
+    assert.equal(ctx.evaluate("window.harnessHeld.isConnected"), false, "precondition: and rebuilt the row");
+    assert.equal(ctx.evaluate("document.activeElement === " + rowControl("abc", STATION_BUTTON)), true, "the rebuilt row's station ID button holds the focus");
+    assert.equal(takeFocusCalls(ctx).length, 1, "with one focus call");
   });
 });
 

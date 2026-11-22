@@ -1103,23 +1103,24 @@ export function generateCollapsibleSection(section: AdvancedSection, context: Se
   const lines: string[] = [];
 
   /* A section holding a pending setting is opened on the server, so a pending marker is never hidden behind a collapsed header, and nothing on the client has
-   * to remember it. The client's stored section state only ever adds the expanded class, so a section opened here stays open on load.
+   * to remember it. The client's stored section state only ever opens a section, so one opened here stays open on load.
    */
-  const expanded = section.settings.some((setting) => context.pending.has(setting.path)) ? " expanded" : "";
+  const open = section.settings.some((setting) => context.pending.has(setting.path));
+  const contentId = "advanced-section-" + escapeHtml(section.id);
 
   // Section container.
   lines.push("<div class=\"advanced-section\" data-section=\"" + escapeHtml(section.id) + "\">");
 
-  // Section header with chevron, title, and count.
-  lines.push("<div class=\"section-header" + expanded + "\" data-click-action=\"" + ACTIONS.toggleSection + "\" data-section-id=\"" + escapeHtml(section.id) +
-    "\">");
-  lines.push("<span class=\"section-chevron\">&#9654;</span>");
+  // The header is a button holding the chevron, title and count, so the keyboard reaches it, and it says whether its section is open.
+  lines.push("<button type=\"button\" class=\"section-header\" aria-expanded=\"" + String(open) + "\" aria-controls=\"" + contentId + "\" data-click-action=\"" +
+    ACTIONS.toggleSection + "\" data-section-id=\"" + escapeHtml(section.id) + "\">");
+  lines.push("<span class=\"section-chevron\" aria-hidden=\"true\">&#9654;</span>");
   lines.push("<span class=\"section-title\">" + escapeHtml(section.displayName) + "</span>");
   lines.push("<span class=\"section-count\">(" + formatSettingCount(section.settings.length) + ")</span>");
-  lines.push("</div>");
+  lines.push("</button>");
 
   // Section content, collapsed unless the section holds a pending setting.
-  lines.push("<div class=\"section-content" + expanded + "\">");
+  lines.push("<div id=\"" + contentId + "\" class=\"section-content" + (open ? " expanded" : "") + "\">");
 
   // Generate setting fields for this section.
   lines.push(...generateSettingFields(section.settings, context));

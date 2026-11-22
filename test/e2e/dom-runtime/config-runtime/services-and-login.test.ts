@@ -1029,6 +1029,54 @@ describe("config.ts: window.login", () => {
     assert.equal(ctx.evaluate("document.body.style.overflow"), "hidden", "Browse still holds the scroll lock");
   });
 
+  test("a login box a menu's control opens gives the focus on its close to the control the menu's opener answers", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("window.setInterval = () => 0;");
+    installFetchSpy(ctx);
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button id=\"lm-opener\">Opener</button><div class=\"dropdown\"><button id=\"lm-btn\">Menu</button>" +
+      "<div class=\"dropdown-menu\"><button id=\"lm-item\">Log in</button></div></div>');");
+    ctx.evaluate("window.toggleDropdown(document.getElementById('lm-btn'), { opener: () => document.getElementById('lm-opener') }); window.dropdowns.close();");
+    ctx.evaluate("window.login.startForService('fios', document.getElementById('lm-item'));");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "login-modal"), "flex", "precondition: the box shows");
+
+    ctx.evaluate("window.login._hideModal();");
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "lm-opener", "the box's close lands on the menu's opener rather than the hidden control");
+  });
+
+  test("a panel's Log in resolves its box's opener at the press, so a second row's panel opened while the login request runs leaves the first row's icon", async () => {
+
+    // The login request's answer is a stub the row holds, so no login starts, and the second row's panel opens while it is held.
+    await using ctx = await setupConfigRuntime();
+
+    const icon = (key: string): string => "document.querySelector('#display-row-" + key + " .btn-icon-login')";
+
+    ctx.evaluate("window.setInterval = () => 0;");
+    ctx.evaluate("(() => { const passThrough = window.fetch; window.fetch = (url, opts) => String(url).endsWith('/auth/login') ? new Promise((resolve) => { " +
+      "window.harnessLoginAnswer = () => resolve({ json: () => Promise.resolve({ success: true }), ok: true }); }) : passThrough(url, opts); })();");
+    ctx.evaluate("(() => { const icon = " + icon("cnn") + "; icon.focus(); icon.click(); })();");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#channel-source-panel .source-panel-login button').click();");
+    await ctx.flushAsync();
+    ctx.evaluate("(() => { const icon = " + icon("abc") + "; icon.focus(); icon.click(); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.getElementById('channel-source-panel').classList.contains('show')"), true, "precondition: the second row's panel is open");
+
+    ctx.evaluate("window.harnessLoginAnswer();");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "login-modal"), "flex", "precondition: the box shows once the login answers");
+
+    ctx.evaluate("window.login._hideModal();");
+
+    assert.equal(ctx.evaluate("document.activeElement === " + icon("cnn")), true, "the box's close lands on the icon of the row whose Log in was pressed");
+  });
+
   test("end POSTs /auth/done, hides the login-modal and shows no message of its own", async () => {
 
     await using ctx = await setupConfigRuntime();

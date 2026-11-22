@@ -136,6 +136,20 @@ describe("generateBaseStyles", () => {
     assert.ok(code.includes("td code { overflow-wrap: normal; }"), "code in a table cell stays whole");
   });
 
+  test("an Advanced tab section header draws as its full-width row in the page's font, its ring inside the section and its chevron turned while open", () => {
+
+    // The header's rule runs across lines of the sheet, so each assertion reads the sheet with its line breaks taken out.
+    const css = generateBaseStyles().replaceAll("\n", "");
+
+    assert.ok(css.includes(".section-header { display: flex; align-items: center; padding: 14px 18px; cursor: pointer; background: var(--surface-elevated); " +
+      "transition: background 0.15s; user-select: none; width: 100%; box-sizing: border-box; border: none; font-family: inherit; line-height: inherit; " +
+      "text-align: left; }"), "the row's own declarations, then the full width, no border, and the page's font family, line height and alignment");
+    assert.ok(css.includes(".section-header:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }"),
+      "a focus ring drawn inside the edge the section clips at");
+    assert.ok(css.includes(".section-header[aria-expanded=\"true\"] .section-chevron { transform: rotate(90deg); }"), "the chevron turns while the header reads open");
+    assert.equal(css.includes(".section-header.expanded"), false, "and no rule reads a state class on the header");
+  });
+
   test("uses var(--*) references throughout (theme-aware)", () => {
 
     // Negative test: hard-coded colors would defeat dark-mode support. We sample a few known variables to ensure the convention is followed.

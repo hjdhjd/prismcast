@@ -186,6 +186,21 @@ describe("the login panel", () => {
     assert.equal(ctx.evaluate("document.activeElement === " + iconOf("cnn", "login")), true, "and the focus goes to the icon the rebuilt row holds");
   });
 
+  test("Escape with the focus on the page's body, where a click on the panel's text or a rebuilt icon leaves it, gives the focus to the row's icon", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await pressIcon(ctx, "cnn", "login");
+    ctx.evaluate("document.activeElement.blur();");
+
+    assert.equal(ctx.evaluate("document.activeElement === document.body"), true, "precondition: the page's body holds the focus");
+
+    ctx.evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));");
+
+    assert.equal(panelOpen(ctx), false, "Escape closes the panel");
+    assert.equal(ctx.evaluate("document.activeElement === " + iconOf("cnn", "login")), true, "and the row's icon takes the focus");
+  });
+
   test("an answer for a panel since moved to another channel is dropped, whichever lands first", async () => {
 
     await using ctx = await setupConfigRuntime();
@@ -250,24 +265,65 @@ describe("the login panel", () => {
     assert.equal(loginText(ctx), "Newer", "the answer of the open the user left is dropped");
   });
 
-  test("a landing positions the panel again while the icon is on the page, and leaves it where it stands once a rebuild took the icon off", async () => {
+  test("a landing places the panel against the box its icon had as it opened, in place, after a rebuild whose new icon answers another box, and after a rebuild " +
+    "that leaves the row no login icon", async () => {
 
+    /* The DOM lays nothing out, so the row plants the box of the icon it presses, and each placement records the box its anchor answers. A rebuild is a copy of
+     * the row put in its place, so each icon the copy holds is a new element standing where the row's stood. The landings are read together, so a reading shows
+     * every case that differs.
+     */
     await using ctx = await setupConfigRuntime();
 
+    const openedBox = { bottom: 130, left: 40, right: 60, top: 110 };
+    const movedBox = { bottom: 930, left: 40, right: 60, top: 910 };
+    const landings: { boxes: unknown; open: boolean; text: string }[] = [];
+
     holdPanelAnswers(ctx);
-    ctx.evaluate("window.harnessPositions = []; window.positionPortal = (menu, anchor) => { window.harnessPositions.push(anchor.isConnected); };");
-    await pressIcon(ctx, "cnn", "login");
-    await answerPanel(ctx, "cnn", "<div class=\"source-panel-heading\">Landed</div>");
+    ctx.evaluate("window.harnessBoxes = []; window.positionPortal = (menu, anchor) => { window.harnessBoxes.push(anchor.getBoundingClientRect()); };");
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessPositions"), [true], "the panel was positioned empty, so its landing positions it");
+    // Closes the panel, empties the placements, plants the box of a row's login icon, keeps the icon, and presses it.
+    const open = async (key: string): Promise<void> => {
 
-    ctx.evaluate("window.dropdowns.close();");
-    await pressIcon(ctx, "abc", "login");
-    ctx.evaluate("(() => { const row = document.getElementById('display-row-abc'); const copy = row.cloneNode(true); row.replaceWith(copy); })();");
-    await answerPanel(ctx, "abc", "<div class=\"source-panel-heading\">Landed</div>");
+      ctx.evaluate("window.dropdowns.close(); window.harnessBoxes = []; window.harnessOpener = " + iconOf(key, "login") + "; " +
+        "window.harnessOpener.getBoundingClientRect = () => (" + JSON.stringify(openedBox) + ");");
+      await pressIcon(ctx, key, "login");
+    };
 
-    assert.deepEqual(ctx.evaluateJson("window.harnessPositions"), [true], "a rebuilt icon measures as zero, so the panel stays where it stands");
-    assert.equal(loginText(ctx), "Landed", "though the answer still fills it");
+    // Answers the row's held request with a panel naming the case, and reads the placements, whether the panel shows and the text the landing leaves.
+    const land = async (key: string, text: string): Promise<void> => {
+
+      await answerPanel(ctx, key, "<div class=\"source-panel-heading\">" + text + "</div>");
+      landings.push({ boxes: ctx.evaluateJson("window.harnessBoxes"), open: panelOpen(ctx), text: loginText(ctx) });
+    };
+
+    // A rebuild of a row, as a script expression answering the copy it puts in the row's place. The icon it takes off the page answers the zero box a browser
+    // gives an element off the page, so a landing that measured that icon rather than the box kept at the open reads zeros.
+    const rebuilt = (key: string): string => "(() => { const row = document.getElementById('display-row-" + key + "'); const copy = row.cloneNode(true); " +
+      "row.replaceWith(copy); window.harnessOpener.getBoundingClientRect = () => ({ bottom: 0, left: 0, right: 0, top: 0 }); return copy; })()";
+
+    await open("cnn");
+    await land("cnn", "In place");
+
+    await open("abc");
+    ctx.evaluate(rebuilt("abc") + ".querySelector('.btn-icon-login').getBoundingClientRect = () => (" + JSON.stringify(movedBox) + ");");
+
+    assert.equal(ctx.evaluate("window.harnessOpener.isConnected"), false, "precondition: the rebuild took the icon that opened the panel off the page");
+
+    await land("abc", "Moved");
+
+    await open("cnn");
+    ctx.evaluate(rebuilt("cnn") + ".querySelector('.btn-icon-login').remove();");
+
+    assert.equal(ctx.evaluate(iconOf("cnn", "login") + " === null"), true, "precondition: the rebuilt row holds no login icon");
+
+    await land("cnn", "Iconless");
+
+    assert.deepEqual(landings, [
+
+      { boxes: [openedBox], open: true, text: "In place" },
+      { boxes: [openedBox], open: true, text: "Moved" },
+      { boxes: [openedBox], open: true, text: "Iconless" }
+    ], "each landing places the panel once against the box its icon had as it opened, never the rebuilt icon's, and the open panel takes the answer each time");
   });
 
   test("a refusal and a failed request close the panel and say so", async () => {

@@ -42,6 +42,7 @@ const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/cha
 const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { installHoldRig, pointerEvent, rowTop } = await import("./config-runtime/config-runtime.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.ts");
+const { escapeHtml } = await import("../../../src/utils/markup.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
 /**
@@ -278,6 +279,26 @@ async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, di
   await ctx.flushAsync();
 }
 
+/**
+ * Keeps the first two of the services Browse offers, before the scripts read them, so a row reads a service picker of more than one card.
+ * @param page - The page, before its scripts run.
+ */
+function keepTwoBrowseServices(page: DisposableDomTestContext): void {
+
+  page.evaluate("(() => { const data = document.getElementById('browse-services-data'); " +
+    "data.textContent = JSON.stringify(JSON.parse(data.textContent).slice(0, 2)); })();");
+}
+
+/**
+ * Plants the rule a browser's own sheet holds for the hidden attribute, which happy-dom applies none of, so an element a script hides by the attribute takes no
+ * focus, as in a browser.
+ * @param ctx - The DOM context.
+ */
+function plantHiddenRule(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("document.head.insertAdjacentHTML('beforeend', '<style>[hidden] { display: none; }</style>');");
+}
+
 // The services the Setup Wizard's login step rows offer, in the shape the server embeds, more than one so a row can watch the step advance to the next service and past
 // the last one to the summary.
 const LOGIN_STEP_SERVICES = [
@@ -357,7 +378,57 @@ function tagFilterContent(tags: readonly string[]): string {
 
   return tags.map((tag) => "<label class=\"provider-option\"><input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"" + tag + "\" checked " +
     "data-change-action=\"" + ACTIONS.applyTagColumnFilter + "\"> " + tag + "</label>").join("") + "<div class=\"dropdown-divider\"></div>" +
-    "<div class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter + "\">Show None</div>";
+    "<button type=\"button\" class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter + "\">Show None</button>";
+}
+
+/**
+ * Renders the Tag Manager's body a tag response carries, in the markup the server's generateTagManagerBody renders for a vocabulary: the new tag's input, its
+ * Add button and its error line, then each tag's rename pill, drawn through the builder the server draws it with, and its Delete.
+ * @param tags - The tags the body lists, in its order.
+ * @returns The body.
+ */
+function tagManagerBody(tags: readonly string[]): string {
+
+  return "<div class=\"tag-manager\"><div class=\"tag-manager-add\"><input type=\"text\" id=\"tag-manager-input\" data-keydown-action=\"" + ACTIONS.createTagOnEnter +
+    "\"><button type=\"button\" class=\"btn btn-primary btn-sm\" data-click-action=\"" + ACTIONS.createTag + "\">Add</button></div>" +
+    "<div id=\"tag-manager-error\" class=\"wizard-error\" style=\"display: none;\"></div>" +
+    "<div id=\"tag-manager-list\" class=\"tag-manager-list\">" + tags.map((tag) => "<div class=\"tag-manager-item\" data-tag=\"" + escapeHtml(tag) + "\">" +
+    generateBadge(tag, { action: ACTIONS.startTagRename, className: "tag-editable", dataAttributes: { "tag-name": tag }, title: "Click to rename", variant: "tag" }) +
+    "<button type=\"button\" class=\"btn-icon btn-icon-delete\" title=\"Delete tag\" data-click-action=\"" + ACTIONS.deleteTag + "\" data-tag-name=\"" +
+    escapeHtml(tag) + "\">Delete</button></div>").join("") + "</div></div>";
+}
+
+/**
+ * The source text naming the Tag Manager's control of a click action for a tag, found through the dataset as the page finds it, because a tag can hold a quote.
+ * @param action - The control's click action.
+ * @param tag - The control's tag.
+ * @returns The expression.
+ */
+function tagControl(action: string, tag: string): string {
+
+  return "Array.from(document.querySelectorAll('#tag-manager-modal-content [data-click-action=\"" + action + "\"]')).find((control) => control.dataset.tagName === " +
+    JSON.stringify(tag) + ")";
+}
+
+/**
+ * Opens the Tag Manager over the Channels tab with a body listing the tags given, so a row reads where the focus goes as a response writes the body again.
+ * @param ctx - The DOM context.
+ * @param tags - The tags the body lists.
+ */
+function openTagManagerWith(ctx: DisposableDomTestContext, tags: readonly string[]): void {
+
+  showChannelsPanel(ctx);
+  ctx.evaluate("document.getElementById('tag-manager-modal-content').innerHTML = " + JSON.stringify(tagManagerBody(tags)) + "; window.openTagManager();");
+}
+
+/**
+ * Wraps every element's focus so a row reads the preventScroll each call asked for, null when it asked none, in window.harnessFocusCalls.
+ * @param ctx - The DOM context.
+ */
+function recordFocusCalls(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate("(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
+    "window.harnessFocusCalls.push(options?.preventScroll ?? null); return focus.call(this, options); }; })();");
 }
 
 describe("channels.ts: subtab initialization", () => {
@@ -810,6 +881,128 @@ describe("channels.ts: window.saveProfile", () => {
     assert.equal(Object.hasOwn(cs, "playSelector"), false, "the cleared playSelector does not resurrect from the base copy");
     assert.equal(cs["scrollSelector"], ".shelf", "an unrendered channelSelection sub-field still survives the switch");
   });
+
+  // Types a value into a control of the wizard, named by a script expression, as a person does, the input event following the value.
+  const typeInto = (ctx: DisposableDomTestContext, control: string, value: string): void => {
+
+    ctx.evaluate("(() => { const control = " + control + "; control.value = " + JSON.stringify(value) + "; " +
+      "control.dispatchEvent(new Event('input', { bubbles: true })); })();");
+  };
+
+  // The step 2 field of the strategy shown that holds its match selector.
+  const MATCH_FIELD = "document.querySelector('#wizard-content input[data-field=\"matchSelector\"]')";
+
+  // Chooses a strategy on step 2 by its radio, as a person's choice does.
+  const chooseStrategy = (ctx: DisposableDomTestContext, strategy: string): void => {
+
+    ctx.evaluate("(() => { const radio = document.querySelector('#wizard-content input[name=\"strategy\"][value=\"" + strategy + "\"]'); radio.focus(); " +
+      "radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); })();");
+  };
+
+  // Saves the wizard's profile and reads the body the save sent.
+  const saveBody = async (ctx: DisposableDomTestContext): Promise<{ domains: Record<string, Record<string, unknown>>; profile: Record<string, unknown> }> => {
+
+    installFetchSpy(ctx, { success: true });
+    ctx.evaluate("window.saveProfile(false)");
+    await ctx.flushAsync();
+
+    return JSON.parse((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).at(-1)?.body ?? "{}") as
+      { domains: Record<string, Record<string, unknown>>; profile: Record<string, unknown> };
+  };
+
+  test("a strategy change keeps the radio it chose on the page holding the focus, and shows the chosen strategy's fields bound to the save", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [{ domain: "kept.test" }], key: "kept", profile: { extends: "default" } });
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+    ctx.evaluate("window.harnessRadio = document.querySelector('#wizard-content input[name=\"strategy\"][value=\"thumbnailRow\"]');");
+    chooseStrategy(ctx, "thumbnailRow");
+
+    assert.equal(ctx.evaluate("window.harnessRadio.isConnected && (document.activeElement === window.harnessRadio)"), true,
+      "the radio the change chose stays on the page with the focus");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#wizard-strategy-fields input[data-field=\"matchSelector\"]').length"), 1,
+      "the chosen strategy's fields show");
+
+    typeInto(ctx, MATCH_FIELD, "img.kept");
+
+    const cs = (await saveBody(ctx)).profile["channelSelection"] as Record<string, unknown> | undefined;
+
+    assert.deepEqual(cs, { matchSelector: "img.kept", strategy: "thumbnailRow" }, "and the field typed into reaches the save");
+  });
+
+  test("a strategy switched away and back shows the values typed into its fields before", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { key: "back", profile: { channelSelection: { matchSelector: ".seeded", strategy: "tileClick" }, extends: "default" } });
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+    typeInto(ctx, MATCH_FIELD, ".typed");
+    chooseStrategy(ctx, "none");
+
+    assert.equal(ctx.evaluate("document.querySelector('#wizard-content input[data-field]')"), null, "precondition: the strategy with no fields shows none");
+
+    chooseStrategy(ctx, "tileClick");
+
+    assert.equal(ctx.evaluate(MATCH_FIELD + ".value"), ".typed", "the typed value shows again");
+  });
+
+  test("an added domain keeps the add button on the page holding the focus, appends one row ahead of it, keeps the rows before it and binds the new row", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [{ domain: "first.test", service: "First", serviceTag: "first" }], key: "added", profile: { extends: "default" } });
+
+    for(let step = 1; step < 4; step++) {
+
+      clickWizardNext(ctx, "wizard-modal");
+      // eslint-disable-next-line no-await-in-loop
+      await ctx.flushAsync();
+    }
+
+    ctx.evaluate("(() => { const button = document.getElementById('wizard-add-domain-btn'); window.harnessAdd = button; " +
+      "window.harnessFirstRow = document.querySelector('.wizard-domain-row'); button.focus(); button.click(); })();");
+
+    assert.equal(ctx.evaluate("window.harnessAdd.isConnected && (document.activeElement === window.harnessAdd)"), true,
+      "the add button stays on the page with the focus");
+    assert.equal(ctx.evaluate("document.querySelectorAll('.wizard-domain-row').length"), 2, "one row is added");
+    assert.equal(ctx.evaluate("(document.querySelector('.wizard-domain-row') === window.harnessFirstRow) && window.harnessFirstRow.isConnected"), true,
+      "the row before it is the same element");
+    assert.equal(ctx.evaluate("window.harnessAdd.previousElementSibling === document.querySelectorAll('.wizard-domain-row')[1]"), true,
+      "and the new row stands ahead of the add button");
+
+    typeInto(ctx, "window.harnessAdd.previousElementSibling.querySelector('.domain-input')", "second.test");
+    typeInto(ctx, "window.harnessAdd.previousElementSibling.querySelector('.provider-input')", "Second");
+
+    const domains = (await saveBody(ctx)).domains;
+
+    assert.deepEqual(Object.keys(domains), [ "first.test", "second.test" ], "the save carries the first domain and the added one");
+    assert.deepEqual(domains["second.test"], { profile: "added", service: "Second", serviceTag: "second" }, "the new row's inputs reach the save");
+  });
+
+  test("step 4 drawn again binds each domain row to the domain at its own place", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [ { domain: "first.test", service: "First", serviceTag: "first" }, { domain: "second.test", service: "Second",
+      serviceTag: "second" } ], key: "drawn", profile: { extends: "default" } });
+
+    for(let step = 1; step < 4; step++) {
+
+      clickWizardNext(ctx, "wizard-modal");
+      // eslint-disable-next-line no-await-in-loop -- Each step draws once the press before it has landed.
+      await ctx.flushAsync();
+    }
+
+    typeInto(ctx, "document.querySelectorAll('.wizard-domain-row')[1].querySelector('.provider-input')", "Renamed");
+
+    const domains = (await saveBody(ctx)).domains;
+
+    assert.deepEqual(domains["first.test"], { profile: "drawn", service: "First", serviceTag: "first" }, "the first row's domain keeps its values");
+    assert.deepEqual(domains["second.test"], { profile: "drawn", service: "Renamed", serviceTag: "renamed" }, "and the second row's typing reaches its own domain");
+  });
 });
 
 describe("channels.ts: profile wizard attribute round-trip", () => {
@@ -820,8 +1013,8 @@ describe("channels.ts: profile wizard attribute round-trip", () => {
      * otherwise decode - not just the double quote that would break out of the attribute. An escaper that leaves the ampersand raw lets the parser decode any
      * entity text the value actually contains, so a stored '&amp;' reads back as '&' and the value the user saved is silently corrupted. The fixture carries a
      * double quote, a bare ampersand, a literal entity, and angle brackets, and each assertion covers the full path: state -> escape -> attribute -> DOM parse ->
-     * value. The second pass matters on its own because the strategy radio re-renders the step from the same state, so a value that survives one render must
-     * survive every subsequent one.
+     * value. The second pass matters on its own because the strategy radio draws the chosen strategy's fields again from the same state, so a value that
+     * survives one render must survive every subsequent one.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -841,8 +1034,8 @@ describe("channels.ts: profile wizard attribute round-trip", () => {
 
     assert.equal(ctx.evaluate(readField), fixture, "the seeded strategy field renders back unchanged on the first render");
 
-    /* The strategy radio's change handler re-renders the current step unconditionally, with no guard on whether the selection actually changed, so dispatching
-     * change on the already-selected tileClick radio drives a second render pass over state the first pass never mutated.
+    /* The strategy radio's change handler draws the chosen strategy's fields again unconditionally, with no guard on whether the selection actually changed, so
+     * dispatching change on the already-selected tileClick radio drives a second render pass over state the first pass never mutated.
      */
     ctx.evaluate("const r = Array.from(document.querySelectorAll('input[name=\"strategy\"]')).find((x) => x.value === 'tileClick'); " +
       "r.dispatchEvent(new Event('change', { bubbles: true }));");
@@ -927,6 +1120,25 @@ describe("channels.ts: profile wizard validation gates (driven via clickWizardNe
 
     assert.match(ctx.document.getElementById("wizard-error")?.textContent ?? "", /At least one domain is required/,
       "step 4 must reject submission when every domain row is blank");
+  });
+
+  test("Back from the second step keeps its marker clickable, and a press on it goes there", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await seedProfileWizardEdit(ctx, { domains: [], key: "p1", profile: { extends: "default" } });
+    clickWizardNext(ctx, "wizard-modal");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#wizard-modal [data-wizard-role=\"back\"]').click();");
+
+    const marker = "document.querySelector('#wizard-modal .wizard-step[data-step=\"2\"]')";
+
+    assert.equal(ctx.evaluate("!" + marker + ".disabled && " + marker + ".classList.contains('clickable')"), true, "the second step stays visited");
+
+    ctx.evaluate(marker + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(marker + ".classList.contains('active')"), true, "the press draws the second step");
   });
 });
 
@@ -1240,6 +1452,109 @@ describe("channels.ts: openBrowseModal", () => {
 
     assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-item')).map((row) => row.style.display)"), [ "", "none" ],
       "the matching row stays shown and the other hides");
+  });
+
+  /**
+   * The source text naming one of Browse's step markers.
+   * @param step - The marker's step.
+   * @returns The expression.
+   */
+  const browseMarker = (step: number): string => "document.querySelector('#browse-modal .wizard-step[data-step=\"" + String(step) + "\"]')";
+
+  /**
+   * The source text naming Browse's first service card.
+   */
+  const firstCard = "document.querySelector('#browse-content .wizard-provider-card')";
+
+  test("the service cards are buttons, and Browse opens with the focus on its first card", async () => {
+
+    await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
+
+    showChannelsPanel(ctx);
+    ctx.evaluate("window.openBrowseModal();");
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card')).map((card) => card.tagName + ' ' + card.type)"),
+      [ "BUTTON button", "BUTTON button" ], "each card is a button of type button");
+    assert.equal(ctx.evaluate("document.activeElement === " + firstCard), true, "the first card holds the focus");
+  });
+
+  test("with more than one service, Back from the channel list and a press on the first step's marker each leave the second marker unpressable", async () => {
+
+    await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
+
+    const cardCount = (): unknown => ctx.evaluate("document.querySelectorAll('#browse-content .wizard-provider-card').length");
+
+    // The second marker's own handler, called past its disabled state, turns away at the controller's guard, so the picker stays drawn.
+    const assertSecondStepForgotten = async (way: string): Promise<void> => {
+
+      assert.equal(ctx.evaluate(browseMarker(2) + ".disabled"), true, "the second step's marker is disabled after " + way);
+
+      ctx.evaluate(browseMarker(2) + ".onclick();");
+      await ctx.flushAsync();
+
+      assert.equal(cardCount(), 2, "and its press leaves the picker drawn after " + way);
+    };
+
+    showChannelsPanel(ctx);
+    await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "ONE", name: "One" }]);
+
+    assert.equal(cardCount(), 0, "precondition: the pick draws the channel list");
+
+    ctx.evaluate("document.getElementById('browse-back').click();");
+    await assertSecondStepForgotten("Back");
+
+    ctx.evaluate(firstCard + ".click();");
+    await ctx.flushAsync();
+    ctx.evaluate(browseMarker(1) + ".click();");
+    await assertSecondStepForgotten("a press on the first marker");
+  });
+
+  test("a picked card lands on its channel list's first control once the list loads, and Back and the first step's marker each land on the first card", async () => {
+
+    await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
+
+    showChannelsPanel(ctx);
+    await openBrowseAndSelectFirstService(ctx, [{ channelSelector: "ONE", name: "One" }]);
+
+    assert.equal(ctx.evaluate("document.activeElement.id"), "browse-select-all-cb", "the list's first control holds the focus");
+
+    ctx.evaluate("document.getElementById('browse-back').focus(); document.getElementById('browse-back').click();");
+
+    assert.equal(ctx.evaluate("document.activeElement === " + firstCard), true, "Back, hidden on the picker, hands the focus to the first card");
+
+    ctx.evaluate(firstCard + ".click();");
+    await ctx.flushAsync();
+    ctx.evaluate(browseMarker(1) + ".focus(); " + browseMarker(1) + ".click();");
+
+    assert.equal(ctx.evaluate("document.activeElement === " + firstCard), true, "the marker, current and disabled once pressed, hands the focus to the first card");
+  });
+
+  test("a picked card whose service needs a login lands on the login card's Log in", async () => {
+
+    await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
+
+    showChannelsPanel(ctx);
+    await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
+
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#browse-content .btn-primary')"), true, "the card's Log in holds the focus");
+  });
+
+  test("a login box served above Browse keeps its focus as the login card draws again beneath it", async () => {
+
+    await using ctx = await setupChannelsRuntime({ beforeScripts: keepTwoBrowseServices });
+
+    showChannelsPanel(ctx);
+    await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
+    ctx.evaluate("window.modalDialog.open(document.getElementById('login-modal'), document.querySelector('#browse-content .btn-primary'));");
+
+    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "precondition: the box holds the focus");
+
+    ctx.evaluate("window.updateBrowseLoginCard(" + JSON.stringify(renderLoginCheck({ service: ctx.evaluate("window.__harnessClickedSlug") as string,
+      state: "loggedOut" })) + ");");
+
+    assert.match(ctx.evaluate("document.querySelector('#browse-content .wizard-empty-title').textContent") as string, / needs a login\.$/,
+      "precondition: the card draws again");
+    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "the box keeps the focus");
   });
 });
 
@@ -2528,6 +2843,66 @@ describe("channels.ts: window.startTagRename", () => {
     assert.equal(calls.length, 0, "no-change Enter must not fire a fetch");
     assert.ok(ctx.document.getElementById("trn-pill4"), "original pill must be restored");
   });
+
+  /**
+   * Plants a Tag Manager pill as a button carrying the rename action, beside a second button the focus can move to, then presses the pill through the dispatcher,
+   * so its rename opens with the focus in its input, and types a new name there.
+   * @param ctx - The DOM context.
+   */
+  function startPlantedRename(ctx: DisposableDomTestContext): void {
+
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<button type=\"button\" id=\"trp-pill\" class=\"badge badge-tag tag-editable\" " +
+      "data-click-action=\"" + ACTIONS.startTagRename + "\" data-tag-name=\"old\">old</button><button type=\"button\" id=\"trp-elsewhere\">Elsewhere</button>');" +
+      "document.getElementById('trp-pill').click();");
+
+    assert.equal(ctx.evaluate("document.activeElement.classList.contains('tag-rename-input')"), true, "precondition: the rename's input holds the focus");
+
+    ctx.evaluate("document.activeElement.value = 'fresh';");
+  }
+
+  test("Escape after typing, then the blur a browser can fire as the input leaves the page, sends nothing and leaves the focus on the pill", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    installFetchSpy(ctx);
+    startPlantedRename(ctx);
+    ctx.evaluate("window.harnessRenameInput = document.activeElement;");
+    pressKey(ctx, "Escape");
+
+    // happy-dom fires no blur as a focused element leaves the page, so the row fires the one a browser can.
+    ctx.evaluate("window.harnessRenameInput.dispatchEvent(new FocusEvent('blur'));");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "the typed name is never sent");
+    assert.equal(ctx.evaluate("document.activeElement === document.getElementById('trp-pill')"), true, "the pill takes the focus back");
+  });
+
+  test("a refused Enter gives the pill the focus back", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    installFetchSpy(ctx, { error: "A tag by that name exists.", success: false });
+    startPlantedRename(ctx);
+    pressKey(ctx, "Enter");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1, "precondition: the rename was sent");
+    assert.equal(ctx.evaluate("document.activeElement === document.getElementById('trp-pill')"), true, "the restored pill holds the focus");
+  });
+
+  test("a blur's refused rename leaves the focus where the blur sent it", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    installFetchSpy(ctx, { error: "A tag by that name exists.", success: false });
+    startPlantedRename(ctx);
+    ctx.evaluate("document.getElementById('trp-elsewhere').focus();");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1, "precondition: the blur sent the rename");
+    assert.equal(ctx.evaluate("document.getElementById('trp-pill').isConnected"), true, "precondition: the refused rename put the pill back");
+    assert.equal(ctx.evaluate("document.activeElement.id"), "trp-elsewhere", "the focus stays where it went");
+  });
 });
 
 describe("channels.ts: window.toggleTagColumnFilter", () => {
@@ -2645,6 +3020,44 @@ describe("channels.ts: playlist hint dropdown", () => {
     await ctx.flushAsync();
 
     assert.equal(ctx.evaluate("window.harnessClipboardWrite"), "http://example.test/playlist?tag=a,b");
+  });
+
+  /**
+   * Narrows the page's tag filter by one tag, so the hint's button shows, and records every focus call from there on, each call's element and the preventScroll
+   * it asked for in window.harnessFocusCalls.
+   * @param ctx - The page.
+   */
+  function narrowFilter(ctx: DisposableDomTestContext): void {
+
+    ctx.evaluate("document.querySelector('.tag-filter-checkbox').checked = false; channelTable.applyTagColumnFilter();" +
+      "(() => { window.harnessFocusCalls = []; const focus = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(options) { " +
+      "window.harnessFocusCalls.push({ copy: this.closest('.playlist-hint-content') !== null, preventScroll: options?.preventScroll ?? null }); " +
+      "return focus.call(this, options); }; })();");
+  }
+
+  test("a key's press on the hint opens it with the focus on its Copy, the page left unscrolled", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    narrowFilter(ctx);
+
+    assert.equal(getDisplay(ctx, "playlist-hint-btn"), "", "precondition: the narrowed filter shows the hint");
+
+    ctx.evaluate("document.getElementById('playlist-hint-btn').focus(); document.getElementById('playlist-hint-btn').click();");
+
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('.playlist-hint-content button')"), true, "the hint's Copy takes the focus");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls.at(-1)"), { copy: true, preventScroll: true }, "without scrolling the page");
+  });
+
+  test("a mouse's open of the hint moves no focus", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    narrowFilter(ctx);
+    ctx.evaluate("document.getElementById('playlist-hint-btn').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));");
+
+    assert.ok(ctx.document.querySelector(".playlist-hint-content"), "precondition: the hint opened");
+    assert.deepEqual(ctx.evaluateJson("window.harnessFocusCalls"), [], "no control is focused");
   });
 });
 
@@ -2928,6 +3341,62 @@ describe("channels.ts: setup wizard handlers", () => {
     assert.ok(toast.classList.contains("warning"), "as a warning");
     assert.match(toast.textContent, /The service selection could not be saved to disk\./);
   });
+
+  test("Next on the login step lands on Finish, because the last step's content holds no control", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    showChannelsPanel(ctx);
+    plantHiddenRule(ctx);
+    await openSetupLoginStep(ctx);
+    ctx.evaluate("document.getElementById('setup-next').focus(); document.getElementById('setup-next').click();");
+    await ctx.flushAsync();
+
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-step-summary"), "precondition: Next reaches the last step");
+    assert.equal(ctx.evaluate("document.activeElement.id"), "setup-finish", "the shown Finish holds the focus");
+  });
+
+  test("Back from the last step keeps its marker clickable, and a press on it goes there", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    showChannelsPanel(ctx);
+    plantHiddenRule(ctx);
+    await openSetupLoginStep(ctx);
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#setup-modal [data-wizard-role=\"back\"]').click();");
+
+    const marker = "document.querySelector('#setup-modal .wizard-step[data-step=\"3\"]')";
+
+    assert.equal(ctx.evaluate("!" + marker + ".disabled && " + marker + ".classList.contains('clickable')"), true, "the last step stays visited");
+
+    ctx.evaluate(marker + ".click();");
+    await ctx.flushAsync();
+
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-step-summary"), "the press draws the last step");
+  });
+
+  test("Log in on the login step lands on the waiting step's Done once it draws, and Done on the next service's Log in", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    const action = (name: string): string => "document.querySelector('#setup-content [data-click-action=\"" + name + "\"]')";
+
+    showChannelsPanel(ctx);
+    plantHiddenRule(ctx);
+    await openSetupLoginStep(ctx);
+    ctx.evaluate(action(ACTIONS.authStart) + ".focus(); " + action(ACTIONS.authStart) + ".click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement === " + action(ACTIONS.authDone)), true, "the waiting step's Done holds the focus");
+
+    ctx.evaluate("document.activeElement.click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Hulu", "precondition: Done moves to the next service");
+    assert.equal(ctx.evaluate("document.activeElement === " + action(ACTIONS.authStart)), true, "the next service's Log in holds the focus");
+  });
 });
 
 describe("channels.ts: the Setup Wizard's login step", () => {
@@ -3150,6 +3619,114 @@ describe("channels.ts: window.applyTagResponse", () => {
       "the renamed tag should stay unchecked under its new name");
     assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Other\"]').checked"), true, "a tag the user left checked should stay checked");
     assert.equal(ctx.document.getElementById("display-row-trf1")?.classList.contains("tag-filtered"), true, "a row holding only the renamed tag should be filtered");
+  });
+
+  test("a rename by Enter lands on the renamed pill, a name holding a quote among them, the page left unscrolled", async () => {
+
+    /* Each rename moves its tag to another place in the body, as the vocabulary's order does, so only the pill found by its new name, compared through the
+     * dataset rather than a selector built from a name holding a quote, is the one the focus belongs on.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta", "Gamma" ]);
+    recordFocusCalls(ctx);
+
+    const rename = async (oldTag: string, newTag: string, after: readonly string[]): Promise<void> => {
+
+      installFetchSpy(ctx, { modalBody: tagManagerBody(after), success: true });
+      ctx.evaluate(tagControl(ACTIONS.startTagRename, oldTag) + ".click(); document.activeElement.value = " + JSON.stringify(newTag) + ";");
+      pressKey(ctx, "Enter");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("document.activeElement === " + tagControl(ACTIONS.startTagRename, newTag)), true, newTag + "'s pill holds the focus");
+      assert.equal(ctx.evaluateJson("window.harnessFocusCalls.at(-1)"), true, "the focus leaves the dialog's scroll where it stands");
+    };
+
+    await rename("Alpha", "Delta", [ "Beta", "Delta", "Gamma" ]);
+    await rename("Beta", "Zulu \"Q\"", [ "Delta", "Gamma", "Zulu \"Q\"" ]);
+  });
+
+  test("a Delete lands on the next tag's Delete, and the last tag's Delete on the one before it", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta", "Gamma" ]);
+
+    const remove = async (tag: string, after: readonly string[], landing: string): Promise<void> => {
+
+      installFetchSpy(ctx, { modalBody: tagManagerBody(after), success: true });
+      ctx.evaluate("(() => { const control = " + tagControl(ACTIONS.deleteTag, tag) + "; control.focus(); control.click(); })();");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("document.activeElement === " + tagControl(ACTIONS.deleteTag, landing)), true, "deleting " + tag + " lands on " + landing + "'s Delete");
+    };
+
+    await remove("Beta", [ "Alpha", "Gamma" ], "Gamma");
+    await remove("Gamma", ["Alpha"], "Alpha");
+  });
+
+  test("a create by Enter lands on the new body's input", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, ["Alpha"]);
+    installFetchSpy(ctx, { modalBody: tagManagerBody([ "Alpha", "Beta" ]), success: true });
+    ctx.evaluate("document.getElementById('tag-manager-input').focus(); document.getElementById('tag-manager-input').value = 'Beta';");
+    pressKey(ctx, "Enter");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1, "precondition: Enter created the tag");
+    assert.equal(ctx.evaluate("(document.activeElement === document.getElementById('tag-manager-input')) && (document.activeElement.value === '')"), true,
+      "the new body's empty input holds the focus");
+  });
+
+  test("a focus outside the Tag Manager's body stays where it is", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta" ]);
+    installFetchSpy(ctx, { modalBody: tagManagerBody(["Alpha"]), success: true });
+    ctx.evaluate("document.querySelector('#tag-manager-modal .wizard-buttons .btn-primary').focus(); window.deleteTag('Beta');");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.activeElement === document.querySelector('#tag-manager-modal .wizard-buttons .btn-primary')"), true, "Done keeps the focus");
+  });
+
+  test("a Delete lands on the Delete that takes its place, and the only tag's Delete on the new body's first control", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    const remove = async (tag: string, after: readonly string[]): Promise<void> => {
+
+      installFetchSpy(ctx, { modalBody: tagManagerBody(after), success: true });
+      ctx.evaluate("(() => { const control = " + tagControl(ACTIONS.deleteTag, tag) + "; control.focus(); control.click(); })();");
+      await ctx.flushAsync();
+    };
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta", "Gamma" ]);
+    await remove("Alpha", [ "Beta", "Gamma" ]);
+
+    assert.equal(ctx.evaluate("document.activeElement === " + tagControl(ACTIONS.deleteTag, "Beta")), true,
+      "deleting the first tag lands on the Delete that takes its place");
+
+    openTagManagerWith(ctx, ["Alpha"]);
+    await remove("Alpha", []);
+
+    assert.equal(ctx.evaluate("document.activeElement === document.getElementById('tag-manager-input')"), true, "deleting the only tag lands on the new tag's input");
+  });
+
+  test("a rename a blur sends leaves the focus, once it lands, on the control the blur moved it to", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    openTagManagerWith(ctx, [ "Alpha", "Beta" ]);
+    installFetchSpy(ctx, { modalBody: tagManagerBody([ "Beta", "Delta" ]), success: true });
+    ctx.evaluate(tagControl(ACTIONS.startTagRename, "Alpha") + ".click(); document.activeElement.value = 'Delta';");
+    ctx.evaluate(tagControl(ACTIONS.deleteTag, "Beta") + ".focus();");
+    await ctx.flushAsync();
+
+    assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 1, "precondition: the blur sent the rename");
+    assert.equal(ctx.evaluate("document.activeElement === " + tagControl(ACTIONS.deleteTag, "Beta")), true, "Beta's Delete keeps the focus");
   });
 });
 

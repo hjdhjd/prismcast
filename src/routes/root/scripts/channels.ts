@@ -355,7 +355,8 @@ export function generateChannelsSubtabScript(): string {
     "      }",
     "    }",
 
-    // Step 2: Channel Selection Strategy. Strategies and their fields are rendered from the server-side registry (window.__wizardStrategies).
+    // Step 2: Channel Selection Strategy. Strategies and their fields are rendered from the server-side registry (window.__wizardStrategies), the chosen
+    // strategy's fields in a container of their own, which a strategy change draws again alone.
     "    if(step === 2) {",
     "      html += '<label class=\"wizard-label\">Channel Selection Strategy</label>';",
     "      const strategies = window.__wizardStrategies;",
@@ -367,30 +368,7 @@ export function generateChannelsSubtabScript(): string {
     "        html += '<div class=\"wizard-strategy-desc\">' + st.description + '</div></div>';",
     "        html += '</label>';",
     "      }",
-    "      const currentStrat = strategies.find((st) => st.id === s.strategy);",
-    "      if(currentStrat && currentStrat.fields.length > 0) {",
-    "        html += '<hr style=\"border: none; border-top: 1px solid var(--border-default); margin: 16px 0;\">';",
-    "        for(const f of currentStrat.fields) {",
-    "          if(f.type === 'text') {",
-    "            const val = escapeHtml(s.strategyFields[f.id] || '');",
-    "            const optLabel = f.required ? '' : ' <span style=\"color: var(--text-muted);\">(optional)</span>';",
-    "            html += '<div class=\"field-group\">';",
-    "            html += '<label class=\"wizard-label\" for=\"wizard-sf-' + f.id + '\">' + f.label + optLabel + '</label>';",
-    "            html += '<input type=\"text\" id=\"wizard-sf-' + f.id + '\" data-field=\"' + f.id + '\" value=\"' + val + '\"';",
-    "            if(f.placeholder) html += ' placeholder=\"' + escapeHtml(f.placeholder) + '\"';",
-    "            html += '>';",
-    "            if(f.hint) html += '<div class=\"field-hint\">' + f.hint + '</div>';",
-    "            html += '</div>';",
-    "          } else if(f.type === 'boolean') {",
-    "            const boolChecked = s.strategyFields[f.id] ? ' checked' : '';",
-    "            html += '<label class=\"wizard-flag\">';",
-    "            html += '<input type=\"checkbox\" data-field=\"' + f.id + '\"' + boolChecked + '>';",
-    "            html += '<div><div class=\"wizard-flag-label\">' + f.label + '</div>';",
-    "            if(f.hint) html += '<div class=\"wizard-flag-desc\">' + f.hint + '</div>';",
-    "            html += '</div></label>';",
-    "          }",
-    "        }",
-    "      }",
+    "      html += '<div id=\"wizard-strategy-fields\">' + strategyFieldsHtml(s) + '</div>';",
     "    }",
 
     // Step 3: Profile Fields. Both the boolean flags and the text selectors are rendered from the server-side registry (window.__wizardFields), branching on type:
@@ -426,28 +404,7 @@ export function generateChannelsSubtabScript(): string {
     "    if(step === 4) {",
     "      html += '<label class=\"wizard-label\">Domain Mapping</label>';",
     "      html += '<div class=\"field-hint\" style=\"margin-bottom: 12px;\">Map a streaming site domain to this profile.</div>';",
-    "      for(const [ di, d ] of s.domains.entries()) {",
-    "        html += '<div class=\"wizard-domain-row\" data-domain-idx=\"' + di + '\">';",
-    "        html += '<div class=\"field-group\">';",
-    "        html += '<label class=\"wizard-label\">Domain</label>';",
-    "        html += '<input type=\"text\" class=\"domain-input\" value=\"' + escapeHtml(d.domain) + '\" placeholder=\"e.g., watch.sling.com\">';",
-    "        html += '</div>';",
-    "        html += '<div class=\"field-group\">';",
-    "        html += '<label class=\"wizard-label\">Service Name</label>';",
-    "        html += '<input type=\"text\" class=\"provider-input\" value=\"' + escapeHtml(d.service) + '\" placeholder=\"e.g., Sling TV\">';",
-    "        html += '</div>';",
-    "        html += '<div class=\"field-group\">';",
-    "        html += '<label class=\"wizard-label\">Service Tag <span style=\"color: var(--text-muted);\">(auto-filled)</span></label>';",
-    "        html += '<input type=\"text\" class=\"provider-tag-input\" value=\"' + escapeHtml(d.serviceTag) + '\" placeholder=\"auto-generated\">';",
-    "        html += '<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>';",
-    "        html += '</div>';",
-    "        html += '<div class=\"field-group\">';",
-    "        html += '<label class=\"wizard-label\">Icon Address <span style=\"color: var(--text-muted);\">(optional)</span></label>';",
-    "        html += '<input type=\"text\" class=\"icon-url-input\" value=\"' + escapeHtml(d.iconUrl) + '\" placeholder=\"e.g., https://example.com/icon.png\">';",
-    "        html += '<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>';",
-    "        html += '</div>';",
-    "        html += '</div>';",
-    "      }",
+    "      for(const [ di, d ] of s.domains.entries()) html += domainRowHtml(d, di);",
     "      html += '<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\">+ Add another domain</button>';",
     "    }",
 
@@ -509,23 +466,19 @@ export function generateChannelsSubtabScript(): string {
     "      radio.addEventListener('change', function() { s.baseProfile = this.value; });",
     "    }",
 
-    // Step 2: strategy radio and strategy field inputs. Text and boolean fields are bound by data-field attribute. Strategy radio triggers a re-render to show
-    // the selected strategy's fields.
+    // Step 2: strategy radio and the chosen strategy's fields. A radio's change draws the fields of the strategy it chooses in their container from the wizard's
+    // state and binds them, the radios standing as they are, so the radio a key or a click chose keeps the focus.
     "    const stratRadios = document.querySelectorAll('input[name=\"strategy\"]');",
     "    for(const stratRadio of stratRadios) {",
-    "      stratRadio.addEventListener('change', function() { s.strategy = this.value; renderProfileStep(profileWizard.getStep()); });",
-    "    }",
-    "    const sfTextInputs = document.querySelectorAll('#wizard-content input[type=\"text\"][data-field]');",
-    "    for(const sfTextInput of sfTextInputs) {",
-    "      sfTextInput.addEventListener('input', function() { s.strategyFields[this.getAttribute('data-field')] = this.value; });",
-    "    }",
-    "    const sfCheckInputs = document.querySelectorAll('#wizard-content input[type=\"checkbox\"][data-field]');",
-    "    for(const sfCheckInput of sfCheckInputs) {",
-    "      sfCheckInput.addEventListener('change', function() {",
-    "        if(this.checked) { s.strategyFields[this.getAttribute('data-field')] = true; }",
-    "        else { delete s.strategyFields[this.getAttribute('data-field')]; }",
+    "      stratRadio.addEventListener('change', function() {",
+    "        s.strategy = this.value;",
+    "        const fields = document.getElementById('wizard-strategy-fields');",
+    "        fields.innerHTML = strategyFieldsHtml(s);",
+    "        bindStrategyFields(fields);",
     "      });",
     "    }",
+    "    const strategyFields = document.getElementById('wizard-strategy-fields');",
+    "    if(strategyFields) bindStrategyFields(strategyFields);",
 
     // Step 3: flag checkboxes and text selector inputs. Text fields bind by their data-field-id into fieldValues.
     "    const flagCbs = document.querySelectorAll('input[name^=\"flag-\"]');",
@@ -540,29 +493,96 @@ export function generateChannelsSubtabScript(): string {
     "      fieldInput.addEventListener('input', function() { s.fieldValues[this.getAttribute('data-field-id')] = this.value; });",
     "    }",
 
-    // Step 4: add-domain button and domain inputs with auto-fill for service tag. Per-iteration const bindings from for...of.entries() capture the correct index
-    // in each closure - no IIFE wrapper needed.
+    // Step 4: add-domain button and each domain row, bound through bindDomainRow, which addWizardDomain calls for the row it adds.
     "    const addDomainBtn = document.getElementById('wizard-add-domain-btn');",
     "    if(addDomainBtn) addDomainBtn.addEventListener('click', addWizardDomain);",
-    "    for(const [ idx, row ] of document.querySelectorAll('.wizard-domain-row').entries()) {",
-    "      const domInput = row.querySelector('.domain-input');",
-    "      const provInput = row.querySelector('.provider-input');",
-    "      const tagInput = row.querySelector('.provider-tag-input');",
-    "      const iconInput = row.querySelector('.icon-url-input');",
-    "      if(domInput) domInput.addEventListener('input', function() { s.domains[idx].domain = this.value; });",
-    "      if(provInput) provInput.addEventListener('input', function() {",
-    "        s.domains[idx].service = this.value;",
-    "        const tag = autoServiceTag(this.value);",
-    "        s.domains[idx].serviceTag = tag;",
-    "        if(tagInput) tagInput.value = tag;",
-    "      });",
-    "      if(tagInput) tagInput.addEventListener('input', function() { s.domains[idx].serviceTag = this.value; });",
-    "      if(iconInput) iconInput.addEventListener('input', function() { s.domains[idx].iconUrl = this.value; });",
-    "    }",
+    "    for(const [ idx, row ] of document.querySelectorAll('.wizard-domain-row').entries()) bindDomainRow(row, idx);",
 
     // Step 5: description textarea.
     "    const descInput = document.getElementById('wizard-description');",
     "    if(descInput) descInput.addEventListener('input', function() { s.description = this.value; });",
+    "  }",
+
+    // The chosen strategy's fields as step 2 draws them in their container, read from the wizard's state, so a strategy switched away and back shows the values
+    // typed before. A strategy with no fields draws nothing.
+    "  function strategyFieldsHtml(s) {",
+    "    const currentStrat = window.__wizardStrategies.find((st) => st.id === s.strategy);",
+    "    if(!currentStrat || (currentStrat.fields.length === 0)) return '';",
+    "    let html = '<hr style=\"border: none; border-top: 1px solid var(--border-default); margin: 16px 0;\">';",
+    "    for(const f of currentStrat.fields) {",
+    "      if(f.type === 'text') {",
+    "        const val = escapeHtml(s.strategyFields[f.id] || '');",
+    "        const optLabel = f.required ? '' : ' <span style=\"color: var(--text-muted);\">(optional)</span>';",
+    "        html += '<div class=\"field-group\">';",
+    "        html += '<label class=\"wizard-label\" for=\"wizard-sf-' + f.id + '\">' + f.label + optLabel + '</label>';",
+    "        html += '<input type=\"text\" id=\"wizard-sf-' + f.id + '\" data-field=\"' + f.id + '\" value=\"' + val + '\"';",
+    "        if(f.placeholder) html += ' placeholder=\"' + escapeHtml(f.placeholder) + '\"';",
+    "        html += '>';",
+    "        if(f.hint) html += '<div class=\"field-hint\">' + f.hint + '</div>';",
+    "        html += '</div>';",
+    "      } else if(f.type === 'boolean') {",
+    "        const boolChecked = s.strategyFields[f.id] ? ' checked' : '';",
+    "        html += '<label class=\"wizard-flag\">';",
+    "        html += '<input type=\"checkbox\" data-field=\"' + f.id + '\"' + boolChecked + '>';",
+    "        html += '<div><div class=\"wizard-flag-label\">' + f.label + '</div>';",
+    "        if(f.hint) html += '<div class=\"wizard-flag-desc\">' + f.hint + '</div>';",
+    "        html += '</div></label>';",
+    "      }",
+    "    }",
+    "    return html;",
+    "  }",
+
+    // Bind the strategy fields a container holds, text and boolean alike by their data-field attribute, to the wizard's strategy field values.
+    "  function bindStrategyFields(container) {",
+    "    const s = profileWizard.state;",
+    "    for(const sfTextInput of container.querySelectorAll('input[type=\"text\"][data-field]')) {",
+    "      sfTextInput.addEventListener('input', function() { s.strategyFields[this.getAttribute('data-field')] = this.value; });",
+    "    }",
+    "    for(const sfCheckInput of container.querySelectorAll('input[type=\"checkbox\"][data-field]')) {",
+    "      sfCheckInput.addEventListener('change', function() {",
+    "        if(this.checked) { s.strategyFields[this.getAttribute('data-field')] = true; }",
+    "        else { delete s.strategyFields[this.getAttribute('data-field')]; }",
+    "      });",
+    "    }",
+    "  }",
+
+    // One domain row of step 4, its inputs holding the domain's values.
+    "  function domainRowHtml(d, di) {",
+    "    let html = '<div class=\"wizard-domain-row\" data-domain-idx=\"' + di + '\">';",
+    "    html += '<div class=\"field-group\">';",
+    "    html += '<label class=\"wizard-label\">Domain</label>';",
+    "    html += '<input type=\"text\" class=\"domain-input\" value=\"' + escapeHtml(d.domain) + '\" placeholder=\"e.g., watch.sling.com\">';",
+    "    html += '</div>';",
+    "    html += '<div class=\"field-group\">';",
+    "    html += '<label class=\"wizard-label\">Service Name</label>';",
+    "    html += '<input type=\"text\" class=\"provider-input\" value=\"' + escapeHtml(d.service) + '\" placeholder=\"e.g., Sling TV\">';",
+    "    html += '</div>';",
+    "    html += '<div class=\"field-group\">';",
+    "    html += '<label class=\"wizard-label\">Service Tag <span style=\"color: var(--text-muted);\">(auto-filled)</span></label>';",
+    "    html += '<input type=\"text\" class=\"provider-tag-input\" value=\"' + escapeHtml(d.serviceTag) + '\" placeholder=\"auto-generated\">';",
+    "    html += '<div class=\"field-hint\">Identifier for the service on your list. Auto-generated from the service name.</div>';",
+    "    html += '</div>';",
+    "    html += '<div class=\"field-group\">';",
+    "    html += '<label class=\"wizard-label\">Icon Address <span style=\"color: var(--text-muted);\">(optional)</span></label>';",
+    "    html += '<input type=\"text\" class=\"icon-url-input\" value=\"' + escapeHtml(d.iconUrl) + '\" placeholder=\"e.g., https://example.com/icon.png\">';",
+    "    html += '<div class=\"field-hint\">The address of an icon for the service, which PrismCast shows in place of guessing one from the domain.</div>';",
+    "    html += '</div>';",
+    "    return html + '</div>';",
+    "  }",
+
+    // Bind a domain row's inputs to the domain at its index in the wizard's state, the service name filling in the service tag as it is typed.
+    "  function bindDomainRow(row, idx) {",
+    "    const s = profileWizard.state;",
+    "    const tagInput = row.querySelector('.provider-tag-input');",
+    "    row.querySelector('.domain-input').addEventListener('input', function() { s.domains[idx].domain = this.value; });",
+    "    row.querySelector('.provider-input').addEventListener('input', function() {",
+    "      s.domains[idx].service = this.value;",
+    "      const tag = autoServiceTag(this.value);",
+    "      s.domains[idx].serviceTag = tag;",
+    "      tagInput.value = tag;",
+    "    });",
+    "    tagInput.addEventListener('input', function() { s.domains[idx].serviceTag = this.value; });",
+    "    row.querySelector('.icon-url-input').addEventListener('input', function() { s.domains[idx].iconUrl = this.value; });",
     "  }",
 
     // Validate the current profile wizard step. Returns an error message or empty string if valid.
@@ -604,10 +624,14 @@ export function generateChannelsSubtabScript(): string {
     "    profileWizard.open({ opener, title: 'New Service Profile' });",
     "  };",
 
-    // Add another domain row to step 4 and re-render.
+    // Add another domain row to step 4: the new domain's row goes in ahead of the add button and binds its own inputs, so the button and the rows before it stand
+    // as they are, and the button keeps the focus its press left on it.
     "  function addWizardDomain() {",
-    "    profileWizard.state.domains.push({ config: {}, domain: '', iconUrl: '', service: '', serviceTag: '' });",
-    "    renderProfileStep(profileWizard.getStep());",
+    "    const domains = profileWizard.state.domains;",
+    "    domains.push({ config: {}, domain: '', iconUrl: '', service: '', serviceTag: '' });",
+    "    const addDomainBtn = document.getElementById('wizard-add-domain-btn');",
+    "    addDomainBtn.insertAdjacentHTML('beforebegin', domainRowHtml(domains.at(-1), domains.length - 1));",
+    "    bindDomainRow(addDomainBtn.previousElementSibling, domains.length - 1);",
     "  }",
 
     // Save the profile to the server. Concurrent edits of the same profile resolve last-save-wins: the rebuild starts from the snapshot fetched when the wizard opened,
@@ -775,9 +799,12 @@ export function generateChannelsSubtabScript(): string {
     "  } catch(e) { console.warn('Embedded browse services data failed to parse.', e); }",
 
     // Browse Channels wizard. Steps: Service (picker grid) and Channels (discovery + channel list). Uses the shared wizard controller for step navigation
-    // and indicator updates. The state object tracks the selected service slug and label, and the filtered service list for the current session.
+    // and indicator updates. The state object tracks the selected service slug and label, and the filtered service list for the current session. The channel
+    // list belongs to the service picked on the first step, which going back clears, so the wizard forgets its second step on the way back and its marker waits
+    // for the next pick.
     "  const browseWizard = createWizardController({",
     "    contentId: 'browse-content',",
+    "    forgetsOnBack: true,",
     "    modalId: 'browse-modal',",
     "    onRender: renderBrowseStep,",
     "    onValidate: (step) => (step === 1 && !browseWizard.state.slug) ? 'Select a service.' : '',",
@@ -835,15 +862,16 @@ export function generateChannelsSubtabScript(): string {
     "      let html = '<p class=\"wizard-hint\">Select a service to see its available channels.</p>';",
     "      html += '<div class=\"wizard-provider-grid\">';",
     "      for(const p of available) {",
-    "        html += '<div class=\"wizard-provider-card\" data-slug=\"' + escapeHtml(p.slug) + '\" data-label=\"' + escapeHtml(p.label) + '\">';",
+    "        html += '<button type=\"button\" class=\"wizard-provider-card\" data-slug=\"' + escapeHtml(p.slug) + '\" data-label=\"' + escapeHtml(p.label) + '\">';",
     // serviceIconHtml escapes its name argument internally through the shared escapeHtml SSOT, so the label is passed raw here; escaping it again would double-encode.
     "        html += serviceIconHtml(p.domain, p.label, 'provider-icon', 'provider-icon-text', 'both', p.iconUrl || '');",
-    "        html += '</div>';",
+    "        html += '</button>';",
     "      }",
     "      html += '</div>';",
     "      content.innerHTML = html;",
 
     // Attach click handlers to service cards programmatically. The handler reads slug and label from data attributes, avoiding inline onclick and global scope.
+    // Each card is a button, so a key picks it as a click does, and a dialog opening on this step gives its first card the focus.
     "      const cards = content.querySelectorAll('.wizard-provider-card');",
     "      for(const card of cards) {",
     "        card.addEventListener('click', function() {",
@@ -890,7 +918,8 @@ export function generateChannelsSubtabScript(): string {
     // project-wide dispatcher opens the same login window the alert does, and Check again reads the guide anyway through a refresh. The card's service is
     // recorded on the wizard's state, which the controller resets on close, and every render of the window's content other than the card and the check's
     // Checking, which stands in the card's place, clears it. So the service's login check reaches the card only while the window shows the card or its
-    // Checking, and a read answering after another read drew the card leaves no record under its own answer.
+    // Checking, and a read answering after another read drew the card leaves no record under its own answer. The card draws outside the controller's render,
+    // so it places a lost focus itself, which leaves alone a login box served above the window.
     "  function renderBrowseLoginNeeded(slug, label) {",
     "    browseWizard.state.loginCardSlug = slug;",
     "    document.getElementById('browse-content').innerHTML =",
@@ -899,6 +928,7 @@ export function generateChannelsSubtabScript(): string {
     "      '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"' + escapeHtml(slug) + '\">' +",
     "      'Log in</button> ' +",
     "      '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.checkBrowseAgain + "\">Check again</button></div></div>';",
+    "    window.modalDialog.focusContent(document.getElementById('browse-modal'));",
     "  }",
 
     // Follow the login check of the service whose login card the window shows, rather than the login box closing: every way a login ends runs that check,
@@ -930,13 +960,15 @@ export function generateChannelsSubtabScript(): string {
     // Render the channel list with three-state checkboxes. Each discovered channel carries an optional lineup field from the server's annotation layer.
     // When lineup is present but the entry is disabled, the channel is "disabled" regardless of currentTag. Otherwise, when lineup.currentTag matches the
     // browsed service slug, the channel is "current" (checked); when it differs, the channel is "switch" (indeterminate). When lineup is absent, the
-    // channel is "new" (empty). The list and the empty answer each take any login card's place, so the card's service is cleared first.
+    // channel is "new" (empty). The list and the empty answer each take any login card's place, so the card's service is cleared first. Each draws once the
+    // read answers, outside the controller's render, so each places the focus the picked card or Check again took with it.
     "  function renderBrowseChannelList(channels, slug, label) {",
     "    browseWizard.state.loginCardSlug = null;",
     "    if(!channels || channels.length === 0) {",
     "      document.getElementById('browse-content').innerHTML =",
     "        '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>' +",
     "        'Make sure you are logged in to ' + escapeHtml(label) + ' in the browser.</div>';",
+    "      window.modalDialog.focusContent(document.getElementById('browse-modal'));",
     "      return;",
     "    }",
 
@@ -1036,6 +1068,7 @@ export function generateChannelsSubtabScript(): string {
     // Show the apply button and update counts.
     "    browseWizard.show('browse-add-btn');",
     "    updateBrowseCount();",
+    "    window.modalDialog.focusContent(document.getElementById('browse-modal'));",
     "  }",
 
     /* Set one box and every box of its channel. A channel with several selectors on the service shows a row for each, and the server applies a service's change to the
@@ -1307,13 +1340,15 @@ export function generateChannelsSubtabScript(): string {
     "    setupAdvanceAuth();",
     "  }",
 
-    // Advance to the next service or to step 3 if all are done.
+    // Advance to the next service or to step 3 if all are done. The next service's prompt draws outside the controller's render, so it places the focus the
+    // pressed Done, Skip or Log in took with it, as the controller's render does.
     "  function setupAdvanceAuth() {",
     "    setupWizard.state.authIndex++;",
     "    if(setupWizard.state.authIndex >= setupWizard.state.selectedServices.length) {",
     "      setupWizard.next();",
     "    } else {",
     "      renderSetupStep(setupWizard.getStep());",
+    "      window.modalDialog.focusContent(document.getElementById('setup-modal'));",
     "    }",
     "  }",
 
@@ -1329,7 +1364,8 @@ export function generateChannelsSubtabScript(): string {
     "  };",
 
     // Render the auth waiting state - shows a message while the user authenticates in Chrome. The Done and Skip buttons carry data-click-action attributes; the
-    // project-wide dispatcher routes the clicks through the registerAction handlers installed below.
+    // project-wide dispatcher routes the clicks through the registerAction handlers installed below. The state draws outside the controller's render, in the
+    // place of the Log in that held the focus, so it places that focus on its Done.
     "  function renderSetupAuthWaiting() {",
     "    const slug = setupWizard.state.selectedServices[setupWizard.state.authIndex];",
     "    const svc = setupServices.find((p) => p.tag === slug);",
@@ -1341,6 +1377,7 @@ export function generateChannelsSubtabScript(): string {
     "      '<p class=\"wizard-hint\">' + LOGIN_STEP_WARNING + '</p>' +",
     "      '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authDone + "\">Done</button> ' +",
     "      '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.authSkip + "\">Skip</button></div>';",
+    "    window.modalDialog.focusContent(document.getElementById('setup-modal'));",
     "  }",
 
     // Render the current setup step content and update navigation buttons. The controller handles step indicator updates and error clearing.
@@ -1401,9 +1438,28 @@ export function generateChannelsSubtabScript(): string {
     // The filter dropdown's new content renders every tag checked, so its re-render keeps the user's selection: the tags unchecked in the menu it replaces are
     // read first and unchecked again in the new one, matched by data-tag, a renamed tag under its new name when a rename hands its names as the third argument
     // ({ newTag, oldTag }). A new tag starts checked and a deleted one drops out with its checkbox, and the filter is then applied to the new selection.
+    //
+    // Writing the Tag Manager's body again takes away the control holding the focus, so a focus inside it is read first and given back once the new body stands:
+    // to the pill of a rename's new name for the rename's input, to the control of the same id, or of the same click action and tag name, else to that action's
+    // control at the same place or the last, so a deleted tag's Delete hands the focus to the next tag's, and with none of these modalDialog.focusContent places
+    // it on the body's first control, as it places a focus any served dialog's redraw took. A tag name is compared through the dataset and never built into a
+    // selector, because a name can hold a quote. A focus outside the body stays where it is.
     "  window.applyTagResponse = (data, toastMessage, rename) => {",
     "    const contentDiv = document.getElementById('tag-manager-modal-content');",
+    "    const held = (contentDiv && data.modalBody && contentDiv.contains(document.activeElement)) ? document.activeElement : null;",
+    "    const renamed = Boolean(held && rename && held.classList.contains('tag-rename-input'));",
+    "    const action = renamed ? '" + ACTIONS.startTagRename + "' : held?.dataset.clickAction;",
+    "    const controlsOfAction = () => Array.from(contentDiv.querySelectorAll('[data-click-action]')).filter((control) => control.dataset.clickAction === action);",
+    // The held control's place is the count of its action's controls before it, which for a rename's input is the place its pill held.
+    "    const place = held ? controlsOfAction().filter((control) => control.compareDocumentPosition(held) & Node.DOCUMENT_POSITION_FOLLOWING).length : -1;",
+    "    const tagName = renamed ? rename.newTag : held?.dataset.tagName;",
     "    if(contentDiv && data.modalBody) { contentDiv.innerHTML = data.modalBody; }",
+    "    if(held) {",
+    "      const controls = controlsOfAction();",
+    "      const control = (held.id && document.getElementById(held.id)) || controls.find((each) => each.dataset.tagName === tagName) || controls[place] ||",
+    "        controls.at(-1);",
+    "      if(control) { control.focus({ preventScroll: true }); } else { window.modalDialog.focusContent(document.getElementById('tag-manager-modal')); }",
+    "    }",
     "    const filterMenu = document.getElementById('tag-filter-menu');",
     "    if(filterMenu && data.filterContent) {",
     "      const unchecked = new Set(Array.from(filterMenu.querySelectorAll('.tag-filter-checkbox:not(:checked)'), (checkbox) => checkbox.getAttribute('data-tag')));",
@@ -1501,9 +1557,10 @@ export function generateChannelsSubtabScript(): string {
     "    channelTable.applyTagColumnFilter();",
     "  };",
 
-    // Playlist hint popover. Builds the content dynamically from the current filter state and shows it using the existing dropdown portal pattern. Uses whichever
-    // form (include or exclude) produces a shorter URL. The label names the specific tags so the user sees exactly what the URL produces.
-    "  window.showPlaylistHint = (btn) => {",
+    // Playlist hint popover. Builds the content dynamically from the current filter state and shows it using the existing dropdown portal pattern, handing on the
+    // press, so a key's open gives the focus to its Copy. Uses whichever form (include or exclude) produces a shorter URL. The label names the specific tags so the
+    // user sees exactly what the URL produces.
+    "  window.showPlaylistHint = (btn, event) => {",
     "    const checkboxes = document.querySelectorAll('.tag-filter-checkbox');",
     "    const checked = [];",
     "    const unchecked = [];",
@@ -1517,7 +1574,7 @@ export function generateChannelsSubtabScript(): string {
     "    const url = location.origin + '/playlist?tag=' + tagParam;",
     "    const label = useExclude ? 'all channels except those tagged <strong>' + unchecked.map((t) => escapeHtml(t)).join(', ') + '</strong>'",
     "      : 'channels tagged <strong>' + checked.map((t) => escapeHtml(t)).join(', ') + '</strong>';",
-    "    toggleDropdown(btn, { onOpen: (menu) => {",
+    "    toggleDropdown(btn, { event, onOpen: (menu) => {",
     "      menu.innerHTML = '<div class=\"playlist-hint-content\">' +",
     "        '<p>Playlist URL for Channels DVR: ' + label + '.</p>' +",
     "        '<div class=\"playlist-hint-url\">' +",
@@ -1533,16 +1590,24 @@ export function generateChannelsSubtabScript(): string {
     "    if(code) { copyToClipboard(code.textContent, 'Playlist URL copied to clipboard.'); }",
     "  };",
 
-    // Inline tag rename - replaces the tag pill with an input field. The original span is saved so it can be restored on cancel or error without a page reload.
-    "  window.startTagRename = (span, oldTag) => {",
-    "    const originalSpan = span;",
+    /* Inline tag rename - the tag's pill gives way to an input field, and the same pill comes back on a cancel, an unchanged name or a failed rename without a page
+     * reload. The pill takes the focus back only when the input held it as it left, so Escape and a refused Enter land on the pill and a blur leaves the focus
+     * where it went. Escape marks the rename submitted before the pill returns, because a browser can fire a blur as the input leaves the page, and that blur
+     * must send nothing.
+     */
+    "  window.startTagRename = (pill, oldTag) => {",
     "    const input = document.createElement('input');",
     "    input.type = 'text';",
     "    input.value = oldTag;",
     "    input.className = 'tag-rename-input';",
     "    input.maxLength = 30;",
     "    let submitted = false;",
-    "    function restore() { if(input.parentNode) input.replaceWith(originalSpan); }",
+    "    function restore() {",
+    "      if(!input.parentNode) return;",
+    "      const focused = document.activeElement === input;",
+    "      input.replaceWith(pill);",
+    "      if(focused) pill.focus({ preventScroll: true });",
+    "    }",
     "    async function submit() {",
     "      if(submitted) return;",
     "      submitted = true;",
@@ -1569,10 +1634,10 @@ export function generateChannelsSubtabScript(): string {
     "    }",
     "    input.onkeydown = (e) => {",
     "      if(e.key === 'Enter') { e.preventDefault(); submit(); }",
-    "      if(e.key === 'Escape') { e.preventDefault(); restore(); }",
+    "      if(e.key === 'Escape') { e.preventDefault(); submitted = true; restore(); }",
     "    };",
     "    input.onblur = () => { submit(); };",
-    "    span.replaceWith(input);",
+    "    pill.replaceWith(input);",
     "    input.focus();",
     "    input.select();",
     "  };",
@@ -1622,7 +1687,7 @@ export function generateChannelsSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.openWizard + "', (target) => openWizard(target));",
     "  window.registerAction('" + ACTIONS.restoreTag + "', (target) => restoreTag(target.dataset.tagName));",
     "  window.registerAction('" + ACTIONS.saveProfile + "', (target) => saveProfile(target.dataset.withTest === 'true'));",
-    "  window.registerAction('" + ACTIONS.showPlaylistHint + "', (target) => showPlaylistHint(target));",
+    "  window.registerAction('" + ACTIONS.showPlaylistHint + "', (target, event) => showPlaylistHint(target, event));",
     "  window.registerAction('" + ACTIONS.skipSetup + "', () => skipSetup());",
     "  window.registerAction('" + ACTIONS.startServiceExport + "', (target) => startServiceExport(target));",
     "  window.registerAction('" + ACTIONS.startServiceImport + "', (target) => startServiceImport(target));",

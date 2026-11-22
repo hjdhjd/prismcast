@@ -174,6 +174,60 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /#streams-container/);
   });
 
+  test("a stream row's chevron is a button drawn as the chevron it holds, with the row's pointer", () => {
+
+    assert.ok(generateLandingPageStyles().split("\n").includes(".streams-table .stream-details-toggle { background: none; border: none; color: inherit; " +
+      "cursor: pointer; font: inherit; padding: 0; }"));
+  });
+
+  test("a menu's item is a button drawn as the full-width row it holds in the page's font, its ring inside the menu's edge, and no rule sizes the copy pair", () => {
+
+    // The item's rule runs across lines of the sheet, so each assertion reads the sheet with its line breaks taken out.
+    const css = generateLandingPageStyles().replaceAll("\n", "");
+
+    assert.ok(css.includes(".dropdown-item { padding: 6px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); display: block; width: 100%; " +
+      "box-sizing: border-box; background: none; border: none; font-family: inherit; line-height: inherit; text-align: left; }"),
+    "the item's own declarations, then a full-width block with no background or border in the page's font family, line height and alignment");
+    assert.ok(css.includes(".dropdown-item:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }"),
+      "a focus ring drawn inside the edge a scrolling menu clips at");
+    assert.equal(css.includes(".copy-dropdown .dropdown-item"), false, "the copy pair draws at the item's own size");
+  });
+
+  test("a sortable header's label is a button drawn as the label it holds, with its header's pointer and its ring inside the header's clipped edge", () => {
+
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.ok(lines.includes(".channel-table .sort-label { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }"),
+      "no background or border, the header's color, font and pointer, and no padding");
+    assert.ok(lines.includes(".channel-table .sort-label:focus-visible { outline: 2px solid var(--interactive-primary); outline-offset: -2px; }"),
+      "a focus ring drawn inside the edge the header clips at");
+  });
+
+  test("a number, station ID or tags cell's button is drawn as what it holds, with the cell's pointer", () => {
+
+    assert.ok(generateLandingPageStyles().split("\n").includes(".editable-cell-button { background: none; border: none; color: inherit; cursor: pointer; " +
+      "font: inherit; padding: 0; }"), "no background, border or padding, and the cell's color, font and pointer");
+  });
+
+  test("a Tag Manager pill is a button drawn as its badge in the page's font family and line height, with its pointer", () => {
+
+    assert.ok(generateLandingPageStyles().split("\n").includes(".tag-editable { cursor: pointer; font-family: inherit; line-height: inherit; }"),
+      "the badge rules draw the rest of the pill");
+  });
+
+  test("a wizard's step marker and a Browse service card are buttons drawn as their content in the page's font, the card filling its grid cell aligned left", () => {
+
+    // The card's rule runs across lines of the sheet, so each assertion reads the sheet with its line breaks taken out.
+    const css = generateLandingPageStyles().replaceAll("\n", "");
+
+    assert.ok(css.includes(".wizard-step { display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: none; color: inherit; " +
+      "font: inherit; padding: 0; }"), "the marker's own layout, then no background, border or padding, and the page's color and font");
+    assert.ok(css.includes(".wizard-provider-card { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--border-default); " +
+      "border-radius: var(--radius-md); cursor: pointer; transition: all 0.15s; font-size: 14px; font-weight: 500; color: var(--text-primary); white-space: nowrap; " +
+      "width: 100%; box-sizing: border-box; background: none; font-family: inherit; line-height: inherit; text-align: left; }"),
+    "the card's own look, then the full width of its cell with no background, in the page's font family and line height and aligned left");
+  });
+
   test("includes log viewer styling with dark theme variables", () => {
 
     const css = generateLandingPageStyles();
@@ -226,6 +280,15 @@ describe("generateLandingPageStyles", () => {
     assert.equal(rule(".btn-link:hover {"), ".btn-link:hover { text-decoration: underline; }", "an underline on hover");
     assert.equal(rule(".wizard-add-domain {"), ".wizard-add-domain { font-size: 13px; padding: 4px 0; }", "the wizard's button keeps its size and padding alone");
     assert.equal(lines.some((line) => line.includes(".wizard-add-domain:hover")), false, "and takes its underline from the class");
+  });
+
+  test("the add form's Show Advanced Options button stands on its own line in the page's font at 13px with its margins, and takes its look from the class", () => {
+
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.equal(lines.find((line) => line.startsWith(".advanced-toggle {")), ".advanced-toggle { display: block; font-family: inherit; font-size: 13px; " +
+      "line-height: inherit; margin-top: 5px; margin-bottom: 15px; padding: 0; }", "a block in the page's font and line height, its size and margins, and no color");
+    assert.equal(lines.some((line) => line.includes(".advanced-toggle:hover")), false, "and no hover rule of its own");
   });
 
   test("includes login modal and restart modal styling", () => {

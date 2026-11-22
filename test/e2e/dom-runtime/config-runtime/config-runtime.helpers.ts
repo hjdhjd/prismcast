@@ -427,6 +427,16 @@ export function advancedLabel(ctx: DisposableDomTestContext): string {
 }
 
 /**
+ * Reads whether the add form's Show Advanced Options toggle says its section is open.
+ * @param ctx - The DOM test context.
+ * @returns The toggle's aria-expanded, or null when it carries none.
+ */
+export function advancedExpanded(ctx: DisposableDomTestContext): null | string {
+
+  return ctx.evaluate("document.querySelector('#add-channel-form .advanced-toggle').getAttribute('aria-expanded')") as null | string;
+}
+
+/**
  * Reads whether the element an id names in the document holds the focus, so a focused element the page has since detached reads false.
  * @param ctx - The DOM test context.
  * @param id - The element's id.

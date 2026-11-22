@@ -113,6 +113,7 @@ export const ACTIONS = {
   toggleChannelHealthPanel: "toggle-channel-health-panel",
   toggleChannelLoginPanel: "toggle-channel-login-panel",
   toggleColumn: "toggle-column",
+  toggleCopyMenu: "toggle-copy-menu",
   toggleDisabledVisibility: "toggle-disabled-visibility",
   toggleDropdown: "toggle-dropdown",
   toggleExportAll: "toggle-export-all",
