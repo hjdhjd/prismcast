@@ -32,16 +32,23 @@ import type { Clock } from "homebridge-plugin-utils";
  * Each family declares what its confirmation says. Adobe's REST profiles answer and its classic session answer say the provider's login took, which comes
  * before the site uses the link, while an authorize answer, the classic authorize answer and Food Network's own answers are the site itself using its link.
  *
+ * An authorize answer says one thing more, apart from the link: a decision the TV provider refused with its own denial says the site is linked and the TV
+ * provider's plan does not include the channel the page asked for. That refusal is no link verdict, so no family reads it, and it is read by a reading of its own
+ * beside the authorize family, which a failed tune's classification answers with the plan's refusal rather than with the site's link.
+ *
  * The watch puts the readers on a page and on each window the page opens that its caller hands it, through Puppeteer's response event. It reads an answer's body
  * only when a family names the answer's method, status, host and path, and a body it cannot read gives no reading. It keeps every deciding reading with the
  * instant its answer arrived on the watch's clock, and answers the latest, or the latest that arrived after a given instant, so a caller that acted at an
  * instant reads only what the site answered since. It answers as well whether an answer, or one that arrived after a given instant, shows the site itself using
- * its link: a confirmed reading of a family whose confirmation is that use.
+ * its link: a confirmed reading of a family whose confirmation is that use. Apart from those readings it keeps, for every authorize answer, whether the answer
+ * refused the channel under the TV provider's denial, with the instant it arrived, and answers whether the latest authorize answer, or the latest that arrived
+ * after a given instant, did, so a later answer authorizing the channel stands over an earlier refusal.
  *
  * A stream's establishment tune of a channel website's site source runs the watch on its page from before its navigation, and the page's entry here answers
- * that watch's latest reading whenever it is read: the failed tune's classification reads it inside the playback initialization, so a page whose own answer
- * confirmed its link is never marked at its link control, and the play reads it once the tune has played, so a confirmed answer verifies the site. The watch
- * stops when the establishment ends, the entry keeping its last reading for the life of the page, so no answer of a stream's later hours decides anything.
+ * that watch's latest reading, and whether its latest authorize answer after an instant refused the channel, whenever it is read: the failed tune's
+ * classification reads each inside the playback initialization, so a page whose own answer confirmed its link is never marked at its link control and a channel
+ * the plan refuses fails with that reason, and the play reads the latest reading once the tune has played, so a confirmed answer verifies the site. The watch
+ * stops when the establishment ends, the entry keeping its last readings for the life of the page, so no answer of a stream's later hours decides anything.
  */
 
 /**
@@ -86,8 +93,8 @@ export interface LinkReading {
 }
 
 /**
- * A watch over a page's answers and the answers of each window it follows: the latest deciding reading, and whether an answer shows the site itself using its
- * link.
+ * A watch over a page's answers and the answers of each window it follows: the latest deciding reading, whether an answer shows the site itself using its link,
+ * and whether the latest authorize answer refused the channel under the TV provider's denial.
  */
 export interface LinkWatch extends Disposable {
 
@@ -96,6 +103,10 @@ export interface LinkWatch extends Disposable {
 
   // The latest deciding reading, or the latest whose answer arrived after an instant, or null when none decided.
   readonly latest: (after?: number) => Nullable<LinkReading>;
+
+  // Whether the latest authorize answer, or the latest that arrived after an instant, refused the channel under the TV provider's denial, false when no such
+  // answer arrived. A refusal is never a deciding reading, so it moves neither latest nor used.
+  readonly refused: (after?: number) => boolean;
 
   // Takes the watch off every page it is on, so nothing arriving afterward is read. A no-op on repeat.
   readonly stop: () => void;
@@ -243,6 +254,36 @@ const ADOBE_AUTHORIZE: LinkFamily = {
   }
 };
 
+// The error code Adobe's REST authorize answer carries on a decision the TV provider itself refused: the TV provider's denial of the channel, which its plan does
+// not include.
+const PROVIDER_DENIAL = "authorization_denied_by_mvpd";
+
+/**
+ * Reads whether an answer is the TV provider's refusal of the channel a page asked for: an answer the authorize family names, holding a decision refused under a
+ * TV provider whose error code is the TV provider's own denial, and no authorized decision. Any other answer reads nothing, a refusal under another code or
+ * carrying no error among them, since only the TV provider's denial says the plan is why. The refusal is apart from the family's link reading, which reads every
+ * refused decision as nothing, so a refusal never marks or confirms a link.
+ * @param answer - The answer, with the instant it arrived.
+ * @returns True when the answer refused the channel under the TV provider's denial.
+ */
+export function readPlanRefusal(answer: LinkAnswer): boolean {
+
+  if(!ADOBE_AUTHORIZE.names(answer)) {
+
+    return false;
+  }
+
+  const decisions = valueAt(parseBody(answer.body), "decisions");
+
+  if(!Array.isArray(decisions) || decisions.some((decision) => valueAt(decision, "authorized") === true)) {
+
+    return false;
+  }
+
+  return decisions.some((decision) => (valueAt(decision, "authorized") === false) && namesProvider(valueAt(decision, "mvpd")) &&
+    (valueAt(decision, "error", "code") === PROVIDER_DENIAL));
+}
+
 /**
  * Adobe's classic authorize answer, POST on the classic host's shortAuthorize, whose XML body carries the provider id in its mvpdId element. An id that is no
  * temporary pass's confirms, and nothing else decides, since an unlinked page makes no such call. Its confirmation is the site using its link.
@@ -373,8 +414,9 @@ function headOf(response: HTTPResponse): Nullable<LinkAnswerHead> {
  * Watches a page's answers for its TV provider link, and those of each window its caller hands it through follow, until stop. Each answer a family names has
  * its body read and its reading kept with the instant the answer arrived, read on the clock as the answer's event fires, in the order of those instants, so a body
  * that finishes reading late still takes its answer's place, and beside whether it shows the site itself using its link, by what its family declares a
- * confirmation shows. An answer no family names has no body read. A body that cannot be read, as one of a page that closed or navigated away before it could be
- * read, gives no reading, and a body that finishes reading once the watch has stopped is dropped.
+ * confirmation shows. Every authorize answer has, apart from that, its refusal reading kept in the same order, a refusal or nothing, so the latest authorize
+ * answer decides whether the channel was refused. An answer no family names has no body read. A body that cannot be read, as one of a page that closed or
+ * navigated away before it could be read, gives no reading, and a body that finishes reading once the watch has stopped is dropped.
  * @param options - The page and the clock.
  * @param options.clock - The clock each answer's arrival is read on.
  * @param options.page - The page to watch.
@@ -382,14 +424,22 @@ function headOf(response: HTTPResponse): Nullable<LinkAnswerHead> {
  */
 export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; readonly page: Page }): LinkWatch {
 
-  // Every deciding reading, in the order its answer arrived, each beside whether it shows the site itself using its link, and every page the watch listens on.
+  // Every deciding reading, in the order its answer arrived, each beside whether it shows the site itself using its link; every authorize answer's refusal
+  // reading, in the same order; and every page the watch listens on.
   const readings: { readonly reading: LinkReading; readonly use: boolean }[] = [];
+  const authorizations: { readonly arrivedAt: number; readonly refused: boolean }[] = [];
   const pages: Page[] = [];
 
   let stopped = false;
 
-  // Whether a reading's answer arrived after an instant, every reading counting when none is given.
-  const since = ({ arrivedAt }: LinkReading, after?: number): boolean => (after === undefined) || (arrivedAt > after);
+  // Whether an answer arrived after an instant, every answer counting when none is given.
+  const since = ({ arrivedAt }: { readonly arrivedAt: number }, after?: number): boolean => (after === undefined) || (arrivedAt > after);
+
+  // A body read finishes in its own time, so an entry takes the place its answer's arrival gives it in its list rather than the list's end.
+  const keepInArrivalOrder = <T>(list: T[], entry: T, arrivalOf: (kept: T) => number): void => {
+
+    list.splice(list.findLastIndex((kept) => arrivalOf(kept) <= arrivalOf(entry)) + 1, 0, entry);
+  };
 
   const onResponse = (response: HTTPResponse): void => {
 
@@ -404,17 +454,25 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
 
     void response.text().then((body) => {
 
-      const verdict = family.read({ ...head, arrivedAt, body });
+      const answer = { ...head, arrivedAt, body };
+      const verdict = family.read(answer);
 
-      if(stopped || (verdict === null)) {
+      if(stopped) {
 
         return;
       }
 
-      // A body read finishes in its own time, so a reading takes the place its answer's arrival gives it rather than the end of the list.
-      const after = readings.findLastIndex(({ reading }) => reading.arrivedAt <= arrivedAt);
+      if(family === ADOBE_AUTHORIZE) {
 
-      readings.splice(after + 1, 0, { reading: { arrivedAt, verdict }, use: (verdict === "confirmed") && (family.confirms === "use") });
+        keepInArrivalOrder(authorizations, { arrivedAt, refused: readPlanRefusal(answer) }, (kept) => kept.arrivedAt);
+      }
+
+      if(verdict === null) {
+
+        return;
+      }
+
+      keepInArrivalOrder(readings, { reading: { arrivedAt, verdict }, use: (verdict === "confirmed") && (family.confirms === "use") }, (kept) => kept.reading.arrivedAt);
     }).catch(() => { /* A body that cannot be read gives no reading. */ });
   };
 
@@ -451,6 +509,7 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
     [Symbol.dispose]: stop,
     follow,
     latest: (after?: number): Nullable<LinkReading> => readings.findLast(({ reading }) => since(reading, after))?.reading ?? null,
+    refused: (after?: number): boolean => authorizations.findLast((authorization) => since(authorization, after))?.refused ?? false,
     stop,
     used: (after?: number): boolean => readings.some(({ reading, use }) => use && since(reading, after))
   };
@@ -461,8 +520,9 @@ export function watchLinkAnswers({ clock, page }: { readonly clock: Clock; reado
 const tuneWatches = new WeakMap<Page, LinkWatch>();
 
 /**
- * Starts the network reading of an establishment tune's page and sets the page's entry to it, which readTuneLink answers from. The caller starts it before the
- * tune navigates, so the answers the tune's first load brings are read, and stops it when the establishment ends, the entry keeping the reading it reached.
+ * Starts the network reading of an establishment tune's page and sets the page's entry to it, which readTuneLink and readTuneRefusal answer from. The caller
+ * starts it before the tune navigates, so the answers the tune's first load brings are read, and stops it when the establishment ends, the entry keeping the
+ * readings it reached.
  * @param page - The tune's page.
  * @param clock - The clock each answer's arrival is read on.
  * @returns The watch, whose stop the caller owns.
@@ -484,4 +544,16 @@ export function watchTuneLink(page: Page, clock: Clock): LinkWatch {
 export function readTuneLink(page: Page): Nullable<LinkReading> {
 
   return tuneWatches.get(page)?.latest() ?? null;
+}
+
+/**
+ * Reads whether the latest authorize answer of a page's establishment tune, or the latest that arrived after an instant, refused the channel under the TV
+ * provider's denial at this moment.
+ * @param page - The page.
+ * @param after - The instant on the tune's clock after which an answer counts, every answer of the tune counting when none is given.
+ * @returns True when that answer refused the channel, and false when it did not, when none arrived, or when the page's tune ran no watch.
+ */
+export function readTuneRefusal(page: Page, after?: number): boolean {
+
+  return tuneWatches.get(page)?.refused(after) ?? false;
 }

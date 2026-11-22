@@ -8,7 +8,7 @@
 import type { LinkAnswer, LinkVerdict, LinkWatch } from "./linkReading.ts";
 import { afterEach, describe, test } from "node:test";
 import { flushMicrotasks, makeFakePage, makePageResponse } from "../testing.helpers.ts";
-import { readLinkAnswer, watchLinkAnswers } from "./linkReading.ts";
+import { readLinkAnswer, readPlanRefusal, readTuneRefusal, watchLinkAnswers, watchTuneLink } from "./linkReading.ts";
 import type { FakePage } from "../testing.helpers.ts";
 import type { HTTPResponse } from "puppeteer-core";
 import type { Nullable } from "../types/index.ts";
@@ -59,6 +59,23 @@ function profilesOf(mvpd: string, { notAfter, notBefore, type }: { notAfter: num
 function decisionOf(mvpd: string, authorized = true): unknown {
 
   return { decisions: [{ authorized, mvpd, notAfter: NOW_MS + 600000, notBefore: NOW_MS, resource: "case", serviceProvider: "casenetwork", source: "case" }] };
+}
+
+// The error code Adobe's REST authorize answer carries on a decision the TV provider itself refused.
+const PROVIDER_DENIAL = "authorization_denied_by_mvpd";
+
+/**
+ * Builds an Adobe REST authorize body holding one refused decision, in the shape a recorded refusal takes, with the error it carries or none.
+ * @param mvpd - The provider id the decision names.
+ * @param code - The error's code, or null for a decision carrying no error.
+ * @returns The body.
+ */
+function refusalOf(mvpd: string, code: Nullable<string> = PROVIDER_DENIAL): unknown {
+
+  const decision = { authorized: false, mvpd, resource: "case", serviceProvider: "casenetwork", source: "case" };
+
+  return { decisions: [(code === null) ? decision : { ...decision, error: { action: "none", code, details: "case details", helpUrl: "https://case.test/help",
+    message: "case message", status: 403 } }] };
 }
 
 /**
@@ -278,6 +295,42 @@ describe("readLinkAnswer", () => {
 
       assert.equal(readLinkAnswer(answer), verdict, name);
     }
+  });
+});
+
+describe("readPlanRefusal", () => {
+
+  test("reads a provider's decision refused with the TV provider's own denial as the plan's refusal, and every other answer as nothing", () => {
+
+    const path = (kind: string, mvpd: string): string => "/api/v2/casemedia/decisions/" + kind + "/" + mvpd;
+    const authorize = (body: unknown, overrides: Partial<Pick<LinkAnswer, "method" | "status">> = {}): LinkAnswer => answerOf(ADOBE_API, path("authorize",
+      "CaseProvider"), body, { method: "POST", ...overrides });
+    const authorized = decisionOf("CaseProvider");
+    const rows: readonly (readonly [ string, LinkAnswer, boolean ])[] = [
+
+      [ "a provider's decision refused with the TV provider's denial", authorize(refusalOf("CaseProvider")), true ],
+      [ "the same refusal on the other REST host", answerOf(ADOBE_SP, path("authorize", "CaseTV"), refusalOf("CaseTV"), { method: "POST" }), true ],
+      [ "the same decision carrying another code", authorize(refusalOf("CaseProvider", "authorization_denied_by_parental_controls")), false ],
+      [ "a refused decision carrying no error", authorize(refusalOf("CaseProvider", null)), false ],
+      [ "an authorized decision", authorize(authorized), false ],
+      [ "a temporary pass's refused decision", authorize(refusalOf("TempPass_CASE")), false ],
+      [ "a body naming no provider", authorize(refusalOf("")), false ],
+      [ "a body with no decisions", authorize({ status: "case" }), false ],
+      [ "a body that is no JSON", authorize("<html></html>"), false ],
+      [ "a refused and an authorized decision together", authorize({ decisions: [ ...(refusalOf("CaseProvider") as { decisions: unknown[] }).decisions,
+        ...(authorized as { decisions: unknown[] }).decisions ] }), false ],
+      [ "a preauthorize answer carrying the refusal", answerOf(ADOBE_API, path("preauthorize", "CaseProvider"), refusalOf("CaseProvider"), { method: "POST" }),
+        false ],
+      [ "a GET at the authorize address", authorize(refusalOf("CaseProvider"), { method: "GET" }), false ],
+      [ "an answer at the authorize address with a status other than 200", authorize(refusalOf("CaseProvider"), { status: 403 }), false ]
+    ];
+
+    for(const [ name, answer, refused ] of rows) {
+
+      assert.equal(readPlanRefusal(answer), refused, name);
+    }
+
+    assert.equal(readLinkAnswer(authorize(refusalOf("CaseProvider"))), null, "and the plan's refusal is no link verdict");
   });
 });
 
@@ -525,5 +578,107 @@ describe("watchLinkAnswers", () => {
     assert.equal(watch.used(authorizedAt), false, "an answer arriving at the instant itself is not since it, and the profiles answer after it shows no use");
     assert.equal(watch.used(profiledAt), false, "nothing arrived after the profiles answer");
     assert.deepEqual(watch.latest(authorizedAt), { arrivedAt: profiledAt, verdict: "confirmed" }, "and the latest reading since it stands as it reads");
+  });
+
+  describe("the plan's refusal", () => {
+
+    /**
+     * Builds an Adobe REST authorize answer refusing the channel under the TV provider's denial, as a response double.
+     * @returns The response double.
+     */
+    function refusalAnswer(): HTTPResponse {
+
+      return makePageResponse({ body: JSON.stringify(refusalOf("CaseProvider")), method: "POST", url: "https://" + ADOBE_API +
+        "/api/v2/casemedia/decisions/authorize/CaseProvider" });
+    }
+
+    test("answers whether the latest authorize answer, or the latest after an instant, refused the channel, while latest and used read as without the refusal",
+      async () => {
+
+        const { fake, watch } = watchPage();
+        const refusedAt = clock.now();
+
+        fake.emit("response", refusalAnswer());
+        await flushMicrotasks();
+
+        assert.equal(watch.refused(), true, "the latest authorize answer refused the channel");
+        assert.equal(watch.refused(refusedAt - 1), true, "and arrived after an instant before it");
+        assert.equal(watch.refused(refusedAt), false, "an answer arriving at the instant itself is not since it");
+        assert.equal(watch.latest(), null, "the refusal is no deciding reading");
+        assert.equal(watch.used(), false, "and shows no use of the link");
+
+        clock.advance(1000);
+
+        const authorizedAt = clock.now();
+
+        fake.emit("response", authorizeAnswer());
+        await flushMicrotasks();
+
+        assert.equal(watch.refused(), false, "an authorized answer after the refusal stands over it");
+        assert.equal(watch.refused(refusedAt - 1), false, "read since an instant before both as well");
+        assert.deepEqual(watch.latest(), { arrivedAt: authorizedAt, verdict: "confirmed" }, "the authorized answer is the latest reading");
+        assert.equal(watch.used(), true, "and shows the site using its link");
+
+        clock.advance(1000);
+
+        const refusedAgainAt = clock.now();
+
+        fake.emit("response", refusalAnswer());
+        await flushMicrotasks();
+
+        assert.equal(watch.refused(), true, "a refusal after the authorized answer is the latest again");
+        assert.equal(watch.refused(authorizedAt), true, "and arrived after the authorized answer");
+        assert.equal(watch.refused(refusedAgainAt), false, "while nothing arrived after it");
+        assert.deepEqual(watch.latest(), { arrivedAt: authorizedAt, verdict: "confirmed" }, "and the latest reading stands as the authorized answer left it");
+        assert.equal(watch.used(), true, "as does the use of the link");
+      });
+
+    test("keeps a refusal whose body finishes after a later authorized answer's in its arrival order, and drops one that finishes after the stop", async () => {
+
+      const { fake, watch } = watchPage();
+      const slow = Promise.withResolvers<string>();
+      const early = makePageResponse({ method: "POST", url: "https://" + ADOBE_API + "/api/v2/casemedia/decisions/authorize/CaseProvider" });
+
+      holdBody(early, async (): Promise<string> => slow.promise);
+      fake.emit("response", early);
+      clock.advance(500);
+      fake.emit("response", authorizeAnswer());
+      await flushMicrotasks();
+
+      slow.resolve(JSON.stringify(refusalOf("CaseProvider")));
+      await flushMicrotasks();
+
+      assert.equal(watch.refused(), false, "the later authorized answer stays the latest, though the refusal's body finished last");
+
+      const late = Promise.withResolvers<string>();
+      const pending = makePageResponse({ method: "POST", url: "https://" + ADOBE_API + "/api/v2/casemedia/decisions/authorize/CaseProvider" });
+
+      holdBody(pending, async (): Promise<string> => late.promise);
+      clock.advance(500);
+      fake.emit("response", pending);
+      watch.stop();
+      late.resolve(JSON.stringify(refusalOf("CaseProvider")));
+      await flushMicrotasks();
+
+      assert.equal(watch.refused(), false, "a refusal whose body finished after the stop is dropped");
+    });
+
+    test("the page entry answers its tune's refusal after the instant its caller hands it, and none for a page whose tune ran no watch", async () => {
+
+      const tuned = makeFakePage({ clock });
+      const untuned = makeFakePage({ clock });
+      const watch = watchTuneLink(tuned.page, clock);
+      const refusedAt = clock.now();
+
+      started.push(watch);
+      tuned.emit("response", refusalAnswer());
+      untuned.emit("response", refusalAnswer());
+      await flushMicrotasks();
+
+      assert.equal(readTuneRefusal(tuned.page), true, "the tune's latest authorize answer refused the channel");
+      assert.equal(readTuneRefusal(tuned.page, refusedAt - 1), true, "after an instant before it");
+      assert.equal(readTuneRefusal(tuned.page, refusedAt), false, "and not after the instant it arrived at");
+      assert.equal(readTuneRefusal(untuned.page), false, "a page whose tune ran no watch answers no refusal");
+    });
   });
 });

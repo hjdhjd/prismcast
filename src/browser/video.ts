@@ -15,6 +15,7 @@ import { getProfilePicker, getServiceDisplayName, resolveSignInSubject } from ".
 import { getProviderForDomain, getProviderForSignIn, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl,
   selectChannel } from "./channelSelection.ts";
 import { isPageGiveUp, isPageWaitError } from "./pageWait.ts";
+import { readTuneLink, readTuneRefusal } from "./linkReading.ts";
 import { untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -26,7 +27,6 @@ import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
-import { readTuneLink } from "./linkReading.ts";
 import { recordSignInVerdict } from "./signInState.ts";
 import { startOverlayHandling } from "./consent.ts";
 
@@ -1585,6 +1585,24 @@ export interface VideoTuneDeps {
 const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: systemClock, getDomainConfig, getProviderForDomain, getProviderForSignIn, resolveSignInSubject,
   selectChannel, startOverlayHandling };
 
+// The phrase that follows a channel website's name when its TV provider refused the tuned channel with its own denial: the site is linked, and the TV provider's
+// plan does not include the channel.
+const PLAN_REFUSAL_PHRASE = "is linked, but your TV provider's plan doesn't include this channel";
+
+/**
+ * Answers a refusal stated for a tune's channel, a playback wall's or the TV provider plan's: one warning, and the error that carries the phrase, each naming the
+ * service the phrase follows.
+ * @param name - The service's name, as the phrase follows it.
+ * @param phrase - The phrase that states the refusal.
+ * @returns The refused tune's error.
+ */
+function refuseTune(name: string, phrase: string): TuneFailureError {
+
+  LOG.warn("The tune failed because %s %s.", name, phrase);
+
+  return new TuneFailureError({ kind: "refused", phrase }, "Tune failed: " + name + " " + phrase + ".");
+}
+
 /**
  * Classifies the still-open page of a failed tune, which holds the evidence of why the tune failed, into the error that should replace the failure. A confirmed
  * authentication wall on an address PrismCast knows - a provider's, or a site no provider owns whose domain a domain configuration carries, such as a channel website -
@@ -1598,6 +1616,13 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * viewer's channel does not play, so a shown wall answers its reason and marks nothing, while the rest of such a page can carry what the classifier reads as a
  * sign-in form, as a shown PIN prompt is. A wall shows only once a tune has switched to its channel, so it is read here rather than by the
  * classifier, which the discovery walks and the session renewal read as well.
+ *
+ * A channel website's TV provider refusing the tuned channel is read next, as a playback wall is, ahead of the link read and the classification: the site's own
+ * answer says it is linked and that its TV provider's plan does not include the channel, so the answer is the plan's refusal, which marks nothing, records no
+ * verdict and writes no link entry, and the link control such a page can still show is never read as the site needing its link. It is read only where the tune
+ * reads the site's link, on a page still open, from the latest authorize answer that arrived after the instant the tune hands, the end of its channel
+ * selection, since an answer before then authorizes whatever channel the page played first. Only the TV provider's own denial counts, since no other refusal
+ * says the plan is why.
  *
  * Each answer is a TuneFailureError whose reason names what the page showed, so a caller judging the failure reads the reason and the message stays the sentence
  * the client and the log read.
@@ -1615,11 +1640,14 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * @param providerLinkWall - Whether the classification reads the page for a TV provider link, true for a stream's establishment tune of a source on a channel
  *   website whose sign-in subject is a site and false for every other tune.
  * @param deps - The injected tune collaborators that resolve the sign-in subject, the provider and the domain configuration and classify the blocked page.
- * @returns The actionable error for a stream limit screen, a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page and for a link
- *   wall on a site whose own answer confirmed its link.
+ * @param refusalAfter - The instant on the tune's clock after which an authorize answer can carry the plan's refusal: the instant the tune's channel selection
+ *   reached the channel; absent for a tune that ran no selection, whose watch has read every answer since before its navigation; and null where no refusal is
+ *   read, as for the failure of a selection itself, which comes before any selection ended.
+ * @returns The actionable error for a stream limit screen, a playback wall, the plan's refusal of a channel, a sign-in wall or a consent overlay, or null for an
+ *   unrecognized page and for a link wall on a site whose own answer confirmed its link.
  */
 export async function classifyBlockedTune(page: Page, requestedUrl: string, providerLinkWall: boolean,
-  deps: VideoTuneDeps): Promise<Nullable<StreamLimitError | TuneFailureError>> {
+  deps: VideoTuneDeps, refusalAfter?: Nullable<number>): Promise<Nullable<StreamLimitError | TuneFailureError>> {
 
   const domain = extractDomain(requestedUrl);
 
@@ -1658,9 +1686,13 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, prov
 
   if(wall && provider) {
 
-    LOG.warn("The tune failed because %s %s.", provider.label, wall.reason);
+    return refuseTune(provider.label, wall.reason);
+  }
 
-    return new TuneFailureError({ kind: "refused", wall: wall.reason }, "Tune failed: " + provider.label + " " + wall.reason + ".");
+  // The plan's refusal answers only on a page still open, because a tune whose page closed under it failed for that close, whatever the site answered before it.
+  if(providerLinkWall && (subject.kind === "site") && (refusalAfter !== null) && readTuneRefusal(page, refusalAfter) && !page.isClosed()) {
+
+    return refuseTune(getServiceDisplayName(requestedUrl), PLAN_REFUSAL_PHRASE);
   }
 
   /* A linked page can keep its TV provider link control in view, so a tune whose own network reading of the site's answers confirmed the link reads the page for
@@ -1722,18 +1754,20 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, prov
 }
 
 /**
- * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a stream limit screen, a playback wall, a
- * sign-in wall or a consent overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
+ * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a stream limit screen, a playback wall, the
+ * plan's refusal of a channel, a sign-in wall or a consent overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
  * @param providerLinkWall - Whether the classification reads the page for a TV provider link, as classifyBlockedTune takes it.
  * @param originalError - The failure that triggered the diagnosis, rethrown as-is when the page classifies as unknown.
  * @param deps - The injected tune collaborators used to resolve the provider and classify the blocked page.
+ * @param refusalAfter - The instant after which an authorize answer can carry the plan's refusal, as classifyBlockedTune takes it.
  * @returns Never resolves - every classification outcome throws.
  */
-async function diagnoseBlockedTune(page: Page, requestedUrl: string, providerLinkWall: boolean, originalError: unknown, deps: VideoTuneDeps): Promise<never> {
+async function diagnoseBlockedTune(page: Page, requestedUrl: string, providerLinkWall: boolean, originalError: unknown, deps: VideoTuneDeps,
+  refusalAfter: Nullable<number> | undefined): Promise<never> {
 
-  throw (await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps)) ?? originalError;
+  throw (await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps, refusalAfter)) ?? originalError;
 }
 
 // The time a first tune gives its player after a refused first manifest before reloading: long enough for a player's own retries to show whether it recovers,
@@ -1942,9 +1976,12 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   const streamSignal = getStreamSignal();
   const { firstTune, persistResolution, playableVideoOptional = false, providerLinkWall = false, requestedUrl, skipChannelSelection = false } = options;
 
+  // A tune runs a channel selection unless it skips one or its profile names no channel to select, which selectChannel answers at once.
+  const runsSelection = !skipChannelSelection && isChannelSelectionProfile(profile);
+
   // A first tune may reload only when it ran no channel selection, because a reload after a guide walk lands on whatever the page then shows, a different channel
   // included, while a direct URL or a single-channel page reloads onto the channel it asked for.
-  const reloadEligible = (firstTune !== undefined) && (skipChannelSelection || !isChannelSelectionProfile(profile));
+  const reloadEligible = (firstTune !== undefined) && !runsSelection;
 
   // The profile selection screen the requested site declares, with the URL the tune loaded. The video wait watches for it and a failed selection passes it, and
   // a tune with no requested URL, or on a site that declares no screen, runs neither.
@@ -1969,12 +2006,18 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // The channel-selection walk, video-context resolution, and click-to-play run under a tuneSetup overlay poll, so a cookie banner or per-site modal that appears
   // during those phases is dismissed rather than silently burning their budgets. The guard aborts the poll at the phase boundary (its finally) before the video
   // wait launches its own poll, and each in-span failure aborts it explicitly before the blocked-page diagnosis so the poll cannot keep clicking mid-classification.
-  const setup = await withOverlayGuard(page, profile, "tuneSetup", deps, async (abortGuard): Promise<{ context: Frame | Page; directTune: boolean }> => {
+  const setup = await withOverlayGuard(page, profile, "tuneSetup", deps, async (abortGuard): Promise<{ context: Frame | Page; directTune: boolean;
+    refusalAfter: number | undefined; }> => {
 
     // For multi-channel players (like usanetwork.com/live with multiple channels), select the desired channel from the UI. The selectChannel function checks the
     // profile's channelSelection strategy and channelSelector to determine if/how to select a channel. Skipped when navigating directly to a cached watch URL,
     // since the URL already targets the correct channel.
     let directTune = false;
+
+    // The instant after which an authorize answer can carry the plan's refusal of the tuned channel: the moment a selection reached the channel, since an answer
+    // before then authorizes whatever channel the page played first, and none for a tune that runs no selection, whose watch has read since before its
+    // navigation.
+    let refusalAfter: number | undefined;
 
     if(!skipChannelSelection) {
 
@@ -2040,19 +2083,21 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
             { cause: channelResult.cause });
 
           // With the requested URL in hand, diagnose the still-open page before failing - the selection may have failed because a sign-in wall or consent prompt is
-          // where the guide should be. An unknown classification rethrows this same error, so the undiagnosed outcome is identical to the plain throw below.
+          // where the guide should be. An unknown classification rethrows this same error, so the undiagnosed outcome is identical to the plain throw below. No
+          // selection has reached the channel, so every authorize answer standing is another channel's and the diagnosis reads no plan's refusal.
           if(requestedUrl !== undefined) {
 
             // Stop the tuneSetup poll before probing the page, so it cannot keep clicking mid-classification; the guard's finally remains the safety net.
             abortGuard();
 
-            await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, selectionError, deps);
+            await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, selectionError, deps, null);
           }
 
           throw selectionError;
         }
       }
 
+      refusalAfter = runsSelection ? deps.clock.now() : undefined;
       directTune = channelResult.directTune ?? false;
 
       LOG.debug("timing:tune", "Channel selection complete. (+%sms)", elapsed());
@@ -2074,7 +2119,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         // Stop the tuneSetup poll before probing the page, so it cannot keep clicking mid-classification; the guard's finally remains the safety net.
         abortGuard();
 
-        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, contextError, deps);
+        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, contextError, deps, refusalAfter);
       }
 
       throw contextError;
@@ -2103,7 +2148,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       }
     }
 
-    return { context, directTune };
+    return { context, directTune, refusalAfter };
   });
 
   let context = setup.context;
@@ -2355,7 +2400,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
     // Classify the still-open page first - a provider's playback wall, a sign-in wall or a still-blocking consent prompt found there replaces the cryptic selector
     // timeout with an actionable error, and is never reloaded.
-    const blocked = await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps);
+    const blocked = await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps, setup.refusalAfter);
 
     if(blocked) {
 
@@ -2399,7 +2444,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
           throw reloadError;
         }
 
-        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, reloadError, deps);
+        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, reloadError, deps, setup.refusalAfter);
 
         throw reloadError;
       }

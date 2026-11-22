@@ -101,7 +101,7 @@ describe("classifyTuneFailure - the failures that try the next source", () => {
     // Each failure's reason is the kind its page showed, so a playback wall, whose phrase is the wall's own, reads as refused.
     const reasons: [ TuneFailureError, string ][] = [
       [ new TuneFailureError({ kind: "signIn" }, "Tune failed: Stub TV needs you to log in (a login form is present)."), "needs login" ],
-      [ new TuneFailureError({ kind: "refused", wall: "plays this channel only on the account's home network" }, "Tune failed: Stub TV plays this channel only " +
+      [ new TuneFailureError({ kind: "refused", phrase: "plays this channel only on the account's home network" }, "Tune failed: Stub TV plays this channel only " +
         "on the account's home network."), "plays this channel only on the account's home network" ],
       [ new TuneFailureError({ kind: "consent" }, "This site is displaying a consent or cookie prompt that is blocking playback."), "showed a consent prompt" ],
       [ new TuneFailureError({ kind: "notFound" }, "Channel selection failed: Station code FBN not found."), "did not find the channel" ],
@@ -191,5 +191,16 @@ describe("classifyTuneFailure - the failures that try the next source", () => {
   test("the walk's own time limit reads as a tune that did not start playing, excused and counting against no source", () => {
 
     assert.deepEqual(TIME_LIMIT_READING, { excused: true, kind: "next", marks: false, phrase: "did not start playing", reason: "unplayed" });
+  });
+});
+
+describe("classifyTuneFailure - a TV provider plan's refusal of a channel", () => {
+
+  test("a channel the TV provider's plan refuses tries the next source and counts against the source, named by the plan's refusal", () => {
+
+    const phrase = "is linked, but your TV provider's plan doesn't include this channel";
+    const refusal = new TuneFailureError({ kind: "refused", phrase }, "Tune failed: Stub Network " + phrase + ".");
+
+    assert.deepEqual(classifyTuneFailure(setupFailure(refusal)), { excused: false, kind: "next", marks: true, phrase, reason: "refused" });
   });
 });

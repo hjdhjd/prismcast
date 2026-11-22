@@ -17,7 +17,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyBlockedTune, initializePlayback } from "./video.ts";
 import { flushMicrotasks, makeFakePage, makePageResponse } from "../testing.helpers.ts";
-import { getHealthSnapshot, getSignInState, getSubjectsNeedingLogin } from "../config/health.ts";
+import { getHealthSnapshot, getLinkEntry, getSignInState, getSubjectsNeedingLogin } from "../config/health.ts";
 import { readTuneLink, watchTuneLink } from "./linkReading.ts";
 import type { HealthSnapshot } from "../config/health.ts";
 import { LOG } from "../utils/index.ts";
@@ -700,7 +700,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
 
     assert.equal(answer?.message, "Tune failed: Cox Contour TV " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
     assert.ok(answer instanceof TuneFailureError, "the answer is typed");
-    assert.deepEqual(answer.reason, { kind: "refused", wall: HOME_NETWORK_REASON }, "as the wall's refusal, carrying its reason");
+    assert.deepEqual(answer.reason, { kind: "refused", phrase: HOME_NETWORK_REASON }, "as the wall's refusal, carrying its reason");
     assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
     assert.equal(classifyCalls.length, 0, "the shown wall answered before the blocked-page classification ran");
     assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "a playback wall never marks a sign-in");
@@ -814,7 +814,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
 
     assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall b.", "the first shown wall answers");
     assert.ok(answer instanceof TuneFailureError, "the answer is typed");
-    assert.deepEqual(answer.reason, { kind: "refused", wall: "refuses wall b" }, "with that wall's reason");
+    assert.deepEqual(answer.reason, { kind: "refused", phrase: "refuses wall b" }, "with that wall's reason");
     assert.deepEqual(reads, [ [".wall-a"], [".wall-b"] ], "the walls were read in declared order until one showed");
     assert.equal(classifyCalls.length, 0, "a shown wall leaves the classification unrun");
   });
@@ -1129,5 +1129,203 @@ describe("classifyBlockedTune - a channel website's TV provider link", () => {
     assert.equal(await classifyBlockedTune(page, url, true, realDeps), null, "the tune answers no error");
     assert.ok(!reads.includes("readSignInPage"), "and reads no link");
     assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked");
+  });
+
+  /* The TV provider plan's refusal of the tuned channel, read from the tune's own watch as the establishment runs it. Each row hands the page the site's
+   * authorize answer refusing the channel under the TV provider's denial, in the shape the recorded refusal takes with every value invented, a second after the
+   * readings' start, and classifies the failed tune with the bound a tune whose channel selection ended half a second earlier hands it. The classification the
+   * shared deps stub answers unknown, so a row whose refusal does not answer reads the failure as it stands, which is the answer the page gives with no refusal.
+   */
+  describe("the TV provider plan's refusal of a channel", () => {
+
+    // The phrase and the sentence the owner's ruling sets for a channel the TV provider's plan refuses.
+    const PLAN_PHRASE = "is linked, but your TV provider's plan doesn't include this channel";
+    const PLAN_SENTENCE = "Tune failed: USA Network is linked, but your TV provider's plan doesn't include this channel.";
+
+    // The instant the refusal arrives, and the bound the rows hand the classification, half a second before it.
+    const REFUSED_AT_MS = READING_START_MS + 1000;
+    const SELECTED_AT_MS = REFUSED_AT_MS - 500;
+
+    // The authorize address the site's answers arrive at.
+    const AUTHORIZE_URL = "https://api.auth.adobe.com/api/v2/casemedia/decisions/authorize/CaseProvider";
+
+    const refusal = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ decisions: [{ authorized: false, error: { action: "none",
+      code: "authorization_denied_by_mvpd", details: "case details", message: "case message", status: 403 }, mvpd: "CaseProvider", resource: "case" }] }),
+    method: "POST", url: AUTHORIZE_URL });
+    const authorized = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ decisions: [{ authorized: true, mvpd: "CaseProvider", resource: "case" }] }),
+      method: "POST", url: AUTHORIZE_URL });
+
+    /**
+     * Starts the tune's watch on a link page at the readings' start and hands it the refusal a second later, letting the body read settle.
+     * @returns The link page and the watch's clock.
+     */
+    async function refusedPage(): Promise<ReturnType<typeof makeLinkPage> & { clock: TestClock }> {
+
+      const linkPage = makeLinkPage(SITE_URL);
+      const clock = new TestClock(READING_START_MS);
+
+      watchTuneLink(linkPage.page, clock);
+      clock.advance(REFUSED_AT_MS - READING_START_MS);
+      linkPage.answer(refusal());
+      await flushMicrotasks();
+
+      return { ...linkPage, clock };
+    }
+
+    /**
+     * Reads the refusal warnings a row's log mock recorded.
+     * @param warn - The warn mock.
+     * @returns Each refusal warning's arguments.
+     */
+    function refusalLines(warn: { mock: { calls: { arguments: unknown[] }[] } }): unknown[][] {
+
+      return warn.mock.calls.filter((call) => call.arguments[0] === "The tune failed because %s %s.").map((call) => call.arguments);
+    }
+
+    test("a refused authorize answer after the tune's bound answers the owner's sentence and warns once, ahead of the classification and marking nothing",
+      async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+        const { page } = await refusedPage();
+        const answer = await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS);
+
+        assert.ok(answer instanceof TuneFailureError, "the refusal is typed");
+        assert.equal(answer.message, PLAN_SENTENCE, "naming the site and the plan's refusal");
+        assert.deepEqual(answer.reason, { kind: "refused", phrase: PLAN_PHRASE }, "as a refusal carrying its phrase");
+        assert.deepEqual(refusalLines(warn), [[ "The tune failed because %s %s.", "USA Network", PLAN_PHRASE ]], "the refusal is reported once at WARN");
+        assert.equal(warn.mock.callCount(), 1, "and nothing else is warned");
+        assert.equal(classifyCalls.length, 0, "the refusal answered before the blocked-page classification ran");
+        assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "nothing is marked");
+        assert.equal(getLinkEntry(SITE), null, "and no link entry is written");
+      });
+
+    test("the same page showing its TV provider link control answers the same and reads no link", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The refusal's warning is read by the row above. */ });
+
+      const { page, reads } = await refusedPage();
+      const answer = await classifyBlockedTune(page, SITE_URL, true, realDeps, SELECTED_AT_MS);
+
+      assert.equal(answer?.message, PLAN_SENTENCE, "the plan's refusal answers");
+      assert.ok(!reads.includes("readSignInPage"), "with no link read");
+      assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing marked");
+    });
+
+    test("an authorized answer after the refusal answers as the page does with no refusal", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const { answer, clock, page } = await refusedPage();
+
+      assert.equal((await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS))?.message, PLAN_SENTENCE, "precondition: the refusal answers");
+
+      clock.advance(1000);
+      answer(authorized());
+      await flushMicrotasks();
+
+      assert.equal(await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS), null, "the later authorized answer leaves the failure as it stands");
+      assert.equal(classifyCalls.length, 1, "through the classification");
+      assert.equal(refusalLines(warn).length, 1, "with no second refusal warned");
+    });
+
+    test("a refusal that arrived before the tune's bound, or a classification handed no bound, answers as the page does with no refusal", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The refusal's warning is read by the first row. */ });
+
+      const { page } = await refusedPage();
+
+      assert.equal((await classifyBlockedTune(page, SITE_URL, true, deps, REFUSED_AT_MS - 1))?.message, PLAN_SENTENCE,
+        "precondition: a refusal after the bound answers");
+      assert.equal(await classifyBlockedTune(page, SITE_URL, true, deps, REFUSED_AT_MS), null, "a refusal at the bound itself is not after it");
+      assert.equal(await classifyBlockedTune(page, SITE_URL, true, deps, null), null, "and a classification that reads no refusal reads none");
+    });
+
+    test("a page that has closed answers as the page does with no refusal", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The refusal's warning is read by the first row. */ });
+
+      const { page } = await refusedPage();
+
+      assert.equal((await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS))?.message, PLAN_SENTENCE, "precondition: the open page answers");
+
+      await page.close();
+
+      assert.equal(await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS), null, "the closed page leaves the failure as it stands");
+    });
+
+    test("a tune that reads no link, and one at a provider's address, answer as the page does with no refusal", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The refusal's warning is read by the first row. */ });
+
+      const { page } = await refusedPage();
+
+      assert.equal((await classifyBlockedTune(page, SITE_URL, true, deps, SELECTED_AT_MS))?.message, PLAN_SENTENCE, "precondition: the site's tune answers");
+      assert.equal(await classifyBlockedTune(page, SITE_URL, false, deps, SELECTED_AT_MS), null, "a tune that reads no link reads no refusal");
+      assert.equal(await classifyBlockedTune(page, "https://www.hulu.com/live", true, deps, SELECTED_AT_MS), null, "and neither does a provider's tune");
+    });
+
+    test("through the tune, a selection failure with the default channel's refusal standing answers the selection's own error, a refusal from before a " +
+      "selection that reached the channel answers nothing, and the tuned channel's refusal after it answers the plan", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const contextFailure = new Error("Waiting for selector `iframe` failed: Waiting failed: 30000ms exceeded");
+
+      t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+      /* One tune of USA Network's live page through its guide. The page's first load authorizes its default channel and the TV provider refuses it, the
+       * selection takes a second and answers as the row says, and a tune whose selection reached the channel fails at the player's iframe, the tuned channel's
+       * refusal arriving a second after the selection first when the row says so.
+       */
+      const tuneOnce = async ({ selected, tunedRefusal }: { selected: boolean; tunedRefusal: boolean }): Promise<unknown> => {
+
+        const clock = new TestClock(READING_START_MS);
+        const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(undefined); }, onWaitForSelector: (call): void => {
+
+          if(tunedRefusal) {
+
+            clock.advance(1000);
+            fake.emit("response", refusal());
+          }
+
+          void flushMicrotasks().then(() => { call.reject(contextFailure); });
+        }, url: SITE_URL });
+
+        const watch = watchTuneLink(fake.page, clock);
+
+        fake.emit("response", refusal());
+        await flushMicrotasks();
+
+        const selectChannel = async (): Promise<ChannelSelectorResult> => {
+
+          clock.advance(1000);
+
+          return selected ? { success: true } : { reason: "Station code USA not found.", success: false };
+        };
+
+        // The watch stops once the tune has answered, as the establishment stops it, so it reads every answer the tune brings.
+        const outcome = await initializePlayback(fake.page, makeProfile({ channelSelector: "usa", needsIframeHandling: true }), { providerLinkWall: true,
+          requestedUrl: SITE_URL }, { ...deps, clock, selectChannel }).then(() => null, (error: unknown) => error);
+
+        watch.stop();
+
+        return outcome;
+      };
+
+      const selectionFailed = await tuneOnce({ selected: false, tunedRefusal: false });
+
+      assert.ok(selectionFailed instanceof TuneFailureError, "the selection's failure is typed");
+      assert.deepEqual(selectionFailed.reason, { kind: "notFound" }, "as a selection that did not reach the channel");
+      assert.equal(selectionFailed.message, "Channel selection failed: Station code USA not found.", "the selection's own error stands");
+      assert.deepEqual(refusalLines(warn), [], "with no refusal warned");
+
+      assert.equal(await tuneOnce({ selected: true, tunedRefusal: false }), contextFailure, "the default channel's refusal before the selection answers nothing");
+      assert.deepEqual(refusalLines(warn), [], "and warns no refusal");
+
+      const refused = await tuneOnce({ selected: true, tunedRefusal: true });
+
+      assert.ok(refused instanceof TuneFailureError, "the tuned channel's refusal is typed");
+      assert.equal(refused.message, PLAN_SENTENCE, "and answers the plan's refusal");
+      assert.deepEqual(refusalLines(warn), [[ "The tune failed because %s %s.", "USA Network", PLAN_PHRASE ]], "warning it once");
+      assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked through the tune");
+    });
   });
 });

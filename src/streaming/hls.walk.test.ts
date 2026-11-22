@@ -1095,6 +1095,20 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.equal(getFirstSource(CHANNEL), CHANNEL, "while the head of the rank stays the website");
   });
 
+  test("a channel the TV provider's plan refuses on the website falls back naming the refusal, counts against the website and marks no site", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const phrase = "is linked, but your TV provider's plan doesn't include this channel";
+
+    await tune([ failedWith(new TuneFailureError({ kind: "refused", phrase }, "Tune failed: ABC.com " + phrase + ".")), "play" ]);
+
+    assert.deepEqual(fallbackLines(warn), [[ "Falling back to %s for %s: %s %s.", "Hulu", "ABC", "ABC.com", phrase ]], "the fallback line names the refusal");
+    assert.equal(getRecentFailurePhrase(CHANNEL), phrase, "the website is remembered with the refusal");
+    assert.equal(getHealthSnapshot().sources[CHANNEL]?.outcome, "failed", "and holds a failed result");
+    assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ], "so the next tune tries it after every other source, as a tune that did not play");
+    assert.deepEqual(getHealthSnapshot().sites, {}, "and no site is marked");
+  });
+
   test("a source that plays has its recent failure cleared, while the sources that failed before it are tried last", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);

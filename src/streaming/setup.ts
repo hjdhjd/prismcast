@@ -420,12 +420,13 @@ export function isBrowserRefusal(error: unknown): boolean {
   return [ BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError ].some((refusal) => error.cause instanceof refusal);
 }
 
-// The failures a tune's phrase names: the reasons a tune's page shows, a playback wall apart because it carries its own reason, a service's stream limit, a
-// profile selection screen, the local network being down, and the failures setupStream raises with no page to read.
+// The failures a tune's phrase names: the reasons a tune's page shows, a refusal apart because it carries its own phrase, a service's stream limit, a profile
+// selection screen, the local network being down, and the failures setupStream raises with no page to read.
 type TuneFailurePhraseKey = Exclude<TuneFailureReason["kind"], "refused"> | "invalidUrl" | "limit" | "network" | "profilePicker" | "unplayed" | "verification";
 
 /**
- * What a failed tune's phrase was read from: a failure the phrase table names, or "refused" for a playback wall, whose phrase is the wall's own declared reason.
+ * What a failed tune's phrase was read from: a failure the phrase table names, or "refused" for a refusal stated for the channel, whose phrase it carries: a
+ * playback wall's own declared reason, or a TV provider's plan that does not include the channel.
  */
 export type TuneFailureKey = TuneFailurePhraseKey | "refused";
 
@@ -493,8 +494,8 @@ function namedTuneFailure(reason: TuneFailurePhraseKey): Pick<TuneFailureReading
 
 /**
  * Names a failed tune by the phrase that follows its source's label, with the failure the phrase was read from: what the source's page showed where the failure
- * carries it, a playback wall by its own declared reason, and the tune check and an invalid URL by the status setupStream raises each with, which carry no cause
- * and which no other failure it raises answers with.
+ * carries it, a refusal by the phrase it carries, a playback wall's declared reason or the plan's refusal, and the tune check and an invalid URL by the status
+ * setupStream raises each with, which carry no cause and which no other failure it raises answers with.
  * @param error - The setup failure.
  * @returns The phrase and its key.
  */
@@ -504,7 +505,7 @@ function tuneFailurePhrase(error: StreamSetupError): Pick<TuneFailureReading, "p
 
   if(cause instanceof TuneFailureError) {
 
-    return (cause.reason.kind === "refused") ? { phrase: cause.reason.wall, reason: "refused" } : namedTuneFailure(cause.reason.kind);
+    return (cause.reason.kind === "refused") ? { phrase: cause.reason.phrase, reason: "refused" } : namedTuneFailure(cause.reason.kind);
   }
 
   if(cause instanceof StreamLimitError) {
