@@ -14,7 +14,7 @@ import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts"
 import { StreamSetupError, classifyCaptureProbeFailure, generateStreamId, isBrowserRefusal, validateStreamUrl, verifyManifestSelection,
   withSignInGuidance } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { loadHealthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { loadHealthState, markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Nullable } from "../types/index.ts";
@@ -240,7 +240,7 @@ describe("withSignInGuidance", () => {
     initializeDataDir(dir);
     await initializeUserChannels();
 
-    /* Reload health state from the fresh (empty) data dir so domain auth residue from other test files cannot leak into the guidance decision. The load takes a
+    /* Reload health state from the fresh (empty) data dir so sign-in state residue from other test files cannot leak into the guidance decision. The load takes a
      * clock, which is what stamps the marks below at a fixed instant and puts their debounced flush on virtual time rather than a two-second platform timer.
      */
     await loadHealthState(null, new TestClock(1700000000000));
@@ -251,14 +251,14 @@ describe("withSignInGuidance", () => {
     await rm(dir, { force: true, recursive: true });
   });
 
-  test("leads the message with sign-in guidance naming the service when the channel's domain is marked needs-sign-in", () => {
+  test("leads the message with sign-in guidance naming the service when the source's site is marked needs-sign-in", () => {
 
-    /* Traced path: the key of the source the attempt tuned, the predefined "abc" channel's own, resolves to that channel, whose URL extracts to the abc.com
-     * auth domain; the flagged entry satisfies the needsLogin status check, so the guidance sentence is prepended. Dropping the prepend (or the state read)
-     * would return the message unchanged and the leading-guidance assertion below would fail. The underlying error must remain identifiable at the end of the
-     * message.
+    /* Traced path: the key of the source the attempt tuned, the predefined "abc" channel's own, resolves to that channel, whose URL resolves to the site
+     * abc.com, its sign-in subject; the flagged entry satisfies the needsLogin status check, so the guidance sentence is prepended. Dropping the prepend (or the
+     * state read) would return the message unchanged and the leading-guidance assertion below would fail. The underlying error must remain identifiable at the
+     * end of the message.
      */
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
 
     const message = withSignInGuidance("Failed to start stream.", "abc", "ABC");
 
@@ -266,30 +266,30 @@ describe("withSignInGuidance", () => {
       "Failed to start stream.");
   });
 
-  test("returns the message unchanged when the domain is verified", () => {
+  test("returns the message unchanged when the site is verified", () => {
 
     // Traced path: the needsLogin status comparison - a verified entry must not trigger guidance.
-    markDomainAuth("abc.com");
+    markSignInVerified({ domain: "abc.com", kind: "site" });
 
     assert.equal(withSignInGuidance("Failed to start stream.", "abc", "ABC"), "Failed to start stream.");
   });
 
-  test("returns the message unchanged when the domain has no auth state", () => {
+  test("returns the message unchanged when the site has no sign-in state", () => {
 
     assert.equal(withSignInGuidance("Failed to start stream.", "abc", "ABC"), "Failed to start stream.");
   });
 
   test("returns the message unchanged for ad-hoc URL streams with no channel identity", () => {
 
-    // Traced path: the falsy channelKey early return - ad-hoc /play streams pass undefined and must never consult domain auth.
+    // Traced path: the falsy channelKey early return - ad-hoc /play streams pass undefined and must never consult sign-in state.
     assert.equal(withSignInGuidance("Failed to start stream.", undefined, "Example"), "Failed to start stream.");
     assert.equal(withSignInGuidance("Failed to start stream.", null, "Example"), "Failed to start stream.");
   });
 
-  test("returns the message unchanged when the channel key cannot resolve to a domain (empty-domain guard)", () => {
+  test("returns the message unchanged when the channel key resolves to no channel (no-subject guard)", () => {
 
-    /* Traced path: getAuthDomainForChannel returns an empty string for an unknown key, and the empty-domain guard must short-circuit before the state read - an
-     * unguarded lookup against "" could match a malformed entry and mislabel an unrelated failure.
+    /* Traced path: getSourceSignInSubject answers null for a key no channel holds, and the guard returns the message before any state read, which would have
+     * no subject to read.
      */
     assert.equal(withSignInGuidance("Failed to start stream.", "definitely-not-a-channel-key", "Example"), "Failed to start stream.");
   });

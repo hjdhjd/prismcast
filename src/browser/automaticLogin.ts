@@ -9,9 +9,8 @@ import type { Nullable, ServiceAsk, SignIn, SignInSteps } from "../types/index.t
 import { askOf, landedPageOf } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   isSavedLoginApprovalOn, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { endLoginAttempt, endLoginAttemptTooSlow, getDomainAuthState, getLoginAttemptSlowTries, isHealthStateLoaded, isLoginAttemptStanding, recordLoginAttempt,
+import { endLoginAttempt, endLoginAttemptTooSlow, getLoginAttemptSlowTries, getSignInState, isHealthStateLoaded, isLoginAttemptStanding, recordLoginAttempt,
   subscribeToHealth } from "../config/health.ts";
-import { getSignIn, getSignInsForStateKey } from "../providers/index.ts";
 import { isBackgroundPageHeld, requestAutomaticLoginCheck, withBackgroundPage } from "./precaching.ts";
 import { isDomainStreaming, isSignInInUse } from "./channelSelection.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
@@ -20,6 +19,7 @@ import type { LoginAttemptStop } from "../config/health.ts";
 import { askChromeForSavedLogin } from "./savedLogin.ts";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { getAllStreams } from "../streaming/registry.ts";
+import { getSignIn } from "../providers/index.ts";
 import { isAutomaticLoginEnabled } from "../config/services.ts";
 import { isPageWaitError } from "./pageWait.ts";
 import { loadDocument } from "./navigation.ts";
@@ -31,7 +31,7 @@ import { startOverlayHandling } from "./consent.ts";
 /* A service whose login lapses while its automatic login is on gets one background login attempt, on a page of its own opened through the shared page helper
  * in precaching.ts, after health.json holds the attempt's record. Automatic login is off for every service by default, and only a service whose sign-in record
  * declares a route offers it. The record is the attempt limit: recordLoginAttempt writes it inside the page before any site loads, a standing record drops every
- * later attempt on the domain, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit,
+ * later attempt on the sign-in, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit,
  * save that a relaunch or a gone browser after the password submit ends the attempt submitted, so its login check follows while the record still bars a second
  * submit.
  *
@@ -48,11 +48,11 @@ import { startOverlayHandling } from "./consent.ts";
  * the slow tries its attempt record held as the attempt began. How each lifecycle event moves a slot:
  *
  * - A needs-login mark from the health store, which every login wall a tune, a guide read or a session renewal meets already raises, reaches the trigger, which
- *   asks for an attempt on the mark's domain. Each sign-in record whose state key it is, that declares a route, has automatic login on and holds no slot is
- *   armed a few seconds out, so the page that raised the mark has closed. A mark from a page that asks a person for something besides a login arms nothing, and
- *   a mark on a record whose slot stands arms nothing more.
+ *   asks for an attempt on the mark's sign-in record. The record, when it declares a route, has automatic login on and holds no slot, is armed a few seconds
+ *   out, so the page that raised the mark has closed. A mark on a site arms nothing, since only a record has a route, a mark from a page that asks a person for
+ *   something besides a login arms nothing, and a mark on a record whose slot stands arms nothing more.
  * - A fire reads its gates in a fixed order, synchronously, with no await before the helper acquires the browser: a shutdown, no browser, the setting off, a
- *   service not in use, a health store whose load could not read health.json, a domain not needing a login or asking for something else, a standing
+ *   service not in use, a health store whose load could not read health.json, a sign-in not needing a login or asking for something else, a standing
  *   record, a route that asks Chrome while the running Chrome lacks its one-time approval, and a login on screen each drop the slot, so no blank tab opens when
  *   no record could land. A too-slow record is no standing record, so its fire goes on and reads the slow tries the record holds. A capture impairment, a
  *   stream on the service and another page of the service each re-arm the slot after the re-arm delay.
@@ -77,7 +77,7 @@ import { startOverlayHandling } from "./consent.ts";
  *   it would with no attempt running.
  * - A browser relaunch, for any cause, kills the attempt's page, which ends the attempt with no end written, failed before the password submit and submitted
  *   after it, its login check following; the record stands however the attempt ends, so the relaunched browser never repeats the attempt.
- * - A slot armed for the next try after a too-slow end clears through the fire's own gates: a confirmed login check or a verified reading marks the domain
+ * - A slot armed for the next try after a too-slow end clears through the fire's own gates: a confirmed login check or a verified reading marks the sign-in
  *   verified and lifts the record, and a dismissal clears the flag, so the fire drops at its needs-login gate until the next lapse's mark; the setting turned
  *   off and a login on screen drop it with the record and its count kept; and a try that ends any other way arms nothing. A mark while the slot stands arms
  *   nothing, so from SLOW_TRIES_IN_A_ROW slow tries on the tries stay SLOW_ALERT_RETRY_DELAY_MS apart, until the slow end that reaches SLOW_TRIES_CEILING
@@ -192,7 +192,7 @@ export interface LoginPageReading {
 /* AutomaticLoginDeps is the surface the attempt composes on: the shared page helper's own members, the clock among them, every gate a fire reads before it opens a
  * page, the health store's record verbs and readers, the sign-in state writer a stop on an ask page records its verdict through, the login page override the
  * start page resolves through, the start page's load, the click, the ask of Chrome for a saved login, the check and the cookie carry a submitted login asks
- * for, and the registry's sign-in record lookups, by state key for a mark's domain and by id for the check's answer. It is injected as a default parameter
+ * for, and the registry's sign-in record lookup by id, for a mark's record and for the check's answer. It is injected as a default parameter
  * threaded through the module's functions, so a test drives an attempt on a virtual clock with stub gates, a stub page and a double of the ask, while
  * production uses defaultAutomaticLoginDeps, built from the functions this module imports.
  */
@@ -204,10 +204,9 @@ export interface AutomaticLoginDeps extends BackgroundPageDeps {
   readonly endLoginAttemptTooSlow: typeof endLoginAttemptTooSlow;
   readonly getAllStreams: typeof getAllStreams;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
-  readonly getDomainAuthState: typeof getDomainAuthState;
   readonly getLoginAttemptSlowTries: typeof getLoginAttemptSlowTries;
   readonly getSignIn: typeof getSignIn;
-  readonly getSignInsForStateKey: typeof getSignInsForStateKey;
+  readonly getSignInState: typeof getSignInState;
   readonly isAutomaticLoginEnabled: typeof isAutomaticLoginEnabled;
   readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly isBrowserConnected: typeof isBrowserConnected;
@@ -237,10 +236,9 @@ export const defaultAutomaticLoginDeps: AutomaticLoginDeps = {
   getAllStreams,
   getCaptureImpairment,
   getCurrentBrowser,
-  getDomainAuthState,
   getLoginAttemptSlowTries,
   getSignIn,
-  getSignInsForStateKey,
+  getSignInState,
   isAutomaticLoginEnabled,
   isBackgroundPageHeld,
   isBrowserConnected,
@@ -457,9 +455,9 @@ function armSlot(signIn: SignIn, delayMs: number, deps: AutomaticLoginDeps): voi
 }
 
 /**
- * Installs the trigger: subscribes to the health store and asks for an attempt on the domain of each needs-login mark, and of no other event. The handler runs
- * inside the emit of the tune, the guide read or the renewal that raised the mark, so a throw from the request is contained here with one warning and never
- * fails the work whose mark woke it. Called once by the composition root (app.ts), so no site that raises a mark learns of the automatic login.
+ * Installs the trigger: subscribes to the health store and asks for an attempt on the sign-in record of each needs-login mark on one, and of no other event. The handler
+ * runs inside the emit of the tune, the guide read or the renewal that raised the mark, so a throw from the request is contained here with one warning and never fails
+ * the work whose mark woke it. Called once by the composition root (app.ts), so no site that raises a mark learns of the automatic login.
  * @param deps - The injected dependencies the requests run with; defaults to defaultAutomaticLoginDeps.
  * @returns The unsubscribe function.
  */
@@ -467,14 +465,15 @@ export function installAutomaticLoginTrigger(deps: AutomaticLoginDeps = defaultA
 
   return subscribeToHealth((event): void => {
 
-    if(event.status !== "needsLogin") {
+    // Only a sign-in record declares a route an attempt could take, so a mark on a site asks for nothing.
+    if((event.status !== "needsLogin") || (event.subject?.kind !== "signIn")) {
 
       return;
     }
 
     try {
 
-      requestAutomaticLogin(event.domain, deps);
+      requestAutomaticLogin(event.subject.id, deps);
     } catch(error) {
 
       LOG.warn("The automatic login trigger failed: %s.", formatError(error));
@@ -483,36 +482,32 @@ export function installAutomaticLoginTrigger(deps: AutomaticLoginDeps = defaultA
 }
 
 /**
- * Asks for an automatic login on an auth domain that needs one: arms, a few seconds out, each sign-in record whose state key is the domain that declares a
- * route, has automatic login on and holds no slot, in the registry's order, so a repeat mark arms nothing more. A mark raised by a page asking a person for
- * something besides a login arms nothing, since no attempt could finish that page. Returns at once during a graceful shutdown. Everything else is read again
- * when the attempt fires.
- * @param domain - The auth domain the needs-login mark names.
+ * Asks for an automatic login on a sign-in record that needs one: arms it a few seconds out when it declares a route, has automatic login on and holds no slot,
+ * so a repeat mark arms nothing more. A mark raised by a page asking a person for something besides a login arms nothing, since no attempt could finish that
+ * page, and neither does an id no record holds. Returns at once during a graceful shutdown. Everything else is read again when the attempt fires.
+ * @param id - The id of the sign-in record the needs-login mark names.
  * @param deps - The injected dependencies; defaults to defaultAutomaticLoginDeps.
  */
-export function requestAutomaticLogin(domain: string, deps: AutomaticLoginDeps = defaultAutomaticLoginDeps): void {
+export function requestAutomaticLogin(id: string, deps: AutomaticLoginDeps = defaultAutomaticLoginDeps): void {
 
   // A mark is usually raised by a stream's tune, so this runs as no stream's work, and the lines it logs carry no stream's ID.
   runOutsideStreamContext(() => {
 
-    if(deps.isGracefulShutdown() || (deps.getDomainAuthState(domain)?.ask !== undefined)) {
+    const signIn = deps.getSignIn(id);
+
+    if(deps.isGracefulShutdown() || !signIn || (deps.getSignInState({ id, kind: "signIn" })?.ask !== undefined)) {
 
       return;
     }
 
-    for(const signIn of deps.getSignInsForStateKey(domain)) {
+    if((signIn.route === undefined) || !deps.isAutomaticLoginEnabled(id) || slots.has(id)) {
 
-      const { id, name, route } = signIn;
-
-      if((route === undefined) || !deps.isAutomaticLoginEnabled(id) || slots.has(id)) {
-
-        continue;
-      }
-
-      armSlot(signIn, ARM_DELAY_MS, deps);
-
-      LOG.debug("browser:automaticLogin", "Arming an automatic login of %s in %ds after its login lapsed.", name, ARM_DELAY_MS / 1000);
+      return;
     }
+
+    armSlot(signIn, ARM_DELAY_MS, deps);
+
+    LOG.debug("browser:automaticLogin", "Arming an automatic login of %s in %ds after its login lapsed.", signIn.name, ARM_DELAY_MS / 1000);
   });
 }
 
@@ -570,7 +565,7 @@ export function noteAutomaticLoginCheck(check: LoginCheck, deps: AutomaticLoginD
 
   const signIn = deps.getSignIn(check.service);
 
-  if(!signIn || !deps.endLoginAttempt(signIn.stateKey, "unrecognized")) {
+  if(!signIn || !deps.endLoginAttempt(signIn, "unrecognized")) {
 
     return;
   }
@@ -607,7 +602,7 @@ export function isAutomaticLoginTooSlow(signIn: SignIn, deps: AutomaticLoginDeps
   const slot = slots.get(signIn.id);
   const running = (slot?.kind === "running") ? slot.slowTries : 0;
 
-  return Math.max(running, deps.getLoginAttemptSlowTries(signIn.stateKey)) >= SLOW_TRIES_IN_A_ROW;
+  return Math.max(running, deps.getLoginAttemptSlowTries(signIn)) >= SLOW_TRIES_IN_A_ROW;
 }
 
 /**
@@ -619,7 +614,7 @@ export function isAutomaticLoginTooSlow(signIn: SignIn, deps: AutomaticLoginDeps
  */
 async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<void> {
 
-  const { id, name, route, startPage, stateKey } = signIn;
+  const { id, name, route, startPage } = signIn;
 
   // A fire finds its own record in the slot, because every write that replaces an armed record disposes that record's timer first.
   if(slots.get(id)?.kind !== "armed") {
@@ -679,16 +674,16 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
     return;
   }
 
-  const entry = deps.getDomainAuthState(stateKey);
+  const entry = deps.getSignInState({ id, kind: "signIn" });
 
   if((entry?.status !== "needsLogin") || (entry.ask !== undefined)) {
 
-    drop("its domain does not read as needing a login a password can finish");
+    drop("its sign-in does not read as needing a login a password can finish");
 
     return;
   }
 
-  if(deps.isLoginAttemptStanding(stateKey)) {
+  if(deps.isLoginAttemptStanding(signIn)) {
 
     drop("the record of an earlier attempt stands until a login check confirms a login");
 
@@ -696,7 +691,7 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
   }
 
   // A record that let the fire through is none or a too-slow one, whose slow tries in a row the attempt carries on its running slot and its settle counts on.
-  const slowTries = deps.getLoginAttemptSlowTries(stateKey);
+  const slowTries = deps.getLoginAttemptSlowTries(signIn);
 
   // The running Chrome was launched without the one-time approval, so an ask of Chrome on its page would be refused, and the attempt would spend its record for
   // nothing. The next quiet restart seeds the approval while the setting asks for it.
@@ -721,8 +716,8 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
     return;
   }
 
-  // A stream's page is matched to the record by the registrable domain of its address, so this gate reads the record's state key.
-  if(isDomainStreaming(signIn.stateKey, deps)) {
+  // A stream's page is matched to the record by the registrable domain of its address, so this gate reads the record's domain.
+  if(isDomainStreaming(signIn.domain, deps)) {
 
     rearm("a stream on it holds its site open");
 
@@ -811,16 +806,16 @@ function settleAttempt(signIn: SignIn, outcome: AttemptOutcome, slowTries: numbe
 
     case "ended": {
 
-      deps.endLoginAttempt(signIn.stateKey, outcome.stop);
+      deps.endLoginAttempt(signIn, outcome.stop);
 
       /* A page asking a person for something besides a login is a reading of the sign-in's state: the login waits on what the page asked for, so the verdict
-       * marks the state key needing login with that ask, whatever the entry holds at the stop, a verified mark or a dismissal taken during the attempt included.
+       * marks the sign-in needing login with that ask, whatever the entry holds at the stop, a verified mark or a dismissal taken during the attempt included.
        * The mark's event reaches the trigger, which arms nothing for an entry carrying an ask, and the login alert, which words the row as a login the person
        * has to finish.
        */
       if(outcome.ask !== undefined) {
 
-        deps.recordSignInVerdict(signIn.stateKey, { ask: outcome.ask, verdict: "loggedOut" });
+        deps.recordSignInVerdict({ id: signIn.id, kind: "signIn" }, { ask: outcome.ask, verdict: "loggedOut" });
       }
 
       warnStop(signIn, outcome.evidence);
@@ -863,7 +858,7 @@ function settleAttempt(signIn: SignIn, outcome: AttemptOutcome, slowTries: numbe
       // The slow end that reaches the ceiling ends the series in the stop stayedSlow in place of a too-slow end. It reads at or past the ceiling rather than at it
       // alone, so a record carrying a count past it, as health.json can hold, stops at its next slow end.
       const reachedCeiling = count >= SLOW_TRIES_CEILING;
-      const written = reachedCeiling ? deps.endLoginAttempt(signIn.stateKey, "stayedSlow") : deps.endLoginAttemptTooSlow(signIn.stateKey, count);
+      const written = reachedCeiling ? deps.endLoginAttempt(signIn, "stayedSlow") : deps.endLoginAttemptTooSlow(signIn, count);
 
       tookSlowEnd = written;
 
@@ -1028,7 +1023,7 @@ async function attemptLogin({ loginPage, page, progress, signIn, signal }: Attem
 
   try {
 
-    if(!(await deps.recordLoginAttempt(signIn.stateKey))) {
+    if(!(await deps.recordLoginAttempt(signIn))) {
 
       return { kind: "unrecorded" };
     }

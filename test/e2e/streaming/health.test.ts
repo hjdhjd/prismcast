@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.test.ts: Integration coverage for the source health and domain auth state. Health is recorded via fire-and-forget calls (markSourcePlayed /
- * markSourceFailed / markDomainAuth) that update an in-memory map and trigger a debounced flush to disk. The state hydrates from disk at startup via
+ * health.test.ts: Integration coverage for the source health and sign-in state. Health is recorded via fire-and-forget calls (markSourcePlayed /
+ * markSourceFailed / markSignInVerified) that update an in-memory map and trigger a debounced flush to disk. The state hydrates from disk at startup via
  * loadHealthState (called by initializePersistence). This suite verifies the round-trip: mark, wait for flush, simulate restart, verify state hydrates.
  *
  * The 1481f0b fix (stale SSE updates after tab reload) is the structural concern: hydration must reflect the actual disk state, not stale module-state from
@@ -10,12 +10,12 @@
  */
 import { createIntegrationContext, initializePersistence, waitForHealthFlush } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getDomainAuthState, getHealthSnapshot, loadHealthState, markDomainAuth, markSourceFailed, markSourcePlayed,
+import { getHealthSnapshot, getSignInState, loadHealthState, markSignInVerified, markSourceFailed, markSourcePlayed,
   readChannelTune } from "../../../src/config/health.ts";
 import type { MarkedTune } from "../../../src/config/health.ts";
 import assert from "node:assert/strict";
 
-// The source the rows tune, as a tune of it names it.
+// The source the rows tune, as a tune of it names it, on a channel website, whose play verifies no sign-in.
 const ABC: MarkedTune = { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" };
 
 /**
@@ -40,7 +40,7 @@ describe("channel health state", () => {
 
     const before = Date.now();
 
-    markSourcePlayed("abc", ABC);
+    markSourcePlayed("abc", ABC, null);
 
     const after = Date.now();
 
@@ -60,7 +60,7 @@ describe("channel health state", () => {
 
     await initializePersistence(ctx);
 
-    markSourcePlayed("abc", ABC);
+    markSourcePlayed("abc", ABC, null);
     markSourceFailed("abc", ABC, "failed");
 
     const health = abcTune();
@@ -68,38 +68,40 @@ describe("channel health state", () => {
     assert.equal(health?.status, "failed", "later failure overrides prior success");
   });
 
-  test("markDomainAuth records a verified entry visible via getDomainAuthState", async () => {
+  test("markSignInVerified records a verified entry visible via getSignInState", async () => {
 
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    markDomainAuth("hulu.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
-    assert.equal(getDomainAuthState("hulu.com")?.status, "verified", "domain auth entry should be recorded as verified");
+    assert.equal(getSignInState({ id: "hulu", kind: "signIn" })?.status, "verified", "the sign-in's entry should be recorded as verified");
   });
 
   test("getHealthSnapshot returns the full in-memory state shape", async () => {
 
-    /* The snapshot is what SSE handlers serialize when a client connects. Its shape must include sources and domains; the per-key counts should match the
-     * marks we issued.
+    /* The snapshot is what SSE handlers serialize when a client connects. Its shape must include sources, sign-ins and sites, and its maps hold each source we
+     * played under its key and the sign-in we marked under its id.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    markSourcePlayed("abc", ABC);
-    markSourcePlayed("nbc", { channel: { url: "https://nbc.com/live" }, domain: "nbc.com", source: "nbc" });
-    markDomainAuth("hulu.com");
+    markSourcePlayed("abc", ABC, null);
+    markSourcePlayed("nbc", { channel: { url: "https://nbc.com/live" }, domain: "nbc.com", source: "nbc" }, null);
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
     const snapshot = getHealthSnapshot();
 
     assert.ok("sources" in snapshot, "snapshot has sources field");
-    assert.ok("domains" in snapshot, "snapshot has domains field");
+    assert.ok("signIns" in snapshot, "snapshot has signIns field");
+    assert.ok("sites" in snapshot, "snapshot has sites field");
 
-    // The marks above should be reflected; we don't assert the exact key shape because that's an internal serialization detail.
-    assert.ok(Object.keys(snapshot.sources).length >= 2, "at least 2 source entries in snapshot");
-    assert.ok(Object.keys(snapshot.domains).length >= 1, "at least 1 domain entry in snapshot");
+    // The marks above are reflected: each source we played under its key, and the sign-in we marked under its id.
+    assert.ok(Object.hasOwn(snapshot.sources, "abc"), "the snapshot holds the played source abc under its key");
+    assert.ok(Object.hasOwn(snapshot.sources, "nbc"), "the snapshot holds the played source nbc under its key");
+    assert.ok(Object.hasOwn(snapshot.signIns, "hulu"), "the snapshot holds the marked sign-in under its id");
   });
 
   test("health state persists across a load cycle (save -> simulated restart -> load)", async () => {
@@ -111,8 +113,8 @@ describe("channel health state", () => {
 
     await initializePersistence(ctx);
 
-    markSourcePlayed("abc", ABC);
-    markDomainAuth("abc.com");
+    markSourcePlayed("abc", ABC, null);
+    markSignInVerified({ domain: "abc.com", kind: "site" });
 
     await waitForHealthFlush();
 
@@ -124,6 +126,6 @@ describe("channel health state", () => {
     assert.ok(health, "the source's result should hydrate from disk");
     assert.equal(health.status, "success", "status preserved across reload");
 
-    assert.equal(getDomainAuthState("abc.com")?.status, "verified", "domain auth should hydrate from disk");
+    assert.equal(getSignInState({ domain: "abc.com", kind: "site" })?.status, "verified", "the site's sign-in state should hydrate from disk");
   });
 });

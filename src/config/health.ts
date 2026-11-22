@@ -1,16 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.ts: Source health, domain authentication, and delivered-size state persistence for PrismCast.
+ * health.ts: Source health, sign-in state, and delivered-size state persistence for PrismCast.
  */
 import { DELTA_ELIGIBLE_BINDING_KEYS, SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
-import { LOG, isPlainObject, runOutsideStreamContext } from "../utils/index.ts";
-import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk } from "../types/index.ts";
+import { LOG, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk, SignIn, SignInSubject } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
+import { getSignInForDomain } from "../providers/index.ts";
 import { migrateStoredProfileName } from "./sites.ts";
 import { tuningOf } from "./channelIdentity.ts";
 
@@ -41,25 +42,26 @@ import { tuningOf } from "./channelIdentity.ts";
  *    Downgrade note: an older binary reading a v5 health file finds no channel records, reads every channel as never tuned, and writes the file back without the
  *    per-source results, so the tunes after an upgrade record them again.
  *
- * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
- *    on any channel from a domain other than a channel website, which plays previews to a viewer who is not signed in, a validated channel discovery for the
- *    domain's service, a session renewal that finds the login live, or a reading of a site's own page, or of the page of a discovery whose channels the
- *    provider's validator rejects, that finds it signed in turns the entire domain green. Needs-sign-in is proven by inspection: a tune that fails, a discovery
- *    that returns zero channels, a discovery whose channels the validator rejects, a session renewal that finds no session and an automatic login that stops on
- *    a page asking a person for something besides a login each read the page they landed on while it is still open, and only a confirmed reading of the
- *    provider's login page, of the provider's own site holding no session, or of a rejected discovery's page showing it signed out where an entry already
- *    stands, sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would
- *    need. A needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on a person's own act, the user's dismissal
- *    of the service's login alert or the close of a site's login window when the reading of the site's page cannot tell, which removes it back to unknown, and on
- *    nothing else: a non-empty discovery that cannot prove paid access clears it only when its page reads signed in, because channels coming back without that
- *    proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for something besides a login carries that ask, and
- *    one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of the flag reads an entry as a login whatever it carries,
- *    and the login alert's words read the ask.
+ * 2. Sign-in state - a tri-state per sign-in subject: verified (green), needs-sign-in (red), or unknown (no entry). A subject is a sign-in record, whose state is
+ *    kept under its id, or a site no record holds, whose state is kept under its registrable domain, and services.ts resolves which one an address belongs to.
+ *    Verified is proven by success: one successful tune of a source that is not on a channel website, which plays previews to a viewer who is not signed in, a
+ *    validated channel discovery for the record's service, a session renewal that finds the login live, or a reading of a site's own page, or of the page of a
+ *    discovery whose channels the provider's validator rejects, that finds it signed in turns the whole subject green. Needs-sign-in is proven by inspection: a
+ *    tune that fails, a discovery that returns zero channels, a discovery whose channels the validator rejects, a session renewal that finds no session and an
+ *    automatic login that stops on a page asking a person for something besides a login each read the page they landed on while it is still open, and only a
+ *    confirmed reading of the provider's login page, of the provider's own site holding no session, or of a rejected discovery's page showing it signed out
+ *    where an entry already stands, sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a
+ *    heuristic-first design would need. A needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on a person's
+ *    own act, the user's dismissal of the service's login alert or the close of a site's login window when the reading of the site's page cannot tell, which
+ *    removes it back to unknown, and on nothing else: a non-empty discovery that cannot prove paid access clears it only when its page reads signed in, because
+ *    channels coming back without that proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for
+ *    something besides a login carries that ask, and one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of
+ *    the flag reads an entry as a login whatever it carries, and the login alert's words read the ask.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
- *    would just hide the problem it exists to surface. Boundedness survives the exemption because entries are keyed by the finite provider/domain set and every
- *    needs-sign-in entry is removed on the verified overwrite or the user's dismissal.
+ *    would just hide the problem it exists to surface. Boundedness survives the exemption because entries are keyed by the finite set of sign-in records and sites,
+ *    and every needs-sign-in entry is removed on the verified overwrite or the user's dismissal. The TTL reaches a record's state and a site's alike.
  *
  *    Downgrade note: an older binary performing a forward-compatible read of a v2 health file treats every domain entry (including needs-sign-in) as a truthy verified
  *    value and renders it green. The state is advisory and self-heals on the next mark or load, so this is accepted rather than defended against.
@@ -75,13 +77,14 @@ import { tuningOf } from "./channelIdentity.ts";
  *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
  *    streams learn them again.
  *
- * 4. Automatic login attempts - one record per auth domain, written by recordLoginAttempt so a password is never submitted without a durable trace of the
+ * 4. Automatic login attempts - one record per sign-in record, written by recordLoginAttempt so a password is never submitted without a durable trace of the
  *    attempt. A record stands until a confirmed login check lifts it, because only that check proves a login worked, and nothing else reaches it:
- *    the marks replace a domain's entry whole, the dismissal of a login alert and the prune delete it and the TTL expires it, so the records live in a map of
- *    their own, which none of those touch. The map is keyed by the auth domain of the account the password goes to, the key the domain entries use, carries no
- *    timestamp, and emits no health event. A record is written at once on the store's queue rather than at the debounce, so a crash cannot outrun it. Its end
- *    says how the attempt ended: unfinished as the record is written, or the stop that took its place when the attempt could not finish the login, which reaches
- *    health.json with the debounce, since the record it ends is already there. Every stop waits for a confirmed login check as unfinished does.
+ *    the marks replace a sign-in's state whole, the dismissal of a login alert and the prune delete it and the TTL expires it, so the records live in a map of
+ *    their own, which none of those touch. The map is keyed by the id of the sign-in record whose account the password goes to, the key that record's state is
+ *    kept under, since only a record has an attempt, carries no timestamp, and emits no health event. A record is written at once on the store's queue rather
+ *    than at the debounce, so a crash cannot outrun it. Its end says how the attempt ended: unfinished as the record is written, or the stop that took its place
+ *    when the attempt could not finish the login, which reaches health.json with the debounce, since the record it ends is already there. Every stop waits for a
+ *    confirmed login check as unfinished does.
  *
  *    A too-slow end, written in unfinished's place when the attempt's login page was too slow to load before any password went in, is the one end that leaves
  *    the way open: the next attempt records a plain unfinished record over it, and it carries the slow tries in a row, which no other end holds, so any other
@@ -92,10 +95,17 @@ import { tuningOf } from "./channelIdentity.ts";
  *    knows the map but not a stop loads a stopped record as unfinished, so the record still stands, and one that knows the map but not a too-slow end loads such
  *    a record as unfinished, so it stands until a confirmed login check.
  *
- * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired and malformed
- * results and domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the
- * write chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single key they touch.
- * Nothing is written after a load that could not read health.json, so a file the process could not read is never replaced by the defaults that load answered.
+ *    Downgrade note, for this section and section 2: an older binary reading a v8 health file finds neither the signIns map nor the sites map, so it loads no sign-in
+ *    state and no attempt record, each service reading unknown and no record standing. Its write drops the signIns and sites maps under stamp 8, and the next upgrade,
+ *    reading a file stamped 8, runs no schema step and reads neither the domains map nor the loginAttempts map that binary wrote.
+ *
+ * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. In the file a sign-in
+ * record holds one entry under its id in the signIns map, its state and its attempt record, and a site one entry under its domain in the sites map, its state:
+ * the write composes each entry from the maps in memory, which keep each lifetime apart, with only the fields it holds, and the load splits it again. Expired
+ * and malformed results and sign-in states are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired
+ * entries at the write chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single
+ * key they touch. Nothing is written after a load that could not read health.json, so a file the process could not read is never replaced by the defaults that
+ * load answered.
  */
 
 // Types.
@@ -133,14 +143,14 @@ export interface SourceBandReading {
 type SourceBinding = Pick<ResolvedChannel, "channelSelector" | "profile" | "url">;
 
 /**
- * What a source's entry is read and written under: the source's channel, whose binding tuningOf composes, and its auth domain.
+ * What a source's entry is read and written under: the source's channel, whose binding tuningOf composes, and the registrable domain of its URL.
  */
 export interface SourceRead {
 
   // The source's channel as a tune of it resolves it, a request's profile override in place for a write the override's tune makes.
   readonly channel: SourceBinding;
 
-  // The source's auth domain.
+  // The registrable domain of the source's URL.
   readonly domain: string;
 }
 
@@ -173,22 +183,22 @@ export interface SourceDelivery {
 export type EstablishedDelivery = { readonly mode: "capture" } | (Omit<SourceDelivery, "at" | "mode"> & { readonly mode: "native" });
 
 /**
- * A domain's authentication state entry. status is "verified" when success evidence exists within the TTL window, or "needsLogin" when a confirmed provider auth
- * wall was observed and a person must sign in; the unknown state is represented by the absence of an entry. timestamp is the Unix millisecond instant the success
+ * A sign-in subject's state entry. status is "verified" when success evidence exists within the TTL window, or "needsLogin" when a confirmed provider auth wall
+ * was observed and a person must sign in; the unknown state is represented by the absence of an entry. timestamp is the Unix millisecond instant the success
  * evidence was recorded (verified) or the wall was detected (needsLogin). ask names what the page that raised a needsLogin entry asks a person for besides a login;
  * it is absent on an entry raised by a login page, and a verified entry never carries one, so an entry with no ask is a login.
  */
-export type DomainAuthEntry = { ask?: ServiceAsk; status: "needsLogin"; timestamp: number } | { ask?: never; status: "verified"; timestamp: number };
+export type SignInStateEntry = { ask?: ServiceAsk; status: "needsLogin"; timestamp: number } | { ask?: never; status: "verified"; timestamp: number };
 
 /**
- * What a result names: the channel the attempt tuned the source as, its auth domain, and the source.
+ * What a result names: the channel the attempt tuned the source as, the registrable domain of its URL, and the source.
  */
 export interface MarkedTune {
 
   // The source's channel as the attempt tuned it, a request's profile override in place, whose binding the result is recorded under.
   channel: SourceBinding;
 
-  // The auth domain of the source tuned, which the entry is kept under and a play may verify.
+  // The registrable domain of the source's URL, which the entry is kept under.
   domain: string;
 
   // The key of the source tuned, which the result describes.
@@ -215,7 +225,7 @@ interface SourceHealthEntry {
   // How the source's last establishment under the binding and domain delivered, absent until one has.
   delivery?: SourceDelivery;
 
-  // The auth domain the entry was recorded under.
+  // The registrable domain of the source's URL the entry was recorded under.
   domain: string;
 
   // The source's recent results, oldest first, at most SOURCE_RESULT_HISTORY of them and at most one excused, empty for an entry holding a delivery alone.
@@ -224,8 +234,8 @@ interface SourceHealthEntry {
 
 interface DeliveredSizeEntry {
 
-  // The domain the sizes were learned on. A source whose URL moves to another domain delivers from another service, so its records are replaced rather than
-  // carried across.
+  // The registrable domain of the source's URL the sizes were learned on. A source whose URL moves to another domain delivers from another service, so its
+  // records are replaced rather than carried across.
   domain: string;
 
   // One record per recent healthy stream, oldest first.
@@ -268,17 +278,23 @@ interface LoginAttemptEntry {
   slowTries?: number;
 }
 
+// A sign-in record's entry in health.json: its state and its automatic login attempt record, each absent while the record holds none.
+interface SignInContainer {
+
+  attempt?: LoginAttemptEntry;
+  state?: SignInStateEntry;
+}
+
+// A site's entry in health.json: its state, absent while the site holds none.
+interface SiteContainer {
+
+  state?: SignInStateEntry;
+}
+
 interface HealthState {
 
   // The delivered-size records, keyed by source key. They carry no timestamp, so no TTL reaches them.
   deliveredSizes: Record<string, DeliveredSizeEntry>;
-
-  // Domain auth entries carry a status and a timestamp, and a needs-sign-in entry the ask of the page that raised it when that page asked for something besides a
-  // login. The unknown state is the absence of an entry.
-  domains: Record<string, DomainAuthEntry>;
-
-  // The automatic login attempt records, keyed by auth domain. They carry no timestamp, so no TTL reaches them.
-  loginAttempts: Record<string, LoginAttemptEntry>;
 
   // Audit trail of schema migrations applied to this file. Managed by the file store framework's migration runner.
   migrationsApplied: string[];
@@ -286,31 +302,40 @@ interface HealthState {
   // Schema version. Managed by the file store framework's migration runner. Files predating this field are treated as version 1.
   schemaVersion: number;
 
+  // Each sign-in record's entry, keyed by its id. A state carries a status and a timestamp, and a needs-sign-in state the ask of the page that raised it when that
+  // page asked for something besides a login; the attempt record carries no timestamp, so no TTL reaches it.
+  signIns: Record<string, SignInContainer>;
+
+  // Each site's entry, keyed by its registrable domain, its state on the terms a sign-in record's takes.
+  sites: Record<string, SiteContainer>;
+
   // Each source's entry, keyed by source key.
   sources: Record<string, SourceHealthEntry>;
 }
 
-// The per-channel record map a file older than schema 5 holds, which the parser hands through for the schema steps to read and the schema 5 step converts.
-type LegacyHealthState = HealthState & { channels?: Record<string, unknown> };
+/* The maps a file older than schema 8 holds, which the parser hands through for the schema steps to read: the per-channel record map a file older than schema 5
+ * holds, which the schema 5 step converts, and the domain-keyed sign-in states and attempt records, which the schema 8 step files under each subject's entry.
+ */
+type LegacyHealthState = HealthState & { channels?: Record<string, unknown>; domains?: Record<string, unknown>; loginAttempts?: Record<string, unknown> };
 
 /**
- * Event payload emitted when a source's results or a domain's auth state change.
+ * Event payload emitted when a source's results or a sign-in subject's state change.
  */
 export interface HealthEvent {
 
   // The channel whose tune the result belongs to, or empty for a change no channel's tune made.
   channelKey: string;
 
-  // The domain whose auth state the change moved, or empty when it moved none.
-  domain: string;
-
   // The source whose state the change moved: the result it records, its band or results at a lapse, or its delivery or learned size. Absent for a change
-  // only a domain's auth state took.
+  // only a sign-in subject's state took.
   source?: string;
 
-  // What the change recorded: a tune's status for a result, a domain's for an auth change, and absent for a change of a source that records neither, a lapse,
-  // a delivery or a learned size.
+  // What the change recorded: a tune's status for a result, a subject's for a sign-in state change, and absent for a change of a source that records neither, a
+  // lapse, a delivery or a learned size.
   status?: HealthStatus | "needsLogin";
+
+  // The sign-in subject whose state the change moved, or null when it moved none.
+  subject: Nullable<SignInSubject>;
   timestamp: number;
 }
 
@@ -319,13 +344,17 @@ export interface HealthEvent {
  */
 export interface HealthSnapshot {
 
-  domains: Record<string, DomainAuthEntry>;
+  // Each sign-in record's state, keyed by its id.
+  signIns: Record<string, SignInStateEntry>;
 
-  // Each source's newest result, with the domain its entry is kept under.
-  sources: Record<string, { at: number; domain: string; outcome: SourceOutcome }>;
+  // Each site's state, keyed by its registrable domain.
+  sites: Record<string, SignInStateEntry>;
+
+  // Each source's newest result.
+  sources: Record<string, { at: number; outcome: SourceOutcome }>;
 }
 
-// Health event emitter. Fires on every domain auth or source result mutation so SSE clients receive real-time indicator updates.
+// Health event emitter. Fires on every sign-in state or source result mutation so SSE clients receive real-time indicator updates.
 const healthEmitter = new EventEmitter();
 
 // Each production subscriber holds one listener for the life of the process. We still lift the cap from Node's default of 10 to 100 as headroom for the test
@@ -365,33 +394,33 @@ const SOURCE_OUTCOMES: readonly SourceOutcome[] = [ "ended", "excused", "failed"
 // against one reading rather than against a clock that moves underneath the loop.
 const isHealthExpired = (timestamp: number, now: number): boolean => (now - timestamp) >= HEALTH_TTL;
 
-/* Returns true when a domain auth entry has aged out. Only verified entries expire - verification is aging evidence with a shelf life. Needs-sign-in entries are
+/* Returns true when a sign-in state has aged out. Only verified entries expire - verification is aging evidence with a shelf life. Needs-sign-in entries are
  * exempt: they describe a standing account condition that only new evidence (a login followed by success) or the user's dismissal resolves. This predicate
  * is the single expression of that status-aware TTL rule, shared by the load filter, the bulk prune, and the single-key read path. The instant is the caller's,
  * on the same terms as isHealthExpired.
  */
-const isDomainAuthExpired = (entry: DomainAuthEntry, now: number): boolean => (entry.status === "verified") && isHealthExpired(entry.timestamp, now);
+const isSignInStateExpired = (entry: SignInStateEntry, now: number): boolean => (entry.status === "verified") && isHealthExpired(entry.timestamp, now);
 
-/* Copies a domain auth entry for a reader, so no caller holds the store's own object. The single-key read and the snapshot share it, and it carries the ask by the
+/* Copies a sign-in state for a reader, so no caller holds the store's own object. The single-key read and the snapshot share it, and it carries the ask by the
  * key's presence rather than its value, so every reader sees an entry's ask key exactly as the store holds it and an entry without one reaches it with no ask key.
  */
-const copyDomainAuthEntry = (entry: DomainAuthEntry): DomainAuthEntry => ("ask" in entry) ? { ...entry } : { status: entry.status, timestamp: entry.timestamp };
+const copySignInState = (entry: SignInStateEntry): SignInStateEntry => ("ask" in entry) ? { ...entry } : { status: entry.status, timestamp: entry.timestamp };
 
-// Returns true when a value is a finite number, the only timestamp a domain auth entry can carry.
+// Returns true when a value is a finite number, the only timestamp a sign-in state can carry.
 const isTimestamp = (value: unknown): value is number => Number.isFinite(value);
 
 // Returns true when a value is an ask SERVICE_ASKS holds, the only ask a needs-sign-in entry can carry.
 const isServiceAsk = (value: unknown): value is ServiceAsk => (SERVICE_ASKS as readonly unknown[]).includes(value);
 
-/* Adopts a persisted domain auth value at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed. Bare numbers are the
+/* Adopts a persisted sign-in state at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed. Bare numbers are the
  * legacy timestamp form, whose presence meant verified. An object whose status is needsLogin or verified and whose timestamp is a finite number is copied to exactly
  * those fields, and a needsLogin entry's ask with them when SERVICE_ASKS holds it; anything else - a null, or a status the store never writes - is null. The v1 to
  * v2 schema migration converts whole files through this function, leaving out a value it answers null for, and the load path applies it per-value as well,
  * skipping such a value: an older binary performing a forward-compatible read of a v2 file writes bare numbers back into it without downgrading the schema
- * version, so the migration never re-runs for that file and tolerance has to live at the load boundary too. One converter, two call sites, one definition of the
- * legacy form.
+ * version, so the migration never re-runs for that file and tolerance has to live at the load boundary too, the schema 8 step passing each value through as
+ * read for it. One converter for the migration and the load, one definition of the legacy form.
  */
-const adoptDomainAuthValue = (value: unknown): Nullable<DomainAuthEntry> => {
+const adoptSignInState = (value: unknown): Nullable<SignInStateEntry> => {
 
   if(typeof value === "number") {
 
@@ -442,7 +471,7 @@ const movedLearnedSize = (before: readonly PixelSize[], after: readonly PixelSiz
 
 /* Adopts a persisted delivered-size entry at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed: a domain that is
  * not a string, or sizes that are not one to DELIVERED_SIZE_HISTORY delivered sizes. health.json is hand-editable, so the load keeps an entry it can trust and
- * drops one it cannot whole, the way it adopts domain values rather than passing them through.
+ * drops one it cannot whole, the way it adopts sign-in states rather than passing them through.
  */
 const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> => {
 
@@ -465,10 +494,10 @@ const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> =
 // Returns true when a value is an end LOGIN_ATTEMPT_ENDS holds.
 const isLoginAttemptEnd = (value: unknown): value is LoginAttemptEnd => (LOGIN_ATTEMPT_ENDS as readonly unknown[]).includes(value);
 
-/* Adopts a persisted login attempt record at the load boundary. A standing record's presence is what stops another attempt on its domain, so the load keeps
- * every key: a record whose end LOGIN_ATTEMPT_ENDS does not hold, or a value that is no record at all, adopts as unfinished rather than being dropped. A too-slow
- * record keeps its slow tries when they are a positive whole number and otherwise adopts the least a too-slow end carries, a single slow try, since it ended
- * slow at least once, and every other end adopts with no count.
+/* Adopts a persisted login attempt record at the load boundary. A standing record's presence is what stops another attempt on its sign-in, so the load keeps
+ * every record: one whose end LOGIN_ATTEMPT_ENDS does not hold, or a value that is no record at all, adopts as unfinished rather than being dropped, which is
+ * why the load hands it only a value a sign-in's entry holds and never an absent one. A too-slow record keeps its slow tries when they are a positive whole
+ * number and otherwise adopts the least a too-slow end carries, a single slow try, since it ended slow at least once, and every other end adopts with no count.
  */
 const adoptLoginAttemptEntry = (value: unknown): LoginAttemptEntry => {
 
@@ -575,8 +604,11 @@ const sameDelivery = (a: SourceDelivery | undefined, b: SourceDelivery): boolean
  */
 const sourceHealth = new Map<string, SourceHealthEntry>();
 
-// Domain authentication state. The unknown state is the absence of an entry; verified and needs-sign-in are entry-valued per DomainAuthEntry.
-const domainAuth = new Map<string, DomainAuthEntry>();
+// Each sign-in record's state, keyed by its id. The unknown state is the absence of an entry; verified and needs-sign-in are entry-valued per SignInStateEntry.
+const signInStates = new Map<string, SignInStateEntry>();
+
+// Each site's state, keyed by its registrable domain, on the terms a sign-in record's state takes.
+const siteStates = new Map<string, SignInStateEntry>();
 
 /* The delivered-size records, keyed by source key, so each source of a channel keeps its own: a fallback that plays records under its own key and leaves every
  * other source's records standing. A record made on another domain replaces the source's entry, and a read on another domain deletes it, so only the source's
@@ -584,8 +616,12 @@ const domainAuth = new Map<string, DomainAuthEntry>();
  */
 const deliveredSizes = new Map<string, DeliveredSizeEntry>();
 
-// The automatic login attempt records, keyed by auth domain. A record stands until a confirmed login check lifts it, whatever happens to the domain's entry.
+// The automatic login attempt records, keyed by sign-in record id. A record stands until a confirmed login check lifts it, whatever happens to the record's state.
 const loginAttempts = new Map<string, LoginAttemptEntry>();
+
+// The state map a subject's state is kept in, and its key there: a sign-in record's by its id, a site's by its domain.
+const statesOf = (subject: SignInSubject): readonly [Map<string, SignInStateEntry>, string] => (subject.kind === "signIn") ? [ signInStates, subject.id ] :
+  [ siteStates, subject.domain ];
 
 /* Each source's lapse one-shot, keyed by source key, armed at the next moment the source's band or results move with no write. A write arms its source's again,
  * the removal of a source's entry disposes it, and a load disposes every one before it reads.
@@ -616,7 +652,7 @@ let healthStateLoaded = false;
 
 /* The change version and the persisted version, which let an immediate write skip when nothing changed since the last write landed, and tell recordLoginAttempt
  * whether a landed write copied the maps at or after its record. The change version counts the changes the maps have taken: every arm of the debounce bumps it,
- * every result, delivery, domain auth change, delivered-size record, and lift or end of an attempt record arms one, an attempt record, written at once rather
+ * every result, delivery, sign-in state change, delivered-size record, and lift or end of an attempt record arms one, an attempt record, written at once rather
  * than armed, bumps it as an arm does, and the load bumps it too, because the load re-derives the file in memory. The prune and the read-path deletions arm
  * nothing, so they reach disk with the next write, each deleting an entry the next load or read deletes again. The persisted version is the change version the
  * last landed write read as it copied the maps, and null until a write has landed, so an immediate write made before any has landed reaches the load gate
@@ -634,12 +670,12 @@ let pendingWrite: Promise<boolean> = Promise.resolve(false);
 const isNewerResult = (result: SourceResult, than: SourceResult): boolean => (result.at > than.at) ||
   ((result.at === than.at) && ((writeOrder.get(result) ?? 0) > (writeOrder.get(than) ?? 0)));
 
-/* Drops every expired result and domain auth entry so the maps stay bounded for the life of the process. Without this they would only ever grow - read paths only
+/* Drops every expired result and sign-in state so the maps stay bounded for the life of the process. Without this they would only ever grow - read paths only
  * skip or delete the stale state of the single key they touch, never the untouched remainder, so a source tuned once and never revisited would linger forever. We
  * run this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
  * process that stops mutating still sheds its expired state. A source left with no result and no delivery drops whole, and one holding a delivery keeps it. The
  * delivered-size map and the login attempt map carry no timestamp, so the prune leaves them alone: the delivered sizes are bounded by their keys instead, and a
- * login attempt record stands until a confirmed login check lifts it.
+ * login attempt record stands until a confirmed login check lifts it. A record's state and a site's age alike, so the prune walks each state map.
  */
 const pruneExpiredEntries = (): void => {
 
@@ -650,11 +686,14 @@ const pruneExpiredEntries = (): void => {
     shedAgedResults(key, entry, now);
   }
 
-  for(const [ key, entry ] of domainAuth) {
+  for(const states of [ signInStates, siteStates ]) {
 
-    if(isDomainAuthExpired(entry, now)) {
+    for(const [ key, entry ] of states) {
 
-      domainAuth.delete(key);
+      if(isSignInStateExpired(entry, now)) {
+
+        states.delete(key);
+      }
     }
   }
 };
@@ -664,18 +703,21 @@ const pruneExpiredEntries = (): void => {
 /* Current schema version for health.json.
  *
  * Version history:
- *   1 - Original. Domain auth entries are bare Unix millisecond timestamps; the presence of a non-expired value means verified.
- *   2 - Status-bearing domain auth. Each domain value becomes { status, timestamp } so a domain can carry the needs-sign-in state alongside verified.
+ *   1 - Original. The domains map's sign-in states are bare Unix millisecond timestamps; the presence of a non-expired value means verified.
+ *   2 - Status-bearing sign-in states. Each value of the domains map becomes { status, timestamp } so a domain can carry the needs-sign-in state alongside
+ *       verified.
  *   3 - Delivered-size records. A top-level deliveredSizes map holds the sizes each source's recent healthy streams delivered, beside channels and domains.
  *   4 - Source-naming channel records. Each channel record names the source its tune reached and the channel's first source when that tune began.
  *   5 - Per-source results. A top-level sources map holds each source's recent results under the binding and domain they were recorded under, in place of the
  *       per-channel records, each of which becomes a result of the source it names.
- *   6 - Automatic login attempt records. A top-level loginAttempts map holds a record per auth domain for each automatic login attempt a confirmed login check
- *       has not yet followed.
+ *   6 - Automatic login attempt records. A top-level loginAttempts map holds a record per domain for each automatic login attempt a confirmed login check has
+ *       not yet followed.
  *   7 - Current builtin profile names. The profile each source's binding names takes the name migrateStoredProfileName gives it, so the source keeps its results
  *       and delivery under the binding its channel composes under the current names.
+ *   8 - Sign-in state by subject. A top-level signIns map holds one entry per sign-in record, by its id, with its state and its attempt record, and a top-level
+ *       sites map one entry per site, by its domain, with its state, in place of the domains and loginAttempts maps.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 7;
+const CURRENT_HEALTH_SCHEMA_VERSION = 8;
 
 /**
  * Reads a v4 channel record as the result it becomes on the source it names, or null when the record cannot say where or when its tune ended: a source, domain or
@@ -700,6 +742,28 @@ function readLegacyRecord(record: unknown): Nullable<{ domain: string; result: S
   return { domain, result: { at: timestamp as number, outcome: (status === "success") ? "played" : "failed" }, source };
 }
 
+/**
+ * Files one value of a v7 map into a subject's entry in signIns or sites, for the schema 8 step: the value as read, under the field's name, unless the entry already
+ * holds that field, which wins. A value standing where an entry belongs that is no entry is read as an empty one, as the load reads it.
+ * @param entries - The persisted map the subject's entry is kept in.
+ * @param key - The subject's key there, a sign-in record's id or a site's domain.
+ * @param field - The entry's field the value fills.
+ * @param value - The value as the v7 map holds it.
+ */
+function fileLegacyField(entries: Record<string, unknown>, key: string, field: "attempt" | "state", value: unknown): void {
+
+  const held = ownEntry(entries, key);
+  const entry = isPlainObject(held) ? held : {};
+
+  if(entry[field] === undefined) {
+
+    entry[field] = value;
+
+    // A plain assignment to the key __proto__ would set the map's prototype rather than file an entry, so the entry is defined as an own property, as a parse holds one.
+    Object.defineProperty(entries, key, { configurable: true, enumerable: true, value: entry, writable: true });
+  }
+}
+
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_HEALTH_SCHEMA_VERSION, stamping the
  * new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
  */
@@ -709,15 +773,16 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
 
     apply: (data: HealthState): void => {
 
-      /* v1 files store bare-number timestamps that the parser passes through unmodified so this migration can transform them, and the converter reads every
-       * value as unknown whatever the map is typed as. The converted map is built afresh: values already in the entry shape pass through the converter as copies,
-       * so the migration is safe to run more than once over partially-converted content, and a value the converter cannot adopt is left out of it.
+      /* Cast to the pre-migration shape: v1 files store bare-number timestamps that the parser passes through unmodified so this migration can transform them,
+       * and the converter reads every value as unknown. The converted map is built afresh: values already in the entry shape pass through the converter as
+       * copies, so the migration is safe to run more than once over partially-converted content, and a value the converter cannot adopt is left out of it.
        */
-      const domains: Record<string, DomainAuthEntry> = {};
+      const legacy = data as LegacyHealthState;
+      const domains: Record<string, SignInStateEntry> = {};
 
-      for(const [ domain, value ] of Object.entries(data.domains)) {
+      for(const [ domain, value ] of Object.entries(legacy.domains ?? {})) {
 
-        const entry = adoptDomainAuthValue(value);
+        const entry = adoptSignInState(value);
 
         if(entry) {
 
@@ -725,9 +790,9 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
         }
       }
 
-      data.domains = domains;
+      legacy.domains = domains;
     },
-    description: "Convert bare-number domain auth timestamps to status-bearing entries"
+    description: "Convert bare-number sign-in state timestamps to status-bearing entries"
   },
 
   3: {
@@ -785,9 +850,9 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
 
     apply: (data: HealthState): void => {
 
-      // Cast to the pre-migration shape: a v5 file predates the map. The parser defaults it too, as it does the delivered-size map, so over a parsed file this
-      // step's lasting effect is the version stamp and the audit-trail entry.
-      (data as Partial<HealthState>).loginAttempts ??= {};
+      // Cast to the pre-migration shape: a v5 file predates the map, and the schema 8 step files what the map holds under each sign-in's entry and removes it,
+      // so over any file this step's lasting effect is the version stamp and the audit-trail entry.
+      (data as LegacyHealthState).loginAttempts ??= {};
     },
     description: "Add the automatic login attempt map"
   },
@@ -834,6 +899,41 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       }
     },
     description: "Rename the profile each source binding names to the current builtin name"
+  },
+
+  8: {
+
+    apply: (data: HealthState): void => {
+
+      /* Cast to the pre-migration shape: a v7 file keeps each sign-in state under the domain its mark was filed on, and each attempt record under its sign-in
+       * record's domain. A domain a sign-in record holds files its state and its attempt record under that record's id, and any other domain files its state
+       * under the site of the domain as stored and drops its attempt record, since only a record has one. The values pass through as read, for the load to adopt
+       * each as it adopts every stored value, and only a field the legacy maps hold is written. A field a subject's entry already holds wins, field by field, and
+       * the legacy maps go, so the step is the one reader of them and a second run over its own output changes nothing.
+       */
+      const legacy = data as LegacyHealthState;
+
+      for(const [ domain, state ] of Object.entries(legacy.domains ?? {})) {
+
+        const signIn = getSignInForDomain(domain);
+
+        fileLegacyField(signIn ? data.signIns : data.sites, signIn?.id ?? domain, "state", state);
+      }
+
+      for(const [ domain, attempt ] of Object.entries(legacy.loginAttempts ?? {})) {
+
+        const signIn = getSignInForDomain(domain);
+
+        if(signIn) {
+
+          fileLegacyField(data.signIns, signIn.id, "attempt", attempt);
+        }
+      }
+
+      delete legacy.domains;
+      delete legacy.loginAttempts;
+    },
+    description: "File sign-in state by sign-in record and site, and automatic login attempt records by sign-in record"
   }
 };
 
@@ -844,16 +944,16 @@ const mapOrEmpty = <T>(value: Record<string, T> | undefined): Record<string, T> 
 
 /* Transactional store for health.json. The parser tolerates the absence of any top-level data field so older files (and partial writes from prior versions
  * predating those keys) load cleanly, and reads a map that is not a plain object as an empty one, so no migration or load step throws on it. Legacy bare-number
- * domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2 migration is what transforms them - and so does a
- * file's per-channel record map, which the schema steps read. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted
- * unconditionally since the runtime always populates them on every flush.
+ * sign-in states pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2 migration is what transforms them - and so do
+ * a file's legacy maps, which the schema steps read. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted unconditionally
+ * since the runtime always populates them on every flush, and a legacy map is never emitted.
  */
 const healthStore = createFileStore<HealthState>({
 
   beforeWrite: (data: HealthState): unknown => {
 
-    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, domains: data.domains, loginAttempts: data.loginAttempts,
-      schemaVersion: data.schemaVersion, sources: data.sources };
+    const output: Record<string, unknown> = { deliveredSizes: data.deliveredSizes, schemaVersion: data.schemaVersion, signIns: data.signIns, sites: data.sites,
+      sources: data.sources };
 
     if(data.migrationsApplied.length > 0) {
 
@@ -863,16 +963,14 @@ const healthStore = createFileStore<HealthState>({
     return output;
   },
   currentSchemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
-  defaultValue: (): HealthState => ({ deliveredSizes: {}, domains: {}, loginAttempts: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
+  defaultValue: (): HealthState => ({ deliveredSizes: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION, signIns: {}, sites: {},
     sources: {} }),
   getSchemaVersion: (data: HealthState): number => data.schemaVersion,
   label: "health state",
   migrations: healthMigrations,
   parse: (raw: string): HealthState => {
 
-    // The domains field is typed as a value union here rather than as the current entry shape: v1 files hold bare numbers, and the migration (which runs after
-    // parse) is what converts them. Parse must hand those values through unmodified or the migration would have nothing to transform.
-    const parsed = JSON.parse(raw) as Partial<Omit<LegacyHealthState, "domains">> & { domains?: Record<string, number | DomainAuthEntry> };
+    const parsed = JSON.parse(raw) as Partial<LegacyHealthState>;
 
     let schemaVersion = 1;
 
@@ -897,17 +995,24 @@ const healthStore = createFileStore<HealthState>({
     const state: LegacyHealthState = {
 
       deliveredSizes: mapOrEmpty(parsed.deliveredSizes),
-      domains: mapOrEmpty(parsed.domains) as Record<string, DomainAuthEntry>,
-      loginAttempts: mapOrEmpty(parsed.loginAttempts),
       migrationsApplied,
       schemaVersion,
+      signIns: mapOrEmpty(parsed.signIns),
+      sites: mapOrEmpty(parsed.sites),
       sources: mapOrEmpty(parsed.sources)
     };
 
-    // A file older than schema 5 keys its records by channel, and the schema steps read them, so the map is handed through for them alone.
-    if(isPlainObject(parsed.channels)) {
+    /* A file older than schema 5 keys its records by channel, and one older than schema 8 keys its sign-in states and attempt records by domain, v1's states as
+     * bare numbers. The schema steps read those maps and convert them, so each is handed through as read for them alone.
+     */
+    for(const legacyMap of [ "channels", "domains", "loginAttempts" ] as const) {
 
-      state.channels = parsed.channels;
+      const value = parsed[legacyMap];
+
+      if(isPlainObject(value)) {
+
+        state[legacyMap] = value;
+      }
     }
 
     return state;
@@ -921,7 +1026,7 @@ const healthStore = createFileStore<HealthState>({
 });
 
 /**
- * Loads the health state from health.json into memory. Expired and malformed results and domain auth entries are dropped during loading, and so are the entries
+ * Loads the health state from health.json into memory. Expired and malformed results and sign-in states are dropped during loading, and so are the entries
  * and the delivered-size records of every source the defined source keys lack. Called once at startup from app.ts. Loading is also what arms persistence -
  * writeHealthState serializes the in-memory maps only once this function has read health.json cleanly. A load whose read failed or found no usable copy of the
  * file leaves the maps empty and persistence off until a load reads the file cleanly, which in production is the next start, and warns of that once.
@@ -947,11 +1052,23 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   // A source the defined keys lack takes its entry and its records with it, which is the eviction its deletion, or its channel's, earns.
   const isDefined = (key: string): boolean => (definedSourceKeys === null) || definedSourceKeys.has(key);
 
+  // A stored state is adopted at the load boundary, a value the adopter cannot read and a verified state past the TTL left out.
+  const adoptState = (states: Map<string, SignInStateEntry>, key: string, value: unknown): void => {
+
+    const state = adoptSignInState(value);
+
+    if(state && !isSignInStateExpired(state, now)) {
+
+      states.set(key, state);
+    }
+  };
+
   // A write made while the file was read armed a lapse for the entry it wrote, so the lapses go with the entries the load replaces.
   disposeSourceLapses();
   sourceHealth.clear();
   deliveredSizes.clear();
-  domainAuth.clear();
+  signInStates.clear();
+  siteStates.clear();
   loginAttempts.clear();
 
   /* A read that failed, or found no usable copy of the file, leaves the maps empty and the write chokepoint shut, for the reason healthStateLoaded states. A mark
@@ -977,16 +1094,26 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     }
   }
 
-  for(const [ key, value ] of Object.entries(result.data.domains)) {
+  /* Each sign-in record's entry splits into its state and its attempt record, and each site's into its state. The attempt record is adopted only where the entry
+   * holds one, because the adopter reads any value, an absent one included, as a standing record, and a sign-in holding a state alone would otherwise load a
+   * record that holds back every automatic login on it until a login check lifts it. Every record an entry holds is kept, whatever it holds, because a standing
+   * record's presence is what stops another attempt on its sign-in, and a too-slow one carries its count.
+   */
+  for(const [ id, value ] of Object.entries(result.data.signIns)) {
 
-    // Adopt each value at the load boundary. Post-migration data is already entry-shaped; the conversion covers bare numbers an older binary writes into a file
-    // already stamped past the domain auth migration, which the migration runner never applies to that file again, and drops a value it cannot adopt.
-    const entry = adoptDomainAuthValue(value);
+    const entry: SignInContainer = isPlainObject(value) ? value : {};
 
-    if(entry && !isDomainAuthExpired(entry, now)) {
+    adoptState(signInStates, id, entry.state);
 
-      domainAuth.set(key, entry);
+    if(entry.attempt !== undefined) {
+
+      loginAttempts.set(id, adoptLoginAttemptEntry(entry.attempt));
     }
+  }
+
+  for(const [ domain, value ] of Object.entries(result.data.sites)) {
+
+    adoptState(siteStates, domain, isPlainObject(value) ? value["state"] : undefined);
   }
 
   for(const [ key, value ] of Object.entries(result.data.deliveredSizes)) {
@@ -997,12 +1124,6 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 
       deliveredSizes.set(key, entry);
     }
-  }
-
-  // Every record is kept, whatever it holds, because a standing record's presence is what stops another attempt on its domain, and a too-slow one carries its count.
-  for(const [ key, value ] of Object.entries(result.data.loginAttempts)) {
-
-    loginAttempts.set(key, adoptLoginAttemptEntry(value));
   }
 
   // Each source the load kept holds its lapse from here, on the caller's clock, so a band read from the persisted results lifts on time across a restart.
@@ -1017,12 +1138,27 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   healthVersion++;
 
   const sourceCount = sourceHealth.size;
-  const domainCount = domainAuth.size;
+  const stateCount = signInStates.size + siteStates.size;
 
-  if((sourceCount > 0) || (domainCount > 0)) {
+  if((sourceCount > 0) || (stateCount > 0)) {
 
-    LOG.info("Loaded health state for %d sources and %d domains.", sourceCount, domainCount);
+    LOG.info("Loaded health state for %d sources and %d sign-in states.", sourceCount, stateCount);
   }
+}
+
+/* Composes health.json's signIns map from the state map and the attempt map: each sign-in record holding a state or an attempt record takes one entry with the
+ * fields it holds, so no entry stands empty and no field is written without a value. A site's entry holds its state alone, so the write composes that map inline.
+ */
+function composeSignInEntries(): Record<string, SignInContainer> {
+
+  const entries = new Map<string, SignInContainer>(Array.from(signInStates, ([ id, state ]) => [ id, { state } ]));
+
+  for(const [ id, attempt ] of loginAttempts) {
+
+    entries.set(id, { ...entries.get(id), attempt });
+  }
+
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -1048,8 +1184,8 @@ async function writeHealthState(): Promise<boolean> {
   }
 
   // Shed expired entries before serializing so the on-disk record never carries stale state and the in-memory maps stay bounded across the process lifetime. This is
-  // the periodic chokepoint - every write of a result or a domain schedules a flush through here, so pruning at this point keeps both memory and disk free of
-  // expired entries.
+  // the periodic chokepoint - every write of a result or a sign-in state schedules a flush through here, so pruning at this point keeps both memory and disk free
+  // of expired entries.
   pruneExpiredEntries();
 
   /* The callback reads the change version in the same synchronous stretch that copies the maps, so the version this write records is exactly the state it
@@ -1061,8 +1197,8 @@ async function writeHealthState(): Promise<boolean> {
 
     writtenVersion = healthVersion;
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
-    state.domains = Object.fromEntries(domainAuth);
-    state.loginAttempts = Object.fromEntries(loginAttempts);
+    state.signIns = composeSignInEntries();
+    state.sites = Object.fromEntries(Array.from(siteStates, ([ domain, siteState ]) => [ domain, { state: siteState } ]));
     state.sources = Object.fromEntries(sourceHealth);
   });
 
@@ -1073,8 +1209,8 @@ async function writeHealthState(): Promise<boolean> {
 
 /**
  * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
- * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every result, delivery, domain
- * auth change, delivered-size record, and lift or end of an attempt record arms through here, so the arm is where each of them bumps the change version; the
+ * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every result, delivery, sign-in
+ * state change, delivered-size record, and lift or end of an attempt record arms through here, so the arm is where each of them bumps the change version; the
  * prune and the read-path deletions arm nothing and reach disk with the next write. The write the timer starts becomes the module's pending write, which every
  * immediate write awaits, and the store's serialization queue runs it behind any write still in flight.
  */
@@ -1142,15 +1278,15 @@ export async function flushHealthStateNow(): Promise<boolean> {
 }
 
 // Write chokepoints. Every result flows through appendSourceResult, every write of a source's entry through writeSourceEntry and every removal through
-// dropSourceEntry, and every domain auth transition through one of the private mutators below (verified, removal) or the inline needs-sign-in write in
-// markDomainAuthRequired, so the entry shape and the flush-plus-emit sequence for each transition are written once.
+// dropSourceEntry, and every sign-in state transition through one of the private mutators below (verified, removal) or the inline needs-sign-in write in
+// markSignInNeedsLogin, so the entry shape and the flush-plus-emit sequence for each transition are written once.
 
-/* Publishes a change of a source that records no result and moves no domain - a lapse, a delivery or a learned size - which the health bridge turns into a patch
- * of the source's channel, because each moves what automatic ranking reads of the source.
+/* Publishes a change of a source that records no result and moves no sign-in state - a lapse, a delivery or a learned size - which the health bridge turns into
+ * a patch of the source's channel, because each moves what automatic ranking reads of the source.
  */
 function publishSourceChange(sourceKey: string): void {
 
-  healthEmitter.emit("healthChanged", { channelKey: "", domain: "", source: sourceKey, timestamp: healthClock.now() } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey: "", source: sourceKey, subject: null, timestamp: healthClock.now() } satisfies HealthEvent);
 }
 
 // Disposes every source's lapse one-shot, as a load does when it replaces the entries they watch.
@@ -1270,72 +1406,79 @@ function appendSourceResult({ channel, domain, source }: MarkedTune, outcome: So
   writeSourceEntry(source, { binding, ...(current?.delivery ? { delivery: current.delivery } : {}), domain, results: [ ...kept, result ].slice(-SOURCE_RESULT_HISTORY) });
 }
 
-/* Sets a domain's auth entry to verified, schedules a flush, and emits the change event. The single write chokepoint for the verified transition - both
- * markSourcePlayed's markAuth path (an event naming the source and its channel) and markDomainAuth (a domain-scoped event with an empty channelKey) flow through here,
- * so each caller produces exactly one event and the entry it describes is constructed in exactly one place. A verified reading proves the service's login works
- * whatever slowed its login page, so it also lifts a too-slow record on the domain with its count, inside the same flush and event, and only a too-slow one: a
- * record that blocks the next attempt waits for a confirmed login check, which alone proves the login that attempt went for.
+/* Sets a subject's state to verified, schedules a flush, and emits the change event. The single write chokepoint for the verified transition - both
+ * markSourcePlayed's verifying path (an event naming the source and its channel) and markSignInVerified (a subject-scoped event with an empty channelKey) flow
+ * through here, so each caller produces exactly one event and the entry it describes is constructed in exactly one place. A verified reading of a sign-in record
+ * proves the service's login works whatever slowed its login page, so it also lifts a too-slow record of that sign-in with its count, inside the same flush and
+ * event, and only a too-slow one: a record that blocks the next attempt waits for a confirmed login check, which alone proves the login that attempt went for. A
+ * site holds no attempt record, so its verified reading lifts nothing.
  */
-function setDomainVerified(event: Omit<HealthEvent, "status">): void {
+function setSignInVerified(event: Omit<HealthEvent, "status" | "subject"> & { readonly subject: SignInSubject }): void {
 
-  domainAuth.set(event.domain, { status: "verified", timestamp: event.timestamp });
+  const [ states, key ] = statesOf(event.subject);
 
-  if(loginAttempts.get(event.domain)?.end === "tooSlow") {
+  states.set(key, { status: "verified", timestamp: event.timestamp });
 
-    loginAttempts.delete(event.domain);
+  if((event.subject.kind === "signIn") && (loginAttempts.get(event.subject.id)?.end === "tooSlow")) {
+
+    loginAttempts.delete(event.subject.id);
   }
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { ...event, status: "success" } satisfies HealthEvent);
 }
 
-/* Removes a domain's auth entry, returning the domain to the unknown state, then schedules a flush and emits the change event. The single deletion chokepoint. The
+/* Removes a subject's state, returning the subject to the unknown state, then schedules a flush and emits the change event. The single deletion chokepoint. The
  * emitted status is "failed": the event union has no member for unknown because no consumer branches on status (the health bridge re-renders affected rows from
  * current truth), and "failed" is the one value that collides with neither the verified transition ("success") nor the needs-sign-in transition ("needsLogin"),
- * keeping the three domain-scoped transitions distinguishable to subscribers.
+ * keeping each subject-scoped transition distinguishable to subscribers.
  */
-function removeDomainAuth(domain: string): void {
+function removeSignInState(subject: SignInSubject): void {
 
-  domainAuth.delete(domain);
+  const [ states, key ] = statesOf(subject);
+
+  states.delete(key);
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey: "", domain, status: "failed", timestamp: healthClock.now() } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey: "", status: "failed", subject, timestamp: healthClock.now() } satisfies HealthEvent);
 }
 
 // Public API.
 
 /**
- * Records that an attempt of a source played: a played result in the source's entry under the binding the attempt tuned, and optionally the source's domain marked
- * verified (authenticated). Triggers a debounced flush and emits one event naming the source, its domain set when the play verified it. The markAuth parameter
- * allows callers to skip domain auth marking when a successful tune does not prove paid access (e.g., Sling Freestream channels succeed without a subscription).
+ * Records that an attempt of a source played: a played result in the source's entry under the binding the attempt tuned, and the sign-in subject the play
+ * verifies marked verified when it verifies one. Triggers a debounced flush and emits one event naming the source, its subject set when the play verified one.
+ * The caller states whether a play verifies, because a successful tune does not always prove paid access: a channel website plays previews to a viewer who is
+ * not signed in, and Sling Freestream channels play without a subscription.
  * @param channelKey - The channel key (canonical key, e.g., "nbc") whose tune the play belongs to.
- * @param tune - The channel the attempt tuned the source as, the source's auth domain, and the source's key.
- * @param markAuth - Whether to also mark the domain as authenticated (default: true).
+ * @param tune - The channel the attempt tuned the source as, the registrable domain of the source's URL, and the source's key.
+ * @param verifies - The sign-in subject the play proves signed in, or null for a play that proves none. The parameter takes no default, so a caller that leaves
+ *   it out is a type error.
  */
-export function markSourcePlayed(channelKey: string, { channel, domain, source }: MarkedTune, markAuth = true): void {
+export function markSourcePlayed(channelKey: string, { channel, domain, source }: MarkedTune, verifies: Nullable<SignInSubject>): void {
 
   const now = healthClock.now();
 
   appendSourceResult({ channel, domain, source }, "played", now);
 
-  // The verified write chokepoint emits the event on our behalf, naming the source and the domain it verified, so both paths produce exactly one event per call.
-  if(markAuth) {
+  // The verified write chokepoint emits the event on our behalf, naming the source and the subject it verified, so both paths produce exactly one event per call.
+  if(verifies) {
 
-    setDomainVerified({ channelKey, domain, source, timestamp: now });
+    setSignInVerified({ channelKey, source, subject: verifies, timestamp: now });
 
     return;
   }
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey, domain: "", source, status: "success", timestamp: now } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey, source, status: "success", subject: null, timestamp: now } satisfies HealthEvent);
 }
 
 /**
  * Records that an attempt of a source failed: a failed result for a tune's failure that is the source's own, an ended result for a play the source's own failure
  * ended mid-stream, or an excused result for a tune's failure the counting rule excuses, in the source's entry under the binding the attempt tuned. Does not
- * affect domain auth - a single failure doesn't prove the domain is unauthenticated. Triggers a debounced flush and emits one event naming the source.
+ * affect sign-in state - a single failure doesn't prove a sign-in is lost. Triggers a debounced flush and emits one event naming the source.
  * @param channelKey - The channel key (canonical key, e.g., "nbc") whose tune or stream the failure belongs to.
- * @param tune - The channel the attempt tuned the source as, the source's auth domain, and the source's key.
+ * @param tune - The channel the attempt tuned the source as, the registrable domain of the source's URL, and the source's key.
  * @param outcome - How the attempt ended.
  */
 export function markSourceFailed(channelKey: string, { channel, domain, source }: MarkedTune, outcome: Exclude<SourceOutcome, "played">): void {
@@ -1345,51 +1488,55 @@ export function markSourceFailed(channelKey: string, { channel, domain, source }
   appendSourceResult({ channel, domain, source }, outcome, now);
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey, domain: "", source, status: "failed", timestamp: now } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey, source, status: "failed", subject: null, timestamp: now } satisfies HealthEvent);
 }
 
 /**
- * Records a domain as authenticated without a specific channel context. Used when a domain action (precaching, or a session renewal that finds the login live)
- * proves the domain is accessible and logged in, even though no channel was tuned. Triggers a debounced flush and emits a health event with an empty channelKey.
- * @param domain - The domain to mark as authenticated.
+ * Records a sign-in subject as signed in without a specific channel context. Used when a sign-in action (precaching, or a session renewal that finds the login
+ * live) proves the subject is accessible and logged in, even though no channel was tuned. Triggers a debounced flush and emits a health event with an empty
+ * channelKey.
+ * @param subject - The subject to mark as signed in.
  */
-export function markDomainAuth(domain: string): void {
+export function markSignInVerified(subject: SignInSubject): void {
 
-  setDomainVerified({ channelKey: "", domain, timestamp: healthClock.now() });
+  setSignInVerified({ channelKey: "", subject, timestamp: healthClock.now() });
 }
 
 /**
- * Records that a domain needs sign-in. Used when a confirmed provider authentication wall is observed during channel discovery. Overwrites any existing entry for
- * the domain, triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status. The entry carries an ask only when one
- * is given, so a mark raised by a login page writes no ask key at all.
- * @param domain - The domain that needs sign-in.
+ * Records that a sign-in subject needs sign-in. Used when a confirmed provider authentication wall is observed. Overwrites any state the subject holds,
+ * triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status. The entry carries an ask only when one is given,
+ * so a mark raised by a login page writes no ask key at all.
+ * @param subject - The subject that needs sign-in.
  * @param ask - What the page that raised the mark asks a person for besides a login, or nothing for a login page.
  */
-export function markDomainAuthRequired(domain: string, ask?: ServiceAsk): void {
+export function markSignInNeedsLogin(subject: SignInSubject, ask?: ServiceAsk): void {
 
   const now = healthClock.now();
+  const [ states, key ] = statesOf(subject);
 
-  domainAuth.set(domain, { ...((ask === undefined) ? {} : { ask }), status: "needsLogin", timestamp: now });
+  states.set(key, { ...((ask === undefined) ? {} : { ask }), status: "needsLogin", timestamp: now });
 
   flushHealthState();
-  healthEmitter.emit("healthChanged", { channelKey: "", domain, status: "needsLogin", timestamp: now } satisfies HealthEvent);
+  healthEmitter.emit("healthChanged", { channelKey: "", status: "needsLogin", subject, timestamp: now } satisfies HealthEvent);
 }
 
 /**
- * Clears a domain's needs-sign-in entry, returning the domain to the unknown state. Used when the user dismisses a service's login alert (POST /auth/dismiss): the
- * entry has no expiry and otherwise clears only on a confirmed login, so the dismissal is the way out for a service flagged by a channel the user does not
- * subscribe to. A later tune, discovery or renewal that finds the login page flags the domain again. A no-op unless the domain's current state is needs-sign-in:
- * a dismissal never deletes a verified entry.
- * @param domain - The domain whose needs-sign-in entry should be cleared.
+ * Clears a sign-in subject's needs-sign-in state, returning the subject to the unknown state. Used when the user dismisses a service's or a site's login alert
+ * (POST /auth/dismiss): the entry has no expiry and otherwise clears only on a confirmed login, so the dismissal is the way out for a service flagged by a
+ * channel the user does not subscribe to. A later tune, discovery or renewal that finds the login page flags the subject again. A no-op unless the subject's
+ * current state is needs-sign-in: a dismissal never deletes a verified entry.
+ * @param subject - The subject whose needs-sign-in state should be cleared.
  */
-export function clearDomainAuthRequirement(domain: string): void {
+export function clearSignInNeedsLogin(subject: SignInSubject): void {
 
-  if(domainAuth.get(domain)?.status !== "needsLogin") {
+  const [ states, key ] = statesOf(subject);
+
+  if(states.get(key)?.status !== "needsLogin") {
 
     return;
   }
 
-  removeDomainAuth(domain);
+  removeSignInState(subject);
 }
 
 /**
@@ -1397,9 +1544,9 @@ export function clearDomainAuthRequirement(domain: string): void {
  * source the store holds. An entry kept under another binding or domain describes the source as it stood before an edit, so the read deletes it and answers
  * none, as getLearnedSize deletes, the deletion reaching disk with the next write rather than arming one. An entry the schema 5 step converted reads as current.
  * @param sourceKey - The source's key.
- * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @param read - The source's channel as a tune of it resolves it, and the registrable domain of its URL.
  * @param read.channel - The source's channel, whose binding the read composes.
- * @param read.domain - The source's auth domain.
+ * @param read.domain - The registrable domain of the source's URL.
  * @returns The entry, or null when the source holds none under the binding and domain.
  */
 function readCurrentEntry(sourceKey: string, { channel, domain }: SourceRead): Nullable<SourceHealthEntry> {
@@ -1426,7 +1573,7 @@ function readCurrentEntry(sourceKey: string, { channel, domain }: SourceRead): N
  * failed tune, since the tune failed though the failure counts against no source. An ended result is a play's mid-stream end rather than a tune's, so the read
  * passes over it, and over a result past HEALTH_TTL, which the next write or snapshot prunes. Each source is read under its own binding and domain, and an entry
  * kept under another is deleted as the read finds it.
- * @param sources - Each of the channel's sources: its channel as a tune of it resolves it, its auth domain, and its key.
+ * @param sources - Each of the channel's sources: its channel as a tune of it resolves it, the registrable domain of its URL, and its key.
  * @returns The source the newest result describes, the tune's status, and when it ended, or null when no source holds such a result.
  */
 export function readChannelTune(sources: readonly { readonly channel: SourceBinding; readonly domain: string; readonly sourceKey: string }[]):
@@ -1450,40 +1597,66 @@ Nullable<{ source: string; status: HealthStatus; timestamp: number }> {
 }
 
 /**
- * Returns a domain's authentication state entry, or null when the domain is unknown (no entry, or a verified entry older than the TTL). Needs-sign-in entries are
- * exempt from the TTL per the module's status-aware expiry rule.
- * @param domain - The domain to check.
- * @returns The domain's auth entry, or null if unknown.
+ * Returns a sign-in subject's state, or null when the subject is unknown (no entry, or a verified entry older than the TTL). Needs-sign-in entries are exempt
+ * from the TTL per the module's status-aware expiry rule.
+ * @param subject - The subject to check.
+ * @returns The subject's state, or null if unknown.
  */
-export function getDomainAuthState(domain: string): Nullable<DomainAuthEntry> {
+export function getSignInState(subject: SignInSubject): Nullable<SignInStateEntry> {
 
-  const entry = domainAuth.get(domain);
+  const [ states, key ] = statesOf(subject);
+  const entry = states.get(key);
 
   if(!entry) {
 
     return null;
   }
 
-  // Stale entry - only verified entries age out. We delete it here as well as returning null so that a domain that is read but never re-marked does not linger in
-  // memory; this read path touches exactly one key, so we prune just that key rather than paying for a full-map scan.
-  if(isDomainAuthExpired(entry, healthClock.now())) {
+  // Stale entry - only verified entries age out. We delete it here as well as returning null so that a subject that is read but never re-marked does not linger
+  // in memory; this read path touches exactly one key, so we prune just that key rather than paying for a full-map scan.
+  if(isSignInStateExpired(entry, healthClock.now())) {
 
-    domainAuth.delete(domain);
+    states.delete(key);
 
     return null;
   }
 
-  return copyDomainAuthEntry(entry);
+  return copySignInState(entry);
 }
 
 /**
- * Returns every domain whose auth entry reads needs-sign-in, the domains whose services need the user to log in again. Needs-sign-in entries are exempt from the
- * TTL, so the read has nothing to prune. Emits no health event.
- * @returns The domains that need sign-in, empty when none does.
+ * Returns every sign-in subject whose state reads needs-sign-in, the sign-in records and the sites the user needs to log in to again, the records first.
+ * Needs-sign-in entries are exempt from the TTL, so the read has nothing to prune. Emits no health event.
+ * @returns The subjects that need sign-in, empty when none does.
  */
-export function getDomainsNeedingLogin(): string[] {
+export function getSubjectsNeedingLogin(): SignInSubject[] {
 
-  return Array.from(domainAuth.entries()).filter(([ , entry ]) => (entry.status === "needsLogin")).map(([domain]) => domain);
+  const needing = (states: ReadonlyMap<string, SignInStateEntry>): string[] => Array.from(states).filter(([ , entry ]) => (entry.status === "needsLogin"))
+    .map(([key]) => key);
+
+  return [ ...needing(signInStates).map((id): SignInSubject => ({ id, kind: "signIn" })),
+    ...needing(siteStates).map((domain): SignInSubject => ({ domain, kind: "site" })) ];
+}
+
+/**
+ * Answers whether any sign-in subject's state reads needs-sign-in, a record's or a site's, without resolving any address. Almost no subject needs a login, so a
+ * per-source reader asks this first and resolves a source's subject only when the answer is true. Emits no health event.
+ * @returns True when a sign-in record or a site needs sign-in.
+ */
+export function anySignInNeedsLogin(): boolean {
+
+  for(const states of [ signInStates, siteStates ]) {
+
+    for(const entry of states.values()) {
+
+      if(entry.status === "needsLogin") {
+
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -1497,7 +1670,7 @@ export function getDomainsNeedingLogin(): string[] {
  * The report follows the learned size because the capture surface reads it, so a stream that repeats a size below it, or alternates between sizes below it,
  * changes nothing PrismCast does and reports nothing. A record lowers the learned size when it drops the older record that held it.
  * @param sourceKey - The key of the source the stream tuned.
- * @param domain - The auth domain the stream was delivered from.
+ * @param domain - The registrable domain of the source's URL the stream was delivered from.
  * @param size - The size the stream delivered.
  * @returns The source's learned size on this domain when the record changed it, or null when it stands as it was or the size is refused.
  */
@@ -1537,7 +1710,7 @@ export function recordDeliveredSize(sourceKey: string, domain: string, size: Pix
  * or height, and null when the learned size stands as it was or the size is refused. A raise that lifts the newest record past the learned size moves it, while
  * one that stays at or below an older record's size leaves it where it stood.
  * @param sourceKey - The key of the source the stream tuned.
- * @param domain - The auth domain the stream is delivered from.
+ * @param domain - The registrable domain of the source's URL the stream is delivered from.
  * @param size - The size the stream delivers.
  * @returns The source's learned size on this domain when the raise changed it, or null when it stands as it was or the size is refused.
  */
@@ -1579,7 +1752,7 @@ export function raiseDeliveredSize(sourceKey: string, domain: string, size: Pixe
  * them and returns null, dropping the stale entry at the first read rather than at the next record; the deletion reaches disk with the next write rather than
  * arming one. Emits no health event.
  * @param sourceKey - The source's key.
- * @param domain - The auth domain the source currently resolves to.
+ * @param domain - The registrable domain of the source's URL as it currently reads.
  * @returns The learned size, or null when the source has no records on this domain.
  */
 export function getLearnedSize(sourceKey: string, domain: string): Nullable<PixelSize> {
@@ -1621,7 +1794,7 @@ export function listDeliveredSizeSources(): readonly string[] {
  * delivery replaces an entry recorded under another binding or domain, as a result does, and the results beside a current entry's delivery stay. A rate or a
  * bandwidth that is not above zero records as unknown. Arms a flush, and publishes the source's change when the delivery moved what it records.
  * @param sourceKey - The key of the source the establishment tuned.
- * @param read - The channel the establishment tuned the source as, the request's profile override in place, and the source's auth domain.
+ * @param read - The channel the establishment tuned the source as, the request's profile override in place, and the registrable domain of the source's URL.
  * @param delivery - How the establishment delivers.
  */
 export function recordSourceDelivery(sourceKey: string, { channel, domain }: SourceRead, delivery: EstablishedDelivery): void {
@@ -1650,7 +1823,7 @@ export function recordSourceDelivery(sourceKey: string, { channel, domain }: Sou
  * records none, since only an establishment records a delivery. A rate that is not above zero, or the rate the delivery already holds, changes nothing and arms
  * no flush. A rate that moves the delivery arms a flush and publishes the source's change.
  * @param sourceKey - The key of the source the stream tuned.
- * @param read - The channel the stream tuned the source as, the request's profile override in place, and the source's auth domain.
+ * @param read - The channel the stream tuned the source as, the request's profile override in place, and the registrable domain of the source's URL.
  * @param frameRate - The frame rate the page delivered.
  */
 export function recordDeliveredFrameRate(sourceKey: string, { channel, domain }: SourceRead, frameRate: number): void {
@@ -1673,7 +1846,7 @@ export function recordDeliveredFrameRate(sourceKey: string, { channel, domain }:
  * size on the domain, null until its first minute has learned one. An entry kept under another binding or domain is deleted as readChannelTune deletes it, so a
  * source the user edited reads as never established until it establishes again.
  * @param sourceKey - The source's key.
- * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @param read - The source's channel as a tune of it resolves it, and the registrable domain of its URL.
  * @returns The delivery, or null when the source has not established under the binding and domain.
  */
 export function readSourceDelivery(sourceKey: string, read: SourceRead): Nullable<SourceDelivery> {
@@ -1694,7 +1867,7 @@ export function readSourceDelivery(sourceKey: string, read: SourceRead): Nullabl
  * result passed over. A result past HEALTH_TTL is past the window too, so the band reads none. An entry kept under another binding or domain is deleted as
  * readChannelTune deletes it, so a source the user edited reads healthy.
  * @param sourceKey - The source's key.
- * @param read - The source's channel as a tune of it resolves it, and its auth domain.
+ * @param read - The source's channel as a tune of it resolves it, and the registrable domain of its URL.
  * @returns The band, its failures and its hold.
  */
 export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandReading {
@@ -1708,30 +1881,30 @@ export function readSourceBand(sourceKey: string, read: SourceRead): SourceBandR
 }
 
 /**
- * Records an automatic login attempt on an auth domain and answers whether health.json holds the record, so a password is submitted only once a durable trace of
- * the attempt stands. The test that no record stands and the record's set run in one synchronous stretch, so of the calls made in one turn with no lift between
- * them at most the first answers true, and the record is written at once on the store's queue rather than at the debounce, so a crash after a true answer leaves
- * it in health.json. The answer is true only once a landed write copied the maps at or after the record's change while the record this call set still stands,
- * and false when a record already stands, when the latest load could not read health.json, when the write did not land, or when a lift, a load or a record set
- * in its place took the record before the answer. A record whose write failed stays in memory, so this process makes no further attempt on the domain, and a
- * later write carries it. A too-slow record leaves the way open, so the record this call writes replaces it whole, plain and unfinished, and its count goes with
- * it. Emits no health event.
- * @param domain - The auth domain of the account the password goes to, the state key of its sign-in record.
+ * Records an automatic login attempt on a sign-in record and answers whether health.json holds the record, so a password is submitted only once a durable trace
+ * of the attempt stands. The test that no record stands and the record's set run in one synchronous stretch, so of the calls made in one turn with no lift
+ * between them at most the first answers true, and the record is written at once on the store's queue rather than at the debounce, so a crash after a true answer
+ * leaves it in health.json. The answer is true only once a landed write copied the maps at or after the record's change while the record this call set still
+ * stands, and false when a record already stands, when the latest load could not read health.json, when the write did not land, or when a lift, a load or a
+ * record set in its place took the record before the answer. A record whose write failed stays in memory, so this process makes no further attempt on the
+ * sign-in, and a later write carries it. A too-slow record leaves the way open, so the record this call writes replaces it whole, plain and unfinished, and its
+ * count goes with it. Emits no health event.
+ * @param signIn - The sign-in record whose account the password goes to, its attempt record filed under its id.
  * @returns True once health.json holds the record, and false otherwise.
  */
-export async function recordLoginAttempt(domain: string): Promise<boolean> {
+export async function recordLoginAttempt(signIn: SignIn): Promise<boolean> {
 
   /* After a load that could not read health.json the write chokepoint is shut, so the write below could not land and the answer would be false all the same. The
    * test answers here, sparing the record and the write.
    */
-  if(!healthStateLoaded || isLoginAttemptStanding(domain)) {
+  if(!healthStateLoaded || isLoginAttemptStanding(signIn)) {
 
     return false;
   }
 
   const record: LoginAttemptEntry = { end: "unfinished" };
 
-  loginAttempts.set(domain, record);
+  loginAttempts.set(signIn.id, record);
 
   // The record is a change as a mark's arm is, and the version it takes is the one a landed write has to reach for the answer to be true.
   const recordedVersion = ++healthVersion;
@@ -1744,18 +1917,18 @@ export async function recordLoginAttempt(domain: string): Promise<boolean> {
   /* A landed write at or after the record's version lacks the record when a lift came before the write copied the maps, so the answer also asks that the record
    * this call set still stands, and a lift, a load or a record set in its place before the answer reads false.
    */
-  return (persistedVersion !== null) && (persistedVersion >= recordedVersion) && (loginAttempts.get(domain) === record);
+  return (persistedVersion !== null) && (persistedVersion >= recordedVersion) && (loginAttempts.get(signIn.id) === record);
 }
 
 /**
- * Lifts the record of an automatic login attempt on an auth domain, a too-slow record's count with it. A confirmed login check is the one proof a login worked,
+ * Lifts the record of an automatic login attempt on a sign-in record, a too-slow record's count with it. A confirmed login check is the one proof a login worked,
  * whichever login it follows, so it is the one remover of a record that blocks the next attempt, while a verified mark lifts a too-slow record alone. The removal
  * reaches health.json with the debounced write, armed only when a record stood, so a call with none is a no-op. Emits no health event.
- * @param domain - The auth domain whose record to lift.
+ * @param signIn - The sign-in record whose attempt record to lift.
  */
-export function clearLoginAttempt(domain: string): void {
+export function clearLoginAttempt(signIn: SignIn): void {
 
-  if(!loginAttempts.delete(domain)) {
+  if(!loginAttempts.delete(signIn.id)) {
 
     return;
   }
@@ -1764,23 +1937,23 @@ export function clearLoginAttempt(domain: string): void {
 }
 
 /**
- * Ends the record of an automatic login attempt on an auth domain with the stop that ended the attempt, in the place of the end the record held, and answers
+ * Ends the record of an automatic login attempt on a sign-in record with the stop that ended the attempt, in the place of the end the record held, and answers
  * whether the end changed. Only a standing record takes an end, so a call with no record writes nothing, a too-slow record reading as none, and a call naming
  * the end the record already holds changes nothing. The record stands whatever its stop, so the next attempt still waits for a confirmed login check to lift
  * it. The end replaces the record whole, as every map's verbs replace an entry, so a recordLoginAttempt still awaiting its write reads it as a record set in
  * its place and answers false. The end reaches health.json with the debounced write, armed only when the end changed. Emits no health event.
- * @param domain - The auth domain whose record to end.
+ * @param signIn - The sign-in record whose attempt record to end.
  * @param stop - Why the attempt stopped.
  * @returns True when the record's end changed.
  */
-export function endLoginAttempt(domain: string, stop: LoginAttemptStop): boolean {
+export function endLoginAttempt(signIn: SignIn, stop: LoginAttemptStop): boolean {
 
-  if(!isLoginAttemptStanding(domain) || (loginAttempts.get(domain)?.end === stop)) {
+  if(!isLoginAttemptStanding(signIn) || (loginAttempts.get(signIn.id)?.end === stop)) {
 
     return false;
   }
 
-  loginAttempts.set(domain, { end: stop });
+  loginAttempts.set(signIn.id, { end: stop });
 
   flushHealthState();
 
@@ -1788,21 +1961,21 @@ export function endLoginAttempt(domain: string, stop: LoginAttemptStop): boolean
 }
 
 /**
- * Ends the standing unfinished record of an automatic login attempt on an auth domain as too slow, carrying the slow tries in a row it ends with, so the next
+ * Ends the standing unfinished record of an automatic login attempt on a sign-in record as too slow, carrying the slow tries in a row it ends with, so the next
  * attempt may record over it and read the count. The end replaces the record whole, as endLoginAttempt's does, and reaches health.json with the debounced
  * write. A call with no record, or on a record that already ended in a stop or too slow, writes nothing. Emits no health event.
- * @param domain - The auth domain whose record to end.
+ * @param signIn - The sign-in record whose attempt record to end.
  * @param slowTries - The slow tries in a row this end makes, a positive whole number.
  * @returns True when the record took the end.
  */
-export function endLoginAttemptTooSlow(domain: string, slowTries: number): boolean {
+export function endLoginAttemptTooSlow(signIn: SignIn, slowTries: number): boolean {
 
-  if(loginAttempts.get(domain)?.end !== "unfinished") {
+  if(loginAttempts.get(signIn.id)?.end !== "unfinished") {
 
     return false;
   }
 
-  loginAttempts.set(domain, { end: "tooSlow", slowTries });
+  loginAttempts.set(signIn.id, { end: "tooSlow", slowTries });
 
   flushHealthState();
 
@@ -1810,13 +1983,13 @@ export function endLoginAttemptTooSlow(domain: string, slowTries: number): boole
 }
 
 /**
- * Returns how the record of an automatic login attempt on an auth domain is recorded as ending. Emits no health event.
- * @param domain - The auth domain whose record to read.
+ * Returns how the record of an automatic login attempt on a sign-in record is recorded as ending. Emits no health event.
+ * @param signIn - The sign-in record whose attempt record to read.
  * @returns The record's end, or null when no record stands.
  */
-export function getLoginAttemptEnd(domain: string): Nullable<LoginAttemptEnd> {
+export function getLoginAttemptEnd(signIn: SignIn): Nullable<LoginAttemptEnd> {
 
-  return loginAttempts.get(domain)?.end ?? null;
+  return loginAttempts.get(signIn.id)?.end ?? null;
 }
 
 /**
@@ -1830,38 +2003,38 @@ export function isLoginAttemptStop(end: Nullable<LoginAttemptEnd>): end is Login
 }
 
 /**
- * Answers whether the record of an automatic login attempt on an auth domain stands, so it blocks the next attempt until a confirmed login check lifts it: a
+ * Answers whether the record of an automatic login attempt on a sign-in record stands, so it blocks the next attempt until a confirmed login check lifts it: a
  * record stands unless it ended too slow, and no record stands where none was written. Emits no health event.
- * @param domain - The auth domain whose record to read.
- * @returns True when a record stands on the domain.
+ * @param signIn - The sign-in record whose attempt record to read.
+ * @returns True when a record stands on the sign-in.
  */
-export function isLoginAttemptStanding(domain: string): boolean {
+export function isLoginAttemptStanding(signIn: SignIn): boolean {
 
-  const end = getLoginAttemptEnd(domain);
+  const end = getLoginAttemptEnd(signIn);
 
   return (end !== null) && (end !== "tooSlow");
 }
 
 /**
- * Returns the slow tries in a row the record of an automatic login attempt on an auth domain holds: the count a too-slow record carries, and 0 for any other
+ * Returns the slow tries in a row the record of an automatic login attempt on a sign-in record holds: the count a too-slow record carries, and 0 for any other
  * record and for none, since every other end resets the count. Emits no health event.
- * @param domain - The auth domain whose record to read.
+ * @param signIn - The sign-in record whose attempt record to read.
  * @returns The slow tries in a row.
  */
-export function getLoginAttemptSlowTries(domain: string): number {
+export function getLoginAttemptSlowTries(signIn: SignIn): number {
 
-  return loginAttempts.get(domain)?.slowTries ?? 0;
+  return loginAttempts.get(signIn.id)?.slowTries ?? 0;
 }
 
 /**
- * Returns every auth domain whose automatic login attempt record ends in a stop: the domains whose last attempt could not finish its login and whose record
- * still blocks the next one. A record stands whatever the domain's entry holds, through a dismissal and a mark alike, until a confirmed login check lifts it.
- * A too-slow record is no stop, so its domain is never among them. Emits no health event.
- * @returns The domains whose record ends in a stop, empty when none does.
+ * Returns the id of every sign-in record whose automatic login attempt record ends in a stop: the records whose last attempt could not finish its login and
+ * whose attempt record still blocks the next one. A record stands whatever the sign-in's state holds, through a dismissal and a mark alike, until a confirmed
+ * login check lifts it. A too-slow record is no stop, so its sign-in is never among them. Emits no health event.
+ * @returns The ids whose attempt record ends in a stop, empty when none does.
  */
-export function getDomainsWithStoppedLoginAttempts(): string[] {
+export function getSignInsWithStoppedLoginAttempts(): string[] {
 
-  return Array.from(loginAttempts.entries()).filter(([ , { end } ]) => isLoginAttemptStop(end)).map(([domain]) => domain);
+  return Array.from(loginAttempts.entries()).filter(([ , { end } ]) => isLoginAttemptStop(end)).map(([id]) => id);
 }
 
 /**
@@ -1875,9 +2048,9 @@ export function isHealthStateLoaded(): boolean {
 }
 
 /**
- * Returns a snapshot of current health state for SSE initial payloads: each source's newest result and every domain's auth entry. Stale entries (older than
- * HEALTH_TTL) are excluded.
- * @returns Snapshot with the source and domain auth maps.
+ * Returns a snapshot of current health state for SSE initial payloads: each source's newest result, every sign-in record's state and every site's. Stale entries
+ * (older than HEALTH_TTL) are excluded.
+ * @returns Snapshot with the source map and each state map.
  */
 export function getHealthSnapshot(): HealthSnapshot {
 
@@ -1885,31 +2058,27 @@ export function getHealthSnapshot(): HealthSnapshot {
   // stale state on the next SSE client connection, which is when snapshots are taken.
   pruneExpiredEntries();
 
-  const domains: Record<string, DomainAuthEntry> = {};
+  const copyStates = (states: ReadonlyMap<string, SignInStateEntry>): Record<string, SignInStateEntry> => Object.fromEntries(Array.from(states,
+    ([ key, entry ]) => [ key, copySignInState(entry) ]));
   const sources: HealthSnapshot["sources"] = {};
 
-  for(const [ domainKey, entry ] of domainAuth) {
-
-    domains[domainKey] = copyDomainAuthEntry(entry);
-  }
-
   // An entry's results are in written order, so the last is its newest, and an entry holding a delivery alone has no result to name.
-  for(const [ key, { domain, results } ] of sourceHealth) {
+  for(const [ key, { results } ] of sourceHealth) {
 
     const newest = results.at(-1);
 
     if(newest) {
 
-      sources[key] = { at: newest.at, domain, outcome: newest.outcome };
+      sources[key] = { at: newest.at, outcome: newest.outcome };
     }
   }
 
-  return { domains, sources };
+  return { signIns: copyStates(signInStates), sites: copyStates(siteStates), sources };
 }
 
 /**
  * Subscribes a callback to receive health change events. Returns an unsubscribe function. Follows the same pattern as subscribeToStatus in statusEmitter.ts.
- * @param callback - Function to call when a source's results or a domain's auth state change.
+ * @param callback - Function to call when a source's results or a sign-in subject's state change.
  * @returns A function to unsubscribe the callback.
  */
 export function subscribeToHealth(callback: (event: HealthEvent) => void): () => void {

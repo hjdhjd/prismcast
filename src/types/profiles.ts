@@ -432,6 +432,11 @@ export interface BuiltinDomainConfig extends DomainConfig {
 
   // The site's profile selection screen. Omit for sites that never ask which profile is watching.
   readonly profilePicker?: ProfilePicker;
+
+  // The id of the sign-in record a source on this site belongs to, where the row's service tag names no record: a service's own site that lists as a channel
+  // website and signs in with the service's one sign-in. The id names a record the registry holds, which it checks at import. Omit for a site whose tag names
+  // its record, and for a site whose sources belong to no record.
+  readonly signInId?: string;
 }
 
 /**

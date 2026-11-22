@@ -5,7 +5,7 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getProvidersForDomain, getSessionRenewalProviders, isDomainStreaming, isSignInInUse, providerNeedsLogin } from "./channelSelection.ts";
+import { getProviderForDomain, getSessionRenewalProviders, isDomainStreaming, isSignInInUse, providerNeedsLogin } from "./channelSelection.ts";
 import { isBackgroundPageHeld, withBackgroundPage } from "./precaching.ts";
 import type { BackgroundPageDeps } from "./precaching.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -30,7 +30,7 @@ import { systemClock } from "homebridge-plugin-utils";
  * else already renewed, so the page closes at once and the next cycle is armed for the baseline less the lead. Otherwise the cycle polls the expiry until it
  * passes the baseline, which is the renewal, reads no session, which on the provider's own site is its signed-out verdict, or the hold lapses. A lapse with the
  * expiry still ahead is a transient failure, and a lapse with the expiry at or behind now is a session that is gone. A renewal and a current session each find
- * the login live, so the cycle records a confirmed login under the state key of the provider's sign-in record, as a tune or a guide read does. That record
+ * the login live, so the cycle records a confirmed login under the provider's sign-in record, as a tune or a guide read does. That record
  * keeps a provider whose session only the renewal holds in use when nothing is picked in Service Setup, and it clears a flag that the sign-in needs login.
  *
  * Each declaring provider has one slot, held under its sign-in record's id and written only through writeSlot. Its state is armed with the timer of its next
@@ -50,7 +50,7 @@ import { systemClock } from "homebridge-plugin-utils";
  *   delay for as long as the run of transient failures stays within its bound, and the failure past the bound warns once and leaves the slot for the next
  *   launch. The fire-time gates are what keep a re-arm from retrying against a browser that is closing.
  * - A session found signed out on the renewal URL's own host, or on a page the classifier reads as the provider's authentication wall, stops the slot for the rest
- *   of the process and marks its sign-in record's state key as needing sign-in. Only the end of a login session on the provider's domain lifts the stop; a
+ *   of the process and marks its sign-in record as needing sign-in. Only the end of a login session on the provider's domain lifts the stop; a
  *   launch leaves it standing. The same finding on any other host read that host's storage rather than the provider's, so it is a transient failure.
  * - A graceful shutdown is read on every arm and every fire, and the exit sequence's stop disposes every timer and aborts a running cycle through the one stop
  *   controller, which the helper and the hold's poll each carry.
@@ -128,7 +128,7 @@ export interface SessionRenewalDeps extends BackgroundPageDeps {
 
   readonly getAllStreams: typeof getAllStreams;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
-  readonly getProvidersForDomain: typeof getProvidersForDomain;
+  readonly getProviderForDomain: typeof getProviderForDomain;
   readonly getSessionRenewalProviders: typeof getSessionRenewalProviders;
   readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly isBrowserConnected: typeof isBrowserConnected;
@@ -146,7 +146,7 @@ export const defaultSessionRenewalDeps: SessionRenewalDeps = {
   getAllStreams,
   getCaptureImpairment,
   getCurrentBrowser,
-  getProvidersForDomain,
+  getProviderForDomain,
   getSessionRenewalProviders,
   isBackgroundPageHeld,
   isBrowserConnected,
@@ -290,9 +290,9 @@ export function resumeSessionRenewal(url: string, deps: SessionRenewalDeps = def
     }
 
     // The domain match is the provider registry's own, so a login URL on any host of the provider's registrable domain, its sign-in host among them, resumes it.
-    const onDomain = new Set(deps.getProvidersForDomain(extractDomain(url)).map((provider) => provider.signIn.id));
+    const signInId = deps.getProviderForDomain(extractDomain(url))?.signIn.id;
 
-    for(const provider of deps.getSessionRenewalProviders().filter((candidate) => onDomain.has(candidate.signIn.id))) {
+    for(const provider of deps.getSessionRenewalProviders().filter((candidate) => candidate.signIn.id === signInId)) {
 
       const { id, name } = provider.signIn;
       const slot = slots.get(id);
@@ -397,11 +397,11 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   }
 
   /* A stream with a page on the provider, the page it plays or one still tuning, holds a page of its site, and that page renews the session inside its own window
-   * while it is open. The match is each page the stream holds, as the registry's page reader names them, whose registrable domain is the sign-in record's state
-   * key, so the gate reads the record's state key and a pending stream counts before its page exists. The gate is read again after the re-arm delay, so a
+   * while it is open. The match is each page the stream holds, as the registry's page reader names them, whose registrable domain is the sign-in record's
+   * domain, so the gate reads the record's domain and a pending stream counts before its page exists. The gate is read again after the re-arm delay, so a
    * pending stream that fails before its page loads holds the renewal back no longer than that.
    */
-  if(isDomainStreaming(provider.signIn.stateKey, deps)) {
+  if(isDomainStreaming(provider.signIn.domain, deps)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: a stream on it holds its site open. Re-arming in %ds.", name, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);
@@ -501,8 +501,8 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
 /**
  * Confirms a session found signed out against the page that found it, while that page is still open, and records the finding when it stands. A page on the
  * renewal URL's own host gives the provider's own verdict, and so does a page on another host that the classifier reads as the provider's authentication wall.
- * That verdict marks the state key of the provider's sign-in record as needing sign-in and warns once, logging at debug instead when that key already reads as
- * needing sign-in. A page that landed on any other host read that host's storage, which says nothing about the provider's session, so the finding is a
+ * That verdict marks the provider's sign-in record as needing sign-in and warns once, logging at debug instead when that record already reads as needing
+ * sign-in. A page that landed on any other host read that host's storage, which says nothing about the provider's session, so the finding is a
  * transient failure naming the host, retried within the bound on transient failures, and it marks nothing and warns nothing.
  * @param page - The renewal page.
  * @param provider - The declaring provider.
@@ -512,7 +512,7 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
  */
 async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, cause: StopCause, clock: Clock): Promise<CycleOutcome> {
 
-  const { name, renewal, stateKey, wall } = provider.signIn;
+  const { id, name, renewal, wall } = provider.signIn;
   const landedHost = URL.parse(page.url())?.hostname ?? "";
 
   // A moved home page or an outage page on another host would otherwise stop the renewal and tell a signed-in user to sign in again.
@@ -525,7 +525,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
   const evidence = ((cause === "expired") ? "its stored session expired without a renewal" : "its page held no session") + " on " + landedHost;
   const flagged = providerNeedsLogin(provider);
 
-  recordSignInVerdict(stateKey, { verdict: "loggedOut" });
+  recordSignInVerdict({ id, kind: "signIn" }, { verdict: "loggedOut" });
 
   if(flagged) {
 
@@ -541,7 +541,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
 
 /**
  * Settles a provider's slot from how its cycle ended. A stop during the cycle has already dropped the slot and a shutdown arms nothing, and neither records a
- * login. A renewal or a current session records a confirmed login under the state key of the provider's sign-in record, whatever the slot does next. A
+ * login. A renewal or a current session records a confirmed login under the provider's sign-in record, whatever the slot does next. A
  * re-arm a launch or a sign-in asked for during the run is honored after the re-arm delay, except that a launch never lifts a signed-out stop. Otherwise a
  * renewal or a current session arms the next cycle at its expiry less the lead, a signed-out session stops the slot, and a transient failure re-arms after the
  * re-arm delay until the run of them passes its bound.
@@ -552,7 +552,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
  */
 function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, signal: AbortSignal, deps: SessionRenewalDeps): void {
 
-  const { id, name, renewal, stateKey } = provider.signIn;
+  const { id, name, renewal } = provider.signIn;
   const slot = slots.get(id);
 
   if(signal.aborted || (slot?.state.kind !== "running")) {
@@ -585,14 +585,14 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
     return;
   }
 
-  /* A renewal or a current session read the login live, so it is recorded as a confirmed login under the state key of the provider's sign-in record, the key a
-   * signed-out finding marks and the in-use rule reads. The record comes before the re-arm branch, so a run a launch or a sign-in interrupted still records what
+  /* A renewal or a current session read the login live, so it is recorded as a confirmed login under the provider's sign-in record, which a signed-out finding
+   * marks and the in-use rule reads. The record comes before the re-arm branch, so a run a launch or a sign-in interrupted still records what
    * its page read. The same finding asks for a cookie carry, with the page already closed, so a session cookie its load set again is persistent ahead of the
    * schedule's next tick.
    */
   if((outcome.kind === "current") || (outcome.kind === "renewed")) {
 
-    recordSignInVerdict(stateKey, { verdict: "confirmed" });
+    recordSignInVerdict({ id, kind: "signIn" }, { verdict: "confirmed" });
     deps.requestCookieCarry();
   }
 

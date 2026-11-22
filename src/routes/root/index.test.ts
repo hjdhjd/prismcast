@@ -4,15 +4,16 @@
  * generators for the page header, version display, and changelog modal, and renderVersionHtml, the pure renderer behind the version display. We attach the setup
  * to a real Express app on an OS-assigned port and exercise the routes via HTTP, then assert the rendered HTML body and the JSON envelopes returned by the version
  * endpoints have the expected shape. The renderer is exercised directly, since only a pure call can supply the crafted version strings the network path never
- * produces. The health store is established on a test clock, so a row can render the page while a provider's domain needs login and read the login alert the
+ * produces. The health store is established on a test clock, so a row can render the page while a provider's sign-in needs login and read the login alert the
  * page carries.
  */
 import { after, before, describe, test } from "node:test";
-import { clearDomainAuthRequirement, markDomainAuthRequired } from "../../config/health.ts";
+import { clearSignInNeedsLogin, markSignInNeedsLogin } from "../../config/health.ts";
 import { renderVersionHtml, setupRootEndpoint } from "./index.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import type { SignInSubject } from "../../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { closeServer } from "../../testing.helpers.ts";
@@ -23,8 +24,8 @@ import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
 // The reference instant the health store's clock starts at.
 const BASE_TIME_MS = 1700000000000;
 
-// The registrable domain of the Fios TV guide page, the key its needs-login flag is recorded under.
-const FIOS_DOMAIN = "verizon.com";
+// The Fios TV sign-in record's subject, the key its needs-login flag is recorded under.
+const FIOS: SignInSubject = { id: "fios", kind: "signIn" };
 
 // makeServer spins up an Express app on an OS-assigned port and registers the root endpoints.
 function makeServer(): Promise<{ port: number; server: Server }> {
@@ -56,20 +57,20 @@ function urlFor(path: string): string {
 }
 
 /**
- * Fetches the landing page while the Fios TV guide domain needs login, so the render carries the login alert's badge, menu rows and lines, and clears the flag
+ * Fetches the landing page while the Fios TV sign-in needs login, so the render carries the login alert's badge, menu rows and lines, and clears the flag
  * after, so no other row reads it.
  * @returns The page's HTML.
  */
 async function fetchPageWithLoginAlert(): Promise<string> {
 
-  markDomainAuthRequired(FIOS_DOMAIN);
+  markSignInNeedsLogin(FIOS);
 
   try {
 
     return await (await fetch(urlFor("/"))).text();
   } finally {
 
-    clearDomainAuthRequirement(FIOS_DOMAIN);
+    clearSignInNeedsLogin(FIOS);
   }
 }
 
@@ -171,7 +172,7 @@ describe("setupRootEndpoint", () => {
     }
   });
 
-  test("renders the login alert first in the status group with an empty badge and menu while no domain needs login", async () => {
+  test("renders the login alert first in the status group with an empty badge and menu while no sign-in needs login", async () => {
 
     // The badge renders with nothing between its tags, which is what lets the stylesheet hide the alert while the badge is empty, and the Overview's lines
     // container renders empty, so the status script has every place to write a later view into. The group reads the login alert, then the browser's health,
@@ -187,7 +188,7 @@ describe("setupRootEndpoint", () => {
     assert.ok(body.includes("<div id=\"login-alert-lines\"></div>"), "the Overview's lines container renders empty");
   });
 
-  test("renders the login alert's badge, menu rows and lines while a provider's domain needs login", async () => {
+  test("renders the login alert's badge, menu rows and lines while a provider's sign-in needs login", async () => {
 
     // The page renders the view once and hands it to every place that shows it, so the header and the Overview carry the render a loginAlert event would carry,
     // the service named with the domain and icon URL the service list carries for it.
@@ -344,9 +345,9 @@ describe("setupRootEndpoint", () => {
      * setAttribute('data-<event>-action', 'name') call inside a script blob (used by handlers that retrofit a button after creation). The dispatcher does
      * not care which path produced the attribute - both end up as the same DOM state - so the test recognizes both.
      *
-     * The page is read while a provider's domain needs login, so the login alert's badge, menu rows and lines are among the emissions.
+     * The page is read while a provider's sign-in needs login, so the login alert's badge, menu rows and lines are among the emissions.
      *
-     * Direction 2 (registered-with-no-emission) is NOT asserted here. The landing page renders one conditional state (empty data fixture, one flagged domain
+     * Direction 2 (registered-with-no-emission) is NOT asserted here. The landing page renders one conditional state (empty data fixture, one flagged sign-in
      * aside); actions that only emit when the user has channels / profiles / deleted tags would false-positive as dead. The static dead-registration check
      * lives in the next test, which scans against the ACTIONS registry directly - typed, complete, fixture-independent.
      */
@@ -454,7 +455,7 @@ describe("setupRootEndpoint", () => {
      * type (data-pointerdown-prevent-default) silently no-ops at runtime - the modifier or action never fires, and nothing catches it. This test walks every
      * data-*-(action|prevent-default|close-dropdown) attribute in the rendered HTML and asserts the event prefix is in the supported set.
      * Class of bug it catches: any future emission of an attribute name whose event word is misspelled or out of scope for the dispatcher. The page is read
-     * while a provider's domain needs login, so the login alert menu's close-dropdown attribute is among those read.
+     * while a provider's sign-in needs login, so the login alert menu's close-dropdown attribute is among those read.
      */
     const body = await fetchPageWithLoginAlert();
 

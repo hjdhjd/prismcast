@@ -11,8 +11,9 @@ import { StreamLimitError, streamLimitShows, watchForStreamLimit } from "./strea
 import { classifyBlockedPage, isDeclaredMarkerRendered } from "./blockedPage.ts";
 import { composeSignals, systemClock } from "homebridge-plugin-utils";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
-import { getProfilePicker, getServiceDisplayName } from "../config/services.ts";
-import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
+import { getProfilePicker, getServiceDisplayName, resolveSignInSubject } from "../config/services.ts";
+import { getProviderForDomain, getProviderForSignIn, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl,
+  selectChannel } from "./channelSelection.ts";
 import { isPageGiveUp, isPageWaitError } from "./pageWait.ts";
 import { untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
@@ -1556,13 +1557,13 @@ export async function ensurePlayback(
 }
 
 /* VideoTuneDeps is the set of cross-module tune collaborators initializePlayback and its failure-path diagnosis compose on: channel selection, the overlay-handling
- * poll and the provider lookup on the main path, plus that lookup, the domain configuration lookup and the blocked-page classifier on the failure path. It is
- * injected as a default parameter so a test can substitute stubs at the same injection point - no loader mock - while production uses the real
- * defaultVideoTuneDeps. The default is a shared module const, allocated once at load, because initializePlayback is on the streaming hot path (every stream start
- * and every recovery tune) and a per-call deps object would allocate on each tune. It is cycle-safe: none of channelSelection/consent/blockedPage/profiles import
- * video.ts, and every member is a hoisted function declaration, so the const's references resolve at load with no temporal-dead-zone hazard.
- * recordSignInVerdict stays a direct import - it is not a substituted collaborator (the test asserts the real domain-auth state). This is the
- * collaborator-injection form of the library's Clock port.
+ * poll and the provider lookup by domain on the main path, plus the sign-in subject resolver, the provider lookup by sign-in record, the domain configuration
+ * lookup and the blocked-page classifier on the failure path. It is injected as a default parameter so a test can substitute stubs at the same injection point -
+ * no loader mock - while production uses the real defaultVideoTuneDeps. The default is a shared module const, allocated once at load, because initializePlayback
+ * is on the streaming hot path (every stream start and every recovery tune) and a per-call deps object would allocate on each tune. It is cycle-safe: none of
+ * channelSelection/consent/blockedPage/profiles/services import video.ts, and every member is a hoisted function declaration, so the const's references resolve
+ * at load with no temporal-dead-zone hazard. recordSignInVerdict stays a direct import - it is not a substituted collaborator (the test asserts the real sign-in
+ * state). This is the collaborator-injection form of the library's Clock port.
  */
 export interface VideoTuneDeps {
 
@@ -1573,21 +1574,24 @@ export interface VideoTuneDeps {
    */
   readonly clock: Clock;
   readonly getDomainConfig: typeof getDomainConfig;
-  readonly getProvidersForDomain: typeof getProvidersForDomain;
+  readonly getProviderForDomain: typeof getProviderForDomain;
+  readonly getProviderForSignIn: typeof getProviderForSignIn;
+  readonly resolveSignInSubject: typeof resolveSignInSubject;
   readonly selectChannel: typeof selectChannel;
   readonly startOverlayHandling: typeof startOverlayHandling;
 }
 
-const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: systemClock, getDomainConfig, getProvidersForDomain, selectChannel, startOverlayHandling };
+const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: systemClock, getDomainConfig, getProviderForDomain, getProviderForSignIn, resolveSignInSubject,
+  selectChannel, startOverlayHandling };
 
 /**
  * Classifies the still-open page of a failed tune, which holds the evidence of why the tune failed, into the error that should replace the failure. A confirmed
- * authentication wall on a domain PrismCast knows - a provider's, or a site no provider owns whose domain a domain configuration carries, such as a channel
- * website - marks the domain needs-sign-in and answers an actionable error naming the provider or the site, which the login alert then lists; a wall on an
- * ad-hoc or unknown domain answers its error naming the domain and marks nothing, since no login alert row or login icon would read the mark and nothing would
- * clear it; a consent overlay answers the standing detect-and-guide text; anything unrecognized - including a classification that outruns its own time budget -
- * answers null, which leaves the failure as it stands. The classification is apart from the throw because a first tune's lapsed wait reads it before deciding
- * whether an unrecognized page earns a reload.
+ * authentication wall on an address PrismCast knows - a provider's, or a site no provider owns whose domain a domain configuration carries, such as a channel website -
+ * marks the address's sign-in subject needs-sign-in and answers an actionable error naming the provider or the site, which the login alert then lists; a wall on an
+ * ad-hoc or unknown domain answers its error naming the domain and marks nothing, since no login alert row or login icon would read the mark and nothing would clear it;
+ * a consent overlay answers the standing detect-and-guide text; anything unrecognized - including a classification that outruns its own time budget - answers null, which
+ * leaves the failure as it stands. The classification is apart from the throw because a first tune's lapsed wait reads it before deciding whether an unrecognized page
+ * earns a reload.
  *
  * A playback wall the provider declares is read first, ahead of the blocked-page classification. The wall is the provider's own statement of why a signed-in
  * viewer's channel does not play, so a shown wall answers its reason and marks nothing, while the rest of such a page can carry what the classifier reads as a
@@ -1601,18 +1605,21 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * says the account plays as many streams as the service allows, which no sign-in or wall describes, and the setup that reads the error writes the one line the
  * failure takes.
  * @param page - The Puppeteer page object, still open at the point of failure.
- * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark, and the URL itself
- *   selects a site's domain configuration and names the site.
- * @param deps - The injected tune collaborators that resolve the provider and the domain configuration and classify the blocked page.
+ * @param requestedUrl - The URL this tune navigated to; its sign-in subject selects the provider and receives any needs-sign-in mark, the URL itself selects a
+ *   site's domain configuration and names the site, and its registrable domain names a site PrismCast does not know.
+ * @param deps - The injected tune collaborators that resolve the sign-in subject, the provider and the domain configuration and classify the blocked page.
  * @returns The actionable error for a stream limit screen, a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page.
  */
 export async function classifyBlockedTune(page: Page, requestedUrl: string, deps: VideoTuneDeps): Promise<Nullable<StreamLimitError | TuneFailureError>> {
 
   const domain = extractDomain(requestedUrl);
 
-  // Resolve the provider whose sign-in record's state key is this domain, when one is registered. The wall its sign-in record declares (when defined) sharpens
-  // the classification, and a provider match, or else a site's domain configuration, authorizes the needs-sign-in mark below.
-  const provider = deps.getProvidersForDomain(domain)[0];
+  /* The URL's sign-in subject is resolved once, and the provider is the one whose module names the subject's record, when one is registered, so the limit
+   * screen and the walls read, the name logged and the mark filed all agree. The wall the provider's sign-in record declares (when defined) sharpens the
+   * classification, and a provider match, or else a site's domain configuration, authorizes the needs-sign-in mark below.
+   */
+  const subject = deps.resolveSignInSubject(requestedUrl);
+  const provider = (subject.kind === "signIn") ? deps.getProviderForSignIn(subject.id) : undefined;
   const limitScreen = provider?.streamLimit?.screenText;
 
   if(provider && (limitScreen !== undefined) && (await streamLimitShows(page, limitScreen, deps.clock))) {
@@ -1663,7 +1670,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
       if(known !== null) {
 
-        recordSignInVerdict(domain, { ask: classification.ask, verdict: "loggedOut" });
+        recordSignInVerdict(subject, { ask: classification.ask, verdict: "loggedOut" });
 
         LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
           "icon in the channel table.", known, classification.evidence);
@@ -2192,7 +2199,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
      * the screen shows, so a tune at the service's limit fails within a cadence of the screen rather than at the end of the wait. Its false answer comes only
      * once the controller has ended it, so it too becomes a promise that never settles.
      */
-    const limitProvider = (requestedUrl === undefined) ? undefined : deps.getProvidersForDomain(extractDomain(requestedUrl))[0];
+    const limitProvider = (requestedUrl === undefined) ? undefined : deps.getProviderForDomain(extractDomain(requestedUrl));
     const limitScreen = limitProvider?.streamLimit?.screenText;
     const limit = ((limitProvider === undefined) || (limitScreen === undefined)) ? null : watchForStreamLimit(page, { clock: deps.clock, screenText: limitScreen,
       signal: waitController.signal }).then(async (shown): Promise<VideoWaitOutcome> => shown ? { error: new StreamLimitError(limitProvider.label), kind: "limit" } :
@@ -2383,7 +2390,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
    */
   if(profile.channelSelector) {
 
-    const provider = deps.getProvidersForDomain(extractDomain(page.url()))[0];
+    const provider = deps.getProviderForDomain(extractDomain(page.url()));
 
     if(provider?.playerPathPattern && !provider.playerPathPattern.test(URL.parse(page.url())?.pathname ?? "")) {
 

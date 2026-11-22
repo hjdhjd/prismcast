@@ -45,9 +45,9 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
-import { getAuthDomainForChannel } from "../config/services.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
+import { getSourceDomain } from "../config/services.ts";
 import { hasConfigChangeHandler } from "../config/reactivity.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -601,7 +601,7 @@ describe("the variant scheduler and the chooser", () => {
 
     try {
 
-      recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), { height: 844, width: 1500 });
+      recordDeliveredSize("nbc", getSourceDomain("nbc"), { height: 844, width: 1500 });
 
       assert.ok((getPresetViewport(CONFIG).width < 1500) && (getPresetViewport(CONFIG).height < 844), "precondition: the running preset caps 1500x844 to itself");
       assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
@@ -647,7 +647,7 @@ describe("the variant scheduler and the chooser", () => {
 
     try {
 
-      recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), { height: 956, width: 1700 });
+      recordDeliveredSize("cbs", getSourceDomain("cbs"), { height: 956, width: 1700 });
 
       assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
       assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned source's fitted variant");
@@ -1465,9 +1465,9 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), SHARED_FIT);
-        recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), SHARED_FIT);
-        recordDeliveredSize("abc", getAuthDomainForChannel("abc"), { height: 720, width: 1280 });
+        recordDeliveredSize("nbc", getSourceDomain("nbc"), SHARED_FIT);
+        recordDeliveredSize("cbs", getSourceDomain("cbs"), SHARED_FIT);
+        recordDeliveredSize("abc", getSourceDomain("abc"), { height: 720, width: 1280 });
 
         assert.deepEqual(listDeliveredSizeSources().toSorted(), [ "abc", "cbs", "nbc" ], "precondition: the recorded sources hold records");
 
@@ -1533,7 +1533,7 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), { height: 360, width: 640 });
+        recordDeliveredSize("nbc", getSourceDomain("nbc"), { height: 360, width: 640 });
 
         assert.ok(isPrerollReady(keyAt("h264", floor)), "precondition: the floor's baseline variant is ready, so an ask for it runs no encode");
         assert.equal(isPrerollReady(keyAt("hevc", floor)), false, "precondition: the floor's HEVC variant is not ready");
@@ -1575,8 +1575,8 @@ describe("the learned-size asks", () => {
 
     try {
 
-      recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), fullWidth);
-      recordDeliveredSize("cbs", getAuthDomainForChannel("cbs"), fullHeight);
+      recordDeliveredSize("nbc", getSourceDomain("nbc"), fullWidth);
+      recordDeliveredSize("cbs", getSourceDomain("cbs"), fullHeight);
 
       assert.equal(isPrerollReady(keyAt("h264", fullWidth)), false, "precondition: the variant of the surface as wide as the preset is not ready");
       assert.equal(isPrerollReady(keyAt("h264", fullHeight)), false, "precondition: the variant of the surface as tall as the preset is not ready");
@@ -1607,7 +1607,7 @@ describe("the learned-size asks", () => {
 
       try {
 
-        recordDeliveredSize("nbc", getAuthDomainForChannel("nbc"), fit);
+        recordDeliveredSize("nbc", getSourceDomain("nbc"), fit);
 
         assert.ok(isPrerollReady(presetVariantKey("h264")), "precondition: the running preset's baseline variant is ready, so the preset ask runs no encode");
         assert.equal(isPrerollReady(keyAt("h264", fit)), false, "precondition: the learned fit's variant is not ready");

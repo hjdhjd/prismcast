@@ -9,23 +9,42 @@
  * to health.ts on top of that framework.
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { clearLoginAttempt, endLoginAttempt, flushHealthStateNow, getDomainAuthState, getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, isHealthStateLoaded,
-  loadHealthState, markDomainAuth, markSourcePlayed, readChannelTune, recordLoginAttempt } from "../../../src/config/health.ts";
+import { clearLoginAttempt, endLoginAttempt, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, getSignInState, isHealthStateLoaded,
+  loadHealthState, markSignInVerified, markSourcePlayed, readChannelTune, recordLoginAttempt } from "../../../src/config/health.ts";
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { LOG } from "../../../src/utils/index.ts";
+import type { SignInSubject } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
+import { fiosSignIn } from "../../../src/providers/fios/signIn.ts";
 import { getDefinedSourceKeys } from "../../../src/config/userChannels.ts";
+import { huluSignIn } from "../../../src/providers/hulu/signIn.ts";
 import { readFile } from "node:fs/promises";
+
+// The schema version health.ts writes, restated here because it is private to health.ts.
+const CURRENT_SCHEMA_VERSION = 8;
+
+// The schema 8 step's description, which the audit trail records last.
+const STEP_8 = "File sign-in state by sign-in record and site, and automatic login attempt records by sign-in record";
 
 /**
  * Reads a channel's tune over one source on a domain, tuned as the rows' marks tune it, so a result a row wrote, or one an older file's record became, reads.
  * @param source - The source's key.
- * @param domain - The source's auth domain.
+ * @param domain - The registrable domain of the source's URL.
  * @returns The channel's tune, or null when none stands.
  */
 function tuneOf(source: string, domain: string): ReturnType<typeof readChannelTune> {
 
   return readChannelTune([{ channel: { url: "https://" + domain + "/live" }, domain, sourceKey: source }]);
+}
+
+/**
+ * Names a site's sign-in subject, the subject a site no sign-in record holds keeps its state under. The rows' domains are hosts no record holds.
+ * @param domain - The site's registrable domain.
+ * @returns The site's subject.
+ */
+function site(domain: string): SignInSubject {
+
+  return { domain, kind: "site" };
 }
 
 describe("loadHealthState - parser branches over hand-edited / corrupt content", () => {
@@ -50,8 +69,8 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
 
     assert.equal(tuneOf("test-load-channel", "load.test")?.status, "success", "the record loaded from disk as its source's result");
 
-    // The v1 bare-number domain value is migrated to the entry shape at read time, preserving the original timestamp as a verified entry.
-    assert.deepEqual(getDomainAuthState("load.test"), { status: "verified", timestamp: now }, "domain auth state loaded from disk in the migrated entry shape");
+    // The v1 bare-number domain value is migrated to the entry shape at read time, preserving the original timestamp as a verified state of the domain's site.
+    assert.deepEqual(getSignInState(site("load.test")), { status: "verified", timestamp: now }, "the site's state loaded from disk in the migrated entry shape");
   });
 
   test("non-numeric schemaVersion falls back to 1 (parser sanitization)", async () => {
@@ -143,7 +162,8 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
     const snapshot = getHealthSnapshot();
 
     assert.equal(typeof snapshot.sources, "object", "sources object present after load with no channels in file");
-    assert.equal(typeof snapshot.domains, "object", "domains object present after load with no domains in file");
+    assert.equal(typeof snapshot.signIns, "object", "the sign-in record state map present after load with no domains in file");
+    assert.equal(typeof snapshot.sites, "object", "and the site state map");
   });
 
   test("entries older than HEALTH_TTL are pruned at load time (TTL gate)", async () => {
@@ -172,14 +192,14 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
 
     assert.equal(tuneOf("stale-ttl-channel", "stale.test"), null, "stale result pruned at load");
     assert.equal(tuneOf("fresh-ttl-channel", "fresh.test")?.status, "success", "fresh result survives load");
-    assert.equal(getDomainAuthState("stale.test"), null, "stale domain auth pruned at load");
-    assert.deepEqual(getDomainAuthState("fresh.test"), { status: "verified", timestamp: now }, "fresh domain auth survives load");
+    assert.equal(getSignInState(site("stale.test")), null, "stale site state pruned at load");
+    assert.deepEqual(getSignInState(site("fresh.test")), { status: "verified", timestamp: now }, "fresh site state survives load");
   });
 
-  test("emits the count-summary log line when at least one channel or domain is loaded", async () => {
+  test("emits the count-summary log line when at least one source or sign-in state is loaded", async () => {
 
-    /* The count-summary LOG.info in loadHealthState fires when channelCount > 0 OR domainCount > 0. A clean file with one fresh entry triggers the branch. We capture
-     * LOG.info to assert the line fires with the documented format.
+    /* The count-summary LOG.info in loadHealthState fires when a source or a sign-in state is loaded. A clean file with one fresh entry triggers the branch. We
+     * capture LOG.info to assert the line fires with the documented format.
      */
     const infoSpy = mock.method(LOG, "info", () => undefined);
 
@@ -207,6 +227,7 @@ describe("loadHealthState - parser branches over hand-edited / corrupt content",
       });
 
       assert.ok(summaryLine, "count-summary log line fired when state is non-empty");
+      assert.deepEqual(summaryLine.arguments, [ "Loaded health state for %d sources and %d sign-in states.", 1, 1 ], "counting the source and the site's state");
     } finally {
 
       infoSpy.mock.restore();
@@ -228,19 +249,19 @@ describe("flushHealthState - debounced write contract", () => {
 
     /* Fire several mark calls in rapid succession. Each schedules / re-schedules the debounce timer; only the last firing produces a write.
      */
-    markSourcePlayed("debounce-test-1", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-1" });
-    markSourcePlayed("debounce-test-2", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-2" });
-    markSourcePlayed("debounce-test-3", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-3" });
-    markDomainAuth("debounce.test");
+    markSourcePlayed("debounce-test-1", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-1" }, site("debounce.test"));
+    markSourcePlayed("debounce-test-2", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-2" }, site("debounce.test"));
+    markSourcePlayed("debounce-test-3", { channel: { url: "https://debounce.test/live" }, domain: "debounce.test", source: "debounce-test-3" }, site("debounce.test"));
+    markSignInVerified(site("debounce.test"));
 
     await waitForHealthFlush();
 
-    /* Read the on-disk state and confirm all three channels (and the domain) landed in one file write. The strong contract here is structural - the file is
+    /* Read the on-disk state and confirm all three channels (and the site) landed in one file write. The strong contract here is structural - the file is
      * present and parseable - rather than a write-count check, since the file-store framework owns the write count and a burst-coalescing regression would
      * also surface as the wrong content (a stale write missing later updates).
      */
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
-      domains?: Record<string, unknown>;
+      sites?: Record<string, unknown>;
       sources?: Record<string, unknown>;
     };
 
@@ -248,7 +269,7 @@ describe("flushHealthState - debounced write contract", () => {
     assert.ok(persisted.sources["debounce-test-1"], "first mark in burst persisted");
     assert.ok(persisted.sources["debounce-test-2"], "second mark in burst persisted");
     assert.ok(persisted.sources["debounce-test-3"], "third mark in burst persisted");
-    assert.ok(persisted.domains?.["debounce.test"], "domain auth from the same burst persisted");
+    assert.ok(persisted.sites?.["debounce.test"], "the site's state from the same burst persisted");
   });
 
   test("beforeWrite emits the migrationsApplied array only when it has at least one entry", async () => {
@@ -262,7 +283,7 @@ describe("flushHealthState - debounced write contract", () => {
     // Hydrate the health store first - persistence is gated on the initial load.
     await loadHealthState(null);
 
-    markSourcePlayed("emit-test-channel", { channel: { url: "https://emit.test/live" }, domain: "emit.test", source: "emit-test-channel" });
+    markSourcePlayed("emit-test-channel", { channel: { url: "https://emit.test/live" }, domain: "emit.test", source: "emit-test-channel" }, site("emit.test"));
 
     await waitForHealthFlush();
 
@@ -283,18 +304,19 @@ describe("flushHealthState - debounced write contract", () => {
     // Hydrate the health store first - persistence is gated on the initial load.
     await loadHealthState(null);
 
-    markSourcePlayed("shutdown-flush-channel", { channel: { url: "https://shutdown.test/live" }, domain: "shutdown.test", source: "shutdown-flush-channel" });
+    markSourcePlayed("shutdown-flush-channel", { channel: { url: "https://shutdown.test/live" }, domain: "shutdown.test", source: "shutdown-flush-channel" },
+      site("shutdown.test"));
 
     // No waitForHealthFlush(): flushHealthStateNow must drain the pending debounce and write synchronously-awaitable.
     await flushHealthStateNow();
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
-      domains?: Record<string, unknown>;
+      sites?: Record<string, unknown>;
       sources?: Record<string, unknown>;
     };
 
     assert.ok(persisted.sources?.["shutdown-flush-channel"], "the pending source mark was flushed to disk immediately by flushHealthStateNow");
-    assert.ok(persisted.domains?.["shutdown.test"], "the pending domain auth was flushed to disk immediately by flushHealthStateNow");
+    assert.ok(persisted.sites?.["shutdown.test"], "the pending site state was flushed to disk immediately by flushHealthStateNow");
   });
 });
 
@@ -326,7 +348,7 @@ describe("loadHealthState - a v4 file's channel records, across a restart", () =
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { channels?: unknown; schemaVersion: number;
       sources: Record<string, unknown>; };
 
-    assert.equal(persisted.schemaVersion, 7, "stamped with the current version");
+    assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "stamped with the current version");
     assert.equal(persisted.channels, undefined, "with no channel record left");
     assert.deepEqual(persisted.sources["upgraded-channel-hulu"], { domain: "upgraded.test", results: [{ at: now, outcome: "played" }] },
       "and the result in its place");
@@ -339,15 +361,15 @@ describe("loadHealthState - a v4 file's channel records, across a restart", () =
 
 describe("health schema migration matrix", () => {
 
-  /* The matrix covers every health schema migration, from a version 1 file's bare-number domain auth values (the presence of a timestamp means verified) to the
-   * current shape. The framework runs the migrations after parse, so parse must hand legacy values through unmodified - these tests exercise the whole pipeline
-   * through loadHealthState and the on-disk readback after a flush.
+  /* The matrix covers every health schema migration, from a version 1 file's bare-number domain values (the presence of a timestamp means verified) to the
+   * current shape, which keeps each state under its sign-in subject. The framework runs the migrations after parse, so parse must hand legacy values through
+   * unmodified - these tests exercise the whole pipeline through loadHealthState and the on-disk readback after a flush.
    */
   test("a v1 file's bare-number domains all survive as verified entries with their original timestamps", async () => {
 
     /* Pre-mortem assertion: the migration must not corrupt or drop any v1 domain. We seed several v1 domains with distinct timestamps and assert each one reads back
-     * verified with its exact original timestamp. The mutation under test is the migration's adoptDomainAuthValue call - dropping it would leave bare numbers in
-     * the runtime map and the entry-shaped deepEqual reads below would fail.
+     * verified with its exact original timestamp, under the site of its domain. The mutation under test is the migration's adoptSignInState call - dropping it
+     * would leave bare numbers in the runtime map and the entry-shaped deepEqual reads below would fail.
      */
     await using ctx = await createIntegrationContext();
 
@@ -360,16 +382,16 @@ describe("health schema migration matrix", () => {
 
     for(const [ domain, timestamp ] of Object.entries(seeded)) {
 
-      assert.deepEqual(getDomainAuthState(domain), { status: "verified", timestamp }, domain + " survives migration verified with its original timestamp");
+      assert.deepEqual(getSignInState(site(domain)), { status: "verified", timestamp }, domain + " survives migration verified with its original timestamp");
     }
   });
 
-  test("the first flush after a v1 read persists the current shape: entry-valued domains, the delivered-size and login attempt maps, schemaVersion 7, and the " +
+  test("the first flush after a v1 read persists the current shape: entry-valued site states, the delivered-size and sign-in maps, schemaVersion 8, and the " +
     "audit trail", async () => {
 
-    /* The migrations run in memory at read time; persistence happens on the next write. We load a v1 file, flush, and read the raw file back: domains must be
-     * entry-shaped, the delivered-size and login attempt maps present, schemaVersion stamped 7, and migrationsApplied must carry each migration's description, in
-     * the order the steps ran (the beforeWrite hook emits it once non-empty).
+    /* The migrations run in memory at read time; persistence happens on the next write. We load a v1 file, flush, and read the raw file back: the site's state
+     * must be entry-shaped, the delivered-size and sign-in maps present with no legacy map beside them, schemaVersion stamped 8, and migrationsApplied must
+     * carry each migration's description, in the order the steps ran (the beforeWrite hook emits it once non-empty).
      */
     await using ctx = await createIntegrationContext();
 
@@ -382,23 +404,28 @@ describe("health schema migration matrix", () => {
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
       deliveredSizes?: Record<string, unknown>;
-      domains: Record<string, { status: string; timestamp: number }>;
-      loginAttempts?: Record<string, unknown>;
+      domains?: unknown;
+      loginAttempts?: unknown;
       migrationsApplied?: string[];
       schemaVersion: number;
+      signIns?: Record<string, unknown>;
+      sites?: Record<string, unknown>;
     };
 
-    assert.deepEqual(persisted.domains["readback.test"], { status: "verified", timestamp: now }, "on-disk domain value is entry-shaped after the migration flush");
+    assert.deepEqual(persisted.sites, { "readback.test": { state: { status: "verified", timestamp: now } } }, "the site's state is entry-shaped after the flush");
     assert.deepEqual(persisted.deliveredSizes, {}, "the delivered-size map is written, empty for a file that predates it");
-    assert.deepEqual(persisted.loginAttempts, {}, "and so is the login attempt map");
-    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
-    assert.equal(persisted.migrationsApplied?.length, 6, "the trail holds every migration");
-    assert.ok(persisted.migrationsApplied[0]?.includes("domain auth"), "the domain auth migration first");
+    assert.deepEqual(persisted.signIns, {}, "and so is the sign-in map");
+    assert.equal("domains" in persisted, false, "while no legacy domain map is written");
+    assert.equal("loginAttempts" in persisted, false, "and no legacy login attempt map");
+    assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
+    assert.equal(persisted.migrationsApplied?.length, 7, "the trail holds every migration past version 1");
+    assert.ok(persisted.migrationsApplied[0]?.includes("status-bearing"), "the status-bearing sign-in state migration first");
     assert.ok(persisted.migrationsApplied[1]?.includes("delivered-size"), "then the delivered-size migration");
     assert.ok(persisted.migrationsApplied[2]?.includes("name no source"), "then the step that drops records naming no source");
     assert.ok(persisted.migrationsApplied[3]?.includes("result of the source"), "then the step that keeps each record as a result");
     assert.ok(persisted.migrationsApplied[4]?.includes("login attempt"), "then the login attempt migration");
     assert.ok(persisted.migrationsApplied[5]?.includes("source binding"), "then the step that renames the profile each source binding names");
+    assert.equal(persisted.migrationsApplied[6], STEP_8, "then the step filing sign-in state by subject");
   });
 
   test("a v3 file's record naming no source is dropped at load and absent from the first flush, while one naming its source stands throughout", async () => {
@@ -432,19 +459,19 @@ describe("health schema migration matrix", () => {
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { schemaVersion: number; sources: Record<string, unknown> };
 
     assert.deepEqual(Object.keys(persisted.sources), ["named-channel"], "the flush writes the map without the dropped record");
-    assert.equal(persisted.schemaVersion, 7, "stamped with the current version");
+    assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "stamped with the current version");
   });
 
   test("a v2 file takes only the steps past its own and keeps each domain status and the needsLogin TTL exemption at load", async () => {
 
-    /* Load-site TTL-exemption assertion: loadHealthState's domain filter runs isDomainAuthExpired per entry. We seed a v2 file whose needsLogin and verified entries are
-     * both aged past the TTL - the aged verified entry must be pruned at load while the identically-aged needsLogin entry survives. A fresh verified entry covers
-     * the untransformed happy path. The status conjunct in isDomainAuthExpired is the mutation under test: an age-only predicate would drop the aged needsLogin
-     * entry too.
+    /* Load-site TTL-exemption assertion: loadHealthState's state filter runs isSignInStateExpired per entry. We seed a v2 file whose needsLogin and verified
+     * entries are both aged past the TTL - the aged verified entry must be pruned at load while the identically-aged needsLogin entry survives. A fresh verified
+     * entry covers the untransformed happy path. The status conjunct in isSignInStateExpired is the mutation under test: an age-only predicate would drop the
+     * aged needsLogin entry too.
      *
      * The seeded file carries no audit trail, like a file first written at schema version 2, so the trail the flush writes back holds exactly the migrations
-     * this load applied: the delivered-size migration, the source steps, the login attempt one and the binding step, where a runner that misread the stamp
-     * would add the domain auth conversion ahead of them.
+     * this load applied: the delivered-size migration, the source steps, the login attempt one, the binding step and the step filing sign-in state by subject, where
+     * a runner that misread the stamp would add the domain conversion ahead of them.
      */
     await using ctx = await createIntegrationContext();
 
@@ -465,25 +492,26 @@ describe("health schema migration matrix", () => {
 
     await loadHealthState(null);
 
-    assert.deepEqual(getDomainAuthState("aged-flag.test"), { status: "needsLogin", timestamp: thirtyDaysAgo }, "aged needsLogin entry survives the load filter");
-    assert.equal(getDomainAuthState("aged-verified.test"), null, "identically-aged verified entry pruned at load");
-    assert.deepEqual(getDomainAuthState("fresh-verified.test"), { status: "verified", timestamp: now }, "fresh verified entry loads unchanged");
+    assert.deepEqual(getSignInState(site("aged-flag.test")), { status: "needsLogin", timestamp: thirtyDaysAgo }, "aged needsLogin entry survives the load filter");
+    assert.equal(getSignInState(site("aged-verified.test")), null, "identically-aged verified entry pruned at load");
+    assert.deepEqual(getSignInState(site("fresh-verified.test")), { status: "verified", timestamp: now }, "fresh verified entry loads unchanged");
 
     // The load migrates in memory only, so the flush is what writes the current version back for the read below.
     await flushHealthStateNow();
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { migrationsApplied?: string[]; schemaVersion: number };
 
-    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
-    assert.equal(persisted.migrationsApplied?.length, 5, "the trail holds the steps past version 2, so the domain auth conversion did not run on a version-2 file");
+    assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
+    assert.equal(persisted.migrationsApplied?.length, 6, "the trail holds the steps past version 2, so the domain conversion did not run on a version-2 file");
     assert.ok(persisted.migrationsApplied[0]?.includes("delivered-size"), "the first is the delivered-size one");
     assert.ok(persisted.migrationsApplied[1]?.includes("name no source"), "then the step that drops records naming no source");
     assert.ok(persisted.migrationsApplied[2]?.includes("result of the source"), "then the step that keeps each record as a result of its source");
     assert.ok(persisted.migrationsApplied[3]?.includes("login attempt"), "then the login attempt one");
-    assert.ok(persisted.migrationsApplied[4]?.includes("source binding"), "and then the source binding step");
+    assert.ok(persisted.migrationsApplied[4]?.includes("source binding"), "then the source binding step");
+    assert.equal(persisted.migrationsApplied[5], STEP_8, "and then the step filing sign-in state by subject");
   });
 
-  test("a v5 file takes the login attempt migration and the steps after it alone, and writes an empty login attempt map", async () => {
+  test("a v5 file takes the login attempt migration and the steps after it alone, and writes empty sign-in maps", async () => {
 
     // The seeded file carries no audit trail, so the trail the flush writes back holds exactly the migrations this load applied.
     await using ctx = await createIntegrationContext();
@@ -494,16 +522,60 @@ describe("health schema migration matrix", () => {
     await flushHealthStateNow();
 
     const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as {
-      loginAttempts?: Record<string, unknown>;
+      loginAttempts?: unknown;
       migrationsApplied?: string[];
       schemaVersion: number;
+      signIns?: Record<string, unknown>;
+      sites?: Record<string, unknown>;
     };
 
-    assert.deepEqual(persisted.loginAttempts, {}, "the login attempt map is written, empty for a file that predates it");
-    assert.equal(persisted.schemaVersion, 7, "schemaVersion stamped to 7");
-    assert.deepEqual(persisted.migrationsApplied, [ "Add the automatic login attempt map", "Rename the profile each source binding names to the current builtin name" ],
-      "and the trail holds the login attempt migration and the steps after it alone");
+    assert.deepEqual({ signIns: persisted.signIns, sites: persisted.sites }, { signIns: {}, sites: {} }, "the sign-in maps are written, empty for a file that held none");
+    assert.equal("loginAttempts" in persisted, false, "and the login attempt map the schema 6 step added is not");
+    assert.equal(persisted.schemaVersion, CURRENT_SCHEMA_VERSION, "schemaVersion stamped to the current version");
+    assert.deepEqual(persisted.migrationsApplied, [ "Add the automatic login attempt map", "Rename the profile each source binding names to the current builtin name",
+      STEP_8 ], "and the trail holds those steps alone");
   });
+
+  test("a v6 file booted as the boot runs it, migrated on disk and then loaded, files each state and attempt record by subject and writes no legacy map",
+    async () => {
+
+      /* The boot writes the migrated file before the load reads it back from disk, so the load reads the step's output as JSON holds it rather than as the step
+       * left it in memory. A record whose domain held a state and no attempt record must read no attempt record across that round trip, since a standing one
+       * would hold back every automatic login on it, and a site's attempt record is dropped, since only a record has one.
+       */
+      await using ctx = await createIntegrationContext();
+
+      const now = Date.now();
+
+      await writePersistedJson(ctx, "health.json", {
+
+        deliveredSizes: {},
+        domains: { "gone.test": { status: "needsLogin", timestamp: now }, "hulu.com": { status: "verified", timestamp: now }, "verizon.com": now },
+        loginAttempts: { "gone.test": { end: "unfinished" }, "verizon.com": { end: "tooSlow", slowTries: 2 } },
+        schemaVersion: 6,
+        sources: {}
+      });
+
+      await initializePersistence(ctx);
+
+      const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as Record<string, unknown> & { migrationsApplied?: string[] };
+
+      assert.equal(persisted["schemaVersion"], CURRENT_SCHEMA_VERSION, "the boot wrote the migrated file before the load");
+      assert.equal(persisted.migrationsApplied?.at(-1), STEP_8, "with step 8 last in the trail");
+      assert.deepEqual({ domains: persisted["domains"], loginAttempts: persisted["loginAttempts"] }, { domains: undefined, loginAttempts: undefined },
+        "and no legacy map");
+      assert.deepEqual(persisted["signIns"], {
+
+        fios: { attempt: { end: "tooSlow", slowTries: 2 }, state: now },
+        hulu: { state: { status: "verified", timestamp: now } }
+      }, "each record's entry holds its state as stored and its attempt record only where it held one");
+      assert.deepEqual(persisted["sites"], { "gone.test": { state: { status: "needsLogin", timestamp: now } } }, "and the site's entry its state alone");
+      assert.deepEqual(getSignInState({ id: huluSignIn.id, kind: "signIn" }), { status: "verified", timestamp: now }, "the record's state loads under its id");
+      assert.equal(getLoginAttemptEnd(huluSignIn), null, "and a record that held a state alone reads no attempt record");
+      assert.deepEqual(getSignInState({ id: fiosSignIn.id, kind: "signIn" }), { status: "verified", timestamp: now }, "a bare number loads as a verified state");
+      assert.equal(getLoginAttemptEnd(fiosSignIn), "tooSlow", "beside the attempt record its domain held");
+      assert.deepEqual(getSignInState(site("gone.test")), { status: "needsLogin", timestamp: now }, "and the site's state loads under its domain");
+    });
 
   test("a v2-stamped file holding mixed bare-number and entry values loads both (tolerance for writes from an older binary)", async () => {
 
@@ -528,14 +600,14 @@ describe("health schema migration matrix", () => {
 
     await loadHealthState(null);
 
-    assert.deepEqual(getDomainAuthState("old-binary-wrote-this.test"), { status: "verified", timestamp: now }, "bare number adopted as verified at the load boundary");
-    assert.deepEqual(getDomainAuthState("entry-shaped.test"), { status: "needsLogin", timestamp: now }, "entry-shaped value loads untouched alongside it");
+    assert.deepEqual(getSignInState(site("old-binary-wrote-this.test")), { status: "verified", timestamp: now }, "bare number adopted as verified at the load boundary");
+    assert.deepEqual(getSignInState(site("entry-shaped.test")), { status: "needsLogin", timestamp: now }, "entry-shaped value loads untouched alongside it");
   });
 });
 
 describe("loadHealthState - the automatic login attempt record", () => {
 
-  test("a recorded attempt survives a reload of health.json, and the verb then answers false for its domain", async () => {
+  test("a recorded attempt survives a reload of health.json, and the verb then answers false for its sign-in record", async () => {
 
     /* A clean restart is a reload of the file the verb wrote at once, on the system clock, with no flush between: a map the write or the load left out would lift
      * the record here, and the verb would answer true again.
@@ -544,15 +616,15 @@ describe("loadHealthState - the automatic login attempt record", () => {
 
     await loadHealthState(null);
 
-    assert.equal(await recordLoginAttempt("reload.test"), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(huluSignIn), true, "precondition: the record landed");
 
     await loadHealthState(null);
 
-    assert.equal(await recordLoginAttempt("reload.test"), false, "the reloaded record stands");
+    assert.equal(await recordLoginAttempt(huluSignIn), false, "the reloaded record stands");
 
-    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { loginAttempts?: Record<string, unknown> };
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { signIns?: Record<string, unknown> };
 
-    assert.deepEqual(persisted.loginAttempts, { "reload.test": { end: "unfinished" } }, "as health.json holds it");
+    assert.deepEqual(persisted.signIns, { [huluSignIn.id]: { attempt: { end: "unfinished" } } }, "as health.json holds it, under the record's id");
   });
 
   test("an ended record keeps its stop through a restart's flush and reload, still stands, and the lift a confirmed check makes takes it", async () => {
@@ -565,25 +637,25 @@ describe("loadHealthState - the automatic login attempt record", () => {
     await loadHealthState(null);
 
     assert.equal(isHealthStateLoaded(), true, "precondition: the load read the data directory cleanly");
-    assert.equal(await recordLoginAttempt("ended.test"), true, "precondition: the record landed");
-    assert.equal(endLoginAttempt("ended.test", "needsPerson"), true, "precondition: the stop ended the record");
+    assert.equal(await recordLoginAttempt(huluSignIn), true, "precondition: the record landed");
+    assert.equal(endLoginAttempt(huluSignIn, "needsPerson"), true, "precondition: the stop ended the record");
     assert.equal(await flushHealthStateNow(), true, "the shutdown's flush wrote the end");
 
     await loadHealthState(null);
 
-    assert.equal(getLoginAttemptEnd("ended.test"), "needsPerson", "the reloaded record keeps its stop");
-    assert.equal(await recordLoginAttempt("ended.test"), false, "and stands, so no other attempt records one");
+    assert.equal(getLoginAttemptEnd(huluSignIn), "needsPerson", "the reloaded record keeps its stop");
+    assert.equal(await recordLoginAttempt(huluSignIn), false, "and stands, so no other attempt records one");
 
-    clearLoginAttempt("ended.test");
+    clearLoginAttempt(huluSignIn);
 
     assert.equal(await flushHealthStateNow(), true, "the shutdown's flush wrote the lift");
 
     await loadHealthState(null);
 
-    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { loginAttempts?: Record<string, unknown> };
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { signIns?: Record<string, unknown> };
 
-    assert.equal(getLoginAttemptEnd("ended.test"), null, "the lifted record is gone after the next reload");
-    assert.deepEqual(persisted.loginAttempts, {}, "as health.json holds it");
+    assert.equal(getLoginAttemptEnd(huluSignIn), null, "the lifted record is gone after the next reload");
+    assert.deepEqual(persisted.signIns, {}, "as health.json holds it, the record left holding nothing with no entry");
   });
 });
 
@@ -660,12 +732,14 @@ describe("loadHealthState - the recovery an operator sees", () => {
     /* Seed a valid main by issuing a real mark + flush (markSourcePlayed + waitForHealthFlush). A second mark + flush then rotates that valid main into .bak
      * via the framework's pre-write rotation. Finally corrupt main and re-load so the framework recovers from .bak.
      */
-    markSourcePlayed("recovery-banner-channel", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel" });
+    markSourcePlayed("recovery-banner-channel", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel" },
+      site("recovery.test"));
     await waitForHealthFlush();
 
     /* At this point health.json exists. Trigger another write so the framework rotates the previous main into .bak.
      */
-    markSourcePlayed("recovery-banner-channel-2", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel-2" });
+    markSourcePlayed("recovery-banner-channel-2", { channel: { url: "https://recovery.test/live" }, domain: "recovery.test", source: "recovery-banner-channel-2" },
+      site("recovery.test"));
     await waitForHealthFlush();
 
     /* Now corrupt main; .bak still has the previous valid content.

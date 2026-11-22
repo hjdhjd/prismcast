@@ -33,7 +33,7 @@ import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortControl
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, driveProtocolTimeout, settleOnMockTimers } from "../testing.helpers.ts";
-import { loadHealthState, markDomainAuthRequired } from "../config/health.ts";
+import { loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
@@ -442,14 +442,14 @@ describe("setupStream - capture-infrastructure classification across each establ
 
   test("a stream limit backs the client off with the limit's own message, writing no error line and leading with no sign-in guidance", async (t) => {
 
-    /* The service plays no more streams for the account, which is no failure of the channel or of its sign-in. The row marks the domain of the source the tune
-     * tries needs-login, so a failure that read the guidance would lead with it, as the control failure on the same state does.
+    /* The service plays no more streams for the account, which is no failure of the channel or of its sign-in. The row marks the sign-in subject of the source the tune
+     * tries, the site abc.com, needs-login, so a failure that read the guidance would lead with it, as the control failure on the same state does.
      */
     const errorLine = t.mock.method(LOG, "error", () => { /* Read below. */ });
 
     await initializeUserChannels();
     await loadHealthState(null, new TestClock(STREAM_START_TIME));
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
 
     const limitError = new StreamLimitError("HBO Max");
 

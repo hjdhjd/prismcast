@@ -26,6 +26,7 @@ import { documentReloadCeilingMs } from "./navigation.ts";
 import { initializePlayback } from "./video.ts";
 import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { resolveSignInSubject } from "../config/services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -55,15 +56,17 @@ const DISNEY_STAYED_OPEN = "Disney+'s profile selection screen stayed open after
   "profile the first one in your Disney+ account, or click any Disney+ channel's login icon in the channel table and choose another profile.";
 
 /* The injected tune collaborators. Only selection and the overlay poll are reached: with no requested URL supplied, every failure path rethrows its own error
- * rather than routing through the blocked-page diagnosis, so the classifier and provider lookup stay unused. The profile selection screen rows supply a requested
- * URL, and with it a classifier and a clock of their own.
+ * rather than routing through the blocked-page diagnosis, so the classifier, the resolver and the provider lookups stay unused. The profile selection screen
+ * rows supply a requested URL, and with it a classifier and a clock of their own.
  */
 const deps: VideoTuneDeps = {
 
   classifyBlockedPage: async (): Promise<never> => { throw new Error("The classifier is not reached without a requested URL."); },
   clock: systemClock,
   getDomainConfig: (): undefined => undefined,
-  getProvidersForDomain: (): never[] => [],
+  getProviderForDomain: (): undefined => undefined,
+  getProviderForSignIn: (): undefined => undefined,
+  resolveSignInSubject,
   selectChannel: async (): Promise<ChannelSelectorResult> => {
 
     const result = selectResults[selectCalls] ?? { reason: "no scripted result", success: false };

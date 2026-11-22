@@ -15,17 +15,17 @@
  */
 import type { ChannelSelectionConfig, ChannelStrategyEntry, ResolvedSiteProfile, SignIn } from "../types/index.ts";
 import { EvaluateAbortError, LOG, extractDomain, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
-import { SIGN_INS, getSignIn } from "../providers/index.ts";
+import { SIGN_INS, getSignIn, getSignInForDomain } from "../providers/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
-  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isDomainStreaming, isSignInInUse,
+import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderForDomain,
+  getProviderGuideUrls, getProviderModuleInfo, getProviderSlugs, getSessionRenewalProviders, invalidateDirectUrl, isDomainStreaming, isSignInInUse,
   needsSavedLoginApproval, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
 import { getServiceOrder, setServiceOrder } from "../config/services.ts";
 import { makeFakePage as makePageDouble, withTempDir } from "../testing.helpers.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
-import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
@@ -147,7 +147,7 @@ describe("getProviderSlugs", () => {
 });
 
 /* The one statement of a sign-in record's service in use, read against the real service list and the real health store, which each row establishes on a clock of
- * its own so a verified mark can be aged past its expiry. Each row's stand-in record has a state key of its own, so no mark from one row colors another, and a
+ * its own so a verified mark can be aged past its expiry. Each row's stand-in record has an id of its own, so no mark from one row colors another, and a
  * name apart from its id, so a rule reading the name in the id's place admits none of them.
  */
 describe("isSignInInUse", () => {
@@ -161,12 +161,12 @@ describe("isSignInInUse", () => {
 
   /**
    * Builds a stand-in sign-in record, a bare record with no module naming it.
-   * @param id - The record's id, which is also its state key's first label.
+   * @param id - The record's id, which is also its domain's first label.
    * @returns The record.
    */
   function inUseRecord(id: string): SignIn {
 
-    return { id, name: "Stand-In Service", startPage: "https://www." + id + ".test/login", stateKey: id + ".test" };
+    return { domain: id + ".test", id, name: "Stand-In Service", startPage: "https://www." + id + ".test/login" };
   }
 
   beforeEach(async () => {
@@ -185,7 +185,7 @@ describe("isSignInInUse", () => {
 
   test("with a service list set, admits the records whose ids the list names and leaves out every other, whatever its login state", () => {
 
-    markDomainAuth("use-filtered-out.test");
+    markSignInVerified({ id: "use-filtered-out", kind: "signIn" });
     setServiceOrder([ "use-admitted", "disneyplus" ]);
 
     assert.equal(isSignInInUse(inUseRecord("use-admitted")), true, "a record the list names is in use with no login state at all");
@@ -197,10 +197,10 @@ describe("isSignInInUse", () => {
     assert.equal(isSignInInUse(getSignIn("disneyplus") ?? inUseRecord("no-row")), true, "while a row the list names is in use as any record is");
   });
 
-  test("with no list set, admits a record whose state key is verified or flagged as needing login, and leaves out an unknown one", () => {
+  test("with no list set, admits a record whose state is verified or flagged as needing login, and leaves out an unknown one", () => {
 
-    markDomainAuth("use-verified.test");
-    markDomainAuthRequired("use-flagged.test");
+    markSignInVerified({ id: "use-verified", kind: "signIn" });
+    markSignInNeedsLogin({ id: "use-flagged", kind: "signIn" });
 
     assert.equal(isSignInInUse(inUseRecord("use-verified")), true, "a verified record is in use");
     assert.equal(isSignInInUse(inUseRecord("use-flagged")), true, "a record flagged as needing login is in use");
@@ -209,8 +209,8 @@ describe("isSignInInUse", () => {
 
   test("with no list set, leaves out a record whose verified mark has expired, and keeps a flagged one past the same age", () => {
 
-    markDomainAuth("use-expired.test");
-    markDomainAuthRequired("use-flag-aged.test");
+    markSignInVerified({ id: "use-expired", kind: "signIn" });
+    markSignInNeedsLogin({ id: "use-flag-aged", kind: "signIn" });
 
     clock.advance(HEALTH_TTL_MS - 1);
 
@@ -238,7 +238,7 @@ describe("isDomainStreaming", () => {
     assert.equal(isDomainStreaming("stream-stand-in.test", { getAllStreams: (): StreamRegistryEntry[] => [] }), false, "and no stream counts for none");
   });
 
-  test("counts a stream on a registered provider's site for that provider's state key alone", () => {
+  test("counts a stream on a registered provider's site for that provider's domain alone", () => {
 
     const sling = getProviderBySlug("sling");
     const hulu = getProviderBySlug("hulu");
@@ -247,8 +247,8 @@ describe("isDomainStreaming", () => {
 
     const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ url: sling.guideUrl })] };
 
-    assert.equal(isDomainStreaming(sling.signIn.stateKey, reads), true, "a stream on the provider's guide counts for its state key");
-    assert.equal(isDomainStreaming(hulu.signIn.stateKey, reads), false, "and not for a state key on another site");
+    assert.equal(isDomainStreaming(sling.signIn.domain, reads), true, "a stream on the provider's guide counts for its domain");
+    assert.equal(isDomainStreaming(hulu.signIn.domain, reads), false, "and not for another record's domain");
   });
 
   test("counts an attempt tuning the service beside an established stream on another site, and not once the attempt settles", () => {
@@ -262,12 +262,12 @@ describe("isDomainStreaming", () => {
     const reads = { getAllStreams: (): StreamRegistryEntry[] => [makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [tuning],
       url: "https://www.other-site.test/live" })] };
 
-    assert.equal(isDomainStreaming(provider.signIn.stateKey, reads), true, "the attempt tuning the service counts for its state key");
+    assert.equal(isDomainStreaming(provider.signIn.domain, reads), true, "the attempt tuning the service counts for its domain");
 
     tuning.outcome = { excused: true, kind: "next", marks: false, phrase: "is at its stream limit", reason: "limit" };
     tuning.settledAt = 0;
 
-    assert.equal(isDomainStreaming(provider.signIn.stateKey, reads), false, "and a settled attempt names no page, so the stream elsewhere does not count");
+    assert.equal(isDomainStreaming(provider.signIn.domain, reads), false, "and a settled attempt names no page, so the stream elsewhere does not count");
   });
 });
 
@@ -353,32 +353,27 @@ describe("getProviderGuideUrls", () => {
   });
 });
 
-describe("getProvidersForDomain", () => {
+describe("getProviderForDomain", () => {
 
-  test("returns exactly the single provider whose guide lives on the given domain", () => {
+  test("returns the provider whose guide lives on the given domain", () => {
 
     // sling.com is the registrable domain of the sling provider's guide URL (watch.sling.com/...). extractDomain collapses the "watch." subdomain, so the lookup
-    // must return precisely one provider and it must be sling.
-    const matches = getProvidersForDomain("sling.com");
-
-    assert.equal(matches.length, 1, "sling.com maps to exactly one provider");
-    assert.equal(matches[0]?.slug, "sling", "the single match is the sling provider");
+    // must return the sling provider.
+    assert.equal(getProviderForDomain("sling.com")?.slug, "sling", "sling.com maps to the sling provider");
   });
 
-  test("returns an empty array when no registered provider's guide lives on the domain", () => {
+  test("returns undefined when no registered provider's guide lives on the domain, a row's record's domain included", () => {
 
-    // A domain no provider registers must yield an empty array, never undefined. This is the contract callers rely on to iterate the result unconditionally.
-    const matches = getProvidersForDomain("no-such-provider.example");
-
-    assert.ok(Array.isArray(matches), "result is an array");
-    assert.equal(matches.length, 0, "unregistered domain -> empty array");
+    // A domain no record holds matches no provider, and so does the domain of a record the sign-in rows table declares, which no module names.
+    assert.equal(getProviderForDomain("no-such-provider.example"), undefined, "an unregistered domain matches no provider");
+    assert.equal(getSignInForDomain("disneyplus.com")?.id, "disneyplus", "precondition: a row's record holds disneyplus.com");
+    assert.equal(getProviderForDomain("disneyplus.com"), undefined, "and its domain matches no provider, since no module names that record");
   });
 
-  test("every returned provider extracts to the requested domain, for each provider's own domain", () => {
+  test("answers each provider for its own domain, the module naming the record the registry holds that domain under", () => {
 
-    // Property check across the whole registry: for each provider, look up by its own guide-URL domain. The result must include that provider, and every provider
-    // in the result must itself extract to the requested domain (never a stray registration on a different domain). This locks the "exactly the modules whose
-    // extractDomain(guideUrl) equals the argument" contract without hard-coding the provider list.
+    // Property check across the whole registry: for each provider, look up by its own guide-URL domain. The answer must be that provider, and it must be the
+    // module naming the record the registry's index of records by domain answers, so the lookup reads that one index rather than an index of its own.
     for(const slug of getProviderSlugs()) {
 
       const provider = getProviderBySlug(slug);
@@ -386,21 +381,16 @@ describe("getProvidersForDomain", () => {
       assert.ok(provider, "provider lookup succeeded for " + slug);
 
       const domain = extractDomain(provider.guideUrl);
-      const matches = getProvidersForDomain(domain);
 
-      assert.ok(matches.some((p) => p.slug === slug), "domain " + domain + " includes provider " + slug);
-
-      for(const match of matches) {
-
-        assert.equal(extractDomain(match.guideUrl), domain, "every match for " + domain + " extracts to that domain");
-      }
+      assert.equal(getProviderForDomain(domain), provider, "domain " + domain + " answers provider " + slug);
+      assert.equal(getSignInForDomain(domain), provider.signIn, "and the registry holds that domain under the record the provider names");
     }
   });
 
-  test("returns an empty array for the empty-string domain (no provider guide is domain-less)", () => {
+  test("returns undefined for the empty-string domain (no provider guide is domain-less)", () => {
 
-    // Boundary: the empty string is not the registrable domain of any provider guide URL, so the list matches nothing.
-    assert.deepEqual(getProvidersForDomain(""), [], "empty domain -> empty array");
+    // Boundary: the empty string is not the registrable domain of any provider guide URL, so it matches nothing.
+    assert.equal(getProviderForDomain(""), undefined, "empty domain -> no provider");
   });
 });
 
@@ -814,12 +804,12 @@ describe("needsSavedLoginApproval", () => {
 
       assert.ok(hulu, "precondition: the hulu provider is registered");
 
-      markDomainAuthRequired(hulu.signIn.stateKey);
+      markSignInNeedsLogin({ id: hulu.signIn.id, kind: "signIn" });
 
       assert.equal(needsSavedLoginApproval(), false, "a provider that needs login with its automatic login off needs no approval");
 
       CONFIG.channels.automaticLoginServices = ["hulu"];
-      markDomainAuth(hulu.signIn.stateKey);
+      markSignInVerified({ id: hulu.signIn.id, kind: "signIn" });
 
       assert.equal(needsSavedLoginApproval(), true, "and a verified login with its automatic login on still needs it");
     } finally {

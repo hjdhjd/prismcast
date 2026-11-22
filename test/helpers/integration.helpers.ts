@@ -414,7 +414,7 @@ export async function patchJson(app: Pick<BootedApp, "urlFor">, route: string, b
 
 /**
  * Wait long enough for the health module's debounced flush timer to fire and the file-store write that follows it to settle on disk. Health writes are
- * fire-and-forget through markSourcePlayed / markSourceFailed / markDomainAuth, which schedule the actual disk update on a 2-second debounce (`FLUSH_DELAY`
+ * fire-and-forget through markSourcePlayed / markSourceFailed / markSignInVerified, which schedule the actual disk update on a 2-second debounce (`FLUSH_DELAY`
  * in `src/config/health.ts`). Tests that need to verify on-disk health state - or, contrapositively, that need to confirm an unrelated mutation did NOT
  * accidentally write to health.json - must wait past that debounce plus a small headroom for the framework's atomic write to land.
  *

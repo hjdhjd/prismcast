@@ -9,9 +9,9 @@ import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSor
 import { LOG, containsNonPrintable, extractDomain, isPlainObject, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, MigrationNote, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
-import { applyServiceOrder, buildServiceGroups, choiceNames, defaultServiceOrder, getAuthDomainForChannel, getCanonicalKey, getChannelSources, getFirstSource,
-  getResolvedChannel, hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources, mapChoiceSources,
-  pruneChoice, rankListedSources, setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
+import { applyServiceOrder, buildServiceGroups, choiceNames, defaultServiceOrder, getCanonicalKey, getChannelSources, getFirstSource, getResolvedChannel,
+  getSourceSignInSubject, hasPredefinedSuffix, isChannelAvailableByService, isSameService, isServiceTagEnabled, isServiceVariant, listChannelSources,
+  mapChoiceSources, pruneChoice, rankListedSources, setChannelSources, shortestFirst, wouldBeCustomSource } from "./services.ts";
 import { pickBindingFields, pickIdentity, pickIdentityFields, tuningOf } from "./channelIdentity.ts";
 import type { ProcessFieldPath } from "./userConfig.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -2287,30 +2287,48 @@ export function isDefinedSource(sourceKey: string): boolean {
 }
 
 /**
- * Reads the domains a channel lists a source on under a tag the running list enables, Channel Website's always among them, each read as the health store keys a
- * needs-login flag by, with the channel a page of that domain is read as: the resolved channel of the first source on the domain, in the listing's order and
- * each channel's own source order, that resolves to one, or null when none of them does. The read walks every channel's sources, so a caller makes it once for
- * all the domains it asks about.
- * @returns Each listed domain with its channel, or null.
+ * The sign-in subjects the channels list a source of, each with the channel a page of the subject is read as: the sign-in records by id and the sites by
+ * domain, apart, as the health store keeps their states.
  */
-export function readListedDomainChannels(): ReadonlyMap<string, Nullable<ResolvedChannel>> {
+export interface ListedSubjectChannels {
 
-  const domains = new Map<string, Nullable<ResolvedChannel>>();
+  // Each listed sign-in record's channel, keyed by the record's id.
+  readonly signIns: ReadonlyMap<string, Nullable<ResolvedChannel>>;
+
+  // Each listed site's channel, keyed by the site's registrable domain.
+  readonly sites: ReadonlyMap<string, Nullable<ResolvedChannel>>;
+}
+
+/**
+ * Reads the sign-in subjects a channel lists a source of under a tag the running list enables, Channel Website's always among them, each resolved as the health
+ * store keys a needs-login flag by, with the channel a page of that subject is read as: the resolved channel of the first source of the subject, in the
+ * listing's order and each channel's own source order, that resolves to one, or null when none of them does. A source that resolves to no channel or URL has
+ * no subject and lists none. The read walks every channel's sources, so a caller makes it once for all the subjects it asks about.
+ * @returns Each listed sign-in record and each listed site with its channel, or null.
+ */
+export function readListedSubjectChannels(): ListedSubjectChannels {
+
+  const signIns = new Map<string, Nullable<ResolvedChannel>>();
+  const sites = new Map<string, Nullable<ResolvedChannel>>();
 
   for(const { key } of getChannelListing()) {
 
     for(const source of listChannelSources(key)) {
 
-      if(isServiceTagEnabled(source.listTag)) {
+      const subject = isServiceTagEnabled(source.listTag) ? getSourceSignInSubject(source.key) : null;
 
-        const domain = getAuthDomainForChannel(source.key);
+      if(!subject) {
 
-        domains.set(domain, domains.get(domain) ?? getResolvedChannel(source.key) ?? null);
+        continue;
       }
+
+      const [ channels, subjectKey ] = (subject.kind === "signIn") ? [ signIns, subject.id ] : [ sites, subject.domain ];
+
+      channels.set(subjectKey, channels.get(subjectKey) ?? getResolvedChannel(source.key) ?? null);
     }
   }
 
-  return domains;
+  return { signIns, sites };
 }
 
 /**

@@ -1,23 +1,26 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
- * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel,
- * resolveChannelAuthDomain, resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive
- * copy, and getServiceTagForChannel, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
+ * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getSourceDomain, the
+ * sign-in subject resolvers resolveSignInSubject and getSourceSignInSubject with the subject guard sameSignInSubject, resolvePredefinedVariant,
+ * findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and getServiceTagForChannel,
+ * getSourceSignInSubject, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
  * mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the
  * persisting mutator mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation
  * lives in channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
 import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry,
-  getAllServiceTags, getAuthDomainForChannel, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource,
-  getChannelSources, getDefaultSourceRows, getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup,
-  getServiceOrder, getServiceTagForChannel, getSiteAskPages, getSourceLabel, getSourceRows, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
-  hasPredefinedSuffix, isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceAnchored,
-  isServiceTagEnabled, isServiceVariant, isSourceAnchored, listChannelSources, mutateServiceAnchor, mutateServiceOrder, placeAnchored, rankListedSources,
-  readTuneWalk, resolveChannelAuthDomain, resolvePredefinedVariant, resolveSourceIcon, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources, getDefaultSourceRows,
+  getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
+  getSiteAskPages, getSourceDomain, getSourceLabel, getSourceRows, getSourceSignInSubject, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
+  hasPredefinedSuffix, isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceAnchored, isServiceTagEnabled,
+  isServiceVariant, isSourceAnchored, listChannelSources, mutateServiceAnchor, mutateServiceOrder, placeAnchored, rankListedSources, readTuneWalk,
+  resolvePredefinedVariant, resolveServiceTag, resolveSignInSubject, resolveSourceIcon, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
   wouldBeCustomSource } from "./services.ts";
-import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap } from "../types/index.ts";
+import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap, SignInSubject } from "../types/index.ts";
+import { DOMAIN_CONFIG, SIGN_INS, getSignInForDomain } from "../providers/index.ts";
+import { LOG, extractDomain } from "../utils/index.ts";
 import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { applySourceOrder, dropSourceNames, renameSourceNames } from "./userChannels.ts";
@@ -26,8 +29,6 @@ import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDeli
 import { recordSourceFailure, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import type { ChannelsFileData } from "./userChannels.ts";
 import type { ConfigStore } from "./index.ts";
-import { DOMAIN_CONFIG } from "../providers/index.ts";
-import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { SourceRead } from "./health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -39,6 +40,7 @@ import { mutateProfiles } from "./userProfiles.ts";
 import os from "node:os";
 import { readConfig } from "./userConfig.ts";
 import { readFile } from "node:fs/promises";
+import { sameSignInSubject } from "../types/index.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
 describe("PREDEFINED_SUFFIX", () => {
@@ -475,22 +477,22 @@ describe("getAllServiceTags", () => {
   });
 });
 
-describe("getAuthDomainForChannel", () => {
+describe("getSourceDomain", () => {
 
   test("returns extracted domain from the channel's URL when key is in PREDEFINED_CHANNELS", () => {
 
-    const result = getAuthDomainForChannel("nbc");
+    const result = getSourceDomain("nbc");
 
     // nbc canonical url -> extractDomain
     const nbc = PREDEFINED_CHANNELS["nbc"];
 
     assert.ok(nbc, "nbc predefined exists");
-    assert.equal(result.length > 0, true, "auth domain is non-empty for known channel");
+    assert.equal(result.length > 0, true, "the source's domain is non-empty for known channel");
   });
 
   test("returns empty string for an unknown channel key", () => {
 
-    assert.equal(getAuthDomainForChannel("definitely-not-a-real-channel"), "");
+    assert.equal(getSourceDomain("definitely-not-a-real-channel"), "");
   });
 });
 
@@ -499,7 +501,7 @@ describe("resolveSourceIcon", () => {
   test("draws a channel's own website from its channel's domain and the icon that site's row declares", () => {
 
     // The abc key is ABC's own website, a source whose service, Channel Website, carries no domain or icon of its own.
-    const domain = getAuthDomainForChannel("abc");
+    const domain = getSourceDomain("abc");
     const iconUrl = DOMAIN_CONFIG["abc.com"]?.iconUrl;
 
     assert.equal(domain, "abc.com", "precondition: the abc key is ABC's own website");
@@ -522,26 +524,163 @@ describe("resolveSourceIcon", () => {
   });
 });
 
-describe("resolveChannelAuthDomain", () => {
+describe("resolveSignInSubject", () => {
 
-  test("answers, for every predefined channel, the auth domain of the key its service selection resolves to", () => {
+  /* Each input is a full URL, because the resolver reads an address as every read of the builtin rows reads one. The expectations are the builtin tables'
+   * answers: a row declaring a record, or whose service tag names one, answers that record, any other row answers the site, and an address no row matches
+   * answers the record whose domain is its registrable domain, else that site.
+   */
+  test("answers each address by the builtin row it matches, else by the record holding its registrable domain, else as its site", () => {
 
-    const keys = Object.keys(PREDEFINED_CHANNELS);
+    const cases: readonly { readonly host: string; readonly subject: SignInSubject; readonly why: string }[] = [
 
-    assert.ok(keys.length > 0, "precondition: the catalog holds predefined channels");
+      { host: "tv.youtube.com", subject: { id: "yttv", kind: "signIn" }, why: "its host row's tag names YouTube TV's record" },
+      { host: "www.youtube.com", subject: { domain: "youtube.com", kind: "site" }, why: "the youtube.com row carries no tag, so YouTube's site is its own" },
+      { host: "watch.sling.com", subject: { id: "sling", kind: "signIn" }, why: "its host row's tag names Sling's record" },
+      { host: "www.sling.com", subject: { id: "sling", kind: "signIn" }, why: "the untagged sling.com row declares Sling's record" },
+      { host: "tv.verizon.com", subject: { id: "fios", kind: "signIn" }, why: "its host row's tag names Fios's record" },
+      { host: "secure.verizon.com", subject: { id: "fios", kind: "signIn" }, why: "no row matches it, and Fios's record holds verizon.com" },
+      { host: "www.fox.com", subject: { id: "foxone", kind: "signIn" }, why: "the fox.com row's tag names Fox One's record" },
+      { host: "www.usanetwork.com", subject: { domain: "usanetwork.com", kind: "site" }, why: "the usanetwork.com row's tag names no record" },
+      { host: "accounts.google.com", subject: { domain: "google.com", kind: "site" }, why: "no row matches it and no record holds google.com" },
+      { host: "www.disneyplus.com", subject: { id: "disneyplus", kind: "signIn" }, why: "the disneyplus.com row's tag names a row's record" },
+      { host: "localhost", subject: { domain: "localhost", kind: "site" }, why: "a dotless host is a site of its own" },
+      { host: "10.0.1.50", subject: { domain: "10.0.1.50", kind: "site" }, why: "an address literal is a site of its own" }
+    ];
 
-    for(const key of keys) {
+    for(const { host, subject, why } of cases) {
 
-      // The reference is the helper's composition read apart: the service key the selection resolves to, then that key's auth domain.
-      const variantKey = getFirstSource(key);
-
-      assert.equal(resolveChannelAuthDomain(key), getAuthDomainForChannel(variantKey), key + " answers its selected service key's auth domain");
+      assert.deepEqual(resolveSignInSubject("https://" + host + "/"), subject, host + ": " + why);
     }
   });
 
-  test("answers an empty string for a key no channel holds", () => {
+  test("answers each sign-in record's start page that record, a folder's and a row's alike", () => {
 
-    assert.equal(resolveChannelAuthDomain("definitely-not-a-real-channel"), "");
+    for(const signIn of SIGN_INS) {
+
+      assert.deepEqual(resolveSignInSubject(signIn.startPage), { id: signIn.id, kind: "signIn" }, signIn.name + "'s start page " + signIn.startPage +
+        " belongs to its record");
+    }
+  });
+
+  test("answers every catalog channel's URL the record holding its registrable domain, else that site", () => {
+
+    const channels = Object.entries(PREDEFINED_CHANNELS);
+
+    assert.ok(channels.length > 0, "precondition: the catalog holds predefined channels");
+
+    for(const [ key, { url } ] of channels) {
+
+      assert.ok(url, "precondition: " + key + " carries a URL");
+
+      const domain = extractDomain(url);
+      const signIn = getSignInForDomain(domain);
+
+      assert.deepEqual(resolveSignInSubject(url), signIn ? { id: signIn.id, kind: "signIn" } : { domain, kind: "site" },
+        key + " answers the record holding " + domain + ", else that site");
+    }
+  });
+
+  test("reads an address that does not parse as written: the record whose domain is that text, else the site it names", () => {
+
+    assert.equal(URL.canParse("hulu.com"), false, "precondition: a bare domain does not parse as an address");
+    assert.equal(URL.canParse("www.hulu.com"), false, "precondition: nor does a bare host under it");
+    assert.deepEqual(resolveSignInSubject("hulu.com"), { id: "hulu", kind: "signIn" }, "hulu.com as written is Hulu's domain, so it answers Hulu's record");
+    assert.deepEqual(resolveSignInSubject("www.hulu.com"), { domain: "www.hulu.com", kind: "site" },
+      "www.hulu.com as written is no record's domain, so it is the site it names, unshortened");
+  });
+
+  test("reads the builtin tables alone, so a user mapping re-tagging a record's domain or a host under it moves no address off its subject", async () => {
+
+    // The mappings land through the user profile store on a data directory of their own, as a user's saved mappings would, and leave with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["hulu.com"] = { profile: "standard", service: "My Hulu", serviceTag: "myhulu" };
+          data.domains["www.hulu.com"] = { profile: "standard", service: "My Hulu", serviceTag: "myhulu" };
+          data.domains["youtube.com"] = { profile: "standard", service: "My YouTube", serviceTag: "yttv" };
+        });
+
+        assert.equal(getDomainConfig("https://hulu.com/")?.serviceTag, "myhulu", "precondition: the domain lookup answers the re-tag of Hulu's domain");
+        assert.equal(getDomainConfig("https://www.hulu.com/")?.serviceTag, "myhulu", "precondition: and the re-tag of a host under it");
+        assert.equal(getDomainConfig("https://www.youtube.com/")?.serviceTag, "yttv", "precondition: and the re-tag of youtube.com as YouTube TV");
+        assert.deepEqual(resolveSignInSubject("https://hulu.com/"), { id: "hulu", kind: "signIn" }, "hulu.com stays on Hulu's record");
+        assert.deepEqual(resolveSignInSubject("https://www.hulu.com/"), { id: "hulu", kind: "signIn" }, "and so does www.hulu.com");
+        assert.deepEqual(resolveSignInSubject("https://www.youtube.com/"), { domain: "youtube.com", kind: "site" }, "while www.youtube.com stays its own site");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "hulu.com");
+          Reflect.deleteProperty(data.domains, "www.hulu.com");
+          Reflect.deleteProperty(data.domains, "youtube.com");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+
+  test("leaves a user's own service on its site, even one the user's mapping tags as a record's service", async () => {
+
+    // The mapping lands through the user profile store on a data directory of its own, as a user's saved mapping would, and leaves with the row.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      try {
+
+        await mutateProfiles((data) => {
+
+          data.domains["www.example-tv.test"] = { profile: "standard", service: "Example TV", serviceTag: "hulu" };
+        });
+
+        assert.equal(resolveServiceTag({ url: "https://www.example-tv.test/" }), "hulu", "precondition: the service tag reads the user's mapping first");
+        assert.deepEqual(resolveSignInSubject("https://www.example-tv.test/"), { domain: "example-tv.test", kind: "site" }, "while the subject is the user's own site");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www.example-tv.test");
+        });
+        initializeDataDir(os.tmpdir());
+      }
+    });
+  });
+
+  test("answers one frozen value for a record, whether a row's id or the domain finds it", () => {
+
+    assert.equal(DOMAIN_CONFIG["tv.verizon.com"]?.serviceTag, "fios", "precondition: the tv.verizon.com row's tag names Fios's record");
+    assert.equal([ "secure.verizon.com", "verizon.com" ].some((key) => Object.hasOwn(DOMAIN_CONFIG, key)), false,
+      "precondition: and no row matches secure.verizon.com, so its record is found by its domain");
+
+    const byRow = resolveSignInSubject("https://tv.verizon.com/");
+    const byDomain = resolveSignInSubject("https://secure.verizon.com/");
+
+    assert.equal(byRow, byDomain, "each address answers the one value Fios's record keeps");
+    assert.deepEqual(byRow, { id: "fios", kind: "signIn" }, "which names Fios's record");
+    assert.equal(Object.isFrozen(byRow), true, "and which no reader can change");
+  });
+
+  test("getSourceSignInSubject answers the subject of the URL a source's key resolves to, and null for a key no channel holds", () => {
+
+    assert.deepEqual(getSourceSignInSubject("abc-hulu"), { id: "hulu", kind: "signIn" }, "a source on Hulu belongs to Hulu's record");
+    assert.deepEqual(getSourceSignInSubject("nbc"), { domain: "nbc.com", kind: "site" }, "a source on a channel website is that site");
+    assert.equal(getSourceSignInSubject("definitely-not-a-real-channel"), null, "a key no channel holds has no subject");
+  });
+
+  test("sameSignInSubject holds two subjects the same only for one record's id or one site's domain", () => {
+
+    assert.equal(sameSignInSubject({ id: "hulu", kind: "signIn" }, { id: "hulu", kind: "signIn" }), true, "one record");
+    assert.equal(sameSignInSubject({ id: "hulu", kind: "signIn" }, { id: "yttv", kind: "signIn" }), false, "two records");
+    assert.equal(sameSignInSubject({ domain: "nbc.com", kind: "site" }, { domain: "nbc.com", kind: "site" }), true, "one site");
+    assert.equal(sameSignInSubject({ domain: "nbc.com", kind: "site" }, { domain: "cbs.com", kind: "site" }), false, "two sites");
+    assert.equal(sameSignInSubject({ id: "localhost", kind: "signIn" }, { domain: "localhost", kind: "site" }), false, "a record and a site sharing a string");
+    assert.equal(sameSignInSubject({ domain: "localhost", kind: "site" }, { id: "localhost", kind: "signIn" }), false, "either way round");
   });
 });
 
@@ -1014,10 +1153,10 @@ describe("the running list and the persisted list", () => {
 
 describe("getServiceTagForChannel: missing-channel fallback", () => {
 
-  /* getServiceTagForChannel first consults the runtime serviceGroups map (returning the exact key's pre-computed tag when its group lists it), then resolves the
-   * channel through resolveLookupChannel (getResolvedChannel, then PREDEFINED_CHANNELS) and derives its tag through resolveServiceTag. When the key resolves to
-   * no channel in either source, the function does NOT throw - it returns the "direct" sentinel. We assert that fallback here: rebuild the groups from an empty
-   * channel map so channelsRef is empty and no group matches, then assert an obviously-unknown key yields "direct".
+  /* getServiceTagForChannel reads the tag of the key's source facts: the facts the last group build filed under the key, or, for a key the table lacks, the
+   * facts derived for the channel resolveLookupChannel resolves (getResolvedChannel, then PREDEFINED_CHANNELS). When the key resolves to no channel in the
+   * resolved map or the catalog, the function does NOT throw - it returns the "direct" sentinel. We assert that fallback here: rebuild the groups from an empty
+   * channel map so channelsRef is empty and the table holds nothing, then assert an obviously-unknown key yields "direct".
    */
 
   let originalSelections: Record<string, ChannelSourceChoice>;
@@ -1038,8 +1177,8 @@ describe("getServiceTagForChannel: missing-channel fallback", () => {
     setChannelSources({});
     buildServiceGroups({});
 
-    // The key is not in PREDEFINED_CHANNELS either, so both lookup sources miss and the getServiceTagForChannel fallback for an
-    // unresolved channel (its "if(!channel) return direct" branch) returns the sentinel.
+    // The key is not in PREDEFINED_CHANNELS, so the lookup misses in the resolved map and in the catalog, and the facts derived for a key that resolves to no
+    // channel carry the sentinel.
     assert.equal(PREDEFINED_CHANNELS["definitely-not-a-real-channel-key-q7z"], undefined, "guard: the probe key is genuinely unknown");
     assert.equal(getServiceTagForChannel("definitely-not-a-real-channel-key-q7z"), "direct");
   });
@@ -1112,38 +1251,16 @@ describe("the :predefined entry of a user override group", () => {
     assert.equal(hasAlternativeService("amcthrillers", "yttv"), true, "the custom canonical and the original are on other services, though neither is eligible");
   });
 
-  test("getAuthDomainForChannel resolves a :predefined key to the original predefined channel's domain", () => {
+  test("getSourceDomain resolves a :predefined key to the original predefined channel's domain", () => {
 
-    assert.equal(getAuthDomainForChannel("amcthrillers" + PREDEFINED_SUFFIX), "sling.com");
-    assert.equal(getAuthDomainForChannel("amcthrillers"), "hulu.com", "the canonical key reads the custom URL's domain");
+    assert.equal(getSourceDomain("amcthrillers" + PREDEFINED_SUFFIX), "sling.com");
+    assert.equal(getSourceDomain("amcthrillers"), "hulu.com", "the canonical key reads the custom URL's domain");
   });
 
-  test("resolveChannelAuthDomain follows the stored selection and the list's fallback to the domain of the service each resolves to", () => {
+  test("getSourceSignInSubject resolves a :predefined key to the original predefined channel's subject", () => {
 
-    /* Each case puts the canonical key under another resolution: no selection stored, a variant selected, the :predefined entry selected, and no selection with
-     * the list excluding the canonical's own service, which falls back to the first enabled variant. Every case names a different domain than the one before
-     * it, so a helper that read the canonical key's own domain, or read the selection without the list, answers a case wrongly.
-     */
-    const cases: { readonly domain: string; readonly enabled: string[]; readonly selections: Record<string, ChannelSourceChoice> }[] = [
-
-      { domain: "hulu.com", enabled: [], selections: {} },
-      { domain: "youtube.com", enabled: [], selections: { amcthrillers: { first: ["amcthrillers-yttv"] } } },
-      { domain: "sling.com", enabled: [], selections: { amcthrillers: { first: ["amcthrillers" + PREDEFINED_SUFFIX] } } },
-      { domain: "youtube.com", enabled: ["yttv"], selections: {} }
-    ];
-
-    for(const { domain, enabled, selections } of cases) {
-
-      setServiceOrder(enabled);
-      setChannelSources(selections);
-
-      // The reference is the helper's composition read apart under the same selection and service list.
-      const variantKey = getFirstSource("amcthrillers");
-      const label = JSON.stringify({ enabled, selections });
-
-      assert.equal(resolveChannelAuthDomain("amcthrillers"), domain, label + " resolves to " + domain);
-      assert.equal(resolveChannelAuthDomain("amcthrillers"), getAuthDomainForChannel(variantKey), label + " answers its selected service key's auth domain");
-    }
+    assert.deepEqual(getSourceSignInSubject("amcthrillers" + PREDEFINED_SUFFIX), { id: "sling", kind: "signIn" }, "the original sits on Sling's player host");
+    assert.deepEqual(getSourceSignInSubject("amcthrillers"), { id: "hulu", kind: "signIn" }, "the canonical key reads the custom URL's subject");
   });
 });
 
@@ -1190,10 +1307,10 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
     assert.equal(getServiceTagForChannel("amcthrillers"), "yttv", "the canonical key reads its own entry's tag");
   });
 
-  test("getAuthDomainForChannel resolves the :predefined key to the channel its service tag reads", () => {
+  test("getSourceDomain resolves the :predefined key to the channel its service tag reads", () => {
 
-    assert.equal(getAuthDomainForChannel("amcthrillers" + PREDEFINED_SUFFIX), "sling.com");
-    assert.equal(getAuthDomainForChannel("amcthrillers"), "youtube.com", "the canonical key reads the custom URL's domain");
+    assert.equal(getSourceDomain("amcthrillers" + PREDEFINED_SUFFIX), "sling.com");
+    assert.equal(getSourceDomain("amcthrillers"), "youtube.com", "the canonical key reads the custom URL's domain");
   });
 
   test("getServiceTagForChannel resolves a :predefined key whose base is a variant to no channel", () => {
@@ -1437,7 +1554,7 @@ describe("a channel's source order", () => {
 
   describe("listChannelSources", () => {
 
-    test("answers a group's entries in group order, and fills the label of the one entry a channel with no group is", () => {
+    test("answers a group's entries in group order, and the one labeled entry a channel with no group is", () => {
 
       assert.deepEqual(rowKeys(listChannelSources("chan")), [ "chan", "chan-sling", "chan-yttv" ]);
       assert.deepEqual(listChannelSources("solo").map((source) => [ source.key, source.label ]), [[ "solo", "Hulu" ]]);
@@ -1932,14 +2049,14 @@ describe("automatic ranking", () => {
     await disposeHealth();
   });
 
-  // The read a source's facts are written and read under: its channel and its auth domain as a tune of it resolves them.
+  // The read a source's facts are written and read under: its channel and its domain as a tune of it resolves them.
   const readOf = (sourceKey: string): SourceRead => {
 
     const channel = getResolvedChannel(sourceKey);
 
     assert.ok(channel, "precondition: the source resolves");
 
-    return { channel, domain: getAuthDomainForChannel(sourceKey) };
+    return { channel, domain: getSourceDomain(sourceKey) };
   };
 
   // Records failures of a source, which lower its band.

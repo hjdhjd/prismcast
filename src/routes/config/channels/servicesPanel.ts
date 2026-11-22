@@ -7,18 +7,19 @@
  * row opens lives here as well, because it reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the
  * list's icons.
  */
-import { countOwnOrders, getAllServiceTags, getAuthDomainForChannel, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources, resolveSourceIcon } from "../../../config/services.ts";
+import type { ChannelListingEntry, Nullable, SignInSubject } from "../../../types/index.ts";
+import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
+  getSourceLabel, getSourceSignInSubject, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources,
+  resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
 import { generateAnchorToggle, generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
-import type { ChannelListingEntry } from "../../../types/index.ts";
 import { ICON_GLOBE } from "../../icons.ts";
 import type { SourceEntry } from "../../../config/services.ts";
 import { escapeHtml } from "../../../utils/index.ts";
-import { getDomainAuthState } from "../../../config/health.ts";
 import { getSignIn } from "../../../providers/index.ts";
+import { getSignInState } from "../../../config/health.ts";
 import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
 
 // The examples the side column shows.
@@ -91,17 +92,20 @@ function readChannelTagSets(listing: readonly ChannelListingEntry[], isCounted: 
 }
 
 /**
- * Reads the services a login has been recorded for: one whose tag is a sign-in record's id through that record's state key, any other through its tag's domain.
- * An entry reading as needing login counts, because the user has an account there all the same. Channel Website has no domain, so it never answers.
+ * Reads the services a login has been recorded for: one whose tag is a sign-in record's id through that record's state, and any other through the state of the
+ * sign-in subject the resolver answers for its row key read as an address, so a service mapped by a hostname counts once its subject, a record's or its site's,
+ * holds a state. An entry reading as needing login counts, because the user has an account there all the same. Channel Website has no domain, so it never
+ * answers.
  * @returns The service tags, in the order getAllServiceTags answers.
  */
 function recordedLoginTags(): string[] {
 
   return getAllServiceTags().filter(({ domain, tag }) => {
 
-    const authDomain = getSignIn(tag)?.stateKey ?? domain;
+    const signIn = getSignIn(tag);
+    const subject: Nullable<SignInSubject> = signIn ? { id: signIn.id, kind: "signIn" } : (domain ? resolveSignInSubject("https://" + domain + "/") : null);
 
-    return Boolean(authDomain) && (getDomainAuthState(authDomain ?? "") !== null);
+    return (subject !== null) && (getSignInState(subject) !== null);
   }).map(({ tag }) => tag);
 }
 
@@ -332,9 +336,9 @@ export function generateServicesLink(): string {
 export type SourceLogin = { readonly status: "needsLogin" | "verified"; readonly timestamp: number } | { readonly status: "notVerified" | "untracked" };
 
 /**
- * Reads a source's login: the state its domain holds. The row's icon reads it for the source leading the channel, so the icon and the panel agree. A channel's custom
- * source and a channel the user added on no service read as tracked by nothing, because no login is tracked for a URL the user typed. A source added through Browse is a
- * service's like any variant, so it reads its domain's state.
+ * Reads a source's login: the state its sign-in subject holds. The row's icon reads it for the source leading the channel, so the icon and the panel agree. A
+ * channel's custom source and a channel the user added on no service read as tracked by nothing, because no login is tracked for a URL the user typed. A source
+ * added through Browse is a service's like any variant, so it reads its subject's state.
  * @param sourceKey - The source's key.
  * @returns The source's login.
  */
@@ -346,7 +350,8 @@ export function describeSourceLogin(sourceKey: string): SourceLogin {
     return { status: "untracked" };
   }
 
-  const state = getDomainAuthState(getAuthDomainForChannel(sourceKey));
+  const subject = getSourceSignInSubject(sourceKey);
+  const state = subject ? getSignInState(subject) : null;
 
   return state ? { status: state.status, timestamp: state.timestamp } : { status: "notVerified" };
 }

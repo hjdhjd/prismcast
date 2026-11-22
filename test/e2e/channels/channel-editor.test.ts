@@ -6,7 +6,7 @@
  */
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getAuthDomainForChannel, getChannelAvailability, getChannelSource, getEffectiveOrder, getResolvedChannel, getSourceLabel, listChannelSources,
+import { getChannelAvailability, getChannelSource, getEffectiveOrder, getResolvedChannel, getSourceDomain, getSourceLabel, listChannelSources,
   mutateServiceOrder } from "../../../src/config/services.ts";
 import type { BootedApp } from "../../helpers/integration.helpers.ts";
 import type { ChannelSourceChoice } from "../../../src/types/index.ts";
@@ -1475,7 +1475,7 @@ describe("GET /config/channels/:key/edit-form - the head's health sentence", () 
     const channel = getResolvedChannel(first);
 
     assert.ok(channel, "precondition: the first source resolves");
-    markSourcePlayed("abc", { channel, domain: getAuthDomainForChannel(first), source: first });
+    markSourcePlayed("abc", { channel, domain: getSourceDomain(first), source: first }, null);
 
     assert.ok((await headOf()).includes("Last tune succeeded via " + (getSourceLabel(first) ?? "") + " just now."), "the head names where the tune played");
 

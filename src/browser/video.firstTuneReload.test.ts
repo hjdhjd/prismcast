@@ -26,7 +26,7 @@
  * the deps a provider declaring the row's screen, or the reload's navigator the provider's limit.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
-import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
+import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile, SignInSubject, TuneResult } from "../types/index.ts";
 import type { FirstTuneReload, VideoTuneDeps } from "./video.ts";
 import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { MANIFEST_REFUSAL_GRACE_MS, POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits, initializePlayback } from "./video.ts";
@@ -45,6 +45,7 @@ import { huluProvider } from "../providers/hulu/tuning.ts";
 import { invalidateDirectUrl } from "./channelSelection.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeSignIn } from "../providers/index.helpers.ts";
+import { resolveSignInSubject } from "../config/services.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The timeout every row's profile names, and the bound every first-tune option carries unless a row states its own.
@@ -110,8 +111,8 @@ let events: string[] = [];
 let phases: OverlayPhase[] = [];
 
 /**
- * Builds the injected tune collaborators over a row's clock. Channel selection succeeds, the provider lookup finds none, the classifier records its call into the
- * event log and answers the row's classification, and the overlay poll records its phase.
+ * Builds the injected tune collaborators over a row's clock. Channel selection succeeds, an address resolves to the sign-in subject the real resolver reads, the
+ * provider lookups find none, the classifier records its call into the event log and answers the row's classification, and the overlay poll records its phase.
  * @param clock - The row's virtual clock.
  * @returns The deps.
  */
@@ -127,13 +128,27 @@ function makeDeps(clock: TestClock): VideoTuneDeps {
     },
     clock,
     getDomainConfig: (): undefined => undefined,
-    getProvidersForDomain: (): ProviderModule[] => [],
+    getProviderForDomain: (): undefined => undefined,
+    getProviderForSignIn: (): undefined => undefined,
+    resolveSignInSubject,
     selectChannel: async (): Promise<ChannelSelectorResult> => ({ success: true }),
     startOverlayHandling: async (_page, _profile, options): Promise<void> => {
 
       phases.push(options.phase);
     }
   };
+}
+
+/**
+ * Builds the lookups a row's provider answers: the provider by domain the limit watch and the player path read, and the sign-in subject and the provider by
+ * sign-in record the blocked-page classification reads, so every lookup of the tune answers the one provider whatever the address.
+ * @param provider - The provider every lookup answers.
+ * @returns The lookups.
+ */
+function providerLookups(provider: ProviderModule): Pick<VideoTuneDeps, "getProviderForDomain" | "getProviderForSignIn" | "resolveSignInSubject"> {
+
+  return { getProviderForDomain: (): ProviderModule => provider, getProviderForSignIn: (): ProviderModule => provider,
+    resolveSignInSubject: (): SignInSubject => ({ id: provider.signIn.id, kind: "signIn" }) };
 }
 
 // The options a video readiness wait is issued with.
@@ -1039,11 +1054,11 @@ describe("initializePlayback - a channel tune's player page", () => {
     const address = "https://www.stub-first-tune.test" + path;
     const { page } = makeTunePage([resolveNow], { address, landing: address, loadSettles: true, screen: "" });
     const domains: string[] = [];
-    const deps = { ...makeDeps(clock), getProvidersForDomain: (domain: string): ProviderModule[] => {
+    const deps = { ...makeDeps(clock), getProviderForDomain: (domain: string): ProviderModule => {
 
       domains.push(domain);
 
-      return [provider];
+      return provider;
     } };
 
     return { clock, domains, page, tune: initializePlayback(page, makeTuneProfile(overrides), options, deps) };
@@ -1157,7 +1172,7 @@ describe("initializePlayback - a stream limit screen during the video wait", () 
 
   /**
    * Starts a guide tune whose first video wait pends until it is abandoned, on a site whose provider the row names.
-   * @param provider - The provider the lookup answers.
+   * @param provider - The provider every lookup answers.
    * @returns The clock, the site the page plays, the page's video waits, and the tune's failure with the clock's time when it failed.
    */
   function tuneLimited(provider: ProviderModule): { clock: TestClock; failed: Promise<{ at: number; error: unknown }>; site: TuneSite; videoWaits: unknown[] } {
@@ -1165,7 +1180,7 @@ describe("initializePlayback - a stream limit screen during the video wait", () 
     const clock = new TestClock();
     const site: TuneSite = { address: STUB_URL, landing: STUB_URL, limitShown: false, loadSettles: true, screen: "" };
     const { page, videoWaits } = makeTunePage([pendUntilAborted], site);
-    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [provider] };
+    const deps = { ...makeDeps(clock), ...providerLookups(provider) };
     const failed = initializePlayback(page, makeTuneProfile(), { requestedUrl: STUB_URL }, deps).then(() => ({ at: -1, error: null as unknown }),
       (error: unknown) => ({ at: clock.now(), error }));
 
@@ -1216,7 +1231,7 @@ describe("initializePlayback - a stream limit screen during the video wait", () 
     const clock = new TestClock();
     const site: TuneSite = { address: STUB_URL, landing: STUB_URL, limitShown: true, loadSettles: true, screen: "" };
     const { page } = makeTunePage([lapseAfterTimeout(clock)], site);
-    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [LIMITED] };
+    const deps = { ...makeDeps(clock), ...providerLookups(LIMITED) };
     const outcome = await initializePlayback(page, makeTuneProfile(), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps).then((result) => result as unknown,
       (error: unknown) => error);
 
@@ -1294,7 +1309,7 @@ describe("initializePlayback - a tune whose playable video is optional", () => {
     const clock = new TestClock();
     const address = "https://www.stub-first-tune.test/dashboard/home";
     const { page } = makeTunePage([lapseAfterTimeout(clock)], { address, landing: address, loadSettles: true, screen: "" });
-    const deps = { ...makeDeps(clock), getProvidersForDomain: (): ProviderModule[] => [PATTERNED] };
+    const deps = { ...makeDeps(clock), ...providerLookups(PATTERNED) };
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(SELECTOR), { playableVideoOptional: true, requestedUrl: STUB_URL }, deps),
       { constructor: TuneFailureError, message: PLAYER_FAILURE, reason: { kind: "playerPage" } }, "the tune fails on the player page's own error, typed");

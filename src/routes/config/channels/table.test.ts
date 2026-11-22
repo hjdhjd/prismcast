@@ -11,8 +11,8 @@ import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChann
 import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
   generateChannelsPanel, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getAuthDomainForChannel, getResolvedChannel, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
-import { loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed } from "../../../config/health.ts";
+import { getResolvedChannel, getSourceDomain, getSourceLabel, setServiceOrder } from "../../../config/services.ts";
+import { loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
@@ -29,7 +29,7 @@ import path from "node:path";
 import { resetSourceDemotion } from "../../../config/demotion.ts";
 
 /**
- * Builds what a tune of a source names in its result: the source's channel and auth domain as a tune of it resolves them.
+ * Builds what a tune of a source names in its result: the source's channel and domain as a tune of it resolves them.
  * @param sourceKey - The source's key.
  * @returns The marked tune.
  */
@@ -39,7 +39,7 @@ function tuneOfSource(sourceKey: string): MarkedTune {
 
   assert.ok(channel, "precondition: the source resolves");
 
-  return { channel, domain: getAuthDomainForChannel(sourceKey), source: sourceKey };
+  return { channel, domain: getSourceDomain(sourceKey), source: sourceKey };
 }
 
 describe("OPTIONAL_COLUMNS", () => {
@@ -254,10 +254,10 @@ describe("buildChannelTablePatch", () => {
 describe("login icon tri-state rendering", () => {
 
   /* The login icon reads the login panel's answer for the source the channel's record names, the source it last tuned, or with none standing for the head of
-   * the channel's rank. On a source a service stands behind it renders one of three domain auth states: verified (health-success, green), needs-login
+   * the channel's rank. On a source a service stands behind it renders one of three sign-in states: verified (health-success, green), needs-login
    * (health-failed, red), or unknown (no color class).
    * We render through buildChannelTablePatch - the same primitive the health bridge uses for reactive row patches - and assert on the login button's class and title. The
-   * predefined "abc" channel resolves to the abc.com auth domain, which is what the domain marks below key on.
+   * predefined "abc" channel resolves to the site abc.com, which is what the site marks below key on.
    */
   let clock: TestClock;
   let dir: string;
@@ -268,7 +268,7 @@ describe("login icon tri-state rendering", () => {
     initializeDataDir(dir);
     await initializeUserChannels();
 
-    /* Reload health state from the fresh (empty) data dir so domain auth residue from other test files cannot color the rows rendered here. The load takes the
+    /* Reload health state from the fresh (empty) data dir so sign-in state residue from other test files cannot color the rows rendered here. The load takes the
      * row's clock, which stamps the marks below at a fixed instant and puts their debounced flush on virtual time rather than the debounce's platform timer.
      */
     clock = new TestClock(1700000000000);
@@ -296,7 +296,7 @@ describe("login icon tri-state rendering", () => {
     return row.displayRow;
   }
 
-  test("renders the neutral state (no color class, 'not yet verified' title) when the domain is unknown", () => {
+  test("renders the neutral state (no color class, 'not yet verified' title) when the site's state is unknown", () => {
 
     const html = renderAbcRow();
 
@@ -305,9 +305,9 @@ describe("login icon tri-state rendering", () => {
     assert.doesNotMatch(html, /btn-icon-login health-/, "no health color on the login button");
   });
 
-  test("renders the verified state (health-success, 'verified' title) when the domain has success evidence", () => {
+  test("renders the verified state (health-success, 'verified' title) when the site has success evidence", () => {
 
-    markDomainAuth("abc.com");
+    markSignInVerified({ domain: "abc.com", kind: "site" });
 
     const html = renderAbcRow();
 
@@ -316,13 +316,13 @@ describe("login icon tri-state rendering", () => {
     assert.match(html, / verified /, "title reports the verified state");
   });
 
-  test("renders the needs-login state (health-failed, actionable title) when the domain is flagged", () => {
+  test("renders the needs-login state (health-failed, actionable title) when the site is flagged", () => {
 
-    /* Regression assertion for the needsLogin branch in generateChannelRowHtml's login icon block: the scenario seeds a needsLogin entry for abc.com, so the
+    /* Regression assertion for the needsLogin branch in generateChannelRowHtml's login icon block: the scenario seeds a needsLogin entry for the site abc.com, so the
      * rendering enters the needsLogin arm - the appended health-failed class and the login title are the mutations under test. The title must lead with the
      * click action (the panel it opens holds the remedy) and carry the detection timestamp.
      */
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
 
     const html = renderAbcRow();
 
@@ -340,13 +340,13 @@ describe("login icon tri-state rendering", () => {
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    markDomainAuth("abc.com");
-    markDomainAuthRequired("hulu.com");
-    markSourcePlayed("abc", tuneOfSource("abc-hulu"), false);
+    markSignInVerified({ domain: "abc.com", kind: "site" });
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    markSourcePlayed("abc", tuneOfSource("abc-hulu"), null);
 
     const html = renderAbcRow();
 
-    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "the login icon reads the leading source's domain, whatever the channel's own domain holds");
+    assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "the login icon reads the leading source's sign-in, whatever the channel's own site holds");
     assert.match(html, /class="btn-icon btn-icon-health health-success"/, "the health icon reads the result its tune of that source left");
   });
 
@@ -359,12 +359,12 @@ describe("login icon tri-state rendering", () => {
 
     assert.equal(getSourceLabel("abc-yttv"), "YouTube TV", "precondition: the played source's label");
 
-    markDomainAuthRequired("hulu.com");
-    markSourcePlayed("abc", tuneOfSource("abc-yttv"));
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    markSourcePlayed("abc", tuneOfSource("abc-yttv"), { id: "yttv", kind: "signIn" });
 
     const html = renderAbcRow();
 
-    assert.match(html, /class="btn-icon btn-icon-login health-success"/, "the login icon reads the played source's verified domain, not the first source's");
+    assert.match(html, /class="btn-icon btn-icon-login health-success"/, "the login icon reads the played source's verified sign-in, not the first source's");
     assert.match(html, /title="Click to log in to this channel&#39;s sources\. YouTube TV verified /, "and its title names the played source");
     assert.match(html, /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via YouTube TV /, "the health title names the played source");
   });
@@ -376,7 +376,7 @@ describe("login icon tri-state rendering", () => {
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    markDomainAuthRequired("hulu.com");
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
     markSourceFailed("abc", tuneOfSource("abc-hulu"), "failed");
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-failed" title="Last tune failed /, "precondition: the failed record stands");
@@ -403,7 +403,7 @@ describe("login icon tri-state rendering", () => {
 
     // The website needs a login, so with the list saved a tune tries Hulu and YouTube TV first and the website last, the head of the rank all the same.
     setServiceOrder([ "hulu", "yttv" ]);
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
 
     const demoted = renderAbcRow();
     const sortValue = /<td data-sort-value="([^"]*)"><button type="button" class="sources-cell"/.exec(demoted)?.[1];
@@ -413,7 +413,7 @@ describe("login icon tri-state rendering", () => {
       "the login icon reads the head of the rank with no record standing");
     assert.equal(sortValue, getSourceLabel("abc")?.toLowerCase(), "and the Sources sort names the head");
 
-    markSourcePlayed("abc", tuneOfSource("abc-hulu"), false);
+    markSourcePlayed("abc", tuneOfSource("abc-hulu"), null);
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-health health-success" title="Last tune succeeded via Hulu /, "the record names the source last tuned");
   });
@@ -425,8 +425,8 @@ describe("login icon tri-state rendering", () => {
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    markDomainAuthRequired("hulu.com");
-    markSourcePlayed("abc", { channel: { url: "https://www.removed.test/live" }, domain: "removed.test", source: "abc-removed" });
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+    markSourcePlayed("abc", { channel: { url: "https://www.removed.test/live" }, domain: "removed.test", source: "abc-removed" }, null);
 
     const html = renderAbcRow();
 
@@ -439,7 +439,7 @@ describe("login icon tri-state rendering", () => {
     /* Round-trip sanity: the rendering derives entirely from current health state, so reloading from an empty data dir (clearing the in-memory flag) must return
      * the row to neutral - there is no cached red state in the renderer.
      */
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
     assert.match(renderAbcRow(), /btn-icon-login health-failed/, "precondition: flagged renders red");
 
     await loadHealthState(null, clock);

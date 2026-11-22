@@ -12,11 +12,11 @@ const STAND_IN = { guideUrl: "https://www.stub-sign-in.test/guide", label: "Stub
 
 /**
  * Builds a sign-in record double for a stub provider, derived from the stub's own identity as each module's record is: its id the slug, its name the label, its
- * start page the guide URL and its state key the registrable domain of that URL. So a stub states its slug, label and guide URL once, and an assertion naming
+ * start page the guide URL and its domain the registrable domain of that URL. So a stub states its slug, label and guide URL once, and an assertion naming
  * its label reads the record's name unchanged. A field the stub does not carry takes a fixed stand-in, and the overrides land on top: the route, the wall, the
  * steps and the renewal a row declares, or an id apart from the slug.
  * @param stub - The stub provider, of which its slug, label and guide URL are read.
- * @param stub.guideUrl - The stub's guide URL, the record's start page and the source of its state key.
+ * @param stub.guideUrl - The stub's guide URL, the record's start page and the source of its domain.
  * @param stub.label - The stub's label, the record's name.
  * @param stub.slug - The stub's slug, the record's id.
  * @param overrides - The record's fields a row sets beyond the derived ones.
@@ -26,5 +26,5 @@ export function makeSignIn(stub: { readonly guideUrl?: string; readonly label?: 
 
   const startPage = stub.guideUrl ?? STAND_IN.guideUrl;
 
-  return { id: stub.slug ?? STAND_IN.slug, name: stub.label ?? STAND_IN.label, startPage, stateKey: extractDomain(startPage), ...overrides };
+  return { domain: extractDomain(startPage), id: stub.slug ?? STAND_IN.slug, name: stub.label ?? STAND_IN.label, startPage, ...overrides };
 }

@@ -3,7 +3,7 @@
  * index.ts: The providers' registry, which lists every sign-in record, each provider folder's and each row's, and composes the builtin site table from each
  * provider's site rows and the rows table.
  */
-import type { BuiltinDomainConfig, SignIn } from "../types/index.ts";
+import type { BuiltinDomainConfig, SignIn, SignInSubject } from "../types/index.ts";
 import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";
 import { coxSignIn } from "./cox/signIn.ts";
@@ -55,6 +55,63 @@ function composeSiteTable(sources: readonly Readonly<Record<string, BuiltinDomai
   return table;
 }
 
+/**
+ * A sign-in record with the subject its state is filed under, the one value every address of the record resolves to.
+ */
+interface IndexedSignIn {
+
+  // The record, as the registry lists it.
+  readonly signIn: SignIn;
+
+  // The record's subject, frozen, so every reader shares the one value and none can change it.
+  readonly subject: SignInSubject;
+}
+
+/**
+ * Indexes the sign-in records by a field each declares, its id or its registrable domain. A value of the field belongs to one record, so a value two records
+ * declare throws at import, naming the value and both records, rather than one record answering for the other's unseen. The refusal names each record by its id,
+ * and by its name where the id is the doubled value, since there the ids cannot tell the pair apart.
+ * @param entries - Every sign-in record with its subject, in the list's order.
+ * @param field - The field the records are indexed by.
+ * @returns The entries by the field's value.
+ */
+function indexSignIns(entries: readonly IndexedSignIn[], field: "domain" | "id"): ReadonlyMap<string, IndexedSignIn> {
+
+  const index = new Map<string, IndexedSignIn>();
+  const nameOf = ({ signIn }: IndexedSignIn): string => ((field === "id") ? signIn.name : signIn.id);
+
+  for(const entry of entries) {
+
+    const key = entry.signIn[field];
+    const holder = index.get(key);
+
+    if(holder) {
+
+      throw new Error("The sign-in records " + nameOf(holder) + " and " + nameOf(entry) + " both declare the " + field + " " + key + ".");
+    }
+
+    index.set(key, entry);
+  }
+
+  return index;
+}
+
+/**
+ * Holds every builtin site row's declared sign-in to a record the registry lists. A row declaring an id no record holds throws at import, naming the row and the
+ * id, rather than its sources belonging to no record unseen.
+ * @param table - The builtin site table.
+ */
+function checkDeclaredSignIns(table: Readonly<Record<string, BuiltinDomainConfig>>): void {
+
+  for(const [ domain, { signInId } ] of Object.entries(table)) {
+
+    if((signInId !== undefined) && !getSignIn(signInId)) {
+
+      throw new Error("The site row for " + domain + " declares the sign-in " + signInId + ", which no record holds.");
+    }
+  }
+}
+
 /* This mapping associates domain keys with site profiles, service display names, and service list tags. Most keys are concise second-level domains
  * (e.g., "nbc.com", "foodnetwork.com") matching the output of extractDomain(). Keys can also be full hostnames (e.g., "tv.youtube.com") for subdomain-specific
  * overrides - domain resolution in config/profiles.ts tries the full hostname first, then falls back to the concise domain, so "tv.youtube.com" takes precedence over
@@ -77,8 +134,16 @@ export const SIGN_INS: readonly SignIn[] = [
   coxSignIn, directvSignIn, fiosSignIn, foxSignIn, hboSignIn, huluSignIn, slingSignIn, spectrumSignIn, xfinitySignIn, yttvSignIn, ...SIGN_IN_ROWS
 ];
 
-// The records by the state key each files its state under, derived once from the list, so a state key's read costs one lookup and answers in the list's order.
-const signInsByStateKey: ReadonlyMap<string, readonly SignIn[]> = Map.groupBy(SIGN_INS, (signIn) => signIn.stateKey);
+/* Each record with its subject, built once from the list and frozen, and the records by id and by the domain each declares, each index derived once from those
+ * entries, so a record's read by id or by domain costs one lookup and answers the one subject value its record holds. They are a record's indexes: every
+ * lookup of a record by id or by domain, a provider module's and a subject's included, reads one of them.
+ */
+const indexedSignIns: readonly IndexedSignIn[] = SIGN_INS.map((signIn) => ({ signIn, subject: Object.freeze({ id: signIn.id, kind: "signIn" }) }));
+const signInsById = indexSignIns(indexedSignIns, "id");
+const signInsByDomain = indexSignIns(indexedSignIns, "domain");
+
+// The site table's declared sign-ins are checked once the records are indexed, so a row naming no record refuses the import as a doubled id or domain does.
+checkDeclaredSignIns(DOMAIN_CONFIG);
 
 /**
  * Looks up a sign-in record by its id, for the paths that start from a service's id with no tuning module in hand.
@@ -87,16 +152,37 @@ const signInsByStateKey: ReadonlyMap<string, readonly SignIn[]> = Map.groupBy(SI
  */
 export function getSignIn(id: string): SignIn | undefined {
 
-  return SIGN_INS.find((signIn) => signIn.id === id);
+  return signInsById.get(id)?.signIn;
 }
 
 /**
- * Answers every sign-in record whose state key is the one given, for the paths that start from a state key, such as a needs-login mark's domain, whether a
- * provider's folder or a row declares each record.
- * @param stateKey - The state key (e.g., "hulu.com", "disneyplus.com").
- * @returns The records in the list's order, the index's own list and so read-only, empty when no record holds the key.
+ * Looks up the sign-in record declaring a registrable domain as its own, for the paths that start from an address with no record in hand, whether a provider's
+ * folder or a row declares the record. A domain belongs to one record at most, which the index holds from import.
+ * @param domain - The registrable domain (e.g., "hulu.com", "disneyplus.com"), as extractDomain() reads it.
+ * @returns The record, or undefined when no record holds the domain.
  */
-export function getSignInsForStateKey(stateKey: string): readonly SignIn[] {
+export function getSignInForDomain(domain: string): SignIn | undefined {
 
-  return signInsByStateKey.get(stateKey) ?? [];
+  return signInsByDomain.get(domain)?.signIn;
+}
+
+/**
+ * Looks up the subject a sign-in record's state is filed under, by the record's id: the one frozen value the registry keeps for the record from import, so
+ * every address of the record resolves to the same value and no reader can change it.
+ * @param id - The record's id (e.g., "hulu", "foxone").
+ * @returns The record's subject, or undefined when no record holds the id.
+ */
+export function getSignInSubject(id: string): SignInSubject | undefined {
+
+  return signInsById.get(id)?.subject;
+}
+
+/**
+ * Looks up the subject of the sign-in record declaring a registrable domain as its own: the same frozen value getSignInSubject answers for the record's id.
+ * @param domain - The registrable domain (e.g., "hulu.com", "disneyplus.com"), as extractDomain() reads it.
+ * @returns The record's subject, or undefined when no record holds the domain.
+ */
+export function getSignInSubjectForDomain(domain: string): SignInSubject | undefined {
+
+  return signInsByDomain.get(domain)?.subject;
 }

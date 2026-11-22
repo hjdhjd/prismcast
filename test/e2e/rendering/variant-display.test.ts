@@ -13,9 +13,9 @@
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { getAuthDomainForChannel, getChannelServiceLabel, getServiceGroup, getServiceMeta, mutateAutomaticRanking,
-  mutateServiceOrder } from "../../../src/config/services.ts";
 import { getChannelListing, mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
+import { getChannelServiceLabel, getServiceGroup, getServiceMeta, getSourceDomain, mutateAutomaticRanking,
+  mutateServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import assert from "node:assert/strict";
 import { generateChannelRowHtml } from "../../../src/routes/config/channels/table.ts";
@@ -609,7 +609,7 @@ describe("the Sources cell's icon", () => {
 
     await initializePersistence(ctx);
 
-    assert.equal(readCell(generateChannelRowHtml("usa")).icon?.domain, getAuthDomainForChannel("usa"));
+    assert.equal(readCell(generateChannelRowHtml("usa")).icon?.domain, getSourceDomain("usa"));
   });
 
   test("a URL the user entered leads under its own name, drawing its own domain", async () => {
@@ -626,8 +626,8 @@ describe("the Sources cell's icon", () => {
     const cell = readCell(generateChannelRowHtml("abc"));
 
     assert.equal(cell.name, labelOf("abc", "abc"), "the group's label names the custom source");
-    assert.equal(cell.icon?.domain, getAuthDomainForChannel("abc"));
-    assert.ok(getAuthDomainForChannel("abc").endsWith("example.test"), "precondition: the domain is the entered URL's");
+    assert.equal(cell.icon?.domain, getSourceDomain("abc"));
+    assert.ok(getSourceDomain("abc").endsWith("example.test"), "precondition: the domain is the entered URL's");
   });
 
   test("a channel with one source names it from the channel, drawing its URL's domain, with nothing after it", async () => {
@@ -643,7 +643,7 @@ describe("the Sources cell's icon", () => {
 
     const cell = readCell(generateChannelRowHtml("my-own"));
 
-    assert.equal(cell.icon?.domain, getAuthDomainForChannel("my-own"));
+    assert.equal(cell.icon?.domain, getSourceDomain("my-own"));
     assert.ok(cell.name, "the one source has a name");
     assert.deepEqual(cell.next, []);
     assert.equal(cell.ownOrder, false);

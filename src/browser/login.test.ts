@@ -849,7 +849,7 @@ describe("setLoginModeEndObserver / login-end notification", () => {
 
     /* The check after a login reads the service the session remembers, so the end hands it over beside the URL, read from the active session the end captured
      * before it entered closing. A session started by service carries its tag, and one started with no service carries null, so the check falls back to the
-     * providers on the session page's domain.
+     * record the session page's address resolves to.
      */
     const sessions: { service: Nullable<string>; url: string }[] = [];
 

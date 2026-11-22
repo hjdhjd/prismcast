@@ -55,7 +55,7 @@ describe("generateStatusScript", () => {
 
   test("registers handlers for the documented SSE event types", () => {
 
-    // Each event the page reacts to must have a handler wired, or the page never hears it. A channel row's health and domain auth changes reach the page as
+    // Each event the page reacts to must have a handler wired, or the page never hears it. A channel row's health and sign-in state changes reach the page as
     // channelUpdate patches built by healthBridge rather than as an event of their own.
     const script = generateStatusScript();
     const events = [ "heartbeat", "snapshot", "streamAdded", "streamRemoved", "streamHealthChanged", "systemStatusChanged", "channelUpdate", "loginAlert",

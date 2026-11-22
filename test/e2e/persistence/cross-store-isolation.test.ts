@@ -21,7 +21,7 @@
  */
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { markDomainAuth, markSourcePlayed } from "../../../src/config/health.ts";
+import { markSignInVerified, markSourcePlayed } from "../../../src/config/health.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateConfig } from "../../../src/config/userConfig.ts";
@@ -237,15 +237,15 @@ describe("health.json cross-store isolation", () => {
 
   test("mutations to channels, config, and profiles leave health.json byte-identical", async () => {
 
-    /* Seed health state with a channel success and a domain auth, wait past the flush window, then snapshot health.json. Drive sequential mutations against
+    /* Seed health state with a channel success and a sign-in's state, wait past the flush window, then snapshot health.json. Drive sequential mutations against
      * each of the other three stores, wait again, and re-snapshot. The bytes must match exactly - no accidental rewrite, no debounce-related drift.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" });
-    markDomainAuth("hulu.com");
+    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" }, null);
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
     await waitForHealthFlush();
 
@@ -282,7 +282,7 @@ describe("health.json cross-store isolation", () => {
     const configBefore = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
     const profilesBefore = await readFile(pathInDataDir(ctx, "profiles.json"), "utf8");
 
-    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" });
+    markSourcePlayed("abc", { channel: { url: "https://abc.com/live" }, domain: "abc.com", source: "abc" }, null);
 
     await waitForHealthFlush();
 

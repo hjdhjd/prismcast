@@ -16,7 +16,7 @@ const { clickRowAction, excludeFromHdhr, failHeld, getDisplay, holdRequests, ins
   showChannelsTab } =
   await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
-const { markDomainAuth } = await import("../../../../src/config/health.ts");
+const { markSignInVerified } = await import("../../../../src/config/health.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 
 // The panel, as a script expression.
@@ -96,7 +96,7 @@ describe("the login panel", () => {
 
     await using ctx = await setupConfigRuntime();
 
-    markDomainAuth("hulu.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
     await pressIcon(ctx, "cnn", "login");
 

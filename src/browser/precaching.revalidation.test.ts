@@ -5,7 +5,7 @@
  * after a login window closes. Running a login check or a guide-page walk drives getCurrentBrowser/newPage, which would launch a real Chrome; precaching.ts accepts
  * its browser accessors, provider-registry lookups, and the discovery-phase overlay-poll launcher as an injected PrecachingDeps parameter, so we substitute stubs at
  * that PrecachingDeps injection point and never drive a browser. The injected startOverlayHandling stub records each poll's options, so the guide-page tests observe
- * the discovery phase and its abort timing without a live poll. The health and login modules are real - state assertions go through getDomainAuthState, and login
+ * the discovery phase and its abort timing without a live poll. The health and login modules are real - state assertions go through getSignInState, and login
  * mode is driven through the real startLoginMode/clearLoginState with stub accessors. A login check tells its observer where it stands, and the rows that read a
  * check install an observer that records each report.
  *
@@ -27,7 +27,7 @@
  * written to a temporary data directory; the one row that reads a channel browser request joined to a requested read stands the discovery route up on the same
  * stubs, as a row of the read order does to read a walk a refresh aborts.
  */
-import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule, ResolvedChannel, SignIn } from "../types/index.ts";
+import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, Nullable, ProviderModule, SignIn, SignInSubject } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
@@ -41,7 +41,7 @@ import { TMPDIR_PREFIX, makeFakePage } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
-import { endLoginAttempt, getDomainAuthState, getLoginAttemptEnd, markDomainAuth, markDomainAuthRequired, recordLoginAttempt } from "../config/health.ts";
+import { endLoginAttempt, getLoginAttemptEnd, getSignInState, markSignInNeedsLogin, markSignInVerified, recordLoginAttempt } from "../config/health.ts";
 import { getServiceOrder, mutateServiceOrder, setServiceOrder, setServiceOrderObserver } from "../config/services.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -49,6 +49,7 @@ import type { BlockedPageClassification } from "./blockedPage.ts";
 import type { CaptureImpairment } from "./index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigStore } from "../config/index.ts";
+import type { ListedSubjectChannels } from "../config/userChannels.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { SignInPageView } from "./signInState.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
@@ -108,10 +109,10 @@ const IMPAIRED: CaptureImpairment = { reason: "The capture probe did not answer.
 // The stream-registration subscribers the stub records, which startStream tells exactly as registerStream tells its own.
 const registrationListeners = new Set<() => void>();
 
-// What a site's login check reads before it opens a page: the stream registry's entries, and the listed domains with the channel each one's page is read as.
+// What a site's login check reads before it opens a page: the stream registry's entries, and the listed subjects with the channel each one's page is read as.
 // Every row starts with neither, and a row that lists a site's channel sets its own.
 let streamEntries: StreamRegistryEntry[] = [];
-let listedDomainChannels: ReadonlyMap<string, Nullable<ResolvedChannel>> = new Map();
+let listedSubjectChannels: ListedSubjectChannels = { signIns: new Map(), sites: new Map() };
 
 // The reports the login check observer heard, in order, recorded once a describe installs the recorder through recordLoginChecks.
 let checks: LoginCheck[] = [];
@@ -154,7 +155,7 @@ function startStream(): void {
  * page-operation order. getCurrentBrowser counts each acquisition and isBrowserConnected answers what the row set, so a row reads whether a walk reached for a
  * browser at all. getProviderSlugs answers the providers the row registered, in the order it registered them, the sign-in record lookups answer those
  * providers' records, by id and by the domain of each one's guide, and onStreamRegistered records each listener for startStream to tell. getAllStreams and
- * readListedDomainChannels answer what the row set for a site's login check. Typed as the production port so the doubles cannot drift. The health and login
+ * readListedSubjectChannels answer what the row set for a site's login check. Typed as the production port so the doubles cannot drift. The health and login
  * modules stay real.
  *
  * The set is built by a factory rather than written as a literal because every describe rebuilds it around a fresh clock in its beforeEach: the scheduler's
@@ -190,8 +191,6 @@ function makeDeps(rowClock: Clock): PrecachingDeps {
     getProviderForSignIn: (id: string): ProviderModule | undefined => Object.values(mockProviders).find((provider) => provider.signIn.id === id),
     getProviderSlugs: (): string[] => Object.keys(mockProviders),
     getSignIn: (id: string): SignIn | undefined => Object.values(mockProviders).find((provider) => provider.signIn.id === id)?.signIn,
-    getSignInsForStateKey: (stateKey: string): SignIn[] => Object.entries(mockGuideUrls)
-      .filter(([ , guideUrl ]) => extractDomain(guideUrl) === stateKey).flatMap(([slug]) => mockProviders[slug]?.signIn ?? []),
     getStreamCount: (): number => streamCount,
     isBrowserConnected: (): boolean => browserConnected,
     isGracefulShutdown: (): boolean => false,
@@ -208,10 +207,20 @@ function makeDeps(rowClock: Clock): PrecachingDeps {
 
       persistedLineups.push({ channels, slug });
     },
-    readListedDomainChannels: (): ReadonlyMap<string, Nullable<ResolvedChannel>> => listedDomainChannels,
+    readListedSubjectChannels: (): ListedSubjectChannels => listedSubjectChannels,
     registerManagedPage: (_page: Page, options?: { inFlight?: boolean }): void => {
 
       registrations.push(options ?? {});
+    },
+
+    // An address on the domain of a mock provider's guide resolves to that provider's record, and any other to the site of its domain.
+    resolveSignInSubject: (url: string): SignInSubject => {
+
+      const domain = extractDomain(url);
+      const slug = Object.entries(mockGuideUrls).find(([ , guideUrl ]) => extractDomain(guideUrl) === domain)?.[0];
+      const signIn = (slug === undefined) ? undefined : mockProviders[slug]?.signIn;
+
+      return signIn ? { id: signIn.id, kind: "signIn" } : { domain, kind: "site" };
     },
     startOverlayHandling: async (_page: Page, _profile: unknown, options: StartOverlayHandlingOptions): Promise<void> => {
 
@@ -298,6 +307,9 @@ function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredCh
   return { ...stub, signIn: makeSignIn(stub) } as unknown as ProviderModule;
 }
 
+// The stand-in provider's sign-in record, the record its automatic login attempt's record is filed by.
+const STUB_CHECK_SIGN_IN = makeStubProvider(async (): Promise<DiscoveredChannel[]> => []).signIn;
+
 /**
  * Gives a stand-in provider the wall a row declares on its sign-in record, the record's other fields kept.
  * @param provider - The stand-in provider.
@@ -309,7 +321,7 @@ function withWall(provider: ProviderModule, wall: AuthWallIndicators): ProviderM
   return { ...provider, signIn: { ...provider.signIn, wall } };
 }
 
-// One discovered channel - enough for recordDiscoveryOutcome's non-empty arm to mark the domain verified.
+// One discovered channel - enough for recordDiscoveryOutcome's non-empty arm to mark its sign-in verified.
 const ONE_CHANNEL = [{ channelSelector: "Stub", name: "Stub" }] as unknown as DiscoveredChannel[];
 
 // Minimal login-page stub for driving the real startLoginMode in the login-mode-active tests, mirroring the login.test.ts stub shape.
@@ -377,7 +389,7 @@ beforeEach(() => {
   captureImpairment = null;
   registrationListeners.clear();
   streamEntries = [];
-  listedDomainChannels = new Map();
+  listedSubjectChannels = { signIns: new Map(), sites: new Map() };
   originalEnabled = getServiceOrder();
   setServiceOrder([]);
 });
@@ -426,10 +438,11 @@ describe("requestLoginCheck", () => {
     await disposeHealthStore();
   });
 
-  test("checks a domain with no login state as well: the check reads its guide and confirms the login", async (t) => {
+  test("checks a sign-in with no login state as well: the check reads its guide and confirms the login", async (t) => {
 
-    /* Every end of a login checks its service, whatever the domain's state, so a login to a service PrismCast never recorded a state for is read too. The check
-     * named no service here, so it falls back to the providers on the session page's domain, as the end of a login by channel, by URL or of a profile test does.
+    /* Every end of a login checks its service, whatever the sign-in's state, so a login to a service PrismCast never recorded a state for is read too. The check
+     * named no service here, so it falls back to the record the session page's address resolves to, as the end of a login by channel, by URL or of a profile
+     * test does.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
@@ -437,7 +450,7 @@ describe("requestLoginCheck", () => {
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the check's read confirmed the login on a domain with no state");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the check's read confirmed the login on a sign-in with no state");
     assert.deepEqual(checks, [ { service: "stub-check", state: "checking" }, { service: "stub-check", state: "confirmed" } ],
       "the observer heard the check start and then confirm");
     assert.ok(info.mock.calls.some((call) => (call.arguments[0] === CONFIRMED) && (call.arguments[1] === "Stub Check")), "and the result is logged");
@@ -459,7 +472,7 @@ describe("requestLoginCheck", () => {
       syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
     });
 
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
     await startLoginMode(LOGIN_URL);
 
@@ -467,7 +480,7 @@ describe("requestLoginCheck", () => {
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set while the session is on screen");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "needsLogin", "the flag stays set while the session is on screen");
     assert.deepEqual(checks, [], "a check waiting its turn has not started, so the observer heard nothing");
     assert.ok(debug.mock.calls.some((call) => call.arguments[1] === "Holding the requested guide reads: a login session is on screen."), "the hold is logged");
 
@@ -476,7 +489,7 @@ describe("requestLoginCheck", () => {
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the check read the guide once the session ended");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the check read the guide once the session ended");
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "and started then");
   });
 
@@ -496,14 +509,14 @@ describe("requestLoginCheck", () => {
 
     await settle(SETTLE_TURNS);
 
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
     assert.equal(walksSeen, 1, "the check walked nothing beside the cycle's walk in flight");
     assert.deepEqual(checks, [], "and had not started");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag is left for the check's read");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "needsLogin", "the flag is left for the check's read");
 
     gate.resolve([]);
 
@@ -511,7 +524,7 @@ describe("requestLoginCheck", () => {
 
     assert.equal(walksSeen, 2, "the cycle's release ran the check, which walked the guide");
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "and confirmed the login");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "clearing the flag");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "clearing the flag");
   });
 
   /**
@@ -538,7 +551,7 @@ describe("requestLoginCheck", () => {
     // A flagged domain no registered provider's guide lives on has no guide to check, and no channel lists a source there, so the site check cannot tell and the
     // person's close clears the flag. The end of the session still runs the picks it held.
     mockGuideUrls = {};
-    markDomainAuthRequired("orphan-flag.test");
+    markSignInNeedsLogin({ domain: "orphan-flag.test", kind: "site" });
 
     await startSiteLogin("https://www.orphan-flag.test/login");
 
@@ -549,8 +562,9 @@ describe("requestLoginCheck", () => {
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks, [], "nothing was checked, so the observer heard nothing");
-    assert.equal(getDomainAuthState("orphan-flag.test"), null, "the site check could not tell with no channel listed on the domain, so the flag is cleared");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "and the pick the session held was read");
+    assert.equal(getSignInState({ domain: "orphan-flag.test", kind: "site" }), null,
+      "the site check could not tell with no channel listed on the domain, so the flag is cleared");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "and the pick the session held was read");
   });
 
   test("a site check reads the site's page beside the run of the picks the session held, which reads them while that page is open, and then confirms the site",
@@ -561,10 +575,10 @@ describe("requestLoginCheck", () => {
 
       t.mock.method(LOG, "info", () => { /* The pick's timing line is not under test here. */ });
       mockGuideUrls = {};
-      listedDomainChannels = new Map([[ "orphan-flag.test", { name: "Orphan", url: "https://www.orphan-flag.test/live" } ]]);
+      listedSubjectChannels = { signIns: new Map(), sites: new Map([[ "orphan-flag.test", { name: "Orphan", url: "https://www.orphan-flag.test/live" } ]]) };
       stubBrowser = { newPage: async (): Promise<Page> => makeStubPage(async (fn: unknown): Promise<unknown> => ((fn === readSignInPage) ? linked : false)) } as
         unknown as Browser;
-      markDomainAuthRequired("orphan-flag.test");
+      markSignInNeedsLogin({ domain: "orphan-flag.test", kind: "site" });
 
       await startSiteLogin("https://www.orphan-flag.test/login");
 
@@ -574,9 +588,9 @@ describe("requestLoginCheck", () => {
 
       await settle(SETTLE_TURNS);
 
-      assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the pick the session held was read");
+      assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the pick the session held was read");
       assert.equal(isBackgroundPageHeld("orphan-flag.test"), true, "while the site's page, held under its domain, was still being read");
-      assert.equal(getDomainAuthState("orphan-flag.test")?.status, "needsLogin", "and the site's flag stood");
+      assert.equal(getSignInState({ domain: "orphan-flag.test", kind: "site" })?.status, "needsLogin", "and the site's flag stood");
 
       for(let second = 0; second < 6; second++) {
 
@@ -586,7 +600,7 @@ describe("requestLoginCheck", () => {
         await settle(SETTLE_TURNS);
       }
 
-      assert.equal(getDomainAuthState("orphan-flag.test")?.status, "verified", "the reading confirmed the site's login");
+      assert.equal(getSignInState({ domain: "orphan-flag.test", kind: "site" })?.status, "verified", "the reading confirmed the site's login");
       assert.equal(isBackgroundPageHeld("orphan-flag.test"), false, "and closed its page");
       assert.deepEqual(checks, [], "a site check tells the login check observer nothing");
     });
@@ -594,8 +608,8 @@ describe("requestLoginCheck", () => {
   test("a site check while another login is on screen answers that it cannot tell at once, opening no page", async () => {
 
     // A login on screen is a start made after the one that ended, and a reading's tab would appear in the tab strip it is working in.
-    listedDomainChannels = new Map([[ "orphan-flag.test", { name: "Orphan", url: "https://www.orphan-flag.test/live" } ]]);
-    markDomainAuthRequired("orphan-flag.test");
+    listedSubjectChannels = { signIns: new Map(), sites: new Map([[ "orphan-flag.test", { name: "Orphan", url: "https://www.orphan-flag.test/live" } ]]) };
+    markSignInNeedsLogin({ domain: "orphan-flag.test", kind: "site" });
 
     await startSiteLogin("https://www.another-site.test/login");
 
@@ -604,7 +618,7 @@ describe("requestLoginCheck", () => {
 
     requestLoginCheck({ service: null, url: "https://www.orphan-flag.test/login" }, deps);
 
-    assert.equal(getDomainAuthState("orphan-flag.test"), null, "the flag is cleared in the request's own turn");
+    assert.equal(getSignInState({ domain: "orphan-flag.test", kind: "site" }), null, "the flag is cleared in the request's own turn");
 
     await settle(SETTLE_TURNS);
 
@@ -612,19 +626,19 @@ describe("requestLoginCheck", () => {
     assert.equal(discoveryPageCreations.length, created, "and no page opened");
   });
 
-  test("a check of a flagged domain reads its guide and clears the flag on a confirmed read, and a tag no record holds falls back to the domain", async () => {
+  test("a check of a flagged sign-in reads its guide and clears the flag on a confirmed read, and a tag no record holds falls back to the page's address", async () => {
 
-    /* The happy path: the end of a login by service checks the provider the tag names, and the recorder's accepted walk marks the domain verified through
+    /* The happy path: the end of a login by service checks the provider the tag names, and the recorder's accepted walk marks its sign-in verified through
      * recordSignInVerdict, the one writer, and confirms the check. A tag no sign-in record holds as its id, a service the service list knows only by domain,
-     * checks the records on the session page's domain instead.
+     * checks the record the session page's address resolves to instead.
      */
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "success evidence overwrites the flag to verified");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "success evidence overwrites the flag to verified");
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "the observer heard the check start and confirm");
 
     requestLoginCheck({ service: "usa", url: LOGIN_URL }, deps);
@@ -632,7 +646,7 @@ describe("requestLoginCheck", () => {
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks.slice(2), [ { service: "stub-check", state: "checking" }, { service: "stub-check", state: "confirmed" } ],
-      "the tag no record holds checked the provider on the session page's domain");
+      "the tag no record holds checked the provider the session page's address resolves to");
   });
 
   test("a check holds the guard while it reads: a launch arms its cycle beside it, and the cycle that fires during it waits for the run's release and then walks",
@@ -651,7 +665,7 @@ describe("requestLoginCheck", () => {
       mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
 
       setServiceOrder(["stub-check"]);
-      markDomainAuthRequired("stub-check.test");
+      markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
       requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
@@ -681,7 +695,7 @@ describe("requestLoginCheck", () => {
 
       await settle(SETTLE_TURNS);
 
-      assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the gated walk cleared the flag");
+      assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the gated walk cleared the flag");
       assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ],
         "the first check's walk confirmed, its own answer withheld for the second check requested during it, which that read answered without a walk of its own");
 
@@ -743,13 +757,13 @@ describe("requestLoginCheck", () => {
       throw new Error("Navigation timeout of 30000 ms exceeded");
     }) };
 
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set when the wall is still up");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "needsLogin", "the flag stays set when the wall is still up");
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "unconfirmed" ], "the check started and could not confirm the login");
     assert.ok(warn.mock.calls.some((call) => call.arguments[0] === "Failed to precache %s: %s."), "the failure is reported at WARN");
     assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "PrismCast could not confirm the %s login after the login window closed.") &&
@@ -757,26 +771,26 @@ describe("requestLoginCheck", () => {
     assert.equal(clock.requested.filter((requested) => requested === PRECACHE_RETRY_DELAY).length, 1, "the unconfirmed check armed the deferred re-attempt");
   });
 
-  test("a confirmed check lifts the record of an automatic login attempt on its domain", async (t) => {
+  test("a confirmed check lifts the record of an automatic login attempt on its sign-in", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
 
-    assert.equal(await recordLoginAttempt("stub-check.test"), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(STUB_CHECK_SIGN_IN), true, "precondition: the record landed");
 
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "precondition: the check confirmed the login");
-    assert.equal(await recordLoginAttempt("stub-check.test"), true, "the confirmed check lifted the record, so a new attempt records one");
+    assert.equal(await recordLoginAttempt(STUB_CHECK_SIGN_IN), true, "the confirmed check lifted the record, so a new attempt records one");
   });
 
-  test("an unconfirmed check and a logged-out check each leave the record of an automatic login attempt on their domain standing", async (t) => {
+  test("an unconfirmed check and a logged-out check each leave the record of an automatic login attempt on their sign-in standing", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* The checks' result lines are not under test here. */ });
     t.mock.method(LOG, "warn", () => { /* The failure's and the recorder's lines are not under test here. */ });
 
-    assert.equal(await recordLoginAttempt("stub-check.test"), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(STUB_CHECK_SIGN_IN), true, "precondition: the record landed");
 
     mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
 
@@ -788,7 +802,7 @@ describe("requestLoginCheck", () => {
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks.map(({ state }) => state), [ "checking", "unconfirmed" ], "precondition: the check could not confirm the login");
-    assert.equal(await recordLoginAttempt("stub-check.test"), false, "the unconfirmed check left the record standing");
+    assert.equal(await recordLoginAttempt(STUB_CHECK_SIGN_IN), false, "the unconfirmed check left the record standing");
 
     // The provider names the stub page's host as its login wall, as the wall rows below declare one, so its empty walk classifies as the wall.
     mockProviders = { "stub-check": withWall(makeStubProvider(async (): Promise<DiscoveredChannel[]> => []), { hosts: ["www.stub-check.test"] }) };
@@ -798,7 +812,7 @@ describe("requestLoginCheck", () => {
     await settle(SETTLE_TURNS);
 
     assert.deepEqual(checks.slice(2).map(({ state }) => state), [ "checking", "loggedOut" ], "precondition: the check found the login wall");
-    assert.equal(await recordLoginAttempt("stub-check.test"), false, "the logged-out check left the record standing");
+    assert.equal(await recordLoginAttempt(STUB_CHECK_SIGN_IN), false, "the logged-out check left the record standing");
   });
 
   test("a check requested during a shutdown queues nothing, reads nothing and tells nothing", async () => {
@@ -828,16 +842,16 @@ describe("requestLoginCheck", () => {
 
         return deps.getSignIn(id);
       },
-      getSignInsForStateKey: (stateKey: string): readonly SignIn[] => {
+      isGracefulShutdown: (): boolean => true,
+      resolveSignInSubject: (url: string): SignInSubject => {
 
         registryLookups++;
 
-        return deps.getSignInsForStateKey(stateKey);
-      },
-      isGracefulShutdown: (): boolean => true
+        return deps.resolveSignInSubject(url);
+      }
     };
 
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
     requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, shutdownDeps);
 
@@ -845,7 +859,7 @@ describe("requestLoginCheck", () => {
 
     assert.equal(registryLookups, 0, "no provider or sign-in record lookup is reached during shutdown");
     assert.deepEqual(checks, [], "nothing is told");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set when nothing is read");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "needsLogin", "the flag stays set when nothing is read");
   });
 });
 
@@ -1667,7 +1681,7 @@ describe("the deferred discovery re-attempt", () => {
 
     await fire(PRECACHE_DELAY);
 
-    assert.equal(getDomainAuthState("wall-flagged.test")?.status, "needsLogin", "precondition: the walled read flagged its domain");
+    assert.equal(getSignInState({ id: "wall-flagged", kind: "signIn" })?.status, "needsLogin", "precondition: the walled read flagged its sign-in");
     assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "only the unexplained empty read armed the re-attempt");
     assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"), "and only it is counted as one the re-attempt will read");
 
@@ -1737,7 +1751,7 @@ describe("the deferred discovery re-attempt", () => {
     t.mock.method(LOG, "warn", () => { /* The classifier's line is not under test here. */ });
 
     enable({ ...shortProvider("short-flagged"), validatePrecache: (): boolean => false });
-    markDomainAuthRequired("short-flagged.test");
+    markSignInNeedsLogin({ id: "short-flagged", kind: "signIn" });
     walkResults = { "short-flagged": ONE_CHANNEL };
 
     startPrecaching(deps);
@@ -2012,8 +2026,8 @@ describe("the deferred discovery re-attempt", () => {
         "set-verified": deferredProvider("set-verified") };
       walkResults = { "set-flagged": ONE_CHANNEL, "set-unknown": ONE_CHANNEL, "set-verified": ONE_CHANNEL };
 
-      markDomainAuth("set-verified.test");
-      markDomainAuthRequired("set-flagged.test");
+      markSignInVerified({ id: "set-verified", kind: "signIn" });
+      markSignInNeedsLogin({ id: "set-flagged", kind: "signIn" });
 
       startPrecaching(deps);
 
@@ -2194,14 +2208,14 @@ describe("the deferred discovery re-attempt", () => {
         (call.arguments[2] === "a stream is active") && (call.arguments[3] === PRECACHE_BUSY_RECHECK / 1000)), "and said why and when it looks again");
 
       // The waiting cycle holds no guard, so a login that ends meanwhile has its check read at once, whatever is streaming.
-      markDomainAuthRequired("busy-svc.test");
+      markSignInNeedsLogin({ id: "busy-svc", kind: "signIn" });
 
       requestLoginCheck({ service: "busy-svc", url: "https://www.busy-svc.test/login" }, deps);
 
       await settle(SETTLE_TURNS);
 
       assert.deepEqual(attempts, { "busy-svc": 1 }, "the check read the service while the cycle waited");
-      assert.equal(getDomainAuthState("busy-svc.test")?.status, "verified", "and confirmed the login");
+      assert.equal(getSignInState({ id: "busy-svc", kind: "signIn" })?.status, "verified", "and confirmed the login");
 
       await fire(PRECACHE_BUSY_RECHECK);
 
@@ -2287,7 +2301,7 @@ describe("the deferred discovery re-attempt", () => {
         "the pause line takes the completion line's place, counting both services still to read");
       assert.equal(completionLine(info.mock.calls), null, "and no completion line is logged");
       assert.ok(!info.mock.calls.some((call) => String(call.arguments[0]).startsWith("Precached")), "the stopped walk logged no timing line");
-      assert.equal(getDomainAuthState("stop-first.test"), null, "recorded no outcome");
+      assert.equal(getSignInState({ id: "stop-first", kind: "signIn" }), null, "recorded no outcome");
       assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and owes no re-attempt");
 
       // The hand-off's cycle finds the stream still running and waits.
@@ -2369,7 +2383,7 @@ describe("the deferred discovery re-attempt", () => {
 
       assert.ok(pageEvents.includes("close"), "the stop closed the walk's page");
       assert.equal(debug.mock.callCount() + info.mock.callCount(), linesBefore, "and the pass logged nothing after it");
-      assert.equal(getDomainAuthState("shut-first.test"), null, "the stopped walk recorded no outcome");
+      assert.equal(getSignInState({ id: "shut-first", kind: "signIn" }), null, "the stopped walk recorded no outcome");
       assert.equal(clock.pending, 0, "and nothing - no re-attempt, no hand-off, no tick - is left on the clock");
       assert.deepEqual(attempts, { "shut-first": 1 }, "the service behind it was never walked");
     });
@@ -2661,12 +2675,12 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "order-again": 3 }, "the re-attempt read the service its latest failure owed");
     });
 
-    test("a walk a refresh aborts records nothing, though it hands back a partial read: its domain stays unverified and no lineup is written", async (t) => {
+    test("a walk a refresh aborts records nothing, though it hands back a partial read: its sign-in stays unverified and no lineup is written", async (t) => {
 
       /* The route's afterWalk skips the recorder once its walk's signal has aborted, and that guard alone keeps a refresh-aborted walk out of the read order, the
-       * domain's mark and the lineup store. The row stands the route up on this file's stubs, starts a read whose walk hands back a partial read once its page
+       * sign-in's mark and the lineup store. The row stands the route up on this file's stubs, starts a read whose walk hands back a partial read once its page
        * closes, and aborts it with a refresh, whose own walk comes back empty and so marks nothing and writes nothing. With no saved lineup on file, an aborted
-       * walk the recorder took would mark the domain verified and write its lineup.
+       * walk the recorder took would mark its sign-in verified and write its lineup.
        */
       t.mock.method(LOG, "warn", () => { /* The replacement's empty read is not under test here. */ });
 
@@ -2729,7 +2743,7 @@ describe("the deferred discovery re-attempt", () => {
         await settle(SETTLE_TURNS);
 
         assert.equal(walksSeen, 2, "precondition: the refresh aborted the first walk and walked the guide in its place");
-        assert.notEqual(getDomainAuthState("order-aborted.test")?.status, "verified", "the aborted walk's partial read marked nothing");
+        assert.notEqual(getSignInState({ id: "order-aborted", kind: "signIn" })?.status, "verified", "the aborted walk's partial read marked nothing");
         assert.deepEqual(persistedLineups.filter(({ slug }) => slug === "order-aborted"), [], "and wrote no lineup");
       } finally {
 
@@ -2934,7 +2948,7 @@ describe("the deferred discovery re-attempt", () => {
       await settle(SETTLE_TURNS);
 
       assert.deepEqual(attempts, { "req-busy": 1 }, "the read ran beside the registered stream");
-      assert.equal(getDomainAuthState("req-busy.test")?.status, "verified", "and recorded its outcome");
+      assert.equal(getSignInState({ id: "req-busy", kind: "signIn" })?.status, "verified", "and recorded its outcome");
     });
 
     test("a stream that starts during a requested walk never stops it, and the walk records its outcome", async () => {
@@ -2960,7 +2974,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await settle(SETTLE_TURNS);
 
-      assert.equal(getDomainAuthState("req-stream.test")?.status, "verified", "the walk read to its end and recorded its outcome");
+      assert.equal(getSignInState({ id: "req-stream", kind: "signIn" })?.status, "verified", "the walk read to its end and recorded its outcome");
     });
 
     test("a requested read runs outside the stream context it was requested in", async () => {
@@ -3304,7 +3318,7 @@ describe("the deferred discovery re-attempt", () => {
         })
       };
 
-      markDomainAuthRequired("check-first.test");
+      markSignInNeedsLogin({ id: "check-first", kind: "signIn" });
 
       await startStubLogin();
 
@@ -3323,7 +3337,7 @@ describe("the deferred discovery re-attempt", () => {
       await settle(SETTLE_TURNS);
 
       assert.deepEqual(sequence, [ "check-first", "req-after" ], "the same run read the held pick after the check");
-      assert.equal(getDomainAuthState("check-first.test")?.status, "verified", "and the read that confirmed the login cleared the flag");
+      assert.equal(getSignInState({ id: "check-first", kind: "signIn" })?.status, "verified", "and the read that confirmed the login cleared the flag");
     });
 
     test("a background read released during a shutdown, before the scheduler's stop, runs no requested read, and the stop clears the queue", async () => {
@@ -3510,7 +3524,7 @@ describe("the deferred discovery re-attempt", () => {
       await settle(SETTLE_TURNS);
 
       assert.deepEqual(attempts, { "pick-first": 1, "pick-third": 1 }, "the unpicked service behind the walk was never read");
-      assert.equal(getDomainAuthState("pick-first.test")?.status, "verified", "and the walk already under way finished and recorded its outcome");
+      assert.equal(getSignInState({ id: "pick-first", kind: "signIn" })?.status, "verified", "and the walk already under way finished and recorded its outcome");
     });
 
     test("a requested read whose service a read answered after the request is skipped", async (t) => {
@@ -3697,7 +3711,7 @@ describe("the deferred discovery re-attempt", () => {
       walkResults = { hulu: ONE_CHANNEL, sling: ONE_CHANNEL };
 
       // Sling has a recorded login, so the no-list set the cleared list falls back to admits it.
-      markDomainAuth("sling.test");
+      markSignInVerified({ id: "sling", kind: "signIn" });
 
       await initializeConfiguration(undefined, EMPTY_STORE);
 
@@ -4499,7 +4513,7 @@ describe("the deferred discovery re-attempt", () => {
         await settle(SETTLE_TURNS);
 
         assert.deepEqual(statesOf("wall-svc"), [ "checking", "loggedOut" ], "the wall answers logged out");
-        assert.equal(getDomainAuthState("wall-svc.test")?.status, "needsLogin", "and flags the domain");
+        assert.equal(getSignInState({ id: "wall-svc", kind: "signIn" })?.status, "needsLogin", "and flags the sign-in");
         assert.ok(info.mock.calls.some((call) => (call.arguments[0] === loggedOutLine) && (call.arguments.slice(1).join(",") === "wall-svc,wall-svc,wall-svc")),
           "the result is logged whole, naming the service");
         assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt is armed for the wall");
@@ -4521,7 +4535,7 @@ describe("the deferred discovery re-attempt", () => {
         mockProviders = { "page-lapsed": Object.assign(deferredProvider("page-lapsed", async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL),
           { validatePrecache: (): boolean => false }) };
         stubBrowser = signedOutBrowser();
-        markDomainAuthRequired("page-lapsed.test");
+        markSignInNeedsLogin({ id: "page-lapsed", kind: "signIn" });
 
         checkLogin("page-lapsed");
 
@@ -4541,7 +4555,7 @@ describe("the deferred discovery re-attempt", () => {
         t.mock.method(LOG, "warn", () => { /* The failure's and the recorder's lines are not under test here. */ });
         mockProviders = { "page-retried": Object.assign(failingOnce("page-retried", ONE_CHANNEL), { validatePrecache: (): boolean => false }) };
         stubBrowser = signedOutBrowser();
-        markDomainAuthRequired("page-retried.test");
+        markSignInNeedsLogin({ id: "page-retried", kind: "signIn" });
 
         checkLogin("page-retried");
 
@@ -4579,7 +4593,7 @@ describe("the deferred discovery re-attempt", () => {
           assert.deepEqual(statesOf("ask-svc"), [ "checking", "loggedOut" ], "the page answers logged out");
           assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt is armed, since no read passes the page until a person answers it");
 
-          const entry = getDomainAuthState("ask-svc.test");
+          const entry = getSignInState({ id: "ask-svc", kind: "signIn" });
 
           assert.equal(entry?.status, "needsLogin", "the domain is flagged");
           assert.equal(entry.ask, "zipCode", "carrying the page's ask");
@@ -5561,8 +5575,8 @@ describe("the deferred discovery re-attempt", () => {
             mockProviders = { "auto-confirm": provider };
             walkResults = { "auto-confirm": ONE_CHANNEL };
 
-            assert.equal(await recordLoginAttempt("auto-confirm.test"), true, "precondition: the record landed");
-            assert.equal(endLoginAttempt("auto-confirm.test", "unrecognized"), true, "precondition: a stop ended it");
+            assert.equal(await recordLoginAttempt(provider.signIn), true, "precondition: the record landed");
+            assert.equal(endLoginAttempt(provider.signIn, "unrecognized"), true, "precondition: a stop ended it");
 
             requestAutomaticLoginCheck(provider.signIn, deps);
 
@@ -5573,7 +5587,7 @@ describe("the deferred discovery re-attempt", () => {
             assert.ok(info.mock.calls.some((call) => (call.arguments[0] === AUTOMATIC_CONFIRMED) && (call.arguments[1] === "auto-confirm")),
               "the automatic line is logged");
             assert.ok(!info.mock.calls.some((call) => call.arguments[0] === PERSON_CONFIRMED), "and a person's line is not");
-            assert.equal(getLoginAttemptEnd("auto-confirm.test"), null, "the confirmed answer lifted the ended record");
+            assert.equal(getLoginAttemptEnd(provider.signIn), null, "the confirmed answer lifted the ended record");
           });
 
         test("an automatic check whose rejected walk's page shows a declared signed-out marker over a flag reaches the automatic observer as logged out",
@@ -5587,7 +5601,7 @@ describe("the deferred discovery re-attempt", () => {
 
             mockProviders = { "auto-page-out": provider };
             stubBrowser = signedOutBrowser();
-            markDomainAuthRequired("auto-page-out.test");
+            markSignInNeedsLogin({ id: "auto-page-out", kind: "signIn" });
 
             requestAutomaticLoginCheck(provider.signIn, deps);
 
@@ -5950,7 +5964,7 @@ describe("runPrecacheCycle - deps threading through the internal precacheService
     await immediate();
 
     assert.equal(getCurrentBrowserCalls, 1, "the cycle's internal precacheService call received the injected deps rather than defaultPrecachingDeps");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the walk ran to completion against the stub browser, not a real launch");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the walk ran to completion against the stub browser, not a real launch");
   });
 });
 
@@ -6168,7 +6182,7 @@ describe("precacheService - the lineup write through the injection port", () => 
     process.on("unhandledRejection", onRejection);
     t.after(() => process.off("unhandledRejection", onRejection));
 
-    markDomainAuthRequired("stub-check.test");
+    markSignInNeedsLogin({ id: "stub-check", kind: "signIn" });
 
     const { channels } = await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), {}, rejectingDeps);
 
@@ -6177,7 +6191,7 @@ describe("precacheService - the lineup write through the injection port", () => 
     await immediate();
 
     assert.deepEqual(channels, ONE_CHANNEL, "the walk returns its channels regardless of the write's fate");
-    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the outcome recording completed and marked the domain verified");
+    assert.equal(getSignInState({ id: "stub-check", kind: "signIn" })?.status, "verified", "the outcome recording completed and marked the sign-in verified");
     assert.deepEqual(captured, [], "the fire-and-forget write never escapes as an unhandled rejection");
   });
 });

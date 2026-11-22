@@ -7,6 +7,7 @@ import type { SignIn } from "../../types/index.ts";
 // The sign-in record of DirecTV Stream, which its tuning module names and the providers' registry lists.
 export const directvSignIn: SignIn = {
 
+  domain: "directv.com",
   id: "directv",
   name: "DirecTV Stream",
 
@@ -16,7 +17,6 @@ export const directvSignIn: SignIn = {
 
   // The page every login of the service opens, a person's and an automatic login's attempt alike, the one the site row names as its login page.
   startPage: "https://stream.directv.com",
-  stateKey: "directv.com",
 
   // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at identity.directv.com, a page a signed-in
   // visitor never reaches.

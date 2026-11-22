@@ -10,7 +10,7 @@ import type { FixableEnding, MonitorCallbacks, StreamEndKind } from "./monitor.t
 import type { HLSState, SetupFailureStatus, SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { LOG, extractDomain, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortController, getAbortSignal, ownEntry,
   readTextField, registerAbortController, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
-import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { SOURCE_FAILURE_PHRASES, STREAM_END_REASONS, isFixableEnding, releaseRelayState } from "./monitor.ts";
@@ -29,10 +29,10 @@ import { emitCurrentSystemStatus, getCaptureImpairment, isGracefulShutdown, isLo
 import { getAllChannels, isPredefinedChannelDisabled, resolveChannelLogo } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getAuthDomainForChannel, getResolvedChannel, getServiceMeta, getServiceTagForChannel, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
-  resolveServiceTag, resolveSourceIcon, sourceNeedsLogin } from "../config/services.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { getProviderBySlug, getProvidersForDomain } from "../browser/channelSelection.ts";
+import { getProviderBySlug, getProviderForDomain } from "../browser/channelSelection.ts";
+import { getResolvedChannel, getServiceMeta, getServiceTagForChannel, getSourceDomain, isChannelAvailableByService, isChannelWebsite, readTuneWalk,
+  resolveServiceTag, resolveSignInSubject, resolveSourceIcon, sourceNeedsLogin } from "../config/services.ts";
 import { markSourceFailed, markSourcePlayed, raiseDeliveredSize, recordDeliveredFrameRate, recordDeliveredSize, recordSourceDelivery } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
@@ -1435,7 +1435,7 @@ interface DeliveredSizeRecorderOptions {
   // The channel the stream tuned the source as, the request's profile override in place, whose binding the frame rate is recorded under.
   readonly channel: SourceRead["channel"];
 
-  // The auth domain the source resolved to for this stream.
+  // The source's domain as the stream read it.
   readonly domain: string;
 
   // Reads the frame rate the stream's capture reports its page delivering, or null before the capture has reported one.
@@ -1447,7 +1447,7 @@ interface DeliveredSizeRecorderOptions {
 
 /**
  * Creates the delivered-size recorder a channel stream's health monitor reports its first-minute observation to. A learned size opens a record for the source the
- * stream tuned and a raised one lifts that source's newest record, each under the source and the auth domain the caller read once for the stream, so a source
+ * stream tuned and a raised one lifts that source's newest record, each under the source and its domain the caller read once for the stream, so a source
  * order changed mid-stream cannot file this source's size under another source, and a fallback that plays leaves the other sources' records standing. A learned
  * size also records the frame rate the capture reports its page delivering into the source's capture delivery, the moment the first minute has measured what the
  * source delivers, under the binding the stream tuned; the health store keeps it only beside a capture's establishment, so a relay's declared rate stands. Each event
@@ -1849,7 +1849,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
   const settings = snapshotStreamSettings(CONFIG);
 
   /* The stream's capture surface is fitted beneath the preset its settings name to the size the source its tune reaches first has delivered, held to that
-   * source's auth domain, and its codec is decided from the allowlist its settings carry. The surface and the codec read the stream's own copy, so a save
+   * source's domain, and its codec is decided from the allowlist its settings carry. The surface and the codec read the stream's own copy, so a save
    * reaches the streams registered after it and never this one. An ad-hoc stream has no source to have learned a size for, so it captures at the preset.
    */
   const surface = resolveChannelCaptureSurface({ settings, sourceKey: first?.key ?? null });
@@ -1957,7 +1957,7 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
   // A throw after a play is the played source's failure, read under the binding it played on. A failure that does not count against the source is excused.
   if(played && channel) {
 
-    markSourceFailed(channelName, { channel: tunedBinding(channel, profileOverride), domain: getAuthDomainForChannel(played.key), source: played.key },
+    markSourceFailed(channelName, { channel: tunedBinding(channel, profileOverride), domain: getSourceDomain(played.key), source: played.key },
       classifyTuneFailure(error).marks ? "failed" : "excused");
   }
 
@@ -2437,9 +2437,10 @@ interface TuneAttempt {
   // The factory the attempt's setup builds its tab replacement handler with.
   readonly tabReplacementFactory: TabReplacementHandlerFactory;
 
-  // The auth domain, service tag and source the attempt's marks and delivered sizes are filed under, and whether the source is on a channel website, whose play
-  // verifies no domain, or null for an ad-hoc stream.
-  readonly tuned: Nullable<{ readonly authDomain: string; readonly channelWebsite: boolean; readonly serviceTag: string; readonly sourceKey: string }>;
+  // The domain of the source's URL and the source, which the attempt's result and delivered sizes are filed under, the sign-in subject its play verifies, its
+  // service tag, and whether the source is on a channel website, whose play verifies no subject, or null for an ad-hoc stream.
+  readonly tuned: Nullable<{ readonly channelWebsite: boolean; readonly domain: string; readonly serviceTag: string; readonly sourceKey: string;
+    readonly subject: SignInSubject; }>;
 
   // The URL the attempt tunes.
   readonly url: string;
@@ -2515,21 +2516,21 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
   // The attempt's monitor hands a limit screen its page navigation meets to the owner, which reads it over the service of the URL the navigation tunes.
   const onStreamLimit = (): boolean => answerNavigationLimit({ domain: extractDomain(url), streamId: entry.id });
 
-  /* A channel stream's auth domain, service tag and source, and whether isChannelWebsite reads the source as a channel website, read together here off the source
-   * the attempt tries, for the stream's whole life should the attempt play. The success mark is filed under the domain, every delivered size the stream's monitor
-   * records is filed under the source and its domain, the mark verifies no domain for a source on a channel website, and its tune check asks the tag's provider,
-   * so nothing written during setup moves them. The recorder asks for the source's fitted variants under the running configuration, the settings the next stream
-   * tuning it will register with, and reads the frame rate off the capture session the stream's entry holds when its first minute closes, the session of the
-   * attempt whose page the entry holds, since the monitor reports only then. An ad-hoc stream has no channel identity to file anything under, so it reads none and
-   * its monitor is given no recorder.
+  /* A channel stream's domain, sign-in subject, service tag and source, and whether isChannelWebsite reads the source as a channel website, read together here off the
+   * source the attempt tries, for the stream's whole life should the attempt play. The play's result is filed under the source and its domain and verifies the subject,
+   * every delivered size the stream's monitor records is filed under the source and its domain, the play verifies no subject for a source on a channel website, and its
+   * tune check asks the tag's provider, so nothing written during setup moves them. The recorder asks for the source's fitted variants under the running configuration,
+   * the settings the next stream tuning it will register with, and reads the frame rate off the capture session the stream's entry holds when its first minute closes,
+   * the session of the attempt whose page the entry holds, since the monitor reports only then. An ad-hoc stream has no channel identity to file anything under, so it
+   * reads none and its monitor is given no recorder.
    */
-  const tuned = source ? { authDomain: extractDomain(source.channel.url), channelWebsite: isChannelWebsite(source.channel), serviceTag: resolveServiceTag(source.channel),
-    sourceKey: source.key } : null;
+  const tuned = source ? { channelWebsite: isChannelWebsite(source.channel), domain: extractDomain(source.channel.url), serviceTag: resolveServiceTag(source.channel),
+    sourceKey: source.key, subject: resolveSignInSubject(source.channel.url) } : null;
   const onDeliveredSize = (source && tuned) ? createDeliveredSizeRecorder({
 
     ask: async (key) => ensureLearnedPrerollVariants({ sourceKeys: [key] }),
     channel: tunedBinding(source.channel, profileOverride),
-    domain: tuned.authDomain,
+    domain: tuned.domain,
     readFrameRate: () => getCaptureVideoRate(entry)?.deliveredFps ?? null,
     sourceKey: tuned.sourceKey
   }) : undefined;
@@ -2921,13 +2922,13 @@ function readEndingFailure(phrase: string): TuneFailureReading {
 }
 
 /**
- * Records a play against the source an attempt tuned, the one writer of a source's play, the attempt that played a tune's walk and the candidate a stream switches
- * to alike: a played result under the auth domain read for the attempt and the binding it played on, the request's profile override in place, so a play under an
- * override stands for the override alone, and the source's recent failure cleared under the same binding, because the play just proved that binding can play
- * and a failure stands only for the binding it failed on. The domain's sign-in is verified unless the attempt found its source on a channel website, or the
- * provider module of the service read for the attempt defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream). A play
- * that verifies nothing still files its played result under the domain, writes no domain entry, and emits its event with no domain. An ad-hoc stream's attempt
- * tunes no source and records nothing.
+ * Records a play against the source an attempt tuned, the one writer of a source's play, the attempt that played a tune's walk and the candidate a stream switches to
+ * alike: a played result under the domain of the source's URL read for the attempt and the binding it played on, the request's profile override in place, so a play under
+ * an override stands for the override alone, and the source's recent failure cleared under the same binding, because the play just proved that binding can play and a
+ * failure stands only for the binding it failed on. The sign-in subject read for the attempt is verified unless the attempt found its source on a channel website, or the
+ * provider module of the service tag read for the attempt defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream). A play that
+ * verifies nothing still files its played result under the domain, writes no sign-in state, and emits its event with no subject. An ad-hoc stream's attempt tunes no
+ * source and records nothing.
  * @param options - The play's options.
  * @param options.attempt - The attempt that played.
  * @param options.options - The stream's setup options, whose channel key and profile override the play is recorded under.
@@ -2943,10 +2944,10 @@ function recordSourcePlay({ attempt: { channel, tuned }, options: { channelName,
   const binding = tunedBinding(channel, profileOverride);
   const provider = getProviderBySlug(tuned.serviceTag);
 
-  // A channel website plays previews to a viewer who is not signed in, so its play proves no login and marks no domain.
-  const markAuth = !tuned.channelWebsite && (!provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName));
+  // A channel website plays previews to a viewer who is not signed in, so its play proves no login and verifies no subject.
+  const verifies = !tuned.channelWebsite && (!provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName));
 
-  markSourcePlayed(channelName, { channel: binding, domain: tuned.authDomain, source: tuned.sourceKey }, markAuth);
+  markSourcePlayed(channelName, { channel: binding, domain: tuned.domain, source: tuned.sourceKey }, verifies ? tuned.subject : null);
   clearSourceFailure({ channel: binding, sourceKey: tuned.sourceKey });
 }
 
@@ -2963,7 +2964,7 @@ function readResolutionSize(resolution: Nullable<string>): Nullable<PixelSize> {
 }
 
 /**
- * Records how a tune's establishment delivers the source that played, in the source's health under the auth domain read for the attempt and the binding it
+ * Records how a tune's establishment delivers the source that played, in the source's health under its domain read for the attempt and the binding it
  * played on, the request's profile override in place: the mode the stream settled in, and for a relay the size, frame rate and bandwidth its manifest declares,
  * read off the native identity the relay wrote. A capture records its mode alone, because its size is the source's learned size and its frame rate the one its
  * first minute measures. Only a tune's establishment records a delivery: a switch always captures, so it records none, and a relay that falls back to capture
@@ -2981,7 +2982,7 @@ function recordEstablishedDelivery({ attempt: { channel, tuned }, identity, opti
     return;
   }
 
-  recordSourceDelivery(tuned.sourceKey, { channel: tunedBinding(channel, profileOverride), domain: tuned.authDomain }, (identity.mode === "native") ?
+  recordSourceDelivery(tuned.sourceKey, { channel: tunedBinding(channel, profileOverride), domain: tuned.domain }, (identity.mode === "native") ?
     { bandwidth: identity.nativeBandwidth, frameRate: identity.nativeFrameRate, mode: "native", size: readResolutionSize(identity.nativeResolution) } :
     { mode: "capture" });
 }
@@ -4518,7 +4519,7 @@ function holdsServiceSlot(stream: StreamRegistryEntry, domain: string): boolean 
  */
 function readProviderStreamLimit(domain: string): number | undefined {
 
-  return getProvidersForDomain(domain)[0]?.streamLimit?.known;
+  return getProviderForDomain(domain)?.streamLimit?.known;
 }
 
 /**

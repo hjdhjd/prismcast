@@ -214,7 +214,7 @@ export function formatCaptureRate(bitsPerSecond: number, bitrateMode: Config["st
 /**
  * Extracts a concise domain from a URL by keeping only the last two portions of the hostname (e.g., "watch.foodnetwork.com" becomes "foodnetwork.com",
  * "www.hulu.com" becomes "hulu.com"). An IP-literal host is returned whole, because an address has no registrable domain to shorten. Used as a standard domain key
- * for DOMAIN_CONFIG lookups and as a display fallback when no service name is configured.
+ * for DOMAIN_CONFIG lookups and as a display fallback when no service name is configured. The rule once the hostname is parsed is domainOfHostname's.
  * @param url - The URL to extract the domain from.
  * @returns The concise domain, or the original URL if parsing fails.
  */
@@ -222,30 +222,40 @@ export function extractDomain(url: string): string {
 
   try {
 
-    const hostname = new URL(url).hostname;
-
-    /* An IP literal has no registrable domain to shorten, so it is returned whole: "10.0.1.50" names one host, and its last two parts ("1.50") name nothing. Only
-     * the dotted-quad form needs the check - an IPv6 literal arrives from URL.hostname bracketed and with no dots at all, so the part count below already returns
-     * it unchanged - but isIP covers both and states the rule the code is actually applying.
-     */
-    if(isIP(hostname) !== 0) {
-
-      return hostname;
-    }
-
-    const parts = hostname.split(".");
-
-    // Keep only the last two parts (e.g., "foodnetwork.com"). For single-part hostnames (e.g., "localhost"), return as-is.
-    if(parts.length > 2) {
-
-      return parts.slice(-2).join(".");
-    }
-
-    return hostname;
+    return domainOfHostname(new URL(url).hostname);
   } catch {
 
     return url;
   }
+}
+
+/**
+ * Reduces a parsed hostname to its concise domain, the rule extractDomain applies once it has parsed a URL: an IP-literal host whole, and any other host its last
+ * two portions, a hostname of two portions or fewer as it stands. A caller that has already parsed an address for its hostname reads the domain here, so the
+ * address is parsed once.
+ * @param hostname - The hostname, as URL.hostname reads it (e.g., "watch.foodnetwork.com", "10.0.1.50", "[2001:db8::1]").
+ * @returns The concise domain.
+ */
+export function domainOfHostname(hostname: string): string {
+
+  /* An IP literal has no registrable domain to shorten, so it is returned whole: "10.0.1.50" names one host, and its last two parts ("1.50") name nothing. Only
+   * the dotted-quad form needs the check - an IPv6 literal arrives from URL.hostname bracketed and with no dots at all, so the part count below already returns
+   * it unchanged - but isIP covers both and states the rule the code is actually applying.
+   */
+  if(isIP(hostname) !== 0) {
+
+    return hostname;
+  }
+
+  const parts = hostname.split(".");
+
+  // Keep only the last two parts (e.g., "foodnetwork.com"). For single-part hostnames (e.g., "localhost"), return as-is.
+  if(parts.length > 2) {
+
+    return parts.slice(-2).join(".");
+  }
+
+  return hostname;
 }
 
 /**

@@ -10,15 +10,15 @@
  * into its session, and the page a site row's login page moves it to, through the login-end observer.
  */
 import type { Browser, Page } from "puppeteer-core";
+import type { Nullable, SignInSubject } from "../types/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getAllServiceTags } from "../config/services.ts";
 import { clearLoginState, setLoginDeps, setLoginModeEndObserver } from "../browser/login.ts";
-import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
+import { getSignInState, markSignInNeedsLogin, markSignInVerified, subscribeToHealth } from "../config/health.ts";
 import { resolveServiceLoginUrl, setupAuthEndpoint } from "./auth.ts";
 import type { AddressInfo } from "node:net";
 import type { EndedLoginSession } from "../browser/login.ts";
 import type { HealthEvent } from "../config/health.ts";
-import type { Nullable } from "../types/index.ts";
 import { SIGN_INS } from "../providers/index.ts";
 import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -286,9 +286,10 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
   // The reference instant the store's clock starts at, so a row's expected timestamps read as that instant rather than an absolute epoch.
   const BASE_TIME_MS = 1700000000000;
 
-  // The registrable domain of the Fios provider's guide page, the key its needs-login flag is recorded under, and the domain of a site no provider owns.
-  const FIOS_DOMAIN = "verizon.com";
+  // The Fios provider's sign-in record, whose needs-login flag is recorded under its id, and a site no provider owns, its flag kept under its domain.
+  const FIOS: SignInSubject = { id: "fios", kind: "signIn" };
   const SITE_DOMAIN = "usanetwork.com";
+  const SITE: SignInSubject = { domain: SITE_DOMAIN, kind: "site" };
 
   let dispose: () => Promise<void>;
 
@@ -347,8 +348,8 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
   test("returns 404 for a service tag no sign-in record has as its id", async () => {
 
-    // USA Network is a service the service list knows, but no sign-in record has its tag as its id, so the tag names no state key a dismissal by service could
-    // clear; a flag on USA Network's own domain is dismissed by that domain.
+    // USA Network is a service the service list knows, but no sign-in record has its tag as its id, so the tag names no sign-in a dismissal by service could
+    // clear; a flag on USA Network's own site is dismissed by its domain.
     const { body, status } = await postDismiss({ service: "usa" });
 
     assert.equal(status, 404);
@@ -356,12 +357,12 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
     assert.equal(body.error, "Service not found.");
   });
 
-  test("clears a flagged row's state key, given its service, back to unknown with one health event", async () => {
+  test("clears a flagged row's sign-in, given its service, back to unknown with one health event", async () => {
 
-    // Disney+ is a row of the sign-in rows table, so a dismissal by its service clears the flag on the state key its row declares.
+    // Disney+ is a row of the sign-in rows table, so a dismissal by its service clears the flag kept under its record's id.
     const captured: HealthEvent[] = [];
 
-    markDomainAuthRequired("disneyplus.com");
+    markSignInNeedsLogin({ id: "disneyplus", kind: "signIn" });
 
     const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
 
@@ -371,20 +372,20 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
       assert.equal(status, 200);
       assert.equal(body.success, true);
-      assert.equal(getDomainAuthState("disneyplus.com"), null, "the needs-login flag is cleared");
+      assert.equal(getSignInState({ id: "disneyplus", kind: "signIn" }), null, "the needs-login flag is cleared");
       assert.equal(captured.length, 1, "exactly one health event");
-      assert.equal(captured[0]?.domain, "disneyplus.com", "the event names the row's state key");
+      assert.deepEqual(captured[0]?.subject, { id: "disneyplus", kind: "signIn" }, "the event names the row's sign-in");
     } finally {
 
       unsubscribe();
     }
   });
 
-  test("clears a flagged provider's domain back to unknown with one health event", async () => {
+  test("clears a flagged provider's sign-in back to unknown with one health event", async () => {
 
     const captured: HealthEvent[] = [];
 
-    markDomainAuthRequired(FIOS_DOMAIN);
+    markSignInNeedsLogin(FIOS);
 
     const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
 
@@ -394,21 +395,21 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
       assert.equal(status, 200);
       assert.equal(body.success, true);
-      assert.equal(getDomainAuthState(FIOS_DOMAIN), null, "the needs-login flag is cleared");
+      assert.equal(getSignInState(FIOS), null, "the needs-login flag is cleared");
       assert.equal(captured.length, 1, "exactly one health event");
-      assert.equal(captured[0]?.domain, FIOS_DOMAIN, "the event names the provider's domain");
+      assert.deepEqual(captured[0]?.subject, FIOS, "the event names the provider's sign-in");
     } finally {
 
       unsubscribe();
     }
   });
 
-  test("clears a flagged site's domain, given as the domain, back to unknown with one health event", async () => {
+  test("clears a flagged site, given as its domain, back to unknown with one health event", async () => {
 
     // A site no provider owns is dismissed by the domain its flag is kept under, which the alert's Dismiss carries for it.
     const captured: HealthEvent[] = [];
 
-    markDomainAuthRequired(SITE_DOMAIN);
+    markSignInNeedsLogin(SITE);
 
     const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
 
@@ -418,20 +419,20 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
       assert.equal(status, 200);
       assert.equal(body.success, true);
-      assert.equal(getDomainAuthState(SITE_DOMAIN), null, "the needs-login flag is cleared");
+      assert.equal(getSignInState(SITE), null, "the needs-login flag is cleared");
       assert.equal(captured.length, 1, "exactly one health event");
-      assert.equal(captured[0]?.domain, SITE_DOMAIN, "the event names the site's domain");
+      assert.deepEqual(captured[0]?.subject, SITE, "the event names the site");
     } finally {
 
       unsubscribe();
     }
   });
 
-  test("leaves a verified provider's domain untouched and emits nothing", async () => {
+  test("leaves a verified provider's sign-in untouched and emits nothing", async () => {
 
     const captured: HealthEvent[] = [];
 
-    markDomainAuth(FIOS_DOMAIN);
+    markSignInVerified(FIOS);
 
     const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
 
@@ -441,7 +442,7 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
 
       assert.equal(status, 200);
       assert.equal(body.success, true);
-      assert.deepEqual(getDomainAuthState(FIOS_DOMAIN), { status: "verified", timestamp: BASE_TIME_MS }, "the verified entry stands");
+      assert.deepEqual(getSignInState(FIOS), { status: "verified", timestamp: BASE_TIME_MS }, "the verified entry stands");
       assert.equal(captured.length, 0, "no health event");
     } finally {
 
@@ -449,7 +450,7 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
     }
   });
 
-  test("answers success with no health event for a provider whose domain is not flagged", async () => {
+  test("answers success with no health event for a provider whose sign-in is not flagged", async () => {
 
     const captured: HealthEvent[] = [];
     const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
@@ -461,6 +462,35 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
       assert.equal(status, 200);
       assert.equal(body.success, true);
       assert.equal(captured.length, 0, "no health event");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("a dismissal by service clears that sign-in alone and one by domain that site alone, so a sign-in record's domain clears nothing of the record's", async () => {
+
+    // A record's flag and a site's stand side by side, so each dismissal is read against the flag it leaves. A body domain names a site whatever record holds
+    // it, so verizon.com, the domain of the Fios record, names a site holding no flag and clears nothing.
+    markSignInNeedsLogin(FIOS);
+    markSignInNeedsLogin(SITE);
+
+    const captured: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      assert.equal((await postDismiss({ domain: "verizon.com" })).status, 200, "a domain a sign-in record holds answers success");
+      assert.equal(getSignInState(FIOS)?.status, "needsLogin", "and leaves the record's flag standing");
+
+      assert.equal((await postDismiss({ service: "fios" })).status, 200);
+      assert.equal(getSignInState(FIOS), null, "a service clears its sign-in's flag");
+      assert.equal(getSignInState(SITE)?.status, "needsLogin", "and leaves the site's flag standing");
+
+      assert.equal((await postDismiss({ domain: SITE_DOMAIN })).status, 200);
+      assert.equal(getSignInState(SITE), null, "a site's domain clears that site's flag");
+      assert.deepEqual(captured.map(({ status, subject }) => ({ status, subject })), [ { status: "failed", subject: FIOS }, { status: "failed", subject: SITE } ],
+        "one removal event for each flag a dismissal cleared, naming its subject");
     } finally {
 
       unsubscribe();

@@ -20,10 +20,10 @@ import { describe, test } from "node:test";
 import { describeSourceLogin, generateLoginPanel, generateServicesLink } from "../../../src/routes/config/channels/servicesPanel.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getChannelListing, getChannelsParseErrorMessage, getDefinedSourceKeys, getUserChannelsFilePath,
   mutateChannels, promoteSource } from "../../../src/config/userChannels.ts";
-import { flushHealthStateNow, loadHealthState, markDomainAuth, markDomainAuthRequired, markSourceFailed, markSourcePlayed, recordDeliveredSize,
+import { flushHealthStateNow, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourceFailed, markSourcePlayed, recordDeliveredSize,
   recordSourceDelivery } from "../../../src/config/health.ts";
 import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
-import { getAuthDomainForChannel, getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceLabel, getTuneWalk, getUnlistedSources,
+import { getResolvedChannel, getServiceGroup, getServiceMeta, getServiceTagForChannel, getSourceDomain, getSourceLabel, getTuneWalk, getUnlistedSources,
   resolveSourceIcon, setServiceOrder } from "../../../src/config/services.ts";
 import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import { CONFIG } from "../../../src/config/index.ts";
@@ -356,10 +356,10 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
       assert.ok(html.includes("aria-label=\"Sources for CNN: " + labels.map((label) => escapeHtml(label)).join(", ") + "\""), "the label names every source");
       assert.equal(getServiceMeta().get(getServiceTagForChannel("cnn"))?.domain, undefined, "precondition: Channel Website has no domain of its own");
 
-      const websiteIcon = escapeHtml(DOMAIN_CONFIG[getAuthDomainForChannel("cnn")]?.iconUrl ?? "");
+      const websiteIcon = escapeHtml(DOMAIN_CONFIG[getSourceDomain("cnn")]?.iconUrl ?? "");
 
       assert.ok(websiteIcon, "precondition: the website's site row declares an icon");
-      assert.ok(html.includes(" data-domain=\"" + getAuthDomainForChannel("cnn") + "\" data-icon-url=\"" + websiteIcon + "\" data-logo-only>" +
+      assert.ok(html.includes(" data-domain=\"" + getSourceDomain("cnn") + "\" data-icon-url=\"" + websiteIcon + "\" data-logo-only>" +
         escapeHtml(labels[2] ?? "") + "</span>"), "so the website's icon draws its own URL's domain and the icon its site row declares");
     } finally {
 
@@ -404,7 +404,8 @@ describe("generateChannelRowHtml - the Sources cell's icon run", () => {
 
       const ranked = listCnn(5);
 
-      markDomainAuthRequired(getAuthDomainForChannel(ranked[0] ?? ""));
+      assert.equal(ranked[0], "cnn-cox", "precondition: the rank's head is the Cox source");
+      markSignInNeedsLogin({ id: "cox", kind: "signIn" });
 
       const walk = getTuneWalk("cnn");
       const labels = walk.map((sourceKey) => escapeHtml(getSourceLabel(sourceKey) ?? ""));
@@ -576,7 +577,7 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
     const channel = getResolvedChannel(first);
 
     assert.ok(channel, "precondition: the first source resolves");
-    markSourcePlayed("abc", { channel, domain: getAuthDomainForChannel(first), source: first });
+    markSourcePlayed("abc", { channel, domain: getSourceDomain(first), source: first }, null);
 
     const success = generateChannelRowHtml("abc");
 
@@ -584,7 +585,7 @@ describe("generateChannelRowHtml - the login and health icons open the panels", 
     assert.match(icon(success, "login")[1] ?? "", new RegExp("title=\"Click to log in to this channel&#39;s sources\\. " + escapeHtml(label) + " "),
       "the login title names the source the record names");
 
-    markSourceFailed("abc", { channel, domain: getAuthDomainForChannel(first), source: first }, "failed");
+    markSourceFailed("abc", { channel, domain: getSourceDomain(first), source: first }, "failed");
 
     assert.match(icon(generateChannelRowHtml("abc"), "health")[1] ?? "", /title="Last tune failed just now\."/, "a failure names no source");
   });
@@ -721,9 +722,8 @@ describe("the login panel a row opens", () => {
 
     await initializePersistence(ctx);
 
-    markDomainAuth("hulu.com");
-    markDomainAuthRequired("watch.sling.com");
-    markDomainAuthRequired("sling.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
+    markSignInNeedsLogin({ id: "sling", kind: "signIn" });
 
     const html = generateLoginPanel("cnn");
     const rowOf = (service: string): { attrs: string; label: string; state: string } | undefined => panelRows(html).find(({ attrs }) => attrs.includes("data-service=\"" +
@@ -784,12 +784,12 @@ describe("the login panel a row opens", () => {
       data.channels["cnn"] = { url: "https://example.test/my-cnn" };
     });
 
-    markDomainAuth("cnn.com");
-    markDomainAuth("example.test");
-    markDomainAuth("hulu.com");
+    markSignInVerified({ domain: "cnn.com", kind: "site" });
+    markSignInVerified({ domain: "example.test", kind: "site" });
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
-    assert.equal(describeSourceLogin("cnn").status, "untracked", "a custom source is tracked by nothing, whatever its domain holds");
-    assert.equal(describeSourceLogin("cnn:predefined").status, "verified", "the original keeps its domain's state");
+    assert.equal(describeSourceLogin("cnn").status, "untracked", "a custom source is tracked by nothing, whatever its site holds");
+    assert.equal(describeSourceLogin("cnn:predefined").status, "verified", "the original keeps its site's state");
     assert.equal(describeSourceLogin("cnn-hulu").status, "verified");
 
     const rows = panelRows(generateLoginPanel("cnn"));
@@ -799,7 +799,7 @@ describe("the login panel a row opens", () => {
     assert.match(generateLoginPanel("cnn"), /data-url="https:\/\/example\.test\/my-cnn"/, "its button names the URL the user entered");
   });
 
-  test("a channel the user added reads as tracked by nothing on no service, and as its domain's state on a service", async () => {
+  test("a channel the user added reads as tracked by nothing on no service, and as its service's state on a service", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -811,10 +811,10 @@ describe("the login panel a row opens", () => {
       data.channels["my-hulu"] = { name: "My Hulu", url: "https://www.hulu.com/mine" };
     });
 
-    markDomainAuth("example.test");
-    markDomainAuthRequired("hulu.com");
+    markSignInVerified({ domain: "example.test", kind: "site" });
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
-    assert.equal(describeSourceLogin("my-channel").status, "untracked", "its URL has no service behind it, whatever its domain holds");
+    assert.equal(describeSourceLogin("my-channel").status, "untracked", "its URL has no service behind it, whatever its site holds");
     assert.equal(describeSourceLogin("my-hulu").status, "needsLogin", "a service stands behind this one");
     assert.deepEqual(panelRows(generateLoginPanel("my-channel")).map(({ state }) => state), ["No login tracked"]);
     assert.deepEqual(panelRows(generateLoginPanel("my-hulu")).map(({ state }) => state), ["Needs login"]);
@@ -837,13 +837,13 @@ describe("the login panel a row opens", () => {
     assert.equal(describeSourceLogin("ahc-hulu").status, "notVerified", "no login is recorded yet");
     assert.equal(stateOfHulu(), "Not yet verified");
 
-    markDomainAuth("hulu.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
     assert.equal(describeSourceLogin("ahc-hulu").status, "verified");
     assert.equal(stateOfHulu(), "Verified");
     assert.match(generateChannelRowHtml("ahc"), /class="btn-icon btn-icon-login health-success"/, "the row's icon agrees");
 
-    markDomainAuthRequired("hulu.com");
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
     assert.equal(describeSourceLogin("ahc-hulu").status, "needsLogin");
     assert.equal(stateOfHulu(), "Needs login");
@@ -867,7 +867,7 @@ describe("the login panel a row opens", () => {
   // A title's first sentence, and all of one for a source no login is tracked for.
   const LOGIN_ACTION = "Click to log in to this channel&#39;s sources.";
 
-  test("a channel the user added on a service reads its domain's state on the row's login icon, in color and in title, as the panel does", async () => {
+  test("a channel the user added on a service reads its service's state on the row's login icon, in color and in title, as the panel does", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -881,20 +881,20 @@ describe("the login panel a row opens", () => {
     assert.equal(describeSourceLogin("my-hulu").status, "notVerified");
     assert.deepEqual(loginIcon("my-hulu"), { className: "btn-icon btn-icon-login", title: LOGIN_ACTION + " Hulu not yet verified." });
 
-    markDomainAuth("hulu.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
 
     assert.equal(describeSourceLogin("my-hulu").status, "verified");
     assert.equal(loginIcon("my-hulu").className, "btn-icon btn-icon-login health-success");
     assert.ok(loginIcon("my-hulu").title.startsWith(LOGIN_ACTION + " Hulu verified "));
 
-    markDomainAuthRequired("hulu.com");
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
     assert.equal(describeSourceLogin("my-hulu").status, "needsLogin");
     assert.equal(loginIcon("my-hulu").className, "btn-icon btn-icon-login health-failed");
     assert.ok(loginIcon("my-hulu").title.startsWith(LOGIN_ACTION + " Hulu needs login (detected "));
   });
 
-  test("a source no login is tracked for leaves the row's login icon with no color and a title ending after its first sentence, whatever its domain holds", async () => {
+  test("a source no login is tracked for leaves the row's login icon with no color and a title ending after its first sentence, whatever its site holds", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -906,8 +906,8 @@ describe("the login panel a row opens", () => {
       data.channels["my-channel"] = { name: "My Channel", url: "https://example.test/mine" };
     });
 
-    markDomainAuth("cnn.com");
-    markDomainAuth("example.test");
+    markSignInVerified({ domain: "cnn.com", kind: "site" });
+    markSignInVerified({ domain: "example.test", kind: "site" });
 
     const untracked = { className: "btn-icon btn-icon-login", title: LOGIN_ACTION };
 
@@ -916,9 +916,9 @@ describe("the login panel a row opens", () => {
     assert.equal(describeSourceLogin("my-channel").status, "untracked");
     assert.deepEqual(loginIcon("my-channel"), untracked, "a channel the user added on no service");
 
-    markDomainAuthRequired("example.test");
+    markSignInNeedsLogin({ domain: "example.test", kind: "site" });
 
-    assert.deepEqual(loginIcon("cnn"), untracked, "a flagged domain colors no icon a source it tracks nothing for leads");
+    assert.deepEqual(loginIcon("cnn"), untracked, "a flagged site colors no icon a source it tracks nothing for leads");
   });
 
   test("the row's login icon reads the source the next tune tries first, so a source named ahead of a custom one speaks for the row", async () => {
@@ -933,7 +933,7 @@ describe("the login panel a row opens", () => {
       data.channelSources["cnn"] = { first: ["cnn:predefined"] };
     });
 
-    markDomainAuthRequired("cnn.com");
+    markSignInNeedsLogin({ domain: "cnn.com", kind: "site" });
 
     assert.equal(describeSourceLogin("cnn:predefined").status, "needsLogin");
     assert.equal(loginIcon("cnn").className, "btn-icon btn-icon-login health-failed");
@@ -1107,9 +1107,8 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
       data.channels["cnn"] = { url: "https://example.test/my-cnn" };
     });
 
-    markDomainAuth("hulu.com");
-    markDomainAuthRequired("watch.sling.com");
-    markDomainAuthRequired("sling.com");
+    markSignInVerified({ id: "hulu", kind: "signIn" });
+    markSignInNeedsLogin({ id: "sling", kind: "signIn" });
 
     const editor = generateChannelEditor("cnn", getProfiles());
     const hulu = rowOf(editor, "cnn-hulu");
@@ -1143,7 +1142,7 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
 
     assert.ok(website, "precondition: the catalog holds abc");
     recordSourceFailure({ channel: website, phrase: "did not find the channel", sourceKey: "abc" });
-    markDomainAuthRequired(getAuthDomainForChannel("abc-hulu"));
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
     const noList = generateChannelEditor("abc", getProfiles());
 
@@ -1182,8 +1181,8 @@ describe("generateChannelEditor - the tabs and the source rows", () => {
 
     // The reader stands in for the stream registry, holding one stream on every service a limit is known for, which the learned limit below reaches.
     setServiceStreamReader({ declaredLimit: (): undefined => undefined, heldCount: (): number => 1 });
-    recordStreamLimit({ domain: getAuthDomainForChannel("abc-hulu"), held: 0 });
-    recordStreamLimit({ domain: getAuthDomainForChannel("abc-yttv"), held: 1 });
+    recordStreamLimit({ domain: getSourceDomain("abc-hulu"), held: 0 });
+    recordStreamLimit({ domain: getSourceDomain("abc-yttv"), held: 1 });
     setServiceOrder([ "direct", "hulu", "yttv" ]);
 
     try {
@@ -1400,14 +1399,14 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
     return editor.slice(start, editor.indexOf("</li>", start));
   };
 
-  // The read a source's facts are written under: its channel and its auth domain as a tune of it resolves them.
+  // The read a source's facts are written under: its channel and its domain as a tune of it resolves them.
   const readOf = (sourceKey: string): { channel: NonNullable<ReturnType<typeof getResolvedChannel>>; domain: string } => {
 
     const channel = getResolvedChannel(sourceKey);
 
     assert.ok(channel, "precondition: " + sourceKey + " resolves");
 
-    return { channel, domain: getAuthDomainForChannel(sourceKey) };
+    return { channel, domain: getSourceDomain(sourceKey) };
   };
 
   // Records an outcome of a source under the binding and domain a tune of it reads.
@@ -1415,7 +1414,7 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
 
     if(outcome === "played") {
 
-      markSourcePlayed("abc", { ...readOf(sourceKey), source: sourceKey }, false);
+      markSourcePlayed("abc", { ...readOf(sourceKey), source: sourceKey }, null);
 
       return;
     }

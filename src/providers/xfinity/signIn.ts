@@ -7,6 +7,7 @@ import type { SignIn } from "../../types/index.ts";
 // The sign-in record of Xfinity Stream, which its tuning module names and the providers' registry lists.
 export const xfinitySignIn: SignIn = {
 
+  domain: "xfinity.com",
   id: "xfinity",
   name: "Xfinity Stream",
 
@@ -18,7 +19,6 @@ export const xfinitySignIn: SignIn = {
   settled: { host: "xtvapi.cloudtv.comcast.net", path: "/partner/drm/create-session/" },
 
   startPage: "https://www.xfinity.com/stream/listings",
-  stateKey: "xfinity.com",
 
   // The password page's Keep me signed in box, named rm, one a person signing in may tick.
   steps: { remember: "input[name=\"rm\"]" },

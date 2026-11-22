@@ -869,7 +869,7 @@ export type ChannelRecord = NonNullable<ReturnType<typeof readChannelTune>> & { 
 
 /**
  * Reads the record a channel's health and login icons describe: the source last tuned, the newest played, failed or excused result among the sources the channel
- * lists, each read under its own binding as the channel resolves the source and under its own auth domain, so a source the user edited reads as untuned until it
+ * lists, each read under its own binding as the channel resolves the source and under its own domain, so a source the user edited reads as untuned until it
  * tunes again. A source that resolves to no channel has no binding to read under, so it reads none.
  * @param key - The channel key.
  * @returns The record with its source's label, or null when none stands.
@@ -1140,8 +1140,8 @@ export function generateChannelRowHtml(key: string, entry?: ChannelListingEntry,
     const loginColorClass = (login.status === "verified") ? " health-success" : (login.status === "needsLogin") ? " health-failed" : "";
 
     // Lead the title with the action so users discover that the icon is interactive...the trailing fact names the source the icon reads and reports its
-    // service-scoped auth state, since the auth domain is shared across every channel of the same service. No login is tracked for a URL the user typed, so its title
-    // ends with the action.
+    // service-scoped sign-in state, since a sign-in subject's state is shared across every channel of the same service. No login is tracked for a URL the user
+    // typed, so its title ends with the action.
     const loginLabel = record?.label ?? getSourceLabel(loginSource) ?? getChannelServiceLabel(channel);
     const loginState = (login.status === "needsLogin") ? " needs login (detected " + formatTimeAgo(login.timestamp) + ")." :
       (login.status === "verified") ? " verified " + formatTimeAgo(login.timestamp) + "." : " not yet verified.";

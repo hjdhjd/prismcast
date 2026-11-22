@@ -29,7 +29,7 @@ import type { InitializeStreamDeps, TuneSources } from "./hls.ts";
 import { LOG, TimeLimitError, extractDomain, getAbortController, getAbortSignal, resolvePrerollFFmpegPath,
   unregisterAbortController } from "../utils/index.ts";
 import type { MonitorCallbacks, MonitorDeps, StreamEndKind } from "./monitor.ts";
-import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
 import { PageClosedRetriesExhaustedError, StreamSetupError, labelTuneSource, setupStream } from "./setup.ts";
 import { PassThrough, Readable } from "node:stream";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
@@ -41,9 +41,9 @@ import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.
 import { deleteChannelStreamId, getChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { findPlayedAttempt, getAllStreams, getStream, getStreamCount, getStreamSegmenter, isCaptureIdentity, isHardwareAccelerated, listStreamPages,
   makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream } from "./registry.ts";
-import { flushHealthStateNow, getDomainAuthState, getHealthSnapshot, getLearnedSize, listDeliveredSizeSources, loadHealthState, markDomainAuthRequired,
+import { flushHealthStateNow, getHealthSnapshot, getLearnedSize, getSignInState, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin,
   markSourceFailed, readSourceDelivery, subscribeToHealth } from "../config/health.ts";
-import { getAuthDomainForChannel, getDemotionReasons, getFirstSource, getRecentFailurePhrase, getResolvedChannel, isUntrackedSource, readTuneWalk,
+import { getDemotionReasons, getFirstSource, getRecentFailurePhrase, getResolvedChannel, getSourceDomain, isUntrackedSource, readTuneWalk,
   setChannelSources, setServiceOrder } from "../config/services.ts";
 import { getStreamStatus, projectSourceAttempts } from "./statusEmitter.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
@@ -194,7 +194,7 @@ function fallbackLines(warn: { mock: { calls: { arguments: unknown[] }[] } }): u
 }
 
 /**
- * Reads how a source's last establishment delivered, under the binding and the auth domain a tune of the source reads.
+ * Reads how a source's last establishment delivered, under the binding and the source's domain a tune of it reads.
  * @param sourceKey - The source's key.
  * @returns The delivery, or null when the source has not established.
  */
@@ -204,7 +204,7 @@ function deliveryOf(sourceKey: string): Nullable<SourceDelivery> {
 
   assert.ok(channel, "precondition: the source resolves to a channel");
 
-  return readSourceDelivery(sourceKey, { channel, domain: getAuthDomainForChannel(sourceKey) });
+  return readSourceDelivery(sourceKey, { channel, domain: getSourceDomain(sourceKey) });
 }
 
 /**
@@ -346,8 +346,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       assert.equal(readChannelRecord(CHANNEL)?.status, "success");
       assert.deepEqual([ getHealthSnapshot().sources[CHANNEL]?.outcome, getHealthSnapshot().sources["abc-hulu"]?.outcome ], [ "failed", "played" ],
         "each attempt wrote its own result, the website's failure and Hulu's play");
-      assert.equal(getDomainAuthState("hulu.com")?.status, "verified", "the domain that played is signed in");
-      assert.equal(getDomainAuthState("abc.com"), null, "and the domain that failed proved nothing");
+      assert.equal(getSignInState({ id: "hulu", kind: "signIn" })?.status, "verified", "the sign-in that played is verified");
+      assert.equal(getSignInState({ domain: "abc.com", kind: "site" }), null, "and the site that failed proved nothing");
       assert.deepEqual(events, [ "failed", "success", undefined ], "the tune emits one health event per attempt, the failure as it settled and then the play, " +
         "and one for the delivery the play's establishment recorded, which records no tune's status");
     } finally {
@@ -676,8 +676,8 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     // The system status reads the process's memory once per emit, at the call, so a call-through spy counts the emits the walk's end makes.
     const memoryReads = t.mock.method(process, "memoryUsage");
-    const events: Pick<HealthEvent, "domain" | "source" | "status">[] = [];
-    const unsubscribe = subscribeToHealth(({ domain, source, status }) => { events.push({ domain, source, status }); });
+    const events: Pick<HealthEvent, "source" | "status" | "subject">[] = [];
+    const unsubscribe = subscribeToHealth(({ source, status, subject }) => { events.push({ source, status, subject }); });
 
     t.after(unsubscribe);
 
@@ -686,14 +686,14 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     const summaries = log.lines().filter(({ level, message }) => (level === "info") && message.startsWith("Stream ended after"));
 
     assert.equal(handed.length, 3, "precondition: every source failed");
-    assert.deepEqual(events, handed.map(({ sourceKey }) => ({ domain: "", source: sourceKey, status: "failed" })),
-      "each failure event names its source and moves no domain");
+    assert.deepEqual(events, handed.map(({ sourceKey }) => ({ source: sourceKey, status: "failed", subject: null })),
+      "each failure event names its source and moves no subject");
     assert.deepEqual(summaries.map(({ message, streamId }) => ({ setupFailed: message.endsWith("(setup failed)."), streamId })),
       [{ setupFailed: true, streamId: handed[0]?.streamId }], "the stream ends with one termination summary, which says its setup failed");
     assert.equal(memoryReads.mock.callCount(), 1, "and one system status");
   });
 
-  test("an ad-hoc tune that fails marks nothing, filing no health event and no domain state", async () => {
+  test("an ad-hoc tune that fails marks nothing, filing no health event and no sign-in state", async () => {
 
     const events: HealthEvent["status"][] = [];
     const unsubscribe = subscribeToHealth((event) => { events.push(event.status); });
@@ -706,7 +706,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       assert.equal(handed.length, 1, "precondition: the tune made its one attempt");
       assert.equal(handed[0]?.sourceKey, undefined, "on its URL, with no source");
       assert.deepEqual(events, [], "an ad-hoc failure files no health event");
-      assert.equal(getDomainAuthState("adhoc.example.test"), null, "and no state for its domain");
+      assert.equal(getSignInState({ domain: "example.test", kind: "site" }), null, "and no state for its site");
     } finally {
 
       unsubscribe();
@@ -939,7 +939,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     CONFIG.channels.automaticRanking = true;
     t.after(() => { CONFIG.channels.automaticRanking = automaticRanking; });
 
-    const failed = { channel, domain: getAuthDomainForChannel(CHANNEL), source: CHANNEL };
+    const failed = { channel, domain: getSourceDomain(CHANNEL), source: CHANNEL };
 
     markSourceFailed(CHANNEL, failed, "failed");
     markSourceFailed(CHANNEL, failed, "failed");
@@ -1136,13 +1136,13 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     assert.deepEqual(nextWalk(), [ "abc", "abc-hulu", "abc-yttv" ]);
   });
 
-  test("a sign-in wall whose domain the attempt marked records no recent failure, the source tried last until the login instead", async (t) => {
+  test("a sign-in wall whose site the attempt marked records no recent failure, the source tried last until the login instead", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
     const wall = failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: ABC.com needs you to log in (a login form is present)."));
 
-    await tune([ { answer: wall, during: (): void => { markDomainAuthRequired(getAuthDomainForChannel(CHANNEL)); } }, "play" ]);
+    await tune([ { answer: wall, during: (): void => { markSignInNeedsLogin({ domain: "abc.com", kind: "site" }); } }, "play" ]);
 
     assert.equal(getRecentFailurePhrase(CHANNEL), null, "the wall's mark holds the source, so no failure is recorded");
     assert.equal(getHealthSnapshot().sources[CHANNEL]?.outcome, "excused", "and its result is excused");
@@ -1156,14 +1156,14 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
     await tune([ failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: ABC.com needs you to log in (a login form is present).")), "play" ]);
 
-    assert.equal(getDomainAuthState(getAuthDomainForChannel(CHANNEL)), null, "precondition: the wall marked no domain");
+    assert.equal(getSignInState({ domain: "abc.com", kind: "site" }), null, "precondition: the wall marked no site");
     assert.deepEqual(getDemotionReasons(CHANNEL), ["failedRecently"], "the wall is recorded as the source's own failure");
     assert.equal(getRecentFailurePhrase(CHANNEL), "needs login", "named by its phrase");
     assert.equal(getHealthSnapshot().sources[CHANNEL]?.outcome, "failed", "with a failed result");
     assert.deepEqual(nextWalk(), [ "abc-hulu", "abc-yttv", "abc" ]);
   });
 
-  test("a sign-in wall on a source no login is tracked for is tried last as a recent failure, though it marked its domain", async (t) => {
+  test("a sign-in wall on a source no login is tracked for is tried last as a recent failure, though it marked its site", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
@@ -1173,15 +1173,15 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     });
 
     const validation = validateChannel("mine");
-    const domain = getAuthDomainForChannel("mine");
+    const site: SignInSubject = { domain: "mine-site.test", kind: "site" };
     const wall = failedWith(new TuneFailureError({ kind: "signIn" }, "Tune failed: Mine needs you to log in (a login form is present)."));
 
     assert.ok(validation.valid && isUntrackedSource("mine"), "precondition: the user's own channel on its website validates, with no login tracked for it");
 
     await assert.rejects(initializeStream({ channelName: "mine", clientAddress: null, sources: validation.sources },
-      makeDeps([{ answer: wall, during: (): void => { markDomainAuthRequired(domain); } }], clock)), StreamSetupError);
+      makeDeps([{ answer: wall, during: (): void => { markSignInNeedsLogin(site); } }], clock)), StreamSetupError);
 
-    assert.equal(getDomainAuthState(domain)?.status, "needsLogin", "precondition: the wall marked its domain");
+    assert.equal(getSignInState(site)?.status, "needsLogin", "precondition: the wall marked its site");
     assert.deepEqual(getDemotionReasons("mine"), ["failedRecently"], "no login reason holds the source, so the wall is recorded as its own failure");
     deleteChannelStreamId("mine");
   });
@@ -1344,7 +1344,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
     await flushMicrotasks();
 
     assert.deepEqual(listDeliveredSizeSources(), ["abc-hulu"], "the second attempt's recorder files under its own source alone");
-    assert.deepEqual(getLearnedSize("abc-hulu", getAuthDomainForChannel("abc-hulu")), size, "and its own domain");
+    assert.deepEqual(getLearnedSize("abc-hulu", getSourceDomain("abc-hulu")), size, "and its own domain");
   });
 
   test("an establishment that captures records its source's delivery as a capture, and the source its walk failed records none", async (t) => {
@@ -1384,7 +1384,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       "the source records the relay's declared size, frame rate and bandwidth");
   });
 
-  test("a walk that falls back to a provider whose tune check withholds the login mark marks no domain auth there", async (t) => {
+  test("a walk that falls back to a provider whose tune check withholds the login mark marks no sign-in there", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
@@ -1404,7 +1404,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
       assert.ok(getStream(streamId ?? 0), "precondition: the Sling source played");
       assert.equal(readChannelRecord("amcthrillers")?.status, "success", "the tune succeeded");
-      assert.equal(getDomainAuthState(getAuthDomainForChannel("amcthrillers")), null, "and its tune on Sling proved no login");
+      assert.equal(getSignInState({ id: "sling", kind: "signIn" }), null, "and its tune on Sling proved no login");
     } finally {
 
       deleteChannelStreamId("amcthrillers");

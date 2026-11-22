@@ -31,7 +31,8 @@
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
  * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
  */
-import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, SignIn } from "../types/index.ts";
+import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, SignIn, SignInSubject } from
+  "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
@@ -44,11 +45,12 @@ import { SIGN_IN_PAGE_RULE, readSignInPage } from "./signInState.ts";
 import type { SignInPageView, SignInWordKind } from "./signInState.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDomainAuthRequired, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "./login.ts";
+import { clearSignInNeedsLogin, getSignInState, markSignInNeedsLogin, markSignInVerified, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
 import { getServiceOrder, isChannelWebsite, setServiceOrder } from "../config/services.ts";
 import type { CaptureImpairment } from "./index.ts";
 import type { HealthEvent } from "../config/health.ts";
+import type { ListedSubjectChannels } from "../config/userChannels.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
@@ -305,7 +307,7 @@ describe("recordDiscoveryOutcome", () => {
     savedLineup = null;
 
     // Establishing the health store on a clock seeded at BASE_TIME_MS is what makes the marks below stamp a fixed instant and their debounced flush arm on virtual
-    // time, so nothing writes to a real data directory after the row. Each test uses unique synthetic domains so state from one scenario cannot color another.
+    // time, so nothing writes to a real data directory after the row, and each test's store is its own, so state from one scenario cannot color another.
     disposeHealthStore = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
   });
 
@@ -345,10 +347,10 @@ describe("recordDiscoveryOutcome", () => {
   const NO_CHANNELS: GuideWalk = { channels: [], complete: false };
   const ONE_CHANNEL: GuideWalk = { channels: [{ channelSelector: "Stub", name: "Stub" }], complete: true };
 
-  test("an empty result classified as an auth wall marks the domain needs-sign-in and warns with the remedy", async (t) => {
+  test("an empty result classified as an auth wall marks the provider's sign-in needs-sign-in and warns with the remedy", async (t) => {
 
     /* Traced path: channels.length === 0 -> classifyBlockedPage returns authWall via the provider host indicator -> the recorder's authWall case hands
-     * recordSignInVerdict a logged-out verdict for extractDomain(guideUrl) and emits the WARN. Dropping the mark would leave the state read null; dropping the WARN
+     * recordSignInVerdict a logged-out verdict for the provider's sign-in and emits the WARN. Dropping the mark would leave the state read null; dropping the WARN
      * drops the operator signal this warning exists to provide.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
@@ -357,7 +359,7 @@ describe("recordDiscoveryOutcome", () => {
     const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://auth.case-wall.test/login"), recorderDeps);
 
     assert.equal(verdict, "loggedOut", "the login wall reads as logged out");
-    assert.deepEqual(getDomainAuthState("case-wall.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "domain marked needs-sign-in");
+    assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "needsLogin", timestamp: BASE_TIME_MS }, "sign-in marked needs-sign-in");
     assert.equal(warn.mock.calls.length, 1, "exactly one WARN");
 
     // The line is read as the logger renders it, so a format argument missing for any mention of the service shows as a raw specifier.
@@ -378,15 +380,15 @@ describe("recordDiscoveryOutcome", () => {
     const page = makePage("https://www.case-consent.test/guide", (arg) => Array.isArray(arg));
 
     assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "a consent overlay confirms nothing");
-    assert.equal(getDomainAuthState("case-consent.test"), null, "no auth state change on a consent overlay");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "no auth state change on a consent overlay");
     assert.equal(warn.mock.calls.length, 1, "the overlay is reported at WARN");
   });
 
-  test("an empty result classified as a provider page asking a person for something besides a login marks the domain carrying the ask and reads as logged out",
+  test("an empty result classified as a provider page asking a person for something besides a login marks the sign-in carrying the ask and reads as logged out",
     async (t) => {
 
       /* Traced path: channels.length === 0 -> classifyBlockedPage returns authWall carrying the ask through the provider's declared ask page -> the recorder's
-       * authWall case marks the domain with that ask and warns in the login wall's own words, the evidence naming the page.
+       * authWall case marks the provider's sign-in with that ask and warns in the login wall's own words, the evidence naming the page.
        */
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const provider = makeProvider({ guideUrl: "https://www.case-ask.test/guide",
@@ -395,7 +397,8 @@ describe("recordDiscoveryOutcome", () => {
       const verdict = await recordDiscoveryOutcome(provider, NO_CHANNELS, makePage("https://www.case-ask.test/onboarding/zipcode?step=1"), recorderDeps);
 
       assert.equal(verdict, "loggedOut", "the ask page reads as logged out");
-      assert.deepEqual(getDomainAuthState("case-ask.test"), { ask: "zipCode", status: "needsLogin", timestamp: BASE_TIME_MS }, "the mark carries the ask");
+      assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { ask: "zipCode", status: "needsLogin", timestamp: BASE_TIME_MS },
+        "the mark carries the ask");
 
       const [ message, ...args ] = warn.mock.calls[0]?.arguments ?? [];
 
@@ -424,13 +427,13 @@ describe("recordDiscoveryOutcome", () => {
     });
 
     assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "a page that explains nothing confirms nothing");
-    assert.equal(getDomainAuthState("case-unknown.test"), null, "no auth state change on unknown");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "no auth state change on unknown");
     assert.equal(warn.mock.calls.length, 0, "no WARN on unknown");
     assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "precache", "%s returned no channels and the page at %s did not classify as a login wall or " +
-      "consent overlay; leaving domain auth unchanged.", "Stub Service", "www.case-unknown.test/guide" ]], "the debug line names the service and the page");
+      "consent overlay; leaving its sign-in state unchanged.", "Stub Service", "www.case-unknown.test/guide" ]], "the debug line names the service and the page");
   });
 
-  test("a non-empty result with no validatePrecache marks the domain verified (today's semantics)", async () => {
+  test("a non-empty result with no validatePrecache marks the sign-in verified (today's semantics)", async () => {
 
     // Traced path: channels.length > 0 -> the !provider.validatePrecache disjunct -> a confirmed verdict to recordSignInVerdict. This is the verified mark.
     const provider = makeProvider({ guideUrl: "https://www.case-plain.test/guide" });
@@ -438,10 +441,10 @@ describe("recordDiscoveryOutcome", () => {
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-plain.test/guide"), recorderDeps), "confirmed",
       "an accepted walk confirms the login");
 
-    assert.deepEqual(getDomainAuthState("case-plain.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified without a validator");
+    assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "verified", timestamp: BASE_TIME_MS }, "verified without a validator");
   });
 
-  test("a non-empty result passing validatePrecache marks the domain verified", async () => {
+  test("a non-empty result passing validatePrecache marks the sign-in verified", async () => {
 
     // Traced path: channels.length > 0 -> validatePrecache returns true -> a confirmed verdict to recordSignInVerdict.
     const provider = makeProvider({ guideUrl: "https://www.case-validated.test/guide", validatePrecache: (): boolean => true });
@@ -449,19 +452,19 @@ describe("recordDiscoveryOutcome", () => {
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-validated.test/guide"), recorderDeps), "confirmed",
       "a walk the validator accepts confirms the login");
 
-    assert.deepEqual(getDomainAuthState("case-validated.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified through the validator");
+    assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "verified", timestamp: BASE_TIME_MS }, "verified through the validator");
   });
 
-  test("an accepted walk's verified mark leaves the record of an automatic login attempt on the domain standing", async () => {
+  test("an accepted walk's verified mark leaves the record of an automatic login attempt on the sign-in standing", async () => {
 
-    // Only a confirmed login check lifts a record, so the verified mark the recorder makes, which replaces the domain's entry whole, leaves it as it stands.
+    // Only a confirmed login check lifts a record, so the verified mark the recorder makes, which replaces the sign-in's state whole, leaves it as it stands.
     const provider = makeProvider({ guideUrl: "https://www.case-attempt.test/guide" });
 
-    assert.equal(await recordLoginAttempt("case-attempt.test"), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(provider.signIn), true, "precondition: the record landed");
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-attempt.test/guide"), recorderDeps), "confirmed",
       "precondition: the walk confirmed the login");
-    assert.equal(getDomainAuthState("case-attempt.test")?.status, "verified", "precondition: the walk marked the domain verified");
-    assert.equal(await recordLoginAttempt("case-attempt.test"), false, "and the record still stands");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" })?.status, "verified", "precondition: the walk marked the sign-in verified");
+    assert.equal(await recordLoginAttempt(provider.signIn), false, "and the record still stands");
   });
 
   test("a non-empty result failing validatePrecache leaves a standing needs-sign-in flag when its page decides nothing", async () => {
@@ -473,12 +476,12 @@ describe("recordDiscoveryOutcome", () => {
      */
     const provider = makeProvider({ guideUrl: "https://www.case-unproven.test/guide", validatePrecache: (): boolean => false });
 
-    markDomainAuthRequired("case-unproven.test");
+    markSignInNeedsLogin({ id: "stub-service", kind: "signIn" });
 
     assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-unproven.test/guide"), recorderDeps), "unconfirmed",
       "a walk the validator rejects, on a page that decides nothing, confirms nothing");
 
-    assert.deepEqual(getDomainAuthState("case-unproven.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "the needs-sign-in entry stands");
+    assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "needsLogin", timestamp: BASE_TIME_MS }, "the needs-sign-in entry stands");
   });
 
   test("a non-empty result failing validatePrecache never deletes a verified entry when its page decides nothing", async () => {
@@ -488,22 +491,22 @@ describe("recordDiscoveryOutcome", () => {
      */
     const provider = makeProvider({ guideUrl: "https://www.case-keeps-verified.test/guide", validatePrecache: (): boolean => false });
 
-    markDomainAuth("case-keeps-verified.test");
+    markSignInVerified({ id: "stub-service", kind: "signIn" });
 
     await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-keeps-verified.test/guide"), recorderDeps);
 
-    assert.deepEqual(getDomainAuthState("case-keeps-verified.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified state untouched");
+    assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "verified", timestamp: BASE_TIME_MS }, "verified state untouched");
   });
 
-  test("a non-empty result failing validatePrecache on an unknown domain changes nothing when its page decides nothing", async () => {
+  test("a non-empty result failing validatePrecache on an unknown sign-in changes nothing when its page decides nothing", async () => {
 
-    // Traced path: the validator-rejected arm with no standing entry - its read of a page carrying no evidence writes no auth state, so the domain stays unknown
+    // Traced path: the validator-rejected arm with no standing entry - its read of a page carrying no evidence writes no auth state, so the sign-in stays unknown
     // rather than turning verified.
     const provider = makeProvider({ guideUrl: "https://www.case-still-unknown.test/guide", validatePrecache: (): boolean => false });
 
     await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-still-unknown.test/guide"), recorderDeps);
 
-    assert.equal(getDomainAuthState("case-still-unknown.test"), null, "unknown stays unknown");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "unknown stays unknown");
   });
 
   test("a non-empty result persists the walk's channel identities through the injected port", async () => {
@@ -586,10 +589,10 @@ describe("recordDiscoveryOutcome", () => {
       return Array.from({ length: count }, (_unused, index) => ({ channelSelector: "Saved" + String(index), name: "Saved " + String(index) }));
     }
 
-    test("a walk holding a small fraction of the saved lineup is withheld and reported, and still marks the domain verified", async (t) => {
+    test("a walk holding a small fraction of the saved lineup is withheld and reported, and still marks the sign-in verified", async (t) => {
 
       /* The failure this guard answers, in one row: a screenful read off a virtualized guide, twelve rows against the hundred and twenty-nine on file. Persisting
-       * it would replace the slice wholesale and cost the other hundred and seventeen channels. Only the write is withheld - the domain is marked verified either
+       * it would replace the slice wholesale and cost the other hundred and seventeen channels. Only the write is withheld - the sign-in is marked verified either
        * way, because twelve channels coming back proves access exactly as well as a hundred and twenty-nine would.
        */
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
@@ -608,7 +611,7 @@ describe("recordDiscoveryOutcome", () => {
       assert.ok(reported, "the warn line was captured");
       assert.deepEqual(reported.arguments.slice(1), [ "Stub Service", 12, 129 ], "the warn line carries the service and both counts");
       assert.match(String(reported.arguments[0]), /treated as incomplete and the saved lineup is kept/, "and names what happens to the saved lineup");
-      assert.equal(getDomainAuthState("case-truncated.test")?.status, "verified", "channels came back, so access is still proven");
+      assert.equal(getSignInState({ id: "case-truncated", kind: "signIn" })?.status, "verified", "channels came back, so access is still proven");
     });
 
     test("a walk above the threshold persists the rows it found", async () => {
@@ -684,7 +687,7 @@ describe("recordDiscoveryOutcome", () => {
     });
   });
 
-  /* A read short of the whole lineup proves access as any read with channels does, so it marks the domain and confirms the login, and it is no statement of the whole
+  /* A read short of the whole lineup proves access as any read with channels does, so it marks the sign-in and confirms the login, and it is no statement of the whole
    * guide, so none of it reaches the store. Each row's count has nothing saved to be measured against, or clears the guard's fraction, so the guard alone would write it.
    */
   describe("a read short of the whole lineup", () => {
@@ -695,7 +698,7 @@ describe("recordDiscoveryOutcome", () => {
       complete: false
     };
 
-    test("writes nothing with nothing saved, marks the domain, confirms the login and warns once with both arguments", async (t) => {
+    test("writes nothing with nothing saved, marks the sign-in, confirms the login and warns once with both arguments", async (t) => {
 
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const provider = makeProvider({ guideUrl: "https://www.case-short.test/guide", slug: "case-short" });
@@ -704,7 +707,7 @@ describe("recordDiscoveryOutcome", () => {
         "channels came back, so the login it answers is confirmed");
 
       assert.deepEqual(persistedLineups, [], "nothing reaches the store, which has no count to measure the read against");
-      assert.equal(getDomainAuthState("case-short.test")?.status, "verified", "and the domain is marked");
+      assert.equal(getSignInState({ id: "case-short", kind: "signIn" })?.status, "verified", "and the sign-in is marked");
       assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "%s returned %d channels short of its whole lineup, so the saved lineup is kept.",
         "Stub Service", 3 ]], "the one warning names the service and what the read found");
     });
@@ -719,7 +722,7 @@ describe("recordDiscoveryOutcome", () => {
         "the login it answers is confirmed");
 
       assert.deepEqual(persistedLineups, [], "and the lineup on file stands");
-      assert.equal(getDomainAuthState("case-short-saved.test")?.status, "verified", "the domain is marked");
+      assert.equal(getSignInState({ id: "case-short-saved", kind: "signIn" })?.status, "verified", "the sign-in is marked");
     });
 
     test("the same read rejected by the validator marks nothing, writes nothing and warns nothing", async (t) => {
@@ -731,15 +734,15 @@ describe("recordDiscoveryOutcome", () => {
       assert.equal(await recordDiscoveryOutcome(provider, SHORT_WALK, makePage("https://www.case-short-rejected.test/guide"), recorderDeps), "unconfirmed",
         "a walk the validator rejects, on a page that decides nothing, confirms nothing, short or whole");
 
-      assert.equal(getDomainAuthState("case-short-rejected.test"), null, "the rejection skips the domain's mark");
+      assert.equal(getSignInState({ id: "case-short-rejected", kind: "signIn" }), null, "the rejection skips the sign-in's mark");
       assert.deepEqual(persistedLineups, [], "and the write");
       assert.equal(warn.mock.calls.length, 0, "and the line that names a read short of its lineup");
     });
   });
 
-  test("a second walk at the login wall of a domain the first walk flagged logs at debug, warns nothing, and reads as logged out", async (t) => {
+  test("a second walk at the login wall of a sign-in the first walk flagged logs at debug, warns nothing, and reads as logged out", async (t) => {
 
-    /* The first walk flags the domain and warns. The second finds the flag standing: it marks the domain again all the same, refreshing the time the channel table's
+    /* The first walk flags the sign-in and warns. The second finds the flag standing: it marks the sign-in again all the same, refreshing the time the channel table's
      * login icon reports, and logs the same finding at debug under precache rather than warning again. The verdict is the recorder's whatever the flag reads,
      * so a check reads a flag the read marked again as logged out rather than reading the standing flag as no answer at all.
      */
@@ -751,8 +754,8 @@ describe("recordDiscoveryOutcome", () => {
     const STANDING_LINE = "%s returned no channels because it needs you to log in (%s), and it is already marked as needing login.";
 
     assert.equal(await walkToWall(), "loggedOut", "the first walk reads as logged out");
-    assert.equal(warn.mock.calls.length, 1, "and warns as it flags the domain");
-    assert.equal(getDomainAuthState("case-wall-again.test")?.status, "needsLogin", "precondition: the domain reads as needing login");
+    assert.equal(warn.mock.calls.length, 1, "and warns as it flags the sign-in");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" })?.status, "needsLogin", "precondition: the sign-in reads as needing login");
 
     // The store's change events are collected from the second walk on, so the mark read below is that walk's and never the first walk's.
     const marks: HealthEvent[] = [];
@@ -762,9 +765,9 @@ describe("recordDiscoveryOutcome", () => {
       marks.push(event);
     }));
 
-    assert.equal(await walkToWall(), "loggedOut", "the second walk reads as logged out on the domain already flagged");
-    assert.deepEqual(marks, [{ channelKey: "", domain: "case-wall-again.test", status: "needsLogin", timestamp: BASE_TIME_MS }],
-      "and marks the domain as needing login again");
+    assert.equal(await walkToWall(), "loggedOut", "the second walk reads as logged out on the sign-in already flagged");
+    assert.deepEqual(marks, [{ channelKey: "", status: "needsLogin", subject: { id: "stub-service", kind: "signIn" }, timestamp: BASE_TIME_MS }],
+      "and marks the sign-in as needing login again");
     assert.equal(warn.mock.calls.length, 1, "and warns nothing");
     assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === STANDING_LINE).map((call) => call.arguments),
       [[ "precache", STANDING_LINE, "Stub Service", "the landed URL matches the provider's login page host at auth.case-wall-again.test/login instead of the " +
@@ -772,7 +775,7 @@ describe("recordDiscoveryOutcome", () => {
       "it logs the finding once, at debug under precache");
   });
 
-  /* An accepted walk takes the next read order beside the domain's mark, which is what settles a re-attempt or a request the service is owed, and a walk the
+  /* An accepted walk takes the next read order beside the sign-in's mark, which is what settles a re-attempt or a request the service is owed, and a walk the
    * recorder does not accept takes none. Each row arms a re-attempt, records a walk, and fires the re-attempt: a pass that skips the service read an order the
    * walk took, and one that walks it found none. The pass's walk fails at its browser acquisition, so it opens nothing and logs its failure line.
    */
@@ -875,7 +878,7 @@ describe("recordDiscoveryOutcome", () => {
       assert.deepEqual(persistedLineups, [], "and the read's lineup was withheld");
     });
 
-    test("a walk the validator rejects whose page shows it signed in answers confirmed and marks the domain verified, persisting nothing and taking no place " +
+    test("a walk the validator rejects whose page shows it signed in answers confirmed and marks the sign-in verified, persisting nothing and taking no place " +
       "in the read order", async (t) => {
 
       const provider = makeProvider({ guideUrl: "https://www.case-order-page-in.test/guide", slug: "case-order-page-in", validatePrecache: (): boolean => false });
@@ -891,7 +894,7 @@ describe("recordDiscoveryOutcome", () => {
       });
 
       assert.equal(verdict, "confirmed", "the page's signed-in controls confirm the login");
-      assert.equal(getDomainAuthState("case-order-page-in.test")?.status, "verified", "and mark the domain verified");
+      assert.equal(getSignInState({ id: "case-order-page-in", kind: "signIn" })?.status, "verified", "and mark the sign-in verified");
       assert.deepEqual(persistedLineups, [], "the rejected walk persisted nothing");
       assert.deepEqual(pass, { skipped: false, walked: true }, "and settled nothing, so the pass walked the service");
     });
@@ -947,15 +950,15 @@ describe("recordDiscoveryOutcome", () => {
     // A view at the provider's guide showing the declared signed-out marker, and nothing else.
     const markedOutAt = (provider: ProviderModule): SignInPageView => ({ ...blankViewAt(provider.guideUrl), markedOut: true });
 
-    test("a shown declared signed-out marker over a verified entry answers logged out, flags the domain with no ask and warns once, whole", async (t) => {
+    test("a shown declared signed-out marker over a verified entry answers logged out, flags the sign-in with no ask and warns once, whole", async (t) => {
 
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const provider = rejectingProvider("case-page-lapsed.test");
 
-      markDomainAuth("case-page-lapsed.test");
+      markSignInVerified({ id: "stub-service", kind: "signIn" });
 
       assert.equal((await recordOver(provider, async (): Promise<SignInPageView> => markedOutAt(provider))).verdict, "loggedOut", "the page answers logged out");
-      assert.deepEqual(getDomainAuthState("case-page-lapsed.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "and flags the domain with no ask");
+      assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "needsLogin", timestamp: BASE_TIME_MS }, "and flags the sign-in with no ask");
       assert.deepEqual(warn.mock.calls.map((call) => format(...call.arguments)), [format(FIRST_FLAG, "Stub Service", "Stub Service", "Stub Service")],
         "one warning, whole");
       assert.deepEqual(persistedLineups, [], "and the walk persisted nothing");
@@ -969,7 +972,7 @@ describe("recordDiscoveryOutcome", () => {
       const { events, verdict } = await recordOver(provider, async (): Promise<SignInPageView> => markedOutAt(provider));
 
       assert.equal(verdict, "unconfirmed", "a service never seen signed in is answered unconfirmed");
-      assert.equal(getDomainAuthState("case-page-never.test"), null, "and stays unknown");
+      assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "and stays unknown");
       assert.deepEqual(events, [], "with no event");
       assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === WITHHELD).map((call) => call.arguments), [[ "precache", WITHHELD, "Stub Service" ]],
         "the withheld line, once, at debug under precache");
@@ -982,12 +985,13 @@ describe("recordDiscoveryOutcome", () => {
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const provider = rejectingProvider("case-page-flagged.test");
 
-      markDomainAuthRequired("case-page-flagged.test");
+      markSignInNeedsLogin({ id: "stub-service", kind: "signIn" });
 
       const { events, verdict } = await recordOver(provider, async (): Promise<SignInPageView> => markedOutAt(provider));
 
       assert.equal(verdict, "loggedOut", "the page answers logged out");
-      assert.deepEqual(events, [{ channelKey: "", domain: "case-page-flagged.test", status: "needsLogin", timestamp: BASE_TIME_MS }], "one needs-login event");
+      assert.deepEqual(events, [{ channelKey: "", status: "needsLogin", subject: { id: "stub-service", kind: "signIn" }, timestamp: BASE_TIME_MS }],
+        "one needs-login event");
       assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === STANDING).map((call) => call.arguments), [[ "precache", STANDING, "Stub Service" ]],
         "the standing line, once, at debug under precache");
       assert.equal(warn.mock.callCount(), 0, "and no warning");
@@ -1009,7 +1013,7 @@ describe("recordDiscoveryOutcome", () => {
         assert.equal((await recordOver(provider, async (): Promise<SignInPageView> => blankViewAt("https://www.case-page-unread.test/home"))).verdict,
           "unconfirmed", "a page that moved off the guide answers unconfirmed");
         assert.equal(warn.mock.callCount(), 0, "and warns of nothing");
-        assert.equal(getDomainAuthState("case-page-unread.test"), null, "and neither writes");
+        assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "and neither writes");
       });
 
     test("a read that fails answers unconfirmed, with no write and no warning", async (t) => {
@@ -1017,7 +1021,7 @@ describe("recordDiscoveryOutcome", () => {
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const provider = rejectingProvider("case-page-failed.test");
 
-      markDomainAuth("case-page-failed.test");
+      markSignInVerified({ id: "stub-service", kind: "signIn" });
 
       const { events, verdict } = await recordOver(provider, async (): Promise<SignInPageView> => {
 
@@ -1026,7 +1030,7 @@ describe("recordDiscoveryOutcome", () => {
 
       assert.equal(verdict, "unconfirmed", "a page that could not be read answers unconfirmed");
       assert.deepEqual(events, [], "with no event");
-      assert.deepEqual(getDomainAuthState("case-page-failed.test"), { status: "verified", timestamp: BASE_TIME_MS }, "the verified entry stands");
+      assert.deepEqual(getSignInState({ id: "stub-service", kind: "signIn" }), { status: "verified", timestamp: BASE_TIME_MS }, "the verified entry stands");
       assert.equal(warn.mock.callCount(), 0, "and no warning");
     });
 
@@ -1112,14 +1116,30 @@ describe("requestLoginCheck - a site's login check", () => {
 
   const { hasSiteReading } = __internalForTests;
 
-  // The listed domains with the channel each one's page is read as, as a site's login check reads them.
-  type Listing = ReadonlyMap<string, Nullable<ResolvedChannel>>;
+  // The listed subjects with the channel each one's page is read as, as a login check reads them.
+  type Listing = ListedSubjectChannels;
+
+  /**
+   * Builds a listing of the subjects a row lists, each sign-in record by its id and each site by its domain, with the channel each one's page is read as.
+   * @param listed - The listed subjects.
+   * @param listed.signIns - The listed records' ids, each with its channel.
+   * @param listed.sites - The listed sites' domains, each with its channel.
+   * @returns The listing.
+   */
+  function listingOf({ signIns = [], sites = [] }: { signIns?: readonly (readonly [ string, Nullable<ResolvedChannel> ])[];
+    sites?: readonly (readonly [ string, Nullable<ResolvedChannel> ])[]; }): Listing {
+
+    return { signIns: new Map(signIns), sites: new Map(sites) };
+  }
 
   // The site the rows log in to, and the channel a channel lists there, whose page the check loads.
   const SITE = "case-site.test";
   const SITE_URL = "https://www." + SITE + "/live";
   const LOGIN_URL = "https://www." + SITE + "/login";
   const SITE_CHANNEL = { name: "Case Site", url: SITE_URL } as ResolvedChannel;
+
+  // The rows' site as the sign-in subject its flag is kept under.
+  const SITE_SUBJECT: SignInSubject = { domain: SITE, kind: "site" };
 
   // What the site's loaded page shows a read, carrying no marker: its provider linked, its offer to link one, or neither.
   const viewOf = (...controls: (readonly SignInWordKind[])[]): SignInPageView => ({ controls, host: "www." + SITE, loaded: true, marked: false, markedOut: false,
@@ -1162,22 +1182,22 @@ describe("requestLoginCheck - a site's login check", () => {
   });
 
   /**
-   * Raises a domain's needs-login flag and starts the row's record of health events after it, so the record holds what the check emits alone.
-   * @param domain - The domain to flag; defaults to the rows' site.
+   * Raises a subject's needs-login flag and starts the row's record of health events after it, so the record holds what the check emits alone.
+   * @param subject - The subject to flag; defaults to the rows' site.
    */
-  function flag(domain = SITE): void {
+  function flag(subject: SignInSubject = SITE_SUBJECT): void {
 
-    markDomainAuthRequired(domain);
+    markSignInNeedsLogin(subject);
     events = [];
   }
 
   /**
-   * Reads the health events the check emitted, each as its domain and its status.
+   * Reads the health events the check emitted, each as its subject and its status.
    * @returns The events.
    */
-  function emitted(): [ string, HealthEvent["status"] ][] {
+  function emitted(): [ Nullable<SignInSubject>, HealthEvent["status"] ][] {
 
-    return events.map(({ domain, status }) => [ domain, status ]);
+    return events.map(({ status, subject }) => [ subject, status ]);
   }
 
   /**
@@ -1247,7 +1267,7 @@ describe("requestLoginCheck - a site's login check", () => {
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       isBrowserConnected: (): boolean => true,
       isGracefulShutdown: (): boolean => false,
-      readListedDomainChannels: (): Listing => new Map([[ SITE, SITE_CHANNEL ]]),
+      readListedSubjectChannels: (): Listing => listingOf({ sites: [[ SITE, SITE_CHANNEL ]] }),
       registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
       startOverlayHandling: async (): Promise<void> => { pageEvents.push("overlay"); },
       syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ },
@@ -1321,7 +1341,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     assert.equal(hasSiteReading(SITE), false, "a domain with no entry starts no reading");
 
-    markDomainAuth(SITE);
+    markSignInVerified(SITE_SUBJECT);
     events = [];
     requestLoginCheck({ service: null, url: LOGIN_URL }, deps);
 
@@ -1336,7 +1356,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     assert.deepEqual(pageEvents, [], "no page was opened");
     assert.deepEqual(events, [], "nothing was written");
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "and the flag the shutdown met stands");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "and the flag the shutdown met stands");
   });
 
   test("answers that it cannot tell in the request's own turn, opening no page, for a stream on the site, a browser gone or impaired, or no channel listed there",
@@ -1347,26 +1367,26 @@ describe("requestLoginCheck - a site's login check", () => {
         [ "a stream holding a page on the site", { getAllStreams: (): StreamRegistryEntry[] => [streamOn(SITE_URL)] } ],
         [ "no browser connected", { isBrowserConnected: (): boolean => false } ],
         [ "an impaired browser", { getCaptureImpairment: (): CaptureImpairment => IMPAIRED } ],
-        [ "no channel listed on the domain", { readListedDomainChannels: (): Listing => new Map() } ],
-        [ "a listed domain whose sources resolve to no channel", { readListedDomainChannels: (): Listing => new Map([[ SITE, null ]]) } ]
+        [ "no channel listed on the site", { readListedSubjectChannels: (): Listing => listingOf({}) } ],
+        [ "a listed site whose sources resolve to no channel", { readListedSubjectChannels: (): Listing => listingOf({ sites: [[ SITE, null ]] }) } ]
       ];
 
-      markDomainAuthRequired("case-other-site.test");
+      markSignInNeedsLogin({ domain: "case-other-site.test", kind: "site" });
 
       for(const [ name, overrides ] of cases) {
 
         flag();
         requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED]), overrides));
 
-        assert.equal(getDomainAuthState(SITE), null, name + ": the flag is cleared at once, the person's close acting");
-        assert.deepEqual(emitted(), [[ SITE, "failed" ]], name + ": with one event");
+        assert.equal(getSignInState(SITE_SUBJECT), null, name + ": the flag is cleared at once, the person's close acting");
+        assert.deepEqual(emitted(), [[ SITE_SUBJECT, "failed" ]], name + ": with one event");
         assert.equal(hasSiteReading(SITE), false, name + ": and the check's reading is dropped");
       }
 
       await runFor(6);
 
       assert.deepEqual(pageEvents, [], "no case opened a page");
-      assert.equal(getDomainAuthState("case-other-site.test")?.status, "needsLogin", "and another site's flag stands");
+      assert.equal(getSignInState({ domain: "case-other-site.test", kind: "site" })?.status, "needsLogin", "and another site's flag stands");
     });
 
   test("reads the listed channel's page held under the site's domain with no overlay poll, and a reading that finds the site logged in marks it verified once",
@@ -1384,8 +1404,8 @@ describe("requestLoginCheck - a site's login check", () => {
 
       await runFor(5);
 
-      assert.equal(getDomainAuthState(SITE)?.status, "verified", "the reading confirmed the login through the writer");
-      assert.deepEqual(emitted(), [[ SITE, "success" ]], "with one event");
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "the reading confirmed the login through the writer");
+      assert.deepEqual(emitted(), [[ SITE_SUBJECT, "success" ]], "with one event");
       assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "the page loaded the listed channel's address with no overlay poll, and closed");
       assert.equal(isBackgroundPageHeld(SITE), false, "giving its hold back");
       assert.equal(hasSiteReading(SITE), false, "and the reading dropped its controller at its end");
@@ -1399,7 +1419,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(6);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "the flag stands");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the flag stands");
     assert.deepEqual(events, [], "and nothing was written");
     assert.equal(hasSiteReading(SITE), false, "while the reading still dropped its controller");
   });
@@ -1425,7 +1445,7 @@ describe("requestLoginCheck - a site's login check", () => {
     await runFor(6);
 
     assert.equal(syncs, 2, "precondition: the helper's cleanup ran its sync after the work answered");
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "the flag stands");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the flag stands");
     assert.deepEqual(events, [], "and nothing was written");
     assert.equal(hasSiteReading(SITE), false, "while the reading still dropped its controller");
   });
@@ -1447,8 +1467,8 @@ describe("requestLoginCheck - a site's login check", () => {
       // eslint-disable-next-line no-await-in-loop -- Each case's reading runs to its answer before the next case flags the site again.
       await runFor(seconds);
 
-      assert.equal(getDomainAuthState(SITE), null, name + ": the flag is cleared");
-      assert.deepEqual(emitted(), [[ SITE, "failed" ]], name + ": with one event");
+      assert.equal(getSignInState(SITE_SUBJECT), null, name + ": the flag is cleared");
+      assert.deepEqual(emitted(), [[ SITE_SUBJECT, "failed" ]], name + ": with one event");
       assert.equal(hasSiteReading(SITE), false, name + ": and the reading dropped its controller");
     }
 
@@ -1480,7 +1500,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(5);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "the newer reading found the site logged out, and the older answered nothing");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the newer reading found the site logged out, and the older answered nothing");
     assert.deepEqual(events, [], "so nothing was written");
     assert.equal(hasSiteReading(SITE), false, "and the newer reading dropped its controller");
   });
@@ -1503,7 +1523,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(6);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "the older session's throw cleared nothing");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the older session's throw cleared nothing");
     assert.deepEqual(events, [], "and nothing was written");
   });
 
@@ -1522,7 +1542,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(5);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "a reading that confirmed once the shutdown began wrote nothing");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "a reading that confirmed once the shutdown began wrote nothing");
     assert.equal(hasSiteReading(SITE), false, "and still dropped its controller");
 
     shuttingDown = false;
@@ -1541,7 +1561,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(6);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "needsLogin", "the reading answered nothing");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the reading answered nothing");
     assert.deepEqual(events, [], "so nothing was written at all");
   });
 
@@ -1553,12 +1573,12 @@ describe("requestLoginCheck - a site's login check", () => {
 
     await runFor(1);
 
-    clearDomainAuthRequirement(SITE);
+    clearSignInNeedsLogin(SITE_SUBJECT);
 
     await runFor(5);
 
-    assert.equal(getDomainAuthState(SITE), null, "the confirmed reading marked nothing over the dismissal");
-    assert.deepEqual(emitted(), [[ SITE, "failed" ]], "and the dismissal's event is the only one");
+    assert.equal(getSignInState(SITE_SUBJECT), null, "the confirmed reading marked nothing over the dismissal");
+    assert.deepEqual(emitted(), [[ SITE_SUBJECT, "failed" ]], "and the dismissal's event is the only one");
 
     // A flag raised again during a reading that cannot tell, by a later page asking for a code, stands rather than being cleared.
     flag();
@@ -1567,12 +1587,12 @@ describe("requestLoginCheck - a site's login check", () => {
     await runFor(1);
 
     storeClock.advance(1000);
-    markDomainAuthRequired(SITE, "oneTimeCode");
+    markSignInNeedsLogin(SITE_SUBJECT, "oneTimeCode");
     events = [];
 
     await runFor(15);
 
-    assert.deepEqual(getDomainAuthState(SITE), { ask: "oneTimeCode", status: "needsLogin", timestamp: BASE_TIME_MS + 1000 }, "the flag raised again stands");
+    assert.deepEqual(getSignInState(SITE_SUBJECT), { ask: "oneTimeCode", status: "needsLogin", timestamp: BASE_TIME_MS + 1000 }, "the flag raised again stands");
     assert.deepEqual(events, [], "with nothing written over it");
   });
 
@@ -1593,13 +1613,13 @@ describe("requestLoginCheck - a site's login check", () => {
 
       assert.equal(isChannelWebsite(channel), false, "precondition: the mapped site is no channel website");
 
-      flag(account);
+      flag({ domain: account, kind: "site" });
       requestLoginCheck({ service: null, url: "https://www." + account + "/login" }, makeSiteDeps(async (): Promise<Page> => makeSitePage([view]),
-        { readListedDomainChannels: (): Listing => new Map([[ account, channel ]]) }));
+        { readListedSubjectChannels: (): Listing => listingOf({ sites: [[ account, channel ]] }) }));
 
       await runFor(6);
 
-      assert.equal(getDomainAuthState(account)?.status, "verified", "the account's own words confirmed the login");
+      assert.equal(getSignInState({ domain: account, kind: "site" })?.status, "verified", "the account's own words confirmed the login");
     } finally {
 
       await mutateProfiles((data) => {
@@ -1634,14 +1654,55 @@ describe("requestLoginCheck - a site's login check", () => {
     await runFor(6);
     await settle(10);
 
-    assert.equal(getDomainAuthState(SITE)?.status, "verified", "the reading answered while the load was still out");
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "the reading answered while the load was still out");
     assert.deepEqual(captured, [], "and the load's rejection at the page's close was handled");
     assert.equal(clock.pending, 0, "leaving nothing on the clock");
   });
 
+  test("a login on a plain YouTube page queues no YouTube TV check and reads the YouTube channel while the site is flagged, a login on Fios's sign-in host " +
+    "checks Fios, and one on Google's sign-in host checks nothing", async () => {
+
+    /* The listing holds a YouTube TV channel ahead of a plain YouTube channel, both on youtube.com, so a login read by its domain alone would check YouTube TV
+     * or read its channel. The real resolver reads www.youtube.com as the site youtube.com, secure.verizon.com as Fios's record and accounts.google.com as the
+     * site google.com, which no record holds. A browser that is gone answers a queued check at once, so a check a login queues is heard in its request's turn.
+     */
+    const checks: LoginCheck[] = [];
+    const youtube = { name: "Case YouTube", url: "https://www.youtube.com/@case/live" } as ResolvedChannel;
+    const listing = listingOf({ signIns: [[ "yttv", { name: "Case YouTube TV", url: "https://tv.youtube.com/live" } ]],
+      sites: [[ "youtube.com", youtube ]] });
+    const gone = makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED]), { isBrowserConnected: (): boolean => false });
+
+    setLoginCheckObserver((check) => { checks.push(check); });
+
+    try {
+
+      flag({ domain: "youtube.com", kind: "site" });
+      requestLoginCheck({ service: null, url: "https://www.youtube.com/signin" }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED]),
+        { readListedSubjectChannels: (): Listing => listing }));
+
+      await runFor(6);
+
+      assert.deepEqual(checks, [], "the plain YouTube login queued no YouTube TV check");
+      assert.ok(pageEvents.includes("goto:" + youtube.url), "and read the YouTube channel's page");
+
+      requestLoginCheck({ service: null, url: "https://secure.verizon.com/signin" }, gone);
+
+      assert.ok((checks.length > 0) && checks.every(({ service }) => service === "fios"), "a login on Fios's sign-in host checks Fios");
+
+      checks.length = 0;
+      requestLoginCheck({ service: null, url: "https://accounts.google.com/signin" }, gone);
+
+      assert.deepEqual(checks, [], "and a login on Google's sign-in host checks nothing");
+      assert.equal(hasSiteReading("google.com"), false, "nor reads the site, which holds no flag");
+    } finally {
+
+      setLoginCheckObserver(() => { /* No observer between rows. */ });
+    }
+  });
+
   /* A sign-in row's check: the site's check keyed on a record no provider's module names, which the end of a login reaches for the row's service and an
    * automatic login's submit reaches for its record. The rows read Disney+'s row from the real registry on the describe's store, clock and page double, list a
-   * channel on the row's state key, whose page the check reads, and record what each login check observer heard and the browser acquisitions the check's
+   * channel for the row's record, whose page the check reads, and record what each login check observer heard and the browser acquisitions the check's
    * dependencies made, so a row reads whether the check reached for a browser at all. A row that needs another page of the record open holds one through the
    * page helper on dependencies of its own, which the count leaves out.
    */
@@ -1649,8 +1710,9 @@ describe("requestLoginCheck - a site's login check", () => {
 
     const { hasBackgroundPageWaiters } = __internalForTests;
 
-    // Disney+'s row, the start page a login by service opens, and the channel listed on the row's state key, whose page the check reads.
+    // Disney+'s row and its sign-in subject, the start page a login by service opens, and the channel listed for the row, whose page the check reads.
     const ROW = getSignIn("disneyplus") ?? assert.fail("The registry holds Disney+'s row.");
+    const ROW_SUBJECT: SignInSubject = { id: ROW.id, kind: "signIn" };
     const START_PAGE = "https://www.disneyplus.com/identity/login";
     const CHANNEL_URL = "https://www.disneyplus.com/browse/live";
     const CHANNEL = { name: "Case Disney", url: CHANNEL_URL } as ResolvedChannel;
@@ -1667,9 +1729,10 @@ describe("requestLoginCheck - a site's login check", () => {
     // The ended login a login by service of the row hands the check.
     const BY_SERVICE = { service: ROW.id, url: START_PAGE };
 
-    // Paramount+'s row, which declares a signed-in marker, the live TV channel listed on its state key, whose page its check reads, and what that page shows a
-    // read: loaded, with no control and no marker, unless the read names otherwise.
+    // Paramount+'s row and its sign-in subject, which declares a signed-in marker, the live TV channel listed for it, whose page its check reads, and what that
+    // page shows a read: loaded, with no control and no marker, unless the read names otherwise.
     const PARAMOUNT = getSignIn("paramountplus") ?? assert.fail("The registry holds Paramount+'s row.");
+    const PARAMOUNT_SUBJECT: SignInSubject = { id: PARAMOUNT.id, kind: "signIn" };
     const PARAMOUNT_LIVE_URL = "https://www.paramountplus.com/live-tv/";
     const PARAMOUNT_CHANNEL = { name: "Case Paramount", url: PARAMOUNT_LIVE_URL } as ResolvedChannel;
     const paramountViewOf = (path: string, read: Partial<SignInPageView> = {}): SignInPageView => ({ controls: [], host: "www.paramountplus.com", loaded: true,
@@ -1716,7 +1779,7 @@ describe("requestLoginCheck - a site's login check", () => {
     });
 
     /**
-     * Builds the check's dependencies: the describe's site dependencies over the page factory, with the channels listed on the row's state key and on
+     * Builds the check's dependencies: the describe's site dependencies over the page factory, with the channels listed for the row's record and for
      * Paramount+'s beside the site's, and each browser acquisition counted.
      * @param open - Answers the page each session opens.
      * @param overrides - The members a row drives itself.
@@ -1732,7 +1795,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
           return {} as unknown as Browser;
         },
-        readListedDomainChannels: (): Listing => new Map([ [ SITE, SITE_CHANNEL ], [ ROW.stateKey, CHANNEL ], [ PARAMOUNT.stateKey, PARAMOUNT_CHANNEL ] ]),
+        readListedSubjectChannels: (): Listing => listingOf({ signIns: [ [ ROW.id, CHANNEL ], [ PARAMOUNT.id, PARAMOUNT_CHANNEL ] ], sites: [[ SITE, SITE_CHANNEL ]] }),
         ...overrides
       });
     }
@@ -1789,54 +1852,54 @@ describe("requestLoginCheck - a site's login check", () => {
       return heard.map(({ state }) => state);
     }
 
-    test("reads the first channel listed on the row's state key, its page held under the record's id with no overlay poll, and confirms the login", async () => {
+    test("reads the first channel listed for the row's record, its page held under the record's id with no overlay poll, and confirms the login", async () => {
 
       assert.equal(getProviderForSignIn(ROW.id), undefined, "precondition: no provider's module names the row");
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
 
       await runFor(1);
 
       assert.equal(isBackgroundPageHeld(ROW.id), true, "the page is held under the record's id while it is read");
-      assert.equal(isBackgroundPageHeld(ROW.stateKey), false, "and never under the state key, where a site's page is held");
-      assert.equal(hasSiteReading(ROW.stateKey), true, "while the reading stands under the state key");
+      assert.equal(isBackgroundPageHeld(ROW.domain), false, "and never under its domain, where a site's page is held");
+      assert.equal(hasSiteReading(ROW.id), true, "while the reading stands under the record's id");
 
       await runFor(5);
 
-      assert.equal(getDomainAuthState(ROW.stateKey)?.status, "verified", "the reading confirmed the login through the writer");
-      assert.deepEqual(emitted(), [[ ROW.stateKey, "success" ]], "with one event");
+      assert.equal(getSignInState(ROW_SUBJECT)?.status, "verified", "the reading confirmed the login through the writer");
+      assert.deepEqual(emitted(), [[ ROW_SUBJECT, "success" ]], "with one event");
       assert.deepEqual(pageEvents, [ "open", "goto:" + CHANNEL_URL, "close" ], "on one page that loaded the listed channel's address with no overlay poll");
       assert.equal(acquisitions, 1, "acquiring the browser once");
       assert.equal(isBackgroundPageHeld(ROW.id), false, "giving its hold back");
-      assert.equal(hasSiteReading(ROW.stateKey), false, "and dropping its reading at its end");
+      assert.equal(hasSiteReading(ROW.id), false, "and dropping its reading at its end");
       assert.equal(clock.pending, 0, "nothing the check armed outlives it");
     });
 
     test("a landing under the site's declared profile picker reads the service logged in, the landed address deciding with no control to read", async () => {
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, readingOf(ON_PICKER));
 
       await runFor(6);
 
-      assert.equal(getDomainAuthState(ROW.stateKey)?.status, "verified", "the picker's landing confirmed the login");
+      assert.equal(getSignInState(ROW_SUBJECT)?.status, "verified", "the picker's landing confirmed the login");
       assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "and the check answered confirmed");
     });
 
-    test("answers in the page's lines, whole, and a confirmed answer lifts the record of an automatic login attempt on the state key", async (t) => {
+    test("answers in the page's lines, whole, and a confirmed answer lifts the record of an automatic login attempt on the row's record", async (t) => {
 
       const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
       const lines = (): string[] => info.mock.calls.map((call) => format(...call.arguments)).filter((line) => line.includes(ROW.name));
 
-      assert.equal(await recordLoginAttempt(ROW.stateKey), true, "precondition: the record landed");
+      assert.equal(await recordLoginAttempt(ROW), true, "precondition: the record landed");
 
       requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
 
       await runFor(6);
 
       assert.deepEqual(lines(), ["Disney+ is logged in: its page, read after the login window closed, showed it signed in."], "a person's confirmed line");
-      assert.equal(await recordLoginAttempt(ROW.stateKey), true, "the confirmed answer lifted the record, so a new attempt records one");
+      assert.equal(await recordLoginAttempt(ROW), true, "the confirmed answer lifted the record, so a new attempt records one");
 
       info.mock.resetCalls();
       requestLoginCheck(BY_SERVICE, readingOf(SIGNED_OUT));
@@ -1845,7 +1908,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
       assert.deepEqual(lines(), ["Disney+ still needs you to log in: its page, read after the login window closed, showed it signed out. Log in to Disney+ " +
         "from the alert at the top of PrismCast's web page, or from any Disney+ channel's login icon in the channel table."], "a person's logged-out line");
-      assert.equal(await recordLoginAttempt(ROW.stateKey), false, "a logged-out answer leaves the record standing");
+      assert.equal(await recordLoginAttempt(ROW), false, "a logged-out answer leaves the record standing");
 
       info.mock.resetCalls();
       requestAutomaticLoginCheck(ROW, readingOf(SIGNED_IN));
@@ -1853,7 +1916,7 @@ describe("requestLoginCheck - a site's login check", () => {
       await runFor(6);
 
       assert.deepEqual(lines(), ["PrismCast logged in to Disney+ automatically: its page showed it signed in."], "an automatic check's confirmed line");
-      assert.equal(await recordLoginAttempt(ROW.stateKey), true, "and its confirmed answer lifted the record too");
+      assert.equal(await recordLoginAttempt(ROW), true, "and its confirmed answer lifted the record too");
     });
 
     test("each read of a row's page looks for its record's declared markers, a hidden one alone confirming, and a record declaring none or a site looks for none",
@@ -1866,7 +1929,7 @@ describe("requestLoginCheck - a site's login check", () => {
         assert.ok(readArguments.length > 0, "precondition: Paramount+'s page was read");
         assert.deepEqual(readArguments.map(([ rule, markers ]) => [ rule === SIGN_IN_PAGE_RULE, markers ]),
           readArguments.map(() => [ true, { signedIn: PARAMOUNT.signedInMarkers, signedOut: [] } ]), "each read of Paramount+'s page looked for its record's markers");
-        assert.equal(getDomainAuthState(PARAMOUNT.stateKey)?.status, "verified", "and the marker alone confirmed the login");
+        assert.equal(getSignInState(PARAMOUNT_SUBJECT)?.status, "verified", "and the marker alone confirmed the login");
 
         readArguments = [];
         requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
@@ -1960,7 +2023,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
       await runFor(8);
 
-      assert.equal(getDomainAuthState(PARAMOUNT.stateKey)?.status, "verified", "precondition: the newer reading answered");
+      assert.equal(getSignInState(PARAMOUNT_SUBJECT)?.status, "verified", "precondition: the newer reading answered");
       assert.equal(warn.mock.callCount(), 0, "and the older reading, ended after its reads, warned of nothing");
     });
 
@@ -2000,20 +2063,20 @@ describe("requestLoginCheck - a site's login check", () => {
       assert.deepEqual(automaticChecks, [], "and the automatic observer nothing");
     });
 
-    test("reads its page whatever the row's entry reads, by service or by the session page's domain, so a logged-out reading flags an unflagged row",
+    test("reads its page whatever the row's entry reads, by service or by the session page's address, so a logged-out reading flags an unflagged row",
       async () => {
 
         requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
 
         await runFor(6);
 
-        assert.equal(getDomainAuthState(ROW.stateKey)?.status, "verified", "a row with no entry was read and confirmed");
+        assert.equal(getSignInState(ROW_SUBJECT)?.status, "verified", "a row with no entry was read and confirmed");
 
         requestLoginCheck({ service: null, url: CHANNEL_URL }, readingOf(SIGNED_OUT));
 
         await runFor(6);
 
-        assert.equal(getDomainAuthState(ROW.stateKey)?.status, "needsLogin", "a verified row reached by its state key was read and flagged as needing login");
+        assert.equal(getSignInState(ROW_SUBJECT)?.status, "needsLogin", "a verified row reached by its channel's address was read and flagged as needing login");
         assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed", "checking", "loggedOut" ], "each check told its observer");
         assert.equal(acquisitions, 2, "and each opened its page");
       });
@@ -2022,37 +2085,37 @@ describe("requestLoginCheck - a site's login check", () => {
 
       const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, readingOf(UNDECIDED));
 
       await runFor(16);
 
-      assert.equal(getDomainAuthState(ROW.stateKey), null, "the person's close cleared the flag");
-      assert.deepEqual(emitted(), [[ ROW.stateKey, "failed" ]], "with one event");
+      assert.equal(getSignInState(ROW_SUBJECT), null, "the person's close cleared the flag");
+      assert.deepEqual(emitted(), [[ ROW_SUBJECT, "failed" ]], "with one event");
       assert.ok(info.mock.calls.some((call) => format(...call.arguments) === "PrismCast could not confirm the Disney+ login after the login window closed."),
         "and the unconfirmed line is logged");
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestAutomaticLoginCheck(ROW, readingOf(UNDECIDED));
 
       await runFor(16);
 
-      assert.equal(getDomainAuthState(ROW.stateKey)?.status, "needsLogin", "an automatic check's reading left the flag standing");
+      assert.equal(getSignInState(ROW_SUBJECT)?.status, "needsLogin", "an automatic check's reading left the flag standing");
       assert.deepEqual(events, [], "writing nothing");
 
       // A flag raised again during a person's reading, by a later page asking for a code, stands rather than being cleared.
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, readingOf(UNDECIDED));
 
       await runFor(1);
 
       storeClock.advance(1000);
-      markDomainAuthRequired(ROW.stateKey, "oneTimeCode");
+      markSignInNeedsLogin(ROW_SUBJECT, "oneTimeCode");
       events = [];
 
       await runFor(15);
 
-      assert.deepEqual(getDomainAuthState(ROW.stateKey), { ask: "oneTimeCode", status: "needsLogin", timestamp: BASE_TIME_MS + 1000 }, "the flag raised again stands");
+      assert.deepEqual(getSignInState(ROW_SUBJECT), { ask: "oneTimeCode", status: "needsLogin", timestamp: BASE_TIME_MS + 1000 }, "the flag raised again stands");
       assert.deepEqual(events, [], "with nothing written over it");
       assert.equal(clock.pending, 0, "nothing the readings armed outlives them");
     });
@@ -2213,7 +2276,7 @@ describe("requestLoginCheck - a site's login check", () => {
       const pages = [ older, makeSitePage([SIGNED_OUT]) ];
       const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage([SIGNED_OUT]));
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, deps);
 
       await runFor(2);
@@ -2224,9 +2287,9 @@ describe("requestLoginCheck - a site's login check", () => {
 
       assert.equal(olderClosed, true, "the newer request's abort closed the older reading's page");
       assert.deepEqual(statesOf(personChecks), [ "checking", "checking", "loggedOut" ], "the older check told Checking and nothing more");
-      assert.equal(getDomainAuthState(ROW.stateKey)?.status, "needsLogin", "the newer reading found the row logged out");
-      assert.deepEqual(emitted(), [[ ROW.stateKey, "needsLogin" ]], "and the older wrote nothing");
-      assert.equal(hasSiteReading(ROW.stateKey), false, "the newer reading dropped its controller at its end");
+      assert.equal(getSignInState(ROW_SUBJECT)?.status, "needsLogin", "the newer reading found the row logged out");
+      assert.deepEqual(emitted(), [[ ROW_SUBJECT, "needsLogin" ]], "and the older wrote nothing");
+      assert.equal(hasSiteReading(ROW.id), false, "the newer reading dropped its controller at its end");
     });
 
     test("answers nothing once a graceful shutdown has begun, and the shutdown's stop ends a reading and a wait", async () => {
@@ -2235,7 +2298,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
       const deps = readingOf(SIGNED_IN, { isGracefulShutdown: (): boolean => shuttingDown });
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       requestLoginCheck(BY_SERVICE, deps);
 
       await runFor(1);
@@ -2244,9 +2307,9 @@ describe("requestLoginCheck - a site's login check", () => {
 
       await runFor(5);
 
-      assert.equal(getDomainAuthState(ROW.stateKey)?.status, "needsLogin", "a reading that confirmed once the shutdown began wrote nothing");
+      assert.equal(getSignInState(ROW_SUBJECT)?.status, "needsLogin", "a reading that confirmed once the shutdown began wrote nothing");
       assert.deepEqual(statesOf(personChecks), ["checking"], "and answered nothing");
-      assert.equal(hasSiteReading(ROW.stateKey), false, "while still dropping its reading");
+      assert.equal(hasSiteReading(ROW.id), false, "while still dropping its reading");
 
       shuttingDown = false;
       pageEvents = [];
@@ -2256,7 +2319,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
       stopPrecaching();
 
-      assert.equal(hasSiteReading(ROW.stateKey), false, "the stop drops the reading in its own turn");
+      assert.equal(hasSiteReading(ROW.id), false, "the stop drops the reading in its own turn");
 
       await settle(10);
 
@@ -2288,32 +2351,32 @@ describe("requestLoginCheck - a site's login check", () => {
 
       const cases: [ string, Partial<PrecachingDeps> ][] = [
 
-        [ "a stream holding a page on the state key", { getAllStreams: (): StreamRegistryEntry[] => [streamOn(CHANNEL_URL)] } ],
+        [ "a stream holding a page on the record's domain", { getAllStreams: (): StreamRegistryEntry[] => [streamOn(CHANNEL_URL)] } ],
         [ "no browser connected", { isBrowserConnected: (): boolean => false } ],
         [ "an impaired browser", { getCaptureImpairment: (): CaptureImpairment => IMPAIRED } ],
-        [ "no channel listed on the state key", { readListedDomainChannels: (): Listing => new Map([[ SITE, SITE_CHANNEL ]]) } ],
-        [ "a listed state key whose sources resolve to no channel", { readListedDomainChannels: (): Listing => new Map([[ ROW.stateKey, null ]]) } ]
+        [ "no channel listed for the record", { readListedSubjectChannels: (): Listing => listingOf({ sites: [[ SITE, SITE_CHANNEL ]] }) } ],
+        [ "a listed record whose sources resolve to no channel", { readListedSubjectChannels: (): Listing => listingOf({ signIns: [[ ROW.id, null ]] }) } ]
       ];
 
       for(const [ name, overrides ] of cases) {
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         personChecks = [];
         requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN, overrides));
 
         assert.deepEqual(personChecks, [{ service: ROW.id, state: "unconfirmed" }], name + ": the observer heard the verdict alone, in the request's turn");
-        assert.equal(getDomainAuthState(ROW.stateKey), null, name + ": the person's close cleared the flag");
-        assert.equal(hasSiteReading(ROW.stateKey), false, name + ": and the reading is dropped");
+        assert.equal(getSignInState(ROW_SUBJECT), null, name + ": the person's close cleared the flag");
+        assert.equal(hasSiteReading(ROW.id), false, name + ": and the reading is dropped");
       }
 
       await startLogin();
 
-      flag(ROW.stateKey);
+      flag(ROW_SUBJECT);
       personChecks = [];
       requestLoginCheck(BY_SERVICE, readingOf(SIGNED_IN));
 
       assert.deepEqual(personChecks, [{ service: ROW.id, state: "unconfirmed" }], "a login on screen: the observer heard the verdict alone, in the request's turn");
-      assert.equal(getDomainAuthState(ROW.stateKey), null, "a login on screen: the person's close cleared the flag");
+      assert.equal(getSignInState(ROW_SUBJECT), null, "a login on screen: the person's close cleared the flag");
 
       await runFor(6);
 
@@ -2337,7 +2400,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
         [ "the browser lost", async (): Promise<void> => { connected = false; }, [ "checking", "unconfirmed" ] ],
         [ "the browser impaired", async (): Promise<void> => { impairment = IMPAIRED; }, [ "checking", "unconfirmed" ] ],
-        [ "a stream begun on the state key", async (): Promise<void> => { streams = [streamOn(CHANNEL_URL)]; }, [ "checking", "unconfirmed" ] ],
+        [ "a stream begun on the record's domain", async (): Promise<void> => { streams = [streamOn(CHANNEL_URL)]; }, [ "checking", "unconfirmed" ] ],
         [ "a login started", startLogin, [ "checking", "unconfirmed" ] ],
         [ "a graceful shutdown begun", async (): Promise<void> => { shuttingDown = true; }, ["checking"] ]
       ];
@@ -2421,11 +2484,14 @@ describe("requestLoginCheck - a site's login check", () => {
       // Counts the pages the row's dependencies opened.
       const opened = (): number => pageEvents.filter((event) => event === "open").length;
 
+      // The pass's settle delay after its arm, mirroring the module-private PRECACHE_DELAY in precaching.ts.
+      const PASS_DELAY_MS = 5000;
+
       test("an arm reads a flagged row once, a settle delay out, and a signed-out page marks it again with one needs-login event and the line", async (t) => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(4);
@@ -2435,7 +2501,7 @@ describe("requestLoginCheck - a site's login check", () => {
         await runFor(12);
 
         assert.deepEqual(pageEvents, [ "open", "goto:" + CHANNEL_URL, "close" ], "one page, loading the listed channel's address");
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "needsLogin" ]], "the signed-out page marks the row again with one event");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "needsLogin" ]], "the signed-out page marks the row again with one event");
         assert.deepEqual(info.mock.calls.map((call) => format(...call.arguments)), [format(LOGGED_OUT, "Disney+", "Disney+", "Disney+")], "and logs the line whole");
         assert.deepEqual([ personChecks, automaticChecks ], [ [], [] ], "telling neither observer");
         assert.equal(clock.pending, 0, "nothing the pass armed outlives it");
@@ -2445,12 +2511,12 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_IN));
 
         await runFor(16);
 
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "success" ]], "the signed-in page marks the row verified");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "success" ]], "the signed-in page marks the row verified");
         assert.deepEqual(info.mock.calls.map((call) => format(...call.arguments)), [format(CONFIRMED, "Disney+")], "and logs the line whole");
       });
 
@@ -2458,18 +2524,18 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
-        assert.equal(await recordLoginAttempt(ROW.stateKey), true, "precondition: the attempt record landed");
+        assert.equal(await recordLoginAttempt(ROW), true, "precondition: the attempt record landed");
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(UNDECIDED));
 
         await runFor(24);
 
         assert.equal(opened(), 1, "precondition: the pass read the row's page");
         assert.deepEqual(emitted(), [], "the undecided page writes nothing");
-        assert.equal(getDomainAuthState(ROW.stateKey)?.status, "needsLogin", "and the flag stands");
+        assert.equal(getSignInState(ROW_SUBJECT)?.status, "needsLogin", "and the flag stands");
         assert.deepEqual([ personChecks, automaticChecks ], [ [], [] ], "telling neither observer");
-        assert.equal(await recordLoginAttempt(ROW.stateKey), false, "and the attempt record stands");
+        assert.equal(await recordLoginAttempt(ROW), false, "and the attempt record stands");
         assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === UNDECIDED_LINE).map((call) => call.arguments), [[ "precache", UNDECIDED_LINE,
           "Disney+" ]], "the undecided line, once, at debug under precache");
       });
@@ -2478,23 +2544,23 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
         const hulu = { name: "Case Hulu", url: "https://www.hulu.com/live" } as ResolvedChannel;
-        const listing: Listing = new Map([ [ ROW.stateKey, CHANNEL ], [ "hulu.com", hulu ], [ SITE, SITE_CHANNEL ] ]);
-        const deps = readingOf(SIGNED_OUT, { readListedDomainChannels: (): Listing => listing });
+        const listing = listingOf({ signIns: [ [ ROW.id, CHANNEL ], [ "hulu", hulu ] ], sites: [[ SITE, SITE_CHANNEL ]] });
+        const deps = readingOf(SIGNED_OUT, { readListedSubjectChannels: (): Listing => listing });
         const original = getServiceOrder();
         const cases: [ string, () => void, () => void ][] = [
 
           [ "an unflagged row", (): void => { /* Nothing is flagged. */ }, (): void => { /* Nothing to clear. */ } ],
-          [ "a flag with an ask", (): void => markDomainAuthRequired(ROW.stateKey, "zipCode"), (): void => clearDomainAuthRequirement(ROW.stateKey) ],
-          [ "a site no record holds", (): void => flag(), (): void => clearDomainAuthRequirement(SITE) ],
-          [ "a provider's record", (): void => flag("hulu.com"), (): void => clearDomainAuthRequirement("hulu.com") ],
+          [ "a flag with an ask", (): void => markSignInNeedsLogin(ROW_SUBJECT, "zipCode"), (): void => clearSignInNeedsLogin(ROW_SUBJECT) ],
+          [ "a site no record holds", (): void => flag(), (): void => clearSignInNeedsLogin(SITE_SUBJECT) ],
+          [ "a provider's record", (): void => flag({ id: "hulu", kind: "signIn" }), (): void => clearSignInNeedsLogin({ id: "hulu", kind: "signIn" }) ],
           [ "a row not in use", (): void => {
 
-            flag(ROW.stateKey);
+            flag(ROW_SUBJECT);
             setServiceOrder(["hulu"]);
           }, (): void => {
 
             setServiceOrder(original);
-            clearDomainAuthRequirement(ROW.stateKey);
+            clearSignInNeedsLogin(ROW_SUBJECT);
           } ]
         ];
 
@@ -2524,14 +2590,14 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
 
         const blocked = "a login, a stream on it or the browser holds its page back";
         const cases: [ string, Partial<PrecachingDeps>, string ][] = [
 
           [ "a stream on the key", { getAllStreams: (): StreamRegistryEntry[] => [streamOn(CHANNEL_URL)] }, blocked ],
           [ "no browser", { isBrowserConnected: (): boolean => false }, blocked ],
-          [ "no listed channel", { readListedDomainChannels: (): Listing => new Map() }, "no listed channel has a source on it" ]
+          [ "no listed channel", { readListedSubjectChannels: (): Listing => listingOf({}) }, "no listed channel has a source on it" ]
         ];
 
         for(const [ name, overrides, reason ] of cases) {
@@ -2567,7 +2633,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(3);
@@ -2584,7 +2650,7 @@ describe("requestLoginCheck - a site's login check", () => {
         assert.equal(info.mock.callCount(), 1, "and logged its line once");
 
         pageEvents = [];
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(2);
@@ -2607,7 +2673,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
         assert.deepEqual(emitted(), [], "a stop mid-read writes nothing");
         assert.equal(info.mock.callCount(), 1, "and logs no line");
-        assert.equal(hasSiteReading(ROW.stateKey), false, "its reading is dropped");
+        assert.equal(hasSiteReading(ROW.id), false, "its reading is dropped");
         assert.equal(clock.pending, 0, "and nothing the pass armed outlives the stop");
       });
 
@@ -2617,7 +2683,7 @@ describe("requestLoginCheck - a site's login check", () => {
         const pages = [ makeSitePage([UNDECIDED]), makeSitePage([SIGNED_IN]) ];
         const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage(["fails"]));
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(7);
@@ -2629,7 +2695,7 @@ describe("requestLoginCheck - a site's login check", () => {
         await runFor(12);
 
         assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "the person's check answered itself");
-        assert.equal(getDomainAuthState(ROW.stateKey)?.status, "verified", "and confirmed the login");
+        assert.equal(getSignInState(ROW_SUBJECT)?.status, "verified", "and confirmed the login");
         assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === UNDECIDED_LINE).length, 0, "and the pass's ended reading answered nothing");
       });
 
@@ -2637,20 +2703,20 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(7);
 
         assert.equal(opened(), 1, "precondition: the pass is mid-read");
 
-        clearDomainAuthRequirement(ROW.stateKey);
+        clearSignInNeedsLogin(ROW_SUBJECT);
         events = [];
 
         await runFor(12);
 
         assert.deepEqual(emitted(), [], "the reading writes nothing over the dismissal");
-        assert.equal(getDomainAuthState(ROW.stateKey), null, "the dismissed row stays unknown");
+        assert.equal(getSignInState(ROW_SUBJECT), null, "the dismissed row stays unknown");
         assert.equal(info.mock.callCount(), 0, "and the pass logs no line");
       });
 
@@ -2659,21 +2725,21 @@ describe("requestLoginCheck - a site's login check", () => {
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(UNDECIDED));
 
         await runFor(7);
 
-        assert.equal(hasSiteReading(ROW.stateKey), true, "precondition: the earlier pass's reading is in flight");
+        assert.equal(hasSiteReading(ROW.id), true, "precondition: the earlier pass's reading is in flight");
 
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
-        assert.equal(hasSiteReading(ROW.stateKey), false, "the arm frees the key at once");
+        assert.equal(hasSiteReading(ROW.id), false, "the arm frees the key at once");
 
         await runFor(24);
 
         assert.equal(opened(), 2, "one page for each pass");
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "needsLogin" ]], "the new pass's signed-out page marks the row once");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "needsLogin" ]], "the new pass's signed-out page marks the row once");
         assert.equal(info.mock.callCount(), 1, "with its one line");
         assert.deepEqual(skipsOf(debug), [], "the new pass met no reading in its way");
         assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === UNDECIDED_LINE).length, 0, "and the ended reading answered nothing");
@@ -2683,8 +2749,8 @@ describe("requestLoginCheck - a site's login check", () => {
 
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-        flag(ROW.stateKey);
-        flag(PARAMOUNT.stateKey);
+        flag(ROW_SUBJECT);
+        flag(PARAMOUNT_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(7);
@@ -2697,15 +2763,15 @@ describe("requestLoginCheck - a site's login check", () => {
 
         assert.deepEqual(pageEvents.filter((event) => event.startsWith("goto:")), [ "goto:" + CHANNEL_URL, "goto:" + CHANNEL_URL, "goto:" + PARAMOUNT_LIVE_URL ],
           "the earlier pass opens no further page, and the new pass opens each row's page once");
-        assert.deepEqual(emitted(), [ [ ROW.stateKey, "needsLogin" ], [ PARAMOUNT.stateKey, "needsLogin" ] ], "the new pass alone writes, once for each row");
+        assert.deepEqual(emitted(), [ [ ROW_SUBJECT, "needsLogin" ], [ PARAMOUNT_SUBJECT, "needsLogin" ] ], "the new pass alone writes, once for each row");
         assert.deepEqual(info.mock.calls.map((call) => format(...call.arguments)), [ format(LOGGED_OUT, "Disney+", "Disney+", "Disney+"),
           format(LOGGED_OUT, "Paramount+", "Paramount+", "Paramount+") ], "and logs each row's line once");
       });
 
       test("stopPrecaching during a reading leaves the later rows unread", async () => {
 
-        flag(ROW.stateKey);
-        flag(PARAMOUNT.stateKey);
+        flag(ROW_SUBJECT);
+        flag(PARAMOUNT_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT));
 
         await runFor(7);
@@ -2728,13 +2794,13 @@ describe("requestLoginCheck - a site's login check", () => {
         // The shutdown begins once the first row's line is logged, after its answer read the shutdown, so the pass's next turn is the first to meet it.
         const deps = readingOf(SIGNED_OUT, { isGracefulShutdown: (): boolean => info.mock.callCount() > 0 });
 
-        flag(ROW.stateKey);
-        flag(PARAMOUNT.stateKey);
+        flag(ROW_SUBJECT);
+        flag(PARAMOUNT_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(24);
 
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "needsLogin" ]], "precondition: the first row answered before the shutdown began");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "needsLogin" ]], "precondition: the first row answered before the shutdown began");
         assert.deepEqual(pageEvents.filter((event) => event.startsWith("goto:")), ["goto:" + CHANNEL_URL], "the second row's page never opens");
       });
 
@@ -2743,7 +2809,7 @@ describe("requestLoginCheck - a site's login check", () => {
         const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
         let shuttingDown = false;
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(readingOf(SIGNED_OUT, { isGracefulShutdown: (): boolean => shuttingDown }));
 
         await runFor(7);
@@ -2769,7 +2835,7 @@ describe("requestLoginCheck - a site's login check", () => {
         const pages = [opening.promise];
         const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage([SIGNED_IN]));
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(6);
@@ -2781,37 +2847,59 @@ describe("requestLoginCheck - a site's login check", () => {
 
         await runFor(12);
 
-        assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "precondition: the check took the state key and answered itself");
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "success" ]], "the check's write alone lands");
+        assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ],
+          "precondition: the check took the reading's place under the record's id and answered itself");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "success" ]], "the check's write alone lands");
         assert.deepEqual(info.mock.calls.filter((call) => [ CONFIRMED, LOGGED_OUT ].some((line) => call.arguments[0] === line)), [], "the pass logs no line");
         assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === UNDECIDED_LINE), [], "not even at debug");
       });
 
-      test("the pass stands aside for another record's reading on its state key, which stays that record's", async (t) => {
+      test("the pass stands aside for another reading in flight under the row's own id, which stays that reading's", async (t) => {
 
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
-        // A second record filed under the row's state key, whose automatic check reads an undecided page to its ceiling, so its reading holds the key, and its
-        // page its own id, when the pass fires.
-        const other: SignIn = { ...ROW, id: "case-other-disneyplus", name: "Case Other" };
-        const deps = readingOf(UNDECIDED);
+        /* The row fires the pass while a reading's page has closed and its window sync is pending: a person's check of the row reads the row's page and closes
+         * it, and the window sync the page helper runs after the page's release is held, so the check's reading stands under the row's id with no page of the
+         * record held until the sync ends and the reading answers. The sync is held by its condition, the call made once no page of the record is held, and the
+         * row awaits that call. What the pass's turn meets is read at its fire and asserted once the row has run to its end, so a row that fails leaves no held
+         * sync to the next.
+         */
+        const synced = Promise.withResolvers<undefined>();
+        const gate = Promise.withResolvers<undefined>();
+        const deps = readingOf(SIGNED_IN, { syncWindowVisibility: async (): Promise<void> => {
 
-        flag(ROW.stateKey);
+          if(!isBackgroundPageHeld(ROW.id)) {
+
+            synced.resolve(undefined);
+            await gate.promise;
+          }
+        } });
+
+        flag(ROW_SUBJECT);
+        requestLoginCheck(BY_SERVICE, deps);
+
+        // The reading's waits run on the scheduler's clock, so the row runs the clock across the reading, which comes to rest at the held sync, and then awaits
+        // the sync's call.
+        await runFor(8);
+        await synced.promise;
+
+        const heldAtFire = isBackgroundPageHeld(ROW.id);
+        const readingAtFire = hasSiteReading(ROW.id);
+
         armFlaggedRowReading(deps);
-        requestAutomaticLoginCheck(other, deps);
+        clock.advance(PASS_DELAY_MS);
 
-        await runFor(4);
+        const skipsAtFire = skipsOf(debug);
 
-        assert.equal(isBackgroundPageHeld(ROW.id), false, "precondition: the row's own id holds no page before the pass fires");
-
-        await runFor(4);
-
-        assert.equal(opened(), 1, "the other record's page alone opened");
-        assert.deepEqual(skipsOf(debug), ["another page of it is open"], "and the pass logged its skip");
+        gate.resolve(undefined);
 
         await runFor(12);
 
-        assert.deepEqual(statesOf(automaticChecks), [ "checking", "unconfirmed" ], "the other reading stayed its key's and answered");
+        assert.equal(heldAtFire, false, "precondition: no page of the record was held as the pass fired");
+        assert.equal(readingAtFire, true, "precondition: the check's reading stood under the row's id");
+        assert.deepEqual(skipsAtFire, ["another page of it is open"], "the pass stood aside for the reading in flight");
+        assert.equal(opened(), 1, "the check's page alone opened");
+        assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "and the check's reading stayed its own and answered");
       });
 
       test("an arm after a check took over the pass's reading, before that reading returns, leaves the check its key, and the check answers confirmed", async () => {
@@ -2822,7 +2910,7 @@ describe("requestLoginCheck - a site's login check", () => {
         const pages = [opening.promise];
         const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage([SIGNED_IN]));
 
-        flag(ROW.stateKey);
+        flag(ROW_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(6);
@@ -2832,7 +2920,7 @@ describe("requestLoginCheck - a site's login check", () => {
         requestLoginCheck(BY_SERVICE, deps);
         armFlaggedRowReading(deps);
 
-        const keyAfterArm = hasSiteReading(ROW.stateKey);
+        const keyAfterArm = hasSiteReading(ROW.id);
 
         opening.resolve(makeSitePage([SIGNED_OUT]));
 
@@ -2840,7 +2928,7 @@ describe("requestLoginCheck - a site's login check", () => {
 
         assert.equal(keyAfterArm, true, "the arm left the check's key standing");
         assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "and the check answers confirmed");
-        assert.deepEqual(emitted(), [[ ROW.stateKey, "success" ]], "with one success event");
+        assert.deepEqual(emitted(), [[ ROW_SUBJECT, "success" ]], "with one success event");
       });
 
       test("an ended pass whose page close outlasts the next pass's fire leaves the later pass its slot, so a third arm ends it", async (t) => {
@@ -2857,8 +2945,8 @@ describe("requestLoginCheck - a site's login check", () => {
         } })];
         const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage([SIGNED_OUT]));
 
-        flag(ROW.stateKey);
-        flag(PARAMOUNT.stateKey);
+        flag(ROW_SUBJECT);
+        flag(PARAMOUNT_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(7);
@@ -2870,7 +2958,7 @@ describe("requestLoginCheck - a site's login check", () => {
         await runFor(7);
 
         const firstRowHeld = isBackgroundPageHeld(ROW.id);
-        const otherRowRead = hasSiteReading(PARAMOUNT.stateKey);
+        const otherRowRead = hasSiteReading(PARAMOUNT.id);
 
         closing.resolve(undefined);
 
@@ -2878,14 +2966,14 @@ describe("requestLoginCheck - a site's login check", () => {
 
         armFlaggedRowReading(deps);
 
-        const otherKeyAfterArm = hasSiteReading(PARAMOUNT.stateKey);
+        const otherKeyAfterArm = hasSiteReading(PARAMOUNT.id);
 
         await runFor(30);
 
         assert.equal(firstRowHeld, true, "precondition: the ended pass's page still held the first row's id past the second pass's fire");
         assert.equal(otherRowRead, true, "precondition: and the second pass was reading the other row");
         assert.equal(otherKeyAfterArm, false, "the third arm ended the second pass, freeing its reading's key at once");
-        assert.deepEqual(emitted(), [ [ ROW.stateKey, "needsLogin" ], [ PARAMOUNT.stateKey, "needsLogin" ] ], "the third pass alone writes, once for each row");
+        assert.deepEqual(emitted(), [ [ ROW_SUBJECT, "needsLogin" ], [ PARAMOUNT_SUBJECT, "needsLogin" ] ], "the third pass alone writes, once for each row");
         assert.deepEqual(info.mock.calls.map((call) => format(...call.arguments)), [ format(LOGGED_OUT, "Disney+", "Disney+", "Disney+"),
           format(LOGGED_OUT, "Paramount+", "Paramount+", "Paramount+") ], "and logs each row's line once");
       });
@@ -2897,8 +2985,8 @@ describe("requestLoginCheck - a site's login check", () => {
         const pages = [makeSitePage([UNDECIDED])];
         const deps = makeRowDeps(async (): Promise<Page> => pages.shift() ?? makeSitePage([SIGNED_IN]));
 
-        flag(ROW.stateKey);
-        flag(PARAMOUNT.stateKey);
+        flag(ROW_SUBJECT);
+        flag(PARAMOUNT_SUBJECT);
         armFlaggedRowReading(deps);
 
         await runFor(7);
@@ -2913,7 +3001,9 @@ describe("requestLoginCheck - a site's login check", () => {
 
         assert.equal(gotos.filter((event) => event === "goto:" + PARAMOUNT_LIVE_URL).length, 1, "the pass opens the second row's page");
         assert.deepEqual(statesOf(personChecks), [ "checking", "confirmed" ], "the check answers");
-        assert.deepEqual(emitted().toSorted(), [ [ PARAMOUNT.stateKey, "success" ], [ ROW.stateKey, "success" ] ].toSorted(), "and each reading writes its own row");
+
+        // The readings answer in whichever order their pages do, so the events compare as sets, which no order decides and whose size still counts a repeat.
+        assert.deepEqual(new Set(emitted()), new Set([ [ PARAMOUNT_SUBJECT, "success" ], [ ROW_SUBJECT, "success" ] ]), "and each reading writes its own row");
       });
     });
   });

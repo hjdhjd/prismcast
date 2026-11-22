@@ -15,8 +15,8 @@
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { getPresetViewportFor, getSmallestPresetViewport } from "./presets.ts";
 import type { StreamSettings } from "./streamSettings.ts";
-import { getAuthDomainForChannel } from "./services.ts";
 import { getLearnedSize } from "./health.ts";
+import { getSourceDomain } from "./services.ts";
 import { sameSize } from "../types/index.ts";
 
 /**
@@ -61,7 +61,7 @@ export interface CaptureSurfaceOptions {
   // Whether every capture stays at the preset's dimensions, whatever the source delivers.
   readonly captureAtPreset: boolean;
 
-  // The auth domain the source resolves to, or null when there is none. A learned size is held to the domain it was learned on.
+  // The source's domain, or null when there is none. A learned size is held to the domain it was learned on.
   readonly domain: Nullable<string>;
 
   // The quality preset's dimensions, the largest surface a capture renders at.
@@ -143,7 +143,7 @@ export function resolveCaptureSurface({ captureAtPreset, domain, preset, sourceK
 
 /**
  * Decides the surface a stream's capture renders at from the stream's settings and the source it tunes: the capture-surface decision over the settings' preset
- * and capture-at-preset setting, the source, and the auth domain getAuthDomainForChannel derives from the source's own URL, so the learned size is read under the
+ * and capture-at-preset setting, the source, and the source's domain getSourceDomain derives from its own URL, so the learned size is read under the
  * domain the source resolves to at this call, whatever position the source holds in its channel's order. Every caller deciding a surface from a stream's settings
  * takes this composition rather than assembling the inputs itself, so the surface a stream captures at and any preroll variant sized for its source come from one
  * decision. An ad-hoc stream has no source key and so no domain, and captures at the preset.
@@ -157,7 +157,7 @@ export function resolveChannelCaptureSurface({ settings, sourceKey }: { settings
   return resolveCaptureSurface({
 
     captureAtPreset: settings.captureAtPreset,
-    domain: (sourceKey !== null) ? getAuthDomainForChannel(sourceKey) : null,
+    domain: (sourceKey !== null) ? getSourceDomain(sourceKey) : null,
     preset: getPresetViewportFor(settings.qualityPreset),
     sourceKey
   });

@@ -106,7 +106,7 @@ describe("health state persistence load gate", () => {
 
       const channelKey = "boot-guard-armed-" + String(Math.random());
 
-      markSourcePlayed(channelKey, { channel: { url: "https://armed.test/live" }, domain: "armed.test", source: channelKey });
+      markSourcePlayed(channelKey, { channel: { url: "https://armed.test/live" }, domain: "armed.test", source: channelKey }, { domain: "armed.test", kind: "site" });
 
       await flushHealthStateNow();
 
@@ -141,10 +141,10 @@ describe("health state persistence load gate", () => {
       await loadHealthState(null);
       await flushHealthStateNow();
 
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { domains: Record<string, unknown>; sources: Record<string, unknown> };
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { sites: Record<string, unknown>; sources: Record<string, unknown> };
 
       assert.deepEqual(written.sources, {}, "the expired channel record's result was shed from disk");
-      assert.deepEqual(written.domains, {}, "the expired domain entry was shed from disk");
+      assert.deepEqual(written.sites, {}, "the expired site's state was shed from disk");
     });
   });
 });

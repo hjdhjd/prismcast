@@ -5,8 +5,8 @@
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
-import { capitalize, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatProseDuration, formatResolution,
-  formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
+import { capitalize, domainOfHostname, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatProseDuration,
+  formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -353,6 +353,32 @@ describe("extractDomain", () => {
     // Parity: URL.hostname returns an IPv6 literal bracketed and with no dots, so the part-count rule already returned it unchanged. This row asserts the isIP
     // check did not disturb that.
     assert.equal(extractDomain("http://[2001:db8::1]:5589/hls/nbc/stream.m3u8"), "[2001:db8::1]");
+  });
+});
+
+describe("domainOfHostname", () => {
+
+  /* A caller that has parsed an address reads its domain from the hostname, so each case hands the rule a hostname as URL.hostname reads one and holds its answer
+   * to the domain written out: a deep host its last two portions, a host of two portions or one as it stands, and an IP literal whole, the dotted-quad form and
+   * the bracketed IPv6 form alike.
+   */
+  test("answers a hostname's last two portions, a host of two portions or fewer as it stands, and an IP literal whole", () => {
+
+    const cases: readonly (readonly [ string, string ])[] = [
+
+      [ "watch.foodnetwork.com", "foodnetwork.com" ],
+      [ "a.b.c.d.example.com", "example.com" ],
+      [ "hulu.com", "hulu.com" ],
+      [ "localhost", "localhost" ],
+      [ "10.0.1.50", "10.0.1.50" ],
+      [ "192.168.1.1", "192.168.1.1" ],
+      [ "[2001:db8::1]", "[2001:db8::1]" ]
+    ];
+
+    for(const [ hostname, domain ] of cases) {
+
+      assert.equal(domainOfHostname(hostname), domain, hostname + " answers " + domain);
+    }
   });
 });
 

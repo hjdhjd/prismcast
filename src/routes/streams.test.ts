@@ -22,7 +22,7 @@ import { closeServer } from "../testing.helpers.ts";
 import { emitChannelUpdate } from "../streaming/statusEmitter.ts";
 import express from "express";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
-import { markDomainAuthRequired } from "../config/health.ts";
+import { markSignInNeedsLogin } from "../config/health.ts";
 import { setupStreamsEndpoint } from "./streams.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -334,7 +334,7 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
 
     try {
 
-      markDomainAuthRequired("verizon.com");
+      markSignInNeedsLogin({ id: "fios", kind: "signIn" });
 
       const route = findStreamsStatusHandler();
       const { req, res, triggerReqEvent, write } = makeReqRes();

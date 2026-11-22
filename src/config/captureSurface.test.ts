@@ -20,7 +20,7 @@
  */
 import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "./services.ts";
+import { buildServiceGroups, getChannelSources, getFirstSource, getSourceDomain, setChannelSources } from "./services.ts";
 import { deliversBelowFloor, fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
 import { CONFIG } from "./index.ts";
 import type { Nullable } from "../types/index.ts";
@@ -270,15 +270,15 @@ describe("resolveChannelCaptureSurface", () => {
   });
 
   /**
-   * Returns the auth domain a source resolves to, asserting it resolves to one.
+   * Returns the source's domain, asserting it resolves to one.
    * @param sourceKey - The source's key. Defaults to the rows' source.
    * @returns The domain.
    */
   function sourceDomain(sourceKey = SOURCE_KEY): string {
 
-    const domain = getAuthDomainForChannel(sourceKey);
+    const domain = getSourceDomain(sourceKey);
 
-    assert.ok(domain, "precondition: the source resolves to an auth domain");
+    assert.ok(domain, "precondition: the source resolves to a domain");
 
     return domain;
   }
@@ -344,8 +344,8 @@ describe("resolveChannelCaptureSurface", () => {
 
       setChannelSources({ abc: { first: ["abc-hulu"] } });
 
-      assert.equal(resolveChannelAuthDomain("abc"), "hulu.com", "precondition: the selection resolves abc to the Hulu variant's domain");
-      assert.equal(getAuthDomainForChannel("abc"), "abc.com", "precondition: and the canonical key's own domain is another");
+      assert.equal(getSourceDomain(getFirstSource("abc")), "hulu.com", "precondition: the selection resolves abc to the Hulu variant's domain");
+      assert.equal(getSourceDomain("abc"), "abc.com", "precondition: and the canonical key's own domain is another");
 
       recordDeliveredSize("abc", "abc.com", PRESET_480);
       recordDeliveredSize("abc-hulu", "hulu.com", { height: 540, width: 960 });
@@ -364,7 +364,7 @@ describe("resolveChannelCaptureSurface", () => {
   test("PARITY: answers what the resolver answers over the inputs assembled in place, for a case at each reason the composition answers", () => {
 
     /* The reference assembles the resolver's inputs the way a caller holding a stream's settings and the source it tunes would: the settings' capture-at-preset
-     * setting and preset dimensions, the source key or null, and the domain read apart, the source's own auth domain. The cases cover each reason the composition can
+     * setting and preset dimensions, the source key or null, and the domain read apart, the source's own domain. The cases cover each reason the composition can
      * answer, so the parity holds on the fitted, the preset, the forced, the filled and the floored branch alike.
      */
     const reference = ({ settings, sourceKey }: { settings: StreamSettings; sourceKey: Nullable<string> }): CaptureSurface => {
@@ -372,7 +372,7 @@ describe("resolveChannelCaptureSurface", () => {
       const inputs: CaptureSurfaceOptions = {
 
         captureAtPreset: settings.captureAtPreset,
-        domain: (sourceKey !== null) ? getAuthDomainForChannel(sourceKey) : null,
+        domain: (sourceKey !== null) ? getSourceDomain(sourceKey) : null,
         preset: getPresetViewportFor(settings.qualityPreset),
         sourceKey
       };

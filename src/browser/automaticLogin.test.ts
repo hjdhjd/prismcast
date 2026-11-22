@@ -22,11 +22,11 @@
  * row holding a frame reads the frame element alone and sends no request.
  */
 import type { AutomaticLoginDeps, LoginPageReading } from "./automaticLogin.ts";
-import type { AutomaticLoginRoute, Nullable, ResolvedChannel, ServiceAsk, SignIn, SignInSteps } from "../types/index.ts";
+import type { AutomaticLoginRoute, Nullable, ServiceAsk, SignIn, SignInSteps, SignInSubject } from "../types/index.ts";
 import type { Browser, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, formatError, getStreamId, runWithStreamContext } from "../utils/index.ts";
-import { LOGIN_ATTEMPT_STOPS, clearDomainAuthRequirement, clearLoginAttempt, endLoginAttempt, endLoginAttemptTooSlow, flushHealthStateNow, getDomainAuthState,
-  getLoginAttemptEnd, getLoginAttemptSlowTries, isHealthStateLoaded, isLoginAttemptStanding, loadHealthState, markDomainAuth, markDomainAuthRequired,
+import { LOGIN_ATTEMPT_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, flushHealthStateNow, getLoginAttemptEnd,
+  getLoginAttemptSlowTries, getSignInState, isHealthStateLoaded, isLoginAttemptStanding, loadHealthState, markSignInNeedsLogin, markSignInVerified,
   recordLoginAttempt } from "../config/health.ts";
 import { LOGIN_TAG_SELECTORS, defaultAutomaticLoginDeps, installAutomaticLoginTrigger, isAutomaticLoginTooSlow, noteAutomaticLoginCheck, readLoginPage,
   requestAutomaticLogin, setAutomaticLoginStopObserver, stopAutomaticLogin, tracksLoginPageRequest } from "./automaticLogin.ts";
@@ -40,9 +40,9 @@ import { defaultPrecachingDeps, heldPageWaitMs, isBackgroundPageHeld, requestAut
   stopPrecaching } from "./precaching.ts";
 import { firstOf, makeFakePage, makePageRequest, requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import { getProviderForSignIn, isSignInInUse } from "./channelSelection.ts";
-import { getSignIn, getSignInsForStateKey } from "../providers/index.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
+import type { ListedSubjectChannels } from "../config/userChannels.ts";
 import { PageWaitError } from "./pageWait.ts";
 import type { PageWaitGiveUp } from "./pageWait.ts";
 import type { SavedLoginAnswer } from "./savedLogin.ts";
@@ -55,6 +55,7 @@ import assert from "node:assert/strict";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { getHealthFilePath } from "../config/paths.ts";
+import { getSignIn } from "../providers/index.ts";
 import { isAutomaticLoginEnabled } from "../config/services.ts";
 import { loadDocument } from "./navigation.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
@@ -97,6 +98,10 @@ const SETTLE_TURNS = 3;
 // The stand-in service: its registrable domain, its sign-in record's id, its guide, its login pages and the page a login lands on.
 const DOMAIN = "stub-login.test";
 const RECORD_ID = "stub-login";
+
+// The stand-in record's sign-in subject, the key its needs-login mark is filed under.
+const RECORD: SignInSubject = { id: RECORD_ID, kind: "signIn" };
+
 const GUIDE_URL = "https://www." + DOMAIN + "/guide";
 const LOGIN_URL = "https://auth." + DOMAIN + "/login";
 const PASSWORD_URL = "https://auth." + DOMAIN + "/password";
@@ -171,14 +176,14 @@ const SIGNED_IN = view(HOME_URL);
 
 /**
  * Builds the stand-in service's sign-in record, a bare record no tuning module names, with a route, or with none for a record that does not offer automatic
- * login. Its start page is the stand-in's guide and its state key that guide's registrable domain, as a provider folder's record declares its own.
+ * login. Its start page is the stand-in's guide and its domain that guide's registrable domain, as a provider folder's record declares its own.
  * @param route - The record's declared route, or undefined for none.
  * @param fields - The record's fields a row declares beyond the route and the marker, on top of them.
  * @returns The record.
  */
 function makeRecord(route?: AutomaticLoginRoute, fields: Partial<SignIn> = {}): SignIn {
 
-  return { id: RECORD_ID, name: "Stub Login", ...((route === undefined) ? {} : { route }), startPage: GUIDE_URL, stateKey: DOMAIN,
+  return { domain: DOMAIN, id: RECORD_ID, name: "Stub Login", ...((route === undefined) ? {} : { route }), startPage: GUIDE_URL,
     wall: { selectors: ["a.sign-in"] }, ...fields };
 }
 
@@ -377,7 +382,7 @@ function makeAttemptPage(): Page {
 }
 
 /**
- * Builds the driver's dependency set around a clock. Each gate reads the mutable state above at call time; the record, the loaded reader and the domain's reads
+ * Builds the driver's dependency set around a clock. Each gate reads the mutable state above at call time; the record, the loaded reader and the record's reads
  * are the real health store's unless a row overrides them; the login page override is the real one, so a row's user mapping moves the page an attempt opens;
  * the guide load records itself and holds as the row says; the click is the real pointer click; and the ask, the check request, the cookie carry and the
  * overlay poll, which polls nothing, record what they were asked. Typed as the production port so the doubles cannot drift.
@@ -408,18 +413,17 @@ function makeDeps(rowClock: TestClock): AutomaticLoginDeps {
 
       return {} as unknown as Browser;
     },
-    getDomainAuthState,
     getLoginAttemptSlowTries,
-    getSignIn: (id: string): SignIn | undefined => ((id === RECORD_ID) ? signIn : undefined),
-    getSignInsForStateKey: (stateKey: string): SignIn[] => {
+    getSignIn: (id: string): SignIn | undefined => {
 
       if(lookupThrows) {
 
         throw new Error("The record lookup failed.");
       }
 
-      return (stateKey === DOMAIN) ? [signIn] : [];
+      return (id === RECORD_ID) ? signIn : undefined;
     },
+    getSignInState,
     isAutomaticLoginEnabled: (tag: string): boolean => enabled.has(tag),
     isBackgroundPageHeld: (id: string): boolean => heldIds.has(id),
     isBrowserConnected: (): boolean => browserConnected,
@@ -431,14 +435,14 @@ function makeDeps(rowClock: TestClock): AutomaticLoginDeps {
     isSignInInUse: (): boolean => !notInUse,
     loadDocument: async (_page, url, options): Promise<void> => {
 
-      // What health.json holds for the domain as the load begins, read from the file itself.
-      const persisted = JSON.parse(readFileSync(getHealthFilePath(), "utf8")) as { loginAttempts?: Record<string, unknown> };
+      // What health.json holds for the record as the load begins, read from the file itself.
+      const persisted = JSON.parse(readFileSync(getHealthFilePath(), "utf8")) as { signIns?: Record<string, { attempt?: unknown }> };
 
-      loads.push({ at: rowClock.now(), options, recordAtLoad: persisted.loginAttempts?.[DOMAIN] ?? null, url });
+      loads.push({ at: rowClock.now(), options, recordAtLoad: persisted.signIns?.[RECORD_ID]?.attempt ?? null, url });
 
       await loadHold();
     },
-    recordLoginAttempt: async (domain: string): Promise<boolean> => recordAnswer ?? recordLoginAttempt(domain),
+    recordLoginAttempt: async (record: SignIn): Promise<boolean> => recordAnswer ?? recordLoginAttempt(record),
     recordSignInVerdict,
     registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
     requestAutomaticLoginCheck: (checked: SignIn): void => { checkRequests.push({ pageClosed: pages.at(-1)?.closedAt !== null, signIn: checked }); },
@@ -475,13 +479,13 @@ async function runFor(ms: number): Promise<void> {
 }
 
 /**
- * Raises a needs-login mark on the domain through the health store, fires the attempt it arms, and waits for the attempt's guide load, which the real record's
+ * Raises a needs-login mark on the record through the health store, fires the attempt it arms, and waits for the attempt's guide load, which the real record's
  * write comes before. Answers the instant the attempt fired.
  * @returns The instant of the fire.
  */
 async function markAndLoad(): Promise<number> {
 
-  markDomainAuthRequired(DOMAIN);
+  markSignInNeedsLogin(RECORD);
 
   await step(ARM_DELAY_MS);
 
@@ -593,8 +597,8 @@ describe("automatic login - the trigger", () => {
 
   test("a needs-login mark through the store arms one attempt the arm delay out, and a repeat mark arms nothing more", () => {
 
-    markDomainAuthRequired(DOMAIN);
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "one attempt stands armed");
     assert.deepEqual(clock.requested, [ARM_DELAY_MS], "the first mark armed it the arm delay out, and the repeat armed nothing");
@@ -604,33 +608,48 @@ describe("automatic login - the trigger", () => {
   test("a mark on a record that offers no automatic login, or whose automatic login is off, arms nothing", () => {
 
     signIn = makeRecord();
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 0, "a record declaring no route is never armed");
 
     signIn = makeRecord("askChrome");
     enabled = new Set<string>();
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 0, "a record whose automatic login is off is never armed");
   });
 
   test("a verified mark, a dismissal and a mark asking for something besides a login arm nothing", () => {
 
-    markDomainAuth(DOMAIN);
+    markSignInVerified(RECORD);
 
     assert.equal(clock.pending, 0, "a verified mark arms nothing");
 
     // The dismissal needs a flag to clear, and the flag's own mark arms an attempt, which the stop takes back before the dismissal lands.
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
     stopAutomaticLogin();
-    clearDomainAuthRequirement(DOMAIN);
+    clearSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 0, "a dismissal arms nothing");
 
-    markDomainAuthRequired(DOMAIN, "zipCode");
+    markSignInNeedsLogin(RECORD, "zipCode");
 
     assert.equal(clock.pending, 0, "a mark from a page asking a person for something besides a login arms nothing");
+  });
+
+  test("a needs-login mark on a site arms nothing, the site on the record's own domain and one spelled as the record's id alike, where the record's mark arms", () => {
+
+    /* A site is a subject no sign-in record holds, so the trigger reads no route from it: neither the site of the domain the record's guide sits on, nor a
+     * dotless host such as a LAN name that happens to be spelled as the record's id, which a key read without its kind would take for the record.
+     */
+    markSignInNeedsLogin({ domain: DOMAIN, kind: "site" });
+    markSignInNeedsLogin({ domain: RECORD_ID, kind: "site" });
+
+    assert.equal(clock.pending, 0, "a site's mark arms nothing");
+
+    markSignInNeedsLogin(RECORD);
+
+    assert.equal(clock.pending, 1, "while the record's mark arms its attempt");
   });
 
   test("a throw from the request is contained with one warning, and the mark returns to the work that raised it", (t) => {
@@ -639,10 +658,10 @@ describe("automatic login - the trigger", () => {
 
     lookupThrows = true;
 
-    assert.doesNotThrow(() => { markDomainAuthRequired(DOMAIN); }, "the mark returns to its caller");
+    assert.doesNotThrow(() => { markSignInNeedsLogin(RECORD); }, "the mark returns to its caller");
     assert.deepEqual(linesOf(warn), [[ "The automatic login trigger failed: %s.", formatError(new Error("The record lookup failed.")) ]],
       "one warning names the throw");
-    assert.equal(getDomainAuthState(DOMAIN)?.status, "needsLogin", "the mark itself stands");
+    assert.equal(getSignInState(RECORD)?.status, "needsLogin", "the mark itself stands");
   });
 
   test("the request and the attempt its arm fires run outside the stream context the request was made in", async () => {
@@ -668,7 +687,7 @@ describe("automatic login - the trigger", () => {
     await runWithStreamContext({ streamId: "tune-login" }, async () => {
 
       requestedIn = getStreamId();
-      requestAutomaticLogin(DOMAIN, rowDeps);
+      requestAutomaticLogin(RECORD_ID, rowDeps);
       clock.advance(ARM_DELAY_MS);
     });
 
@@ -679,7 +698,7 @@ describe("automatic login - the trigger", () => {
 });
 
 /* The driver takes a sign-in record whichever shape declares it: the stand-in is a bare record no tuning module names, and the registry's own rows reach the
- * trigger through its lookup by state key.
+ * trigger through its lookup by id.
  */
 describe("automatic login - the sign-in record", () => {
 
@@ -698,10 +717,10 @@ describe("automatic login - the sign-in record", () => {
     assert.equal(firstOf(checkRequests, "the check request").signIn, signIn, "and the check it asked for is the record itself");
   });
 
-  test("a request on the state key of each row of the sign-in rows table arms one attempt with its automatic login on, since each row declares a route", () => {
+  test("a request on the id of each row of the sign-in rows table arms one attempt with its automatic login on, since each row declares a route", () => {
 
-    // The registry's own lookup, so the trigger meets the rows table's own records on their state keys.
-    const rowDeps: AutomaticLoginDeps = { ...deps, getSignInsForStateKey };
+    // The registry's own lookup, so the trigger meets the rows table's own records by their ids.
+    const rowDeps: AutomaticLoginDeps = { ...deps, getSignIn };
     const rowIds = [ "disneyplus", "paramountplus" ];
 
     enabled = new Set<string>(rowIds);
@@ -713,9 +732,9 @@ describe("automatic login - the sign-in record", () => {
       assert.ok(row, "precondition: the registry holds the row " + id);
       assert.equal(getProviderForSignIn(id), undefined, "precondition: no tuning module names the row " + id);
 
-      requestAutomaticLogin(row.stateKey, rowDeps);
+      requestAutomaticLogin(row.id, rowDeps);
 
-      assert.equal(clock.pending, index + 1, "the request on the row " + id + "'s state key armed one attempt");
+      assert.equal(clock.pending, index + 1, "the request on the row " + id + "'s id armed one attempt");
     }
 
     assert.deepEqual(clock.requested, rowIds.map(() => ARM_DELAY_MS), "each the arm delay out");
@@ -743,9 +762,9 @@ describe("automatic login - the fire's gates", () => {
     { fail: async (): Promise<void> => { notInUse = true; }, name: "a service not in use", reason: "PrismCast does not count it as in use" },
     { fail: async (): Promise<void> => { healthLoaded = false; }, name: "a health store whose load could not read health.json",
       reason: "the health store could not read health.json, so no record of the attempt could land" },
-    { fail: async (): Promise<void> => { markDomainAuthRequired(DOMAIN, "zipCode"); }, name: "a mark asking for something besides a login",
-      reason: "its domain does not read as needing a login a password can finish" },
-    { fail: async (): Promise<void> => { assert.equal(await recordLoginAttempt(DOMAIN), true, "the earlier record landed"); }, name: "a standing record",
+    { fail: async (): Promise<void> => { markSignInNeedsLogin(RECORD, "zipCode"); }, name: "a mark asking for something besides a login",
+      reason: "its sign-in does not read as needing a login a password can finish" },
+    { fail: async (): Promise<void> => { assert.equal(await recordLoginAttempt(signIn), true, "the earlier record landed"); }, name: "a standing record",
       reason: "the record of an earlier attempt stands until a login check confirms a login" },
     { fail: async (): Promise<void> => { approvalOn = false; }, name: "a route asking Chrome on a browser launched without the approval",
       reason: "the running browser was launched without the approval its route needs" },
@@ -759,7 +778,7 @@ describe("automatic login - the fire's gates", () => {
       const { debug } = mockLog(t);
 
       signIn = makeRecord("askChrome");
-      markDomainAuthRequired(DOMAIN);
+      markSignInNeedsLogin(RECORD);
 
       // Every gate from this one on fails, so the line the drop logs names the first of them the fire reads.
       for(const later of dropGates.slice(index)) {
@@ -784,10 +803,10 @@ describe("automatic login - the fire's gates", () => {
 
       const { debug } = mockLog(t);
 
-      assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
-      assert.equal(endLoginAttempt(DOMAIN, stop), true, "precondition: the stop ended the record");
+      assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+      assert.equal(endLoginAttempt(signIn, stop), true, "precondition: the stop ended the record");
 
-      markDomainAuthRequired(DOMAIN);
+      markSignInNeedsLogin(RECORD);
 
       await step(ARM_DELAY_MS);
 
@@ -799,12 +818,12 @@ describe("automatic login - the fire's gates", () => {
 
   test("a fire goes on past a too-slow record, which stands for nothing, and opens the page", async () => {
 
-    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
-    assert.equal(endLoginAttemptTooSlow(DOMAIN, 1), true, "precondition: the record ended too slow");
+    assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(signIn, 1), true, "precondition: the record ended too slow");
 
     // The attempt this row opens ends before its load, so the row needs no record's write.
     recordAnswer = false;
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     await step(ARM_DELAY_MS);
 
@@ -828,7 +847,7 @@ describe("automatic login - the fire's gates", () => {
 
     // The stream plays on another site while its record holds an attempt tuning the service, a page on the service's site the page reader names.
     recordAnswer = false;
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
     streams = [makeRegistryEntry({ page: {} as unknown as Page, sourceAttempts: [makeSourceAttempt({ key: "service-source", url: GUIDE_URL })],
       url: "https://www.other-site.test/live" })];
 
@@ -850,7 +869,7 @@ describe("automatic login - the fire's gates", () => {
 
       // The attempt this row opens ends before its load, so the row needs no record's write.
       recordAnswer = false;
-      markDomainAuthRequired(DOMAIN);
+      markSignInNeedsLogin(RECORD);
 
       for(const later of rearmGates.slice(index)) {
 
@@ -880,7 +899,7 @@ describe("automatic login - the fire's gates", () => {
   test("an answer that health.json does not hold the record opens no load and no click, and the blank page closes", async () => {
 
     recordAnswer = false;
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     await step(ARM_DELAY_MS);
 
@@ -939,15 +958,15 @@ describe("automatic login - the fire's gates", () => {
 
     const { debug } = mockLog(t);
 
-    assert.equal(await recordLoginAttempt(DOMAIN), true, "the record landed");
-    assert.equal(endLoginAttempt(DOMAIN, "needsPerson"), true, "and took its stop");
+    assert.equal(await recordLoginAttempt(signIn), true, "the record landed");
+    assert.equal(endLoginAttempt(signIn, "needsPerson"), true, "and took its stop");
 
     await flushHealthStateNow();
     await loadHealthState(null, healthClock);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "the reloaded store holds the ended record");
+    assert.equal(getLoginAttemptEnd(signIn), "needsPerson", "the reloaded store holds the ended record");
 
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     await step(ARM_DELAY_MS);
 
@@ -964,7 +983,7 @@ function assertSubmitted(): void {
   assert.deepEqual(checkRequests, [{ pageClosed: true, signIn }], "one automatic login check was requested for the record, once the page had closed");
   assert.equal(carryRequests, 1, "one cookie carry was requested");
   assert.equal(stopCalls, 0, "no stop was told");
-  assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands until the check confirms the login");
+  assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands until the check confirms the login");
 }
 
 /**
@@ -1260,7 +1279,7 @@ describe("automatic login - the walks", () => {
 });
 
 /**
- * A stop the walk can meet: how the row sets the page up, the end it writes, what its evidence names, the clicks it took, and the ask the domain's entry carries
+ * A stop the walk can meet: how the row sets the page up, the end it writes, what its evidence names, the clicks it took, and the ask the record's entry carries
  * after it, given only for a stop on a declared ask page, whose verdict replaces the entry, every other stop leaving the mark that armed the attempt.
  */
 interface StopCase {
@@ -1317,7 +1336,7 @@ describe("automatic login - the stops", () => {
         current = LOGIN_FILLED;
         afterClick = (): void => {
 
-          markDomainAuth(DOMAIN);
+          markSignInVerified(RECORD);
           current = view(PASSCODE_URL);
         };
       } },
@@ -1328,7 +1347,7 @@ describe("automatic login - the stops", () => {
         current = LOGIN_FILLED;
         afterClick = (): void => {
 
-          clearDomainAuthRequirement(DOMAIN);
+          clearSignInNeedsLogin(RECORD);
           current = view(PASSCODE_URL);
         };
       } },
@@ -1519,10 +1538,10 @@ describe("automatic login - the stops", () => {
 
       await runFor(stop.runMs);
 
-      assert.deepEqual(getDomainAuthState(DOMAIN), (stop.ask === undefined) ? { status: "needsLogin", timestamp: START } :
+      assert.deepEqual(getSignInState(RECORD), (stop.ask === undefined) ? { status: "needsLogin", timestamp: START } :
         { ask: stop.ask, status: "needsLogin", timestamp: START + 1000 }, "the entry holds the ask page's verdict, or the mark that armed the attempt");
       assert.equal(clock.pending, 0, "no attempt stands armed");
-      assert.equal(getLoginAttemptEnd(DOMAIN), stop.end, "the record took the stop");
+      assert.equal(getLoginAttemptEnd(signIn), stop.end, "the record took the stop");
       assert.ok(stopEvidence(warn).includes(stop.evidence), "the warning's evidence names what the attempt saw: " + stopEvidence(warn));
       assert.equal(stopCalls, 1, "the stop observer was told once");
       assert.deepEqual(checkRequests, [], "no check was requested");
@@ -1567,7 +1586,7 @@ describe("automatic login - the stops", () => {
 
     assert.equal(checkReads, 1, "precondition: one read after the click showed the check");
     assert.deepEqual(attemptPage().clicks, ["submit"], "one submit click");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the stop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the stop");
     assert.equal(stopEvidence(warn), "no change within 20s of the click on its submit control on auth.stub-login.test/login", "the evidence names no check");
   });
 
@@ -1589,9 +1608,9 @@ describe("automatic login - the stops", () => {
     assert.equal(askCalls.length, 1, "precondition: the ask ran once and never answered");
     assert.equal(attemptPage().closedAt, firedAt + ATTEMPT_DEADLINE_MS, "the limit closed the page");
     assert.deepEqual(attemptPage().clicks, [], "no password submit");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "the record took the stop");
+    assert.equal(getLoginAttemptEnd(signIn), "needsPerson", "the record took the stop");
     assert.equal(stopEvidence(warn), "a human check on auth.stub-login.test/login", "the evidence names the check and the page the limit ran out on");
-    assert.deepEqual(getDomainAuthState(DOMAIN), { status: "needsLogin", timestamp: START }, "the entry holds the mark that armed the attempt, carrying no ask");
+    assert.deepEqual(getSignInState(RECORD), { status: "needsLogin", timestamp: START }, "the entry holds the mark that armed the attempt, carrying no ask");
     assert.equal(stopCalls, 1, "the stop observer was told once");
     assert.deepEqual(checkRequests, [], "no check was requested");
   });
@@ -1644,7 +1663,7 @@ describe("automatic login - the stops", () => {
         await runFor(1000);
 
         assert.equal(answered, 1, "the " + event + " was " + ((event === "dialog") ? "dismissed" : "closed"));
-        assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the stop");
+        assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the stop");
         assert.ok(stopEvidence(warn).startsWith("a " + event + " on www.stub-login.test/guide"), "the evidence names the " + event);
         assert.equal(stopCalls, 1, "the stop observer was told once");
         assert.equal(attemptPage().closedAt, firedAt + 1000, "the page closed as the " + event + " came");
@@ -1726,7 +1745,7 @@ describe("automatic login - the stops", () => {
     void attemptPage().page.close();
     await runFor(1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
     assert.deepEqual(checkRequests, [], "no check was asked");
     assert.equal(stopCalls, 0, "no stop was told");
     assert.deepEqual(linesOf(warn), [[ FAILED_WARN, "Stub Login", formatError(new Error("Protocol error (Runtime.callFunctionOn): Target closed.")) ]],
@@ -1768,7 +1787,7 @@ describe("automatic login - the stops", () => {
         return;
       }
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.deepEqual(checkRequests, [], "no check was asked");
       assert.equal(stopCalls, 0, "no stop was told");
       assert.deepEqual(linesOf(warn), [[ FAILED_WARN, "Stub Login", formatError(new Error("Attempted to use detached Frame 'main'.")) ]],
@@ -1793,7 +1812,7 @@ describe("automatic login - the stops", () => {
       await runFor(1000);
 
       assert.deepEqual(attemptPage().clicks, ["submit"], "precondition: the password was submitted");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.deepEqual(checkRequests, [], "no check was asked");
       assert.equal(stopCalls, 0, "no stop was told");
       assert.deepEqual(linesOf(warn), [[ FAILED_WARN, "Stub Login", formatError(new Error("The page double failed its read.")) ]], "the failure's warning alone");
@@ -2005,11 +2024,11 @@ describe("automatic login - progress after a click", () => {
     await markAndLoad();
     await runFor(PAGE_WAIT_MS - 1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop while the page wait runs");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop while the page wait runs");
 
     await runFor(2000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the stop once the form had shown for the page wait");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop once the form had shown for the page wait");
     assert.ok(stopEvidence(warn).startsWith("a second email-only form at the same address"), "the evidence names the form");
     assert.deepEqual(attemptPage().clicks, ["submit"], "one submit click");
   });
@@ -2057,7 +2076,7 @@ describe("automatic login - a page still loading", () => {
 
       await runFor(PAGE_WAIT_MS + 1000);
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop at the page wait counted from the wait's start");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop at the page wait counted from the wait's start");
 
       await runFor(30000 - (PAGE_WAIT_MS + 1000));
       emitOnPage(end, script);
@@ -2066,12 +2085,12 @@ describe("automatic login - a page still loading", () => {
 
       await runFor(PAGE_WAIT_MS - 1000);
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop while the page has been quiet for less than the page wait");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop while the page has been quiet for less than the page wait");
 
       await runFor(2000);
 
       assert.equal(leftAt, firedAt + 30000, "the script left 30s after the fire");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the stop once the page had been quiet for the page wait");
+      assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop once the page had been quiet for the page wait");
       assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "the stop's words, unchanged");
       assert.ok((attemptPage().closedAt ?? 0) >= (leftAt + PAGE_WAIT_MS), "the page closed no sooner than the page wait after the script left");
     });
@@ -2098,7 +2117,7 @@ describe("automatic login - a page still loading", () => {
 
       await runFor(PAGE_WAIT_MS + 1000);
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the stop at the page wait");
+      assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop at the page wait");
       assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "the stop's words");
       assert.ok((attemptPage().closedAt ?? Infinity) <= (firedAt + PAGE_WAIT_MS + 1000), "the page closed at the page wait");
     });
@@ -2122,11 +2141,11 @@ describe("automatic login - a page still loading", () => {
 
     await runFor(PAGE_WAIT_MS - 1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop while the page has been quiet for less than the page wait");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop while the page has been quiet for less than the page wait");
 
     await runFor(2000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the stop once the page had been quiet for the page wait");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop once the page had been quiet for the page wait");
     assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "the stop's words");
     assert.ok((attemptPage().closedAt ?? 0) >= (detachedAt + PAGE_WAIT_MS), "the page closed no sooner than the page wait after the detach");
   });
@@ -2160,11 +2179,11 @@ describe("automatic login - a page still loading", () => {
 
     await runFor(PAGE_WAIT_MS - 1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop while the page has been quiet for less than the page wait");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop while the page has been quiet for less than the page wait");
 
     await runFor(2000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the stop once the page had been quiet for the page wait after its last hop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the stop once the page had been quiet for the page wait after its last hop");
     assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "the stop's words");
     assert.ok((attemptPage().closedAt ?? 0) >= (lastAt + PAGE_WAIT_MS), "the page closed no sooner than the page wait after its last hop");
   });
@@ -2291,7 +2310,7 @@ describe("automatic login - a page still loading", () => {
     assert.ok((attemptPage().closedAt ?? 0) >= (firedAt + PAGE_WAIT_MS), "the stop closed the page past the page wait");
     assert.deepEqual(linesOf(debug).filter((line) => line[1] === "The automatic login of %s was stopped."),
       [[ "browser:automaticLogin", "The automatic login of %s was stopped.", "Stub Login" ]], "the attempt ended as stopped");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no end was written");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no end was written");
     assert.equal(stopCalls, 0, "no stop was told");
     assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
   });
@@ -2359,7 +2378,7 @@ describe("automatic login - a form read once its page has settled", () => {
     await markAndLoad();
     await runFor(5000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop while the script loaded");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop while the script loaded");
     assert.equal(stopCalls, 0, "and no stop was told");
 
     current = LOGIN_FILLED;
@@ -2460,11 +2479,11 @@ describe("automatic login - a form read once its page has settled", () => {
 
       await runFor(PAGE_WAIT_MS - 1000);
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no stop inside the page wait");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop inside the page wait");
 
       await runFor(2000);
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "the record took the stop");
+      assert.equal(getLoginAttemptEnd(signIn), "needsPerson", "the record took the stop");
       assert.equal(stopEvidence(warn), "an input that is no login field on auth.stub-login.test/login", "in the stop's own words");
       assert.equal(stopCalls, 1, "the stop observer was told once");
       assert.ok((attemptPage().closedAt ?? 0) >= (firedAt + PAGE_WAIT_MS), "a page wait after the input first showed");
@@ -2846,7 +2865,7 @@ describe("automatic login - Chrome's fill and the ask", () => {
 
       assert.equal(askCalls.length, 1, "the ask ran once");
       assert.deepEqual(attemptPage().clicks, [], "no submit click");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "the record took the stop");
+      assert.equal(getLoginAttemptEnd(signIn), "needsPerson", "the record took the stop");
       assert.ok(stopEvidence(warn).includes("answered \"" + answer + "\""), "the evidence names the ask's answer");
       assert.equal(stopCalls, 1, "the stop observer was told once");
       assert.deepEqual(checkRequests, [], "no check was requested");
@@ -2875,7 +2894,7 @@ describe("automatic login - Chrome's fill and the ask", () => {
 
       assert.equal(askCalls.length, 1, "the ask ran once");
       assert.deepEqual(attemptPage().clicks, [], "no submit click");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "needsPerson", "the record took the stop");
+      assert.equal(getLoginAttemptEnd(signIn), "needsPerson", "the record took the stop");
       assert.equal(stopEvidence(warn), "a login field stayed empty after Chrome filled its saved login on auth.stub-login.test/login",
         "the evidence states what the re-read saw");
       assert.equal(linesOf(debug).filter((line) => line[1] === FILL_LINE).length, 0, "the fill line never logged");
@@ -2916,7 +2935,7 @@ describe("automatic login - Chrome's fill and the ask", () => {
     assert.equal(askCalls.length, 1, "the ask ran once and never answered");
     assert.equal(firstOf(askCalls, "the ask's call").signal.aborted, true, "and the deadline aborted it");
     assert.equal(attemptPage().closedAt, firedAt + ATTEMPT_DEADLINE_MS, "the deadline closed the page");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the stop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the stop");
     assert.equal(stopEvidence(warn), "no password submit within 60s, on auth.stub-login.test/login", "the evidence names the deadline and the page it ran out on");
   });
 
@@ -2939,7 +2958,7 @@ describe("automatic login - Chrome's fill and the ask", () => {
 
     assert.equal(firstOf(askCalls, "the ask's call").signal.aborted, true, "the stop aborted the signal the ask was handed");
     assert.notEqual(attemptPage().closedAt, null, "the stop closed the page");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no end was written");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no end was written");
     assert.equal(stopCalls, 0, "no stop was told");
     assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     assert.equal(clock.pending, 0, "no timer outlived the attempt");
@@ -2966,7 +2985,7 @@ describe("automatic login - the deadline", () => {
     assert.ok(ATTEMPT_DEADLINE_MS < heldPageWaitMs(), "the deadline sits inside the held-page wait");
     assert.equal(attemptPage().closedAt, firedAt + ATTEMPT_DEADLINE_MS, "the page closed sixty seconds after the fire, whatever the load took");
     assert.deepEqual(attemptPage().clicks, [ "entry", "submit" ], "the attempt clicked through its pages until the deadline");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the stop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the stop");
     assert.ok(stopEvidence(warn).startsWith("no password submit within 60s"), "the evidence names the deadline");
   });
 
@@ -3013,7 +3032,7 @@ describe("automatic login - the deadline", () => {
 
       assert.deepEqual(attemptPage().clicks, steps.map(() => "submit"), "a submit click on each step");
       assert.equal(attemptPage().closedAt, firedAt + ATTEMPT_DEADLINE_MS, "the deadline closed the page during the page wait");
-      assert.equal(getLoginAttemptEnd(DOMAIN), end, "the record took the stop");
+      assert.equal(getLoginAttemptEnd(signIn), end, "the record took the stop");
       assert.equal(stopEvidence(warn), evidence, "the evidence names the step or the deadline");
       assert.deepEqual(checkRequests, [], "no check was requested");
     });
@@ -3038,16 +3057,16 @@ const STOP_WARN = "PrismCast couldn't finish logging in to %s automatically (%s)
   "channel's login icon in the channel table.";
 
 /**
- * Lands every write so far and reads the record health.json holds for the domain, so a row reads the record's whole shape, its count included.
+ * Lands every write so far and reads the attempt record health.json holds for the sign-in record, so a row reads the record's whole shape, its count included.
  * @returns The persisted record, or null when health.json holds none.
  */
 async function persistedRecord(): Promise<unknown> {
 
   await flushHealthStateNow();
 
-  const persisted = JSON.parse(readFileSync(getHealthFilePath(), "utf8")) as { loginAttempts?: Record<string, unknown> };
+  const persisted = JSON.parse(readFileSync(getHealthFilePath(), "utf8")) as { signIns?: Record<string, { attempt?: unknown }> };
 
-  return persisted.loginAttempts?.[DOMAIN] ?? null;
+  return persisted.signIns?.[RECORD_ID]?.attempt ?? null;
 }
 
 describe("automatic login - the limit and the cap", () => {
@@ -3133,7 +3152,7 @@ describe("automatic login - the limit and the cap", () => {
         assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
         assert.equal(stopCalls, 0, "no stop was told");
         assert.deepEqual(checkRequests, [], "no check was requested");
-        assert.deepEqual(getDomainAuthState(DOMAIN), { status: "needsLogin", timestamp: START }, "the entry holds the mark that armed the attempt");
+        assert.deepEqual(getSignInState(RECORD), { status: "needsLogin", timestamp: START }, "the entry holds the mark that armed the attempt");
         assert.deepEqual(linesOf(debug).filter((line) => [ SLOW_LINE, SLOW_UNARMED_LINE ].includes(String(line[1]))),
           [[ "browser:automaticLogin", SLOW_LINE, "Stub Login", TOO_SLOW_ON_GUIDE, 1, SLOW_RETRY_DELAY_MS / 1000 ]], "one line names the end and the next try");
         assert.equal(clock.pending, 1, "the next try stands armed");
@@ -3156,7 +3175,7 @@ describe("automatic login - the limit and the cap", () => {
 
     await runFor(70000 + PAGE_WAIT_MS + 1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the page wait's stop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the page wait's stop");
     assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "in the page wait's own words");
     assert.ok((attemptPage().closedAt ?? 0) >= (firedAt + 70000 + PAGE_WAIT_MS), "a page wait after the page went quiet");
   });
@@ -3239,7 +3258,7 @@ describe("automatic login - the limit and the cap", () => {
   test("a person's check of the record beside an attempt a page still loading holds to its cap waits past the held-page wait, and reads the page only once " +
     "the attempt's page has closed", async (t) => {
 
-    /* The check runs through the real precaching module on the row's clock, beside the attempt, and reads the channel listed on the record's state key on a
+    /* The check runs through the real precaching module on the row's clock, beside the attempt, and reads the channel listed under the record's id on a
      * page of its own that shows the site signed in. The attempt's page declares its cap as its hold, so the check waits through the attempt, where a page
      * declaring none would leave it to lapse at the held-page wait from its request and answer that it could not confirm the login.
      */
@@ -3249,7 +3268,7 @@ describe("automatic login - the limit and the cap", () => {
       evaluateOnNewDocument: async (): Promise<void> => { /* The mute override is not under test here. */ }, goto: async (): Promise<null> => null,
       isClosed: (): boolean => false, off: (): void => { /* No listener is recorded. */ }, on: (): void => { /* No listener is recorded. */ } } as unknown as Page;
     const checkDeps: PrecachingDeps = { ...defaultPrecachingDeps, ...deps, createDiscoveryPage: async (): Promise<Page> => readingPage,
-      readListedDomainChannels: (): ReadonlyMap<string, Nullable<ResolvedChannel>> => new Map([[ DOMAIN, { name: "Stub Login", url: HOME_URL } ]]) };
+      readListedSubjectChannels: (): ListedSubjectChannels => ({ signIns: new Map([[ RECORD_ID, { name: "Stub Login", url: HOME_URL } ]]), sites: new Map() }) };
 
     t.after(() => {
 
@@ -3330,7 +3349,7 @@ describe("automatic login - too slow and its retries", () => {
 
     const retryAt = clock.nextDeadline;
 
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the mark during the armed retry armed nothing");
     assert.equal(clock.nextDeadline, retryAt, "and left the retry where it stood");
@@ -3341,7 +3360,7 @@ describe("automatic login - too slow and its retries", () => {
     const alertRetryAt = clock.nextDeadline;
 
     await step(SLOW_RETRY_DELAY_MS);
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the mark before the alert retry fires armed nothing");
     assert.equal(clock.nextDeadline, alertRetryAt, "and left the alert retry where it stood");
@@ -3405,22 +3424,22 @@ describe("automatic login - too slow and its retries", () => {
       await runFor(1000);
 
       assert.deepEqual(await persistedRecord(), { end: "unfinished" }, "the record stands with no count");
-      assert.equal(getLoginAttemptSlowTries(DOMAIN), 0, "and the count is gone");
+      assert.equal(getLoginAttemptSlowTries(signIn), 0, "and the count is gone");
       assert.equal(clock.pending, 0, "and no next try is armed");
     });
   }
 
   const drops: readonly (readonly [ string, () => void, string, unknown ])[] = [
 
-    [ "a dismissal", (): void => { clearDomainAuthRequirement(DOMAIN); }, "its domain does not read as needing a login a password can finish",
+    [ "a dismissal", (): void => { clearSignInNeedsLogin(RECORD); }, "its sign-in does not read as needing a login a password can finish",
       { end: "tooSlow", slowTries: 1 } ],
     [ "the setting turned off", (): void => { enabled = new Set<string>(); }, "its automatic login is off", { end: "tooSlow", slowTries: 1 } ],
     [ "a confirmed login check", (): void => {
 
-      markDomainAuth(DOMAIN);
-      clearLoginAttempt(DOMAIN);
-    }, "its domain does not read as needing a login a password can finish", null ],
-    [ "a verified mark", (): void => { markDomainAuth(DOMAIN); }, "its domain does not read as needing a login a password can finish", null ]
+      markSignInVerified(RECORD);
+      clearLoginAttempt(signIn);
+    }, "its sign-in does not read as needing a login a password can finish", null ],
+    [ "a verified mark", (): void => { markSignInVerified(RECORD); }, "its sign-in does not read as needing a login a password can finish", null ]
   ];
 
   for(const [ name, act, reason, record ] of drops) {
@@ -3454,11 +3473,11 @@ describe("automatic login - too slow and its retries", () => {
     await markAndLoad();
     await settleTry();
 
-    markDomainAuth(DOMAIN);
+    markSignInVerified(RECORD);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), null, "precondition: the verified mark lifted the too-slow record");
+    assert.equal(getLoginAttemptEnd(signIn), null, "precondition: the verified mark lifted the too-slow record");
 
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the lapse's mark armed nothing beside the retry");
 
@@ -3486,7 +3505,7 @@ describe("automatic login - too slow and its retries", () => {
     assert.deepEqual(await persistedRecord(), { end: "tooSlow", slowTries: SLOW_TRIES_IN_A_ROW }, "the record and its count are kept");
 
     loginOnScreen = false;
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the next mark armed one try");
     assert.equal(clock.nextDeadline, clock.now() + ARM_DELAY_MS, "the arm delay out");
@@ -3533,10 +3552,10 @@ describe("automatic login - too slow and its retries", () => {
 
       const release = await holdNextTry();
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "precondition: the try's own record stands plain and unfinished");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "precondition: the try's own record stands plain and unfinished");
 
       // A confirmed login check lifts the record through clearLoginAttempt.
-      clearLoginAttempt(DOMAIN);
+      clearLoginAttempt(signIn);
 
       await release();
 
@@ -3621,7 +3640,7 @@ describe("automatic login - too slow and its retries", () => {
       assert.equal(isAutomaticLoginTooSlow(signIn, deps), true, "precondition: the line shows through the try");
 
       // A confirmed login check lifts the record through clearLoginAttempt.
-      clearLoginAttempt(DOMAIN);
+      clearLoginAttempt(signIn);
 
       await release();
 
@@ -3635,22 +3654,22 @@ describe("automatic login - too slow and its retries", () => {
   test("isAutomaticLoginTooSlow reads true over a too-slow record at the count or past it, and false over every other record and over none", async () => {
 
     assert.equal(isAutomaticLoginTooSlow(signIn, deps), false, "no record");
-    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
     assert.equal(isAutomaticLoginTooSlow(signIn, deps), false, "an unfinished record");
 
     for(const stop of LOGIN_ATTEMPT_STOPS) {
 
-      assert.equal(endLoginAttempt(DOMAIN, stop), true, "precondition: the record ended in " + stop);
+      assert.equal(endLoginAttempt(signIn, stop), true, "precondition: the record ended in " + stop);
       assert.equal(isAutomaticLoginTooSlow(signIn, deps), false, "a record ending in " + stop);
     }
 
-    clearLoginAttempt(DOMAIN);
+    clearLoginAttempt(signIn);
 
     for(const slowTries of [ 1, SLOW_TRIES_IN_A_ROW - 1, SLOW_TRIES_IN_A_ROW, SLOW_TRIES_IN_A_ROW + 1 ]) {
 
       // eslint-disable-next-line no-await-in-loop -- Each record lands before its end is read.
-      assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
-      assert.equal(endLoginAttemptTooSlow(DOMAIN, slowTries), true, "precondition: the record ended too slow");
+      assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+      assert.equal(endLoginAttemptTooSlow(signIn, slowTries), true, "precondition: the record ended too slow");
       assert.equal(isAutomaticLoginTooSlow(signIn, deps), slowTries >= SLOW_TRIES_IN_A_ROW, "a too-slow record of " + String(slowTries) + " slow tries in a row");
     }
   });
@@ -3667,7 +3686,7 @@ describe("automatic login - too slow and its retries", () => {
 
       const belowCount = await holdNextTry();
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "precondition: the try's own record stands plain and unfinished");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "precondition: the try's own record stands plain and unfinished");
       assert.equal(isAutomaticLoginTooSlow(signIn, deps), false, "a try begun below the count holds no line");
 
       await belowCount();
@@ -3676,8 +3695,8 @@ describe("automatic login - too slow and its retries", () => {
 
       const atCount = await holdNextTry();
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the try's own record stands plain and unfinished");
-      assert.equal(getLoginAttemptSlowTries(DOMAIN), 0, "with no count");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the try's own record stands plain and unfinished");
+      assert.equal(getLoginAttemptSlowTries(signIn), 0, "with no count");
       assert.equal(isAutomaticLoginTooSlow(signIn, deps), true, "a try begun at the count holds the line through its run");
 
       await atCount();
@@ -3733,11 +3752,11 @@ describe("automatic login - too slow and its retries", () => {
 
     assert.deepEqual(await persistedRecord(), { end: "stayedSlow" }, "precondition: the series ended in the stop");
 
-    markDomainAuth(DOMAIN);
+    markSignInVerified(RECORD);
 
     assert.deepEqual(await persistedRecord(), { end: "stayedSlow" }, "a verified mark leaves the stop");
 
-    markDomainAuthRequired(DOMAIN);
+    markSignInNeedsLogin(RECORD);
 
     assert.equal(clock.pending, 1, "the lapse's mark arms one fire");
 
@@ -3762,10 +3781,10 @@ describe("automatic login - too slow and its retries", () => {
 
       const release = await holdNextTry();
 
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "precondition: the try's own record stands plain and unfinished");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "precondition: the try's own record stands plain and unfinished");
 
       // A confirmed login check lifts the record through clearLoginAttempt.
-      clearLoginAttempt(DOMAIN);
+      clearLoginAttempt(signIn);
 
       await release();
 
@@ -3804,8 +3823,8 @@ describe("automatic login - too slow and its retries", () => {
     mockLog(t);
     slowStartPage();
 
-    assert.equal(await recordLoginAttempt(DOMAIN), true, "precondition: the record landed");
-    assert.equal(endLoginAttemptTooSlow(DOMAIN, SLOW_TRIES_CEILING + 1), true, "precondition: the record ended too slow past the ceiling");
+    assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(signIn, SLOW_TRIES_CEILING + 1), true, "precondition: the record ended too slow past the ceiling");
 
     await markAndLoad();
     await settleTry();
@@ -3897,7 +3916,7 @@ describe("automatic login - giving way and the stop", () => {
         assert.ok((attemptPage().closedAt ?? Infinity) <= (gaveWayAt + READ_CADENCE_MS), "the page closed within a read cadence");
         assert.ok(gaveWayAt > (firedAt + ATTEMPT_DEADLINE_MS), "past the attempt's limit");
         assert.deepEqual(attemptPage().clicks, [], "no click went out");
-        assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+        assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
         assert.deepEqual(linesOf(debug).filter((line) => line[1] === YIELD_LINE), [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", giveWayReasons[name] ]],
           "the give-way names its reason");
         assert.equal(stopCalls, 0, "no stop was told");
@@ -3990,7 +4009,7 @@ describe("automatic login - giving way and the stop", () => {
 
           assert.ok((attemptPage().closedAt ?? Infinity) <= (gaveWayAt + READ_CADENCE_MS), "the page closed within a read cadence");
           assert.deepEqual(attemptPage().clicks, clicks, "no further click went out");
-          assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+          assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
           assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))),
             [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", giveWayReasons[name] ]], "the yield names its reason");
           assert.equal(stopCalls, 0, "no stop was told");
@@ -4019,7 +4038,7 @@ describe("automatic login - giving way and the stop", () => {
       assert.ok((attemptPage().closedAt ?? Infinity) <= (gaveWayAt + READ_CADENCE_MS), "the page closed within a read cadence");
       assert.equal(askCalls.length, 0, "Chrome was asked nothing");
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))),
         [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", giveWayReasons[name] ]], "the yield names its reason");
       assert.equal(stopCalls, 0, "no stop was told");
@@ -4049,7 +4068,7 @@ describe("automatic login - giving way and the stop", () => {
 
       assert.equal(askCalls.length, 0, "Chrome was asked nothing");
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.ok((attemptPage().closedAt ?? Infinity) <= lastFillReadAt, "the page closed at the fill wait's last read");
       assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))),
         [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", giveWayReasons[name] ]], "the yield names its reason");
@@ -4065,7 +4084,7 @@ describe("automatic login - giving way and the stop", () => {
       await runFor(1000);
 
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.equal(stopCalls, 0, "no stop was told");
       assert.deepEqual(checkRequests, [], "no check was requested");
       assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
@@ -4083,7 +4102,7 @@ describe("automatic login - giving way and the stop", () => {
       await runFor(1000);
 
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     });
 
@@ -4098,7 +4117,7 @@ describe("automatic login - giving way and the stop", () => {
       await runFor(1000);
 
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     });
 
@@ -4116,7 +4135,7 @@ describe("automatic login - giving way and the stop", () => {
       await runFor(2000);
 
       assert.deepEqual(attemptPage().clicks, ["entry"], "the entry click alone went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.equal(stopCalls, 0, "no stop was told");
       assert.deepEqual(checkRequests, [], "no check was requested");
       assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
@@ -4198,7 +4217,7 @@ describe("automatic login - giving way and the stop", () => {
       assert.deepEqual(linesOf(debug).filter((line) => line[1] === YIELD_LINE), [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", "the browser is impaired" ]],
         "the yield names the impaired browser");
       assert.deepEqual(attemptPage().clicks, [], "no click went out");
-      assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "the record stands with no end");
+      assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
       assert.equal(stopCalls, 0, "no stop was told");
       assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     });
@@ -4217,7 +4236,7 @@ describe("automatic login - giving way and the stop", () => {
 
     await runFor(PAGE_WAIT_MS);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the record took the page wait's stop");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the record took the page wait's stop");
     assert.equal(stopEvidence(warn), "nothing it recognizes for 20s on www.stub-login.test/guide", "in the page wait's own words");
     assert.ok((attemptPage().closedAt ?? 0) >= (firedAt + PAGE_WAIT_MS), "at its page wait");
     assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))), [], "nothing gave way");
@@ -4250,7 +4269,7 @@ describe("automatic login - giving way and the stop", () => {
     await runFor(1000);
 
     assert.notEqual(attemptPage().closedAt, null, "the page closed");
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no end was written");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no end was written");
     assert.equal(stopCalls, 0, "no stop was told");
     assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     assert.equal(clock.pending, 0, "no timer outlived the stop");
@@ -4266,7 +4285,7 @@ describe("automatic login - giving way and the stop", () => {
     await markAndLoad();
     await runFor(1000);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no end was written");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no end was written");
     assert.deepEqual(linesOf(warn), [[ "The automatic login of %s failed: %s. Its record stands until a login check confirms a login.", "Stub Login",
       formatError(new Error("The page double failed its read.")) ]], "one warning names the error");
     assert.equal(stopCalls, 0, "no stop was told");
@@ -4819,20 +4838,20 @@ describe("noteAutomaticLoginCheck", () => {
 
     const { warn } = mockLog(t);
 
-    assert.equal(await recordLoginAttempt(DOMAIN), true, "the record landed");
+    assert.equal(await recordLoginAttempt(signIn), true, "the record landed");
 
     for(const state of [ "checking", "confirmed", "unconfirmed" ] as const) {
 
       noteAutomaticLoginCheck({ service: RECORD_ID, state }, deps);
     }
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unfinished", "no other state wrote an end");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no other state wrote an end");
     assert.equal(stopCalls, 0, "and none told the stop observer");
 
     noteAutomaticLoginCheck({ service: RECORD_ID, state: "loggedOut" }, deps);
     noteAutomaticLoginCheck({ service: RECORD_ID, state: "loggedOut" }, deps);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), "unrecognized", "the logged-out answer ended the record");
+    assert.equal(getLoginAttemptEnd(signIn), "unrecognized", "the logged-out answer ended the record");
     assert.equal(stopEvidence(warn), "its login check after the submit found it still logged out", "one warning, for the end that changed");
     assert.equal(stopCalls, 1, "the stop observer was told once");
   });
@@ -4843,7 +4862,7 @@ describe("noteAutomaticLoginCheck", () => {
 
     noteAutomaticLoginCheck({ service: RECORD_ID, state: "loggedOut" }, deps);
 
-    assert.equal(getLoginAttemptEnd(DOMAIN), null, "no record was made");
+    assert.equal(getLoginAttemptEnd(signIn), null, "no record was made");
     assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
     assert.equal(stopCalls, 0, "no stop was told");
   });
@@ -4855,11 +4874,11 @@ describe("noteAutomaticLoginCheck", () => {
     const row = getSignIn("disneyplus") ?? assert.fail("The registry holds Disney+'s row.");
 
     assert.equal(getProviderForSignIn(row.id), undefined, "precondition: no provider's module names the row");
-    assert.equal(await recordLoginAttempt(row.stateKey), true, "the record landed");
+    assert.equal(await recordLoginAttempt(row), true, "the record landed");
 
     noteAutomaticLoginCheck({ service: row.id, state: "loggedOut" }, { ...deps, getSignIn });
 
-    assert.equal(getLoginAttemptEnd(row.stateKey), "unrecognized", "the logged-out answer ended the row's record");
+    assert.equal(getLoginAttemptEnd(row), "unrecognized", "the logged-out answer ended the row's record");
     assert.equal(stopEvidence(warn), "its login check after the submit found it still logged out", "with one warning");
     assert.equal(firstOf(linesOf(warn), "the stop warning")[1], "Disney+", "naming the row's service");
     assert.equal(stopCalls, 1, "and the stop observer was told once");
@@ -4945,10 +4964,9 @@ describe("defaultAutomaticLoginDeps", () => {
       getAllStreams,
       getCaptureImpairment,
       getCurrentBrowser,
-      getDomainAuthState,
       getLoginAttemptSlowTries,
       getSignIn,
-      getSignInsForStateKey,
+      getSignInState,
       isAutomaticLoginEnabled,
       isBackgroundPageHeld,
       isBrowserConnected,

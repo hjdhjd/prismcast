@@ -769,7 +769,7 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // Load user channels from channels.json in the data directory if it exists.
   await initializeUserChannels();
 
-  // Load persisted health state (channel health, domain auth, and delivered sizes) from health.json. The sources the channels loaded above list are what the load
+  // Load persisted health state (channel health, sign-in state, and delivered sizes) from health.json. The sources the channels loaded above list are what the load
   // sweeps the delivered sizes against, so a channel or a source deleted since the last run takes its records with it.
   await loadHealthState(getDefinedSourceKeys());
 
@@ -794,13 +794,13 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   installLoginAlertBridge();
   setServiceOrderObserver((change): void => { refreshLoginAlert(); applyServiceOrderPicks(change); });
 
-  /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login of the service the session was opened for, or of every sign-in
-   * record on the domain of its page when it named none, whatever that domain's login state - a provider's with a fresh read of its guide and a sign-in row's
-   * with a reading of its page - or with a reading of the site's own page for a site no record holds while its domain needs login, and the session renewal
-   * resumes for every provider on the domain, the one way a renewal a signed-out session stopped is armed again. A guide read's check goes on the requested-read
-   * queue ahead of the picks waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session
-   * held back. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick. Composition-root
-   * wiring - login.ts stays free of discovery, renewal and carry knowledge.
+  /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login of the service the session was opened for, or of the sign-in
+   * record the address of its page resolves to when it named none, whatever that record's login state - a provider's with a fresh read of its guide and a
+   * sign-in row's with a reading of its page - or with a reading of the site's own page for a site no record holds while the site needs login, and the session
+   * renewal resumes for the provider on the page's domain, the one way a renewal a signed-out session stopped is armed again. A guide read's check goes on the
+   * requested-read queue ahead of the picks waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the
+   * login session held back. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick.
+   * Composition-root wiring - login.ts stays free of discovery, renewal and carry knowledge.
    */
   setLoginModeEndObserver(({ service, url }): void => {
 

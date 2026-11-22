@@ -1,16 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.serviceGroups.test.ts: Unit tests for service-group construction in services.ts - buildServiceGroups (passes 1, 2, 3 across canonical/variant/override
- * scenarios) and the head of the rank over a fixture group. Predicates, lookups, and label
- * dispatchers live in services.test.ts; sort-key computation lives in channelSort.test.ts.
+ * scenarios), the head of the rank over a fixture group, and the source facts table the groups' build keeps through the profile and channel writes. Predicates,
+ * lookups, and label dispatchers live in services.test.ts; sort-key computation lives in channelSort.test.ts.
  */
 import type { ChannelSourceChoice, ResolvedChannelMap } from "../types/index.ts";
-import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getChannelSources, getFirstSource, getServiceGroup, getServiceOrder, hasPredefinedSuffix, pruneChoice,
+import { PREDEFINED_SUFFIX, buildServiceGroups, getChannelSources, getFirstSource, getServiceGroup, getServiceOrder, getSourceFacts, hasPredefinedSuffix, pruneChoice,
   setChannelSources, setServiceOrder } from "./services.ts";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { initializeUserChannels, mutateChannels } from "./userChannels.ts";
+import { initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
+import { initializeDataDir } from "./paths.ts";
 import { makeChannel } from "./userChannels.helpers.ts";
+import os from "node:os";
+import path from "node:path";
 
 describe("buildServiceGroups", () => {
 
@@ -406,5 +412,128 @@ describe("buildServiceGroups: the stored choices against the rebuilt groups", ()
 
     assert.equal(pruneChoice({ anchors: { "kept-gone": true }, off: ["kept-gone"] }, new Set(["kept"])), null);
     assert.equal(pruneChoice(choice, new Set(["kept"])), choice);
+  });
+});
+
+describe("the source facts table", () => {
+
+  /* Each row loads the profile and channel stores from a data directory of its own, profiles first as the boot loads them, and writes through each store's own
+   * writer, whose rebuild of the groups keeps the table. The reload after the directory's removal reads missing files, which leaves the profile and channel
+   * stores empty again for the rows after. A user channel with no catalog entry and no variant has no group, and one with a variant has a group of its own.
+   */
+  const SOLO_URL = "https://www.solo-network.test/live";
+  const DUO_URL = "https://www.duo-network.test/live";
+
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-facts-test-"));
+
+    initializeDataDir(dir);
+    await initializeUserProfiles();
+    await initializeUserChannels();
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+    await initializeUserProfiles();
+    await initializeUserChannels();
+  });
+
+  // Writes a single-source channel and a channel grouped with its own variant.
+  async function writeSoloAndDuo(): Promise<void> {
+
+    await mutateChannels((data) => {
+
+      data.channels["solo"] = { name: "Solo", url: SOLO_URL };
+      data.channels["duo"] = { name: "Duo", url: DUO_URL };
+      data.channels["duo-hulu"] = { canonicalKey: "duo", url: "https://www.hulu.com/live" };
+    });
+  }
+
+  // Reads the tag and the list tag a source's facts hold.
+  const tagsOf = (key: string): string[] => [ getSourceFacts(key).entry.tag, getSourceFacts(key).entry.listTag ];
+
+  test("a profile write that moves a channel's tag moves its facts' tag and list tag, a grouped channel's and a single-source channel's alike", async () => {
+
+    await writeSoloAndDuo();
+
+    assert.ok(getServiceGroup("duo"), "precondition: duo's variant groups it");
+    assert.equal(getServiceGroup("solo"), undefined, "precondition: solo has no group");
+    assert.deepEqual([ tagsOf("duo"), tagsOf("solo") ], [ [ "direct", "direct" ], [ "direct", "direct" ] ], "precondition: neither site's domain carries a tag");
+    assert.equal(getSourceFacts("solo"), getSourceFacts("solo"), "the single-source channel's facts are stored, each read answering the same object");
+
+    // Each mapping lands on the site's own host, where the domain lookup reads a user mapping first.
+    await mutateProfiles((data) => {
+
+      data.domains["www.duo-network.test"] = { profile: "standard", service: "Duo Network", serviceTag: "duotag" };
+      data.domains["www.solo-network.test"] = { profile: "standard", service: "Solo Network", serviceTag: "solotag" };
+    });
+
+    assert.deepEqual(tagsOf("duo"), [ "duotag", "duotag" ], "the grouped channel's facts read the mapping's tag");
+    assert.deepEqual(tagsOf("solo"), [ "solotag", "solotag" ], "and so do the single-source channel's");
+    assert.equal(getSourceFacts("solo"), getSourceFacts("solo"), "which stay stored after the rebuild");
+  });
+
+  test("a channel write that moves an address moves its facts' domain, hostname and subject", async () => {
+
+    await writeSoloAndDuo();
+
+    const before = getSourceFacts("solo");
+
+    assert.deepEqual([ before.domain, before.hostname, before.subject ], [ "solo-network.test", "www.solo-network.test", { domain: "solo-network.test", kind: "site" } ],
+      "precondition: the facts read the site's address");
+
+    await mutateChannels((data) => {
+
+      data.channels["solo"] = { name: "Solo", url: "https://www.hulu.com/live" };
+    });
+
+    const after = getSourceFacts("solo");
+
+    assert.deepEqual([ after.domain, after.hostname, after.subject ], [ "hulu.com", "www.hulu.com", { id: "hulu", kind: "signIn" } ], "the facts read the new address");
+  });
+
+  test("a catalog channel overridden onto a new domain reads the catalog's facts under its :predefined key, beside the override's own", async () => {
+
+    // The catalog's AMC Thrillers is on Sling, so its domain, sign-in and tag each differ from the override's on a domain no builtin row knows.
+    assert.equal(PREDEFINED_CHANNELS["amcthrillers"]?.url, "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z",
+      "precondition: the catalog channel is on Sling");
+
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { url: "https://foreign.example.test/feed" };
+    });
+
+    const original = getSourceFacts("amcthrillers" + PREDEFINED_SUFFIX);
+    const custom = getSourceFacts("amcthrillers");
+
+    assert.deepEqual([ original.domain, original.subject, original.entry.tag ], [ "sling.com", { id: "sling", kind: "signIn" }, "sling" ],
+      "the :predefined key reads the catalog channel's facts");
+    assert.deepEqual([ custom.domain, custom.subject, custom.entry.tag ], [ "example.test", { domain: "example.test", kind: "site" }, "direct" ],
+      "and the base key the override's own");
+  });
+
+  test("each entry a group lists is the entry of its source's facts, one object the group and the table hold", async () => {
+
+    await writeSoloAndDuo();
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { url: "https://foreign.example.test/feed" };
+    });
+
+    for(const canonicalKey of [ "duo", "amcthrillers", "nbc" ]) {
+
+      const group = getServiceGroup(canonicalKey);
+
+      assert.ok(group, "precondition: " + canonicalKey + " has a group");
+
+      for(const entry of group.variants) {
+
+        assert.equal(getSourceFacts(entry.key).entry, entry, canonicalKey + ": the group's entry for " + entry.key + " is its facts' entry");
+      }
+    }
   });
 });

@@ -17,7 +17,7 @@ const { EDIT_FORM_REQUEST, excludeFromHdhr, holdRequests, installFetchSpy, insta
   rowTop, settled, setupConfigRuntime, showChannelsTab, valueOf } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
-const { getAuthDomainForChannel, getChannelSource, getResolvedChannel, getSourceLabel, readTuneWalk, setServiceOrder } =
+const { getChannelSource, getResolvedChannel, getSourceDomain, getSourceLabel, readTuneWalk, setServiceOrder } =
   await import("../../../../src/config/services.ts");
 const { recordSourceFailure } = await import("../../../../src/config/demotion.ts");
 const { CONFIG } = await import("../../../../src/config/index.ts");
@@ -1294,7 +1294,7 @@ describe("anchors in the Sources tab", () => {
 
       for(let failure = 0; failure < failures; failure++) {
 
-        markSourceFailed("abc", { channel: hulu, domain: getAuthDomainForChannel("abc-hulu"), source: "abc-hulu" }, "failed");
+        markSourceFailed("abc", { channel: hulu, domain: getSourceDomain("abc-hulu"), source: "abc-hulu" }, "failed");
       }
 
       await mutateChannels((data) => {
@@ -1328,7 +1328,7 @@ describe("anchors in the Sources tab", () => {
 
       for(let failure = 0; failure < failures; failure++) {
 
-        markSourceFailed("abc", { channel: hulu, domain: getAuthDomainForChannel("abc-hulu"), source: "abc-hulu" }, "failed");
+        markSourceFailed("abc", { channel: hulu, domain: getSourceDomain("abc-hulu"), source: "abc-hulu" }, "failed");
       }
 
       await mutateChannels((data) => {

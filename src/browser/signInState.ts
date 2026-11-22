@@ -2,9 +2,9 @@
  *
  * signInState.ts: Sign-in state reading for PrismCast, and the one writer every source's verdict goes through.
  */
-import type { AskPage, LoginVerdict, Nullable, ProfilePicker, SignIn, SignInReading } from "../types/index.ts";
+import type { AskPage, LoginVerdict, Nullable, ProfilePicker, SignIn, SignInReading, SignInSubject } from "../types/index.ts";
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatProseDuration, pollUntil } from "../utils/index.ts";
-import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { askOf } from "./blockedPage.ts";
@@ -13,8 +13,8 @@ import { underAny } from "./profilePicker.ts";
 /* Reading a sign-in's state is one job with several sources, the ones LoginVerdict names, each reading a page at a moment of its own. Every source hands what it
  * read to recordSignInVerdict, the one writer that marks a sign-in's entry in the health store from a verdict, so what a verdict writes is decided in one place and
  * no source marks the entry around it. A confirmed verdict marks the entry verified, a logged-out one marks it needing login with the ask of the page that raised
- * it, and an unconfirmed one writes nothing, so whatever stands stays. The entry is the one filed under the sign-in's state key: a sign-in record's state key, or
- * the registrable domain of a site no record holds.
+ * it, and an unconfirmed one writes nothing, so whatever stands stays. The entry is the sign-in subject's: a sign-in record's, kept under its id, or that of a
+ * site no record holds, kept under its registrable domain.
  *
  * What reaches the entry otherwise is no verdict. A person's own acts clear a flag as acts: the dismissal of a login alert row, and the close of the login window
  * of a site no record holds. A play keeps its verified mark through the store's play verb, which records the played result beside it in one event.
@@ -138,8 +138,8 @@ export interface SignInPageSite {
   // Whether the site is a channel website, whose sign-in is a link to a TV provider.
   readonly channelWebsite: boolean;
 
-  // The site's registrable domain, the domain its sign-in state is filed under, which a landing under its declared route picker has to be on to read as signed
-  // in.
+  // The site's registrable domain, which a landing under its declared route picker has to be on to read as signed in. It answers a page question, so it stays the
+  // domain whichever subject the reading's state is kept under.
   readonly domain: string;
 
   // The profile selection screen the site declares, or undefined for a site that declares none. Only a route picker is read, by the landed address.
@@ -230,26 +230,26 @@ export const SIGN_IN_PAGE_RULE: SignInPageRule = {
 };
 
 /**
- * Records what a source read of a sign-in's state under the key the state is filed under. A confirmed verdict marks the entry verified, a logged-out one marks it
- * needing login, carrying the ask of the page that raised it when that page asked for something besides a login, and an unconfirmed one writes nothing. Each mark
- * replaces the entry whole and emits its one health event, as the store's marks do.
- * @param key - The state key the sign-in's entry is filed under: a sign-in record's state key, or the registrable domain of a site no record holds.
+ * Records what a source read of a sign-in subject's state. A confirmed verdict marks the subject's entry verified, a logged-out one marks it needing login,
+ * carrying the ask of the page that raised it when that page asked for something besides a login, and an unconfirmed one writes nothing. Each mark replaces the
+ * entry whole and emits its one health event, as the store's marks do.
+ * @param subject - The subject the reading's state belongs to: a sign-in record by its id, or a site no record holds by its registrable domain.
  * @param reading - What the source read: its verdict, and for a logged-out verdict the ask of the page that raised it.
  */
-export function recordSignInVerdict(key: string, reading: SignInReading): void {
+export function recordSignInVerdict(subject: SignInSubject, reading: SignInReading): void {
 
   switch(reading.verdict) {
 
     case "confirmed": {
 
-      markDomainAuth(key);
+      markSignInVerified(subject);
 
       break;
     }
 
     case "loggedOut": {
 
-      markDomainAuthRequired(key, reading.ask);
+      markSignInNeedsLogin(subject, reading.ask);
 
       break;
     }

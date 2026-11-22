@@ -5,6 +5,7 @@
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile,
   SessionRenewalConfig, SignIn, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
+import { SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
 import { getServiceOrder, isAutomaticLoginEnabled, isServiceTagEnabled } from "../config/services.ts";
 import { resolveMatchSelector, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
@@ -12,15 +13,14 @@ import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
-import { SIGN_INS } from "../providers/index.ts";
 import { StreamLimitError } from "./streamLimit.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { coxProvider } from "../providers/cox/tuning.ts";
 import { directvProvider } from "../providers/directv/tuning.ts";
 import { fiosProvider } from "../providers/fios/tuning.ts";
 import { foxProvider } from "../providers/foxone/tuning.ts";
-import { getDomainAuthState } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
+import { getSignInState } from "../config/health.ts";
 import { hboProvider } from "../providers/hbomax/tuning.ts";
 import { huluProvider } from "../providers/hulu/tuning.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
@@ -64,8 +64,8 @@ import { yttvProvider } from "../providers/yttv/tuning.ts";
  * 4. Add the strategy name to the ChannelSelectionStrategy union type in types/profiles.ts (re-exported via types/index.ts).
  * 5. Declare the provider's site rows in a sites.ts in its folder, mapping each of its domains to the profileName, and add them to the site table's composition
  *    in providers/index.ts.
- * 6. Declare the provider's sign-in record in a signIn.ts in its folder: its id, its name, the state key the health store files its state under and the page an
- *    automatic login starts on, with the wall, the route, the steps and the renewal its sign-in has. Add it to SIGN_INS in providers/index.ts, in the order of
+ * 6. Declare the provider's sign-in record in a signIn.ts in its folder: its id, which the health store keeps its state under, its name, its registrable domain and the
+ *    page an automatic login starts on, with the wall, the route, the steps and the renewal its sign-in has. Add it to SIGN_INS in providers/index.ts, in the order of
  *    the providerModules array.
  *
  * The coordinator handles all cross-cutting concerns (dispatch, cache clearing, direct URL resolution, matchSelector polling) through the ChannelStrategyEntry
@@ -79,16 +79,16 @@ const providerModules: readonly ProviderModule[] = [
   coxProvider, directvProvider, fiosProvider, foxProvider, hboProvider, huluProvider, slingProvider, spectrumProvider, xfinityProvider, yttvProvider
 ];
 
+// The provider modules by the id of the sign-in record each names, derived once from the registry, so a record's module is read in one lookup. Each module
+// names its own folder's record, and the registry refuses at import an id two records declare, so no id names more than one module.
+const providersBySignIn: ReadonlyMap<string, ProviderModule> = new Map(providerModules.map((provider) => [ provider.signIn.id, provider ]));
+
 // Strategy dispatch registry. Derived from provider modules (keyed by strategyName) plus generic strategies that are not provider-level registrations.
 const strategies: Record<string, ChannelStrategyEntry> = Object.fromEntries([
   ...providerModules.map((p) => [ p.strategyName, p.strategy ]),
   [ "thumbnailRow", thumbnailRowStrategy ],
   [ "tileClick", tileClickStrategy ]
 ]) as Record<string, ChannelStrategyEntry>;
-
-// The provider modules by the state key their sign-in record files its marks under, derived once from the registry as the strategy dispatch is. The registry and
-// each record are fixed at import, so the index holds for the life of the process and a domain-level read costs one lookup.
-const providersByDomain: ReadonlyMap<string, readonly ProviderModule[]> = Map.groupBy(providerModules, (provider) => provider.signIn.stateKey);
 
 // Register provider module profiles with the profile resolution system. This happens at module evaluation time so profiles are available before any startup
 // code runs. Providers that define a profile and profileName have their profile registered via the setter in sites.ts, avoiding circular dependencies.
@@ -258,9 +258,9 @@ export function getProviderSlugs(): string[] {
 
 /**
  * Reports whether PrismCast counts a sign-in record's service as in use, and is the one statement of that rule. With a service list set, a list admits the
- * records whose ids it names. With none - nothing picked in Service Setup or on the Channels tab - a record is in use when its state key has a recorded login
- * state: a login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that it needs login. A record whose
- * state key has no recorded state is left out, so an install with no list reads only the services it has evidence of.
+ * records whose ids it names. With none - nothing picked in Service Setup or on the Channels tab - a record is in use when it holds a recorded sign-in state: a
+ * login a tune, a guide read or a session renewal confirmed within the health store's expiry window, or a flag that it needs login. A record with no recorded
+ * state is left out, so an install with no list reads only the services it has evidence of.
  * @param signIn - The sign-in record to test.
  * @returns True when the record's service is in use.
  */
@@ -271,7 +271,7 @@ export function isSignInInUse(signIn: SignIn): boolean {
     return isServiceTagEnabled(signIn.id);
   }
 
-  return getDomainAuthState(signIn.stateKey) !== null;
+  return getSignInState({ id: signIn.id, kind: "signIn" }) !== null;
 }
 
 /**
@@ -286,7 +286,7 @@ interface DomainStreamReads {
  * Reports whether a stream holds a page on a registrable domain, the page it plays or one still tuning, and is the one statement of that rule. The match is
  * each page the stream holds, as the registry's page reader names them, whose registrable domain is the one asked about, so a pending stream counts before its
  * page exists and an attempt a failover or a head start is tuning on the domain counts beside the page the stream plays elsewhere. A sign-in record's gate
- * asks about the record's state key, and a page reading about the domain it is filed under. The caller hands in its injected read, so a gate built on the
+ * asks about the record's domain, and a page reading about the domain of the page it reads. The caller hands in its injected read, so a gate built on the
  * rule is read over the doubles its own dependencies carry.
  * @param domain - The registrable domain, as extractDomain() reads it.
  * @param reads - The caller's read of the stream registry.
@@ -358,17 +358,19 @@ export function getProviderGuideUrls(): Record<string, string> {
 }
 
 /**
- * Returns every registered provider module whose sign-in record's state key is the given registrable domain. This is the single source of truth for matching a
- * domain-level observation (a sign-in wall sighting, the login check after a login window closes) to the providers it applies to. A guide URL and a login URL on
- * the same service extract to the same registrable domain, which is the state key of the service's record, so callers pass extractDomain() of whichever URL they
- * hold, and each provider is matched by its record's state key.
+ * Returns the registered provider module whose sign-in record declares the given registrable domain. This is the single source of truth for matching a
+ * domain-level page observation (a login that resumes a session renewal, a stream limit screen or declared limit, the player page a tune reaches) to the
+ * provider it applies to. A guide URL and a login URL on the same service extract to the same registrable domain, which is the domain of the service's record,
+ * so callers pass extractDomain() of whichever URL they hold. The record is the one the registry's index of records by domain answers, which holds one record per
+ * domain from import, and the provider is the module naming that record, so a domain's record is read from one index and matches one provider at most.
  * @param domain - The registrable domain to match (as produced by extractDomain(), e.g., "sling.com").
- * @returns The matching provider modules in registry order, the index's own list and so read-only, empty when no registered provider's record holds the domain as
- *   its state key.
+ * @returns The matching provider module, or undefined when no record declares the domain or no registered module names the record that does.
  */
-export function getProvidersForDomain(domain: string): readonly ProviderModule[] {
+export function getProviderForDomain(domain: string): ProviderModule | undefined {
 
-  return providersByDomain.get(domain) ?? [];
+  const signIn = getSignInForDomain(domain);
+
+  return (signIn === undefined) ? undefined : getProviderForSignIn(signIn.id);
 }
 
 /**
@@ -379,19 +381,19 @@ export function getProvidersForDomain(domain: string): readonly ProviderModule[]
  */
 export function getProviderForSignIn(id: string): ProviderModule | undefined {
 
-  return providerModules.find((provider) => provider.signIn.id === id);
+  return providersBySignIn.get(id);
 }
 
 /**
- * Reports whether a provider needs a login: the health store's state under its sign-in record's state key is the flag that it needs login. This is the one rule
- * every provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal -
- * so each reads the flag under the key the record files it under.
+ * Reports whether a provider needs a login: the health store's state of its sign-in record is the flag that it needs login. This is the one rule every
+ * provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal - so
+ * each reads the flag under the record's id.
  * @param provider - The provider module.
- * @returns True when the provider's state key is flagged as needing login.
+ * @returns True when the provider's sign-in record is flagged as needing login.
  */
 export function providerNeedsLogin(provider: ProviderModule): boolean {
 
-  return getDomainAuthState(provider.signIn.stateKey)?.status === "needsLogin";
+  return getSignInState({ id: provider.signIn.id, kind: "signIn" })?.status === "needsLogin";
 }
 
 /**

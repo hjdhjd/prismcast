@@ -27,7 +27,7 @@
 import { LOG, unregisterAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getAuthDomainForChannel, getChannelSources, resolveChannelAuthDomain, setChannelSources } from "../config/services.ts";
+import { buildServiceGroups, getChannelSources, getFirstSource, getSourceDomain, setChannelSources } from "../config/services.ts";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
 import { createDeliveredSizeRecorder, createPendingEntry, ensureChannelStream, handleHLSPlaylist, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, prerollKeyFor } from "./preroll.ts";
@@ -86,15 +86,15 @@ function presetSurface(): PixelSize {
 }
 
 /**
- * Returns the auth domain a source's own URL names, the domain its learned size is held to.
+ * Returns the domain a source's own URL names, the domain its learned size is held to.
  * @param sourceKey - The source's key. Defaults to the channel's own entry, the source the rows' tune reaches first while no selection moves it.
  * @returns The domain.
  */
 function sourceDomain(sourceKey = CHANNEL_KEY): string {
 
-  const domain = getAuthDomainForChannel(sourceKey);
+  const domain = getSourceDomain(sourceKey);
 
-  assert.ok(domain, "precondition: the source resolves to an auth domain");
+  assert.ok(domain, "precondition: the source resolves to a domain");
 
   return domain;
 }
@@ -345,7 +345,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
      * registration handed it the ad-hoc key as a source, and the row fails when the registration's source guard is dropped.
      */
     const channelName = "play-registration-test";
-    const domain = getAuthDomainForChannel(channelName);
+    const domain = getSourceDomain(channelName);
 
     recordDeliveredSize(channelName, domain, DELIVERED);
 
@@ -653,7 +653,7 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
       setChannelSources({ abc: { first: ["abc-hulu"] } });
 
-      const domain = resolveChannelAuthDomain(CHANNEL_KEY);
+      const domain = getSourceDomain(getFirstSource(CHANNEL_KEY));
 
       assert.equal(domain, "hulu.com", "precondition: the selection resolves the channel to the Hulu variant's domain");
 
@@ -663,7 +663,8 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
       setChannelSources(originalSelections);
 
-      assert.notEqual(resolveChannelAuthDomain(CHANNEL_KEY), domain, "precondition: with the selection moved back, the channel resolves to another domain");
+      assert.notEqual(getSourceDomain(getFirstSource(CHANNEL_KEY)), domain,
+        "precondition: with the selection moved back, the channel resolves to another domain");
 
       recorder({ kind: "learned", size: DELIVERED });
 

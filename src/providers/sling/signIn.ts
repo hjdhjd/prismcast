@@ -7,6 +7,7 @@ import type { SignIn } from "../../types/index.ts";
 // The sign-in record of Sling TV, which its tuning module names and the providers' registry lists.
 export const slingSignIn: SignIn = {
 
+  domain: "sling.com",
   id: "sling",
   name: "Sling TV",
 
@@ -18,6 +19,5 @@ export const slingSignIn: SignIn = {
   signedOutMarkers: ["div.icon-style.profile"],
 
   // The page every login of the service opens, a person's and an automatic login's attempt alike, the one the site row names as its login page.
-  startPage: "https://www.sling.com/sign-in",
-  stateKey: "sling.com"
+  startPage: "https://www.sling.com/sign-in"
 };

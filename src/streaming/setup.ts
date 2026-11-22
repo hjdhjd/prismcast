@@ -21,7 +21,7 @@ import type { ManifestInterceptionResult, ManifestInterceptorHandle, ManifestInt
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
-import { getAuthDomainForChannel, getChannelServiceLabel, getServiceDisplayName, getSourceLabel, hasPredefinedSuffix } from "../config/services.ts";
+import { getChannelServiceLabel, getServiceDisplayName, getSourceLabel, getSourceSignInSubject, hasPredefinedSuffix } from "../config/services.ts";
 import { getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { initializePlayback, injectVideoSelector, muteExistingVideos, navigateToPage } from "../browser/video.ts";
@@ -39,7 +39,7 @@ import type { TuneFailureReason } from "../browser/tuneFailure.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { getCachedEncryption } from "../native/probe.ts";
-import { getDomainAuthState } from "../config/health.ts";
+import { getSignInState } from "../config/health.ts";
 import { installAdRetryHold } from "../browser/adRetryHold.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isKnownProfile } from "../config/userProfiles.ts";
@@ -601,18 +601,18 @@ export function labelTuneSource(channel: Pick<ResolvedChannel, "profile" | "serv
 }
 
 /**
- * Prepends sign-in guidance to a user-facing failure message when the domain of the source the failing attempt tuned is currently marked needs-sign-in. A
+ * Prepends sign-in guidance to a user-facing failure message when the sign-in subject of the source the failing attempt tuned is currently marked needs-sign-in. A
  * confirmed login wall on the service is the most likely cause of a failed tune there, and the message gives the remedy, the login alert at the top of PrismCast's
  * web page first and the channel's login icon in the channel table beside it - the underlying error stays in the message so the original failure remains
- * identifiable. The domain is the attempt's own source's, the service the message names, so an attempt that falls back from a source marked needs-sign-in is
- * never told that another one needs it. Returns the message unchanged for ad-hoc URL streams, which tune no source, for sources whose domain cannot be resolved,
- * and for domains not marked needs-sign-in.
+ * identifiable. The subject is the attempt's own source's, the service the message names, so an attempt that falls back from a source marked needs-sign-in is
+ * never told that another one needs it. Returns the message unchanged for ad-hoc URL streams, which tune no source, for sources whose subject cannot be
+ * resolved, and for subjects not marked needs-sign-in.
  *
  * Exported for unit-test coverage of the guidance composition. Production callers reach this only through setupStream's failure paths, never directly.
  * @param userMessage - The user-facing failure message being composed.
  * @param sourceKey - The key of the source the failing attempt tuned, or null/undefined for ad-hoc URL streams.
  * @param serviceName - The service's display name, used to name who needs the sign-in.
- * @returns The user message, led by sign-in guidance when the source's domain is marked needs-sign-in.
+ * @returns The user message, led by sign-in guidance when the source's sign-in subject is marked needs-sign-in.
  */
 export function withSignInGuidance(userMessage: string, sourceKey: Nullable<string> | undefined, serviceName: string): string {
 
@@ -621,9 +621,9 @@ export function withSignInGuidance(userMessage: string, sourceKey: Nullable<stri
     return userMessage;
   }
 
-  const domain = getAuthDomainForChannel(sourceKey);
+  const subject = getSourceSignInSubject(sourceKey);
 
-  if(!domain || (getDomainAuthState(domain)?.status !== "needsLogin")) {
+  if(!subject || (getSignInState(subject)?.status !== "needsLogin")) {
 
     return userMessage;
   }

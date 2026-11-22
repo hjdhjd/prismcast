@@ -274,7 +274,7 @@ export interface ProviderModule {
   profileName?: string;
 
   // The sign-in record this provider's pages are signed in through, declared in the sign-in file of its folder. The provider's guide read proves the sign-in, and
-  // tuning reads the sign-in's state under the record's state key.
+  // tuning reads the sign-in's state under the record's id.
   signIn: SignIn;
 
   // Service identifier used for API endpoints and service list matching (e.g., "yttv", "hulu", "foxone"). It is the sign-in record's id, which the module reads

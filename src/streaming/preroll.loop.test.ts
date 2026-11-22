@@ -42,8 +42,8 @@ import { commitPrerollBoundary, computePrerollWindow, computeProgressiveReveal, 
 import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, validateChannel } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId } from "./lifecycle.ts";
 import { flushMicrotasks, makeAfterSetupDeps, makePlayedSetupResult, settleOnMockTimers } from "../testing.helpers.ts";
-import { getAuthDomainForChannel, setServiceOrder } from "../config/services.ts";
 import { getSegment, updatePlaylist, waitForPlaylist } from "./hlsSegments.ts";
+import { getSourceDomain, setServiceOrder } from "../config/services.ts";
 import { loadResumeState, saveResumeState } from "./hlsResume.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
@@ -309,9 +309,9 @@ describe("the looping preroll placeholder", () => {
    */
   function learnOneSegmentSurface(): void {
 
-    const domain = getAuthDomainForChannel(CHANNEL_KEY);
+    const domain = getSourceDomain(CHANNEL_KEY);
 
-    assert.ok(domain, "precondition: the channel resolves to an auth domain");
+    assert.ok(domain, "precondition: the channel resolves to a domain");
     recordDeliveredSize(CHANNEL_KEY, domain, ONE_SEGMENT_SURFACE);
   }
 

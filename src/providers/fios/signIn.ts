@@ -69,6 +69,7 @@ export function readFiosSessionExpiry(): Nullable<number> {
 // The sign-in record of Fios TV, which its tuning module names and the providers' registry lists.
 export const fiosSignIn: SignIn = {
 
+  domain: "verizon.com",
   id: "fios",
   name: "Fios TV",
 
@@ -78,7 +79,6 @@ export const fiosSignIn: SignIn = {
 
   // The page every login of the service opens, a person's and an automatic login's attempt alike, the one the site row names as its login page.
   startPage: FIOS_HOME_URL,
-  stateKey: "verizon.com",
 
   // The selector marks the signed-out site's header Sign In button, which a signed-in page does not carry.
   wall: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] }

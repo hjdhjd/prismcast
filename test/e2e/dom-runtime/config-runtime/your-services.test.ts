@@ -23,10 +23,11 @@ const { generateLeaveNoticeLabelDeclaration, generateServiceList, generateServic
   await import("../../../../src/routes/config/channels/servicesPanel.ts");
 const { getProviderBySlug } = await import("../../../../src/browser/channelSelection.ts");
 const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
-const { markDomainAuth, markDomainAuthRequired } = await import("../../../../src/config/health.ts");
+const { markSignInNeedsLogin, markSignInVerified } = await import("../../../../src/config/health.ts");
 const configModule = await import("../../../../src/config/index.ts");
 const { ownOrderLabel } = await import("../../../../src/routes/root/scripts/ownOrderLabel.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
+const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
 const { postJson } = await import("../../../helpers/integration.helpers.ts");
 
 // The request a list save makes, and how many of it the held-answer harness has seen.
@@ -471,10 +472,10 @@ describe("the Services tab as the server serves it", () => {
 
     assert.ok((verified !== undefined) && (lapsed !== undefined), "precondition: the catalog offers two provider services");
 
-    const domainOf = (slug: string): string => getProviderBySlug(slug)!.signIn.stateKey;
+    const signInOf = (slug: string): { readonly id: string; readonly kind: "signIn" } => ({ id: getProviderBySlug(slug)!.signIn.id, kind: "signIn" });
 
-    markDomainAuth(domainOf(verified));
-    markDomainAuthRequired(domainOf(lapsed));
+    markSignInVerified(signInOf(verified));
+    markSignInNeedsLogin(signInOf(lapsed));
 
     const offered = offeredServiceOrder();
 
@@ -494,7 +495,7 @@ describe("the Services tab as the server serves it", () => {
     }
   });
 
-  test("the offered list takes a service with no provider through its own domain", async () => {
+  test("the offered list takes a service with no provider through its sign-in record", async () => {
 
     await using ctx = await setupConfigRuntime();
 
@@ -508,9 +509,9 @@ describe("the Services tab as the server serves it", () => {
       assert.equal(getProviderBySlug("disneyplus"), undefined, "precondition: no provider serves this tag");
       assert.equal(offeredServiceOrder().includes("disneyplus"), false, "precondition: no login is recorded for it");
 
-      markDomainAuth("disneyplus.com");
+      markSignInVerified({ id: "disneyplus", kind: "signIn" });
 
-      assert.ok(offeredServiceOrder().includes("disneyplus"), "a login recorded on its domain offers it");
+      assert.ok(offeredServiceOrder().includes("disneyplus"), "a login recorded on its sign-in offers it");
     } finally {
 
       await mutateChannels((data) => {
@@ -565,6 +566,43 @@ describe("the Services tab as the server serves it", () => {
         delete data.channels["count-two"];
       });
       await fetch(ctx.urlFor("/config/profiles/count-test"), { method: "DELETE" });
+    }
+  });
+
+  test("with no list saved, a service mapped by a hostname is offered once the subject its address resolves to holds a state, and not before", async () => {
+
+    /* The mappings are laid on hostnames, as a user's mapping of a network's player host is, so each reads the subject the resolver answers for its address:
+     * watch.example-tv.test the site example-tv.test, which no sign-in record holds, and www.hulu.com, a host under Hulu's builtin row, Hulu's record. The
+     * mappings land through the user profile store on the booted server's data directory and leave with the row.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    await mutateProfiles((data) => {
+
+      data.domains["watch.example-tv.test"] = { profile: "standard", service: "Example TV", serviceTag: "exampletv" };
+      data.domains["www.hulu.com"] = { profile: "huluLive", service: "My Hulu", serviceTag: "myhulu" };
+    });
+
+    try {
+
+      assert.deepEqual(rowsIn(ctx, "ranked"), ["direct"], "precondition: no list is saved and no state is recorded");
+      assert.equal(offeredServiceOrder().includes("exampletv"), false, "the hostname's service is not offered before its site holds a state");
+
+      markSignInVerified({ domain: "example-tv.test", kind: "site" });
+
+      assert.ok(offeredServiceOrder().includes("exampletv"), "and is offered once it does");
+      assert.equal(offeredServiceOrder().includes("myhulu"), false, "while the service on a host under Hulu's row waits on Hulu's own state");
+
+      markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+
+      assert.ok(offeredServiceOrder().includes("myhulu"), "which offers it once Hulu holds one, a needs-login entry counting");
+    } finally {
+
+      await mutateProfiles((data) => {
+
+        Reflect.deleteProperty(data.domains, "watch.example-tv.test");
+        Reflect.deleteProperty(data.domains, "www.hulu.com");
+      });
     }
   });
 
@@ -4000,7 +4038,7 @@ describe("one save queue for every write that places the Services panel", () => 
     try {
 
       await giveOwnOrder(ctx);
-      markDomainAuth(getProviderBySlug(signedIn)!.signIn.stateKey);
+      markSignInVerified({ id: getProviderBySlug(signedIn)!.signIn.id, kind: "signIn" });
       clickIn(ctx, RESET);
       await ctx.flushAsync();
 

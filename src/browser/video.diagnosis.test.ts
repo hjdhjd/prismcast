@@ -2,16 +2,20 @@
  *
  * video.diagnosis.test.ts: Unit tests for the failed-tune blocked-page diagnosis in video.ts (diagnoseBlockedTune, reached through initializePlayback's failure
  * sites, and the classifyBlockedTune decision it throws from, read directly where its answer is the subject). initializePlayback accepts its tune collaborators
- * (selectChannel, the overlay poll and the provider lookup on the main path; that lookup and the blocked-page classifier on the failure path) as an injected
- * VideoTuneDeps parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health module is real, so marking assertions go
- * through getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated. A provider's playback walls are read from the page
- * itself rather than through an injected collaborator, so the wall rows hand the classification a page whose evaluate answers the shared shown-marker check.
+ * (selectChannel, the overlay poll and the provider lookup on the main path; the sign-in subject resolver, the provider lookup by sign-in record and the
+ * blocked-page classifier on the failure path) as an injected VideoTuneDeps parameter, so we pass a deps object of stubs through that interface and never drive a
+ * browser. The health module is real, so marking assertions go through getSignInState and getSubjectsNeedingLogin, a row that marks nothing reads the
+ * snapshot's sign-in state maps empty, and each test establishes the store afresh so no mark carries from one test to the next. A provider's playback walls are
+ * read from the page itself rather than through an injected collaborator, so the wall rows hand the classification a page whose evaluate answers the shared
+ * shown-marker check.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
-import type { ChannelSelectorResult, PlaybackWall, ProviderModule } from "../types/index.ts";
+import type { ChannelSelectorResult, PlaybackWall, ProviderModule, SignInSubject } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyBlockedTune, initializePlayback } from "./video.ts";
+import { getHealthSnapshot, getSignInState, getSubjectsNeedingLogin } from "../config/health.ts";
+import type { HealthSnapshot } from "../config/health.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
@@ -20,12 +24,13 @@ import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { coxProvider } from "../providers/cox/tuning.ts";
-import { getDomainAuthState } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
+import { getProviderForSignIn } from "./channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeSignIn } from "../providers/index.helpers.ts";
+import { resolveSignInSubject } from "../config/services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 import { xfinityProvider } from "../providers/xfinity/tuning.ts";
@@ -66,12 +71,14 @@ let mockSelectResult: ChannelSelectorResult = { success: true };
 let overlayCalls: OverlayCallRecord[] = [];
 let classifyTuneSetupAborted: (boolean | null)[] = [];
 
-/* The injected tune collaborators: channel selection, the overlay poll and the provider lookup on the main path, plus that lookup and the blocked-page classifier on the
- * failure path, substituted at video.ts's VideoTuneDeps interface so the diagnosis paths run without a real browser. Each field reads the mutable module state above at
- * call time. classifyBlockedPage records every options object into classifyCalls and snapshots the tuneSetup poll's aborted state into classifyTuneSetupAborted, and
- * startOverlayHandling records every poll's phase, its own aborted-at-call state, and (for videoWait) the embed-gate resolver - the channels the phase-poll
- * lifecycle tests assert over. Typed as the production port so the doubles cannot drift, and contextually typed so options resolves to StartOverlayHandlingOptions
- * without importing it; invalidateDirectUrl/resolveDirectUrl stay real because initializePlayback's tested paths never call them.
+/* The injected tune collaborators: channel selection, the overlay poll and the provider lookup on the main path, plus the sign-in subject resolver, the provider
+ * lookup by sign-in record and the blocked-page classifier on the failure path, substituted at video.ts's VideoTuneDeps interface so the diagnosis paths run without a
+ * real browser. Each field reads the mutable module state above at call time. A mock provider stands in for the registry: an address resolves to its record
+ * whatever the address, as the provider lookup answers it, and with no mock provider an address resolves as the real resolver reads it. classifyBlockedPage
+ * records every options object into classifyCalls and snapshots the tuneSetup poll's aborted state into classifyTuneSetupAborted, and startOverlayHandling
+ * records every poll's phase, its own aborted-at-call state, and (for videoWait) the embed-gate resolver - the channels the phase-poll lifecycle tests assert
+ * over. Typed as the production port so the doubles cannot drift, and contextually typed so options resolves to StartOverlayHandlingOptions without importing
+ * it; invalidateDirectUrl/resolveDirectUrl stay real because initializePlayback's tested paths never call them.
  */
 const deps: VideoTuneDeps = {
 
@@ -89,7 +96,14 @@ const deps: VideoTuneDeps = {
   },
   clock: systemClock,
   getDomainConfig,
-  getProvidersForDomain: (): ProviderModule[] => mockDomainProviders,
+  getProviderForDomain: (): ProviderModule | undefined => mockDomainProviders[0],
+  getProviderForSignIn: (id: string): ProviderModule | undefined => mockDomainProviders.find(({ signIn }) => signIn.id === id),
+  resolveSignInSubject: (url: string): SignInSubject => {
+
+    const [provider] = mockDomainProviders;
+
+    return provider ? { id: provider.signIn.id, kind: "signIn" } : resolveSignInSubject(url);
+  },
   selectChannel: async (): Promise<ChannelSelectorResult> => mockSelectResult,
 
   // The real poll is not under test, but its options ARE: the double records each call's phase, its own aborted-at-call state, the tuneSetup poll's aborted state at
@@ -175,6 +189,18 @@ function makeLimitPage(limitShown: boolean): { page: Page; reads: [ string, stri
   return { page, reads };
 }
 
+/**
+ * Reads every sign-in state the store holds, each sign-in record's and each site's, so a row that marks nothing reads each map empty, whatever state a mark
+ * would have written.
+ * @returns The snapshot's sign-in state maps.
+ */
+function heldSignInStates(): Pick<HealthSnapshot, "signIns" | "sites"> {
+
+  const { signIns, sites } = getHealthSnapshot();
+
+  return { signIns, sites };
+}
+
 /* Builds a provider for the provider lookup to answer, carrying only the fields a failed tune's classification reads: its declared sign-in marker, its label and,
  * when the row hands any, its playback walls.
  */
@@ -206,9 +232,9 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     await disposeHealthStore();
   });
 
-  test("marks the domain, warns, and enriches the error when the wall sits on a registered provider's domain", async (t) => {
+  test("marks the sign-in, warns, and enriches the error when the wall sits on a registered provider's domain", async (t) => {
 
-    /* Traced path: the authWall provider arm in diagnoseBlockedTune - a logged-out verdict for the domain through recordSignInVerdict, the WARN naming the
+    /* Traced path: the authWall provider arm in diagnoseBlockedTune - a logged-out verdict for the provider's sign-in through recordSignInVerdict, the WARN naming the
      * provider label, the evidence, and the remedy, then the enriched throw - reached from the selection-failure site in initializePlayback. A mutation dropping
      * the mark, the WARN, or any message component fails here.
      */
@@ -230,8 +256,9 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
       return true;
     });
 
-    assert.equal(getDomainAuthState("stub-a.test")?.status, "needsLogin", "the wall sighting marks the provider's domain needs-sign-in");
-    assert.ok(!("ask" in (getDomainAuthState("stub-a.test") ?? {})), "and the mark of a login page carries no ask key");
+    assert.deepEqual(getSubjectsNeedingLogin(), [{ id: "stub-sign-in", kind: "signIn" }],
+      "the wall sighting marks the provider's sign-in needs-sign-in, and nothing else");
+    assert.ok(!("ask" in (getSignInState({ id: "stub-sign-in", kind: "signIn" }) ?? {})), "and the mark of a login page carries no ask key");
     assert.equal(classifyCalls.length, 1, "the classifier ran once");
     assert.equal(classifyCalls[0]?.indicators, indicators, "the provider's declared indicators are forwarded to the classifier");
 
@@ -244,7 +271,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     assert.equal(warnLine.arguments[2], "a login form is present at stub-a.test/signin", "the WARN carries the evidence");
   });
 
-  test("marks the domain carrying the ask when the wall is a provider page asking a person for something besides a login, and answers as for a login", async (t) => {
+  test("marks the provider's sign-in carrying the ask when a provider page asks a person for something besides a login, and answers as for a login", async (t) => {
 
     /* Traced path: the authWall provider arm with a classification carrying an ask. The mark keeps the ask, so the alert and the check read the page's request
      * from the entry, while the tune's error and warning read the evidence exactly as a login wall's do.
@@ -264,9 +291,9 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     assert.equal(answer?.message, "Tune failed: Stub Provider needs you to log in (" + evidence + "). Log in from the alert at the top of PrismCast's web page, " +
       "or from this channel's login icon in the channel table.", "the error reads as a login wall's");
 
-    const entry = getDomainAuthState("stub-ask.test");
+    const entry = getSignInState({ id: "stub-sign-in", kind: "signIn" });
 
-    assert.equal(entry?.status, "needsLogin", "the provider's domain is marked needs-sign-in");
+    assert.equal(entry?.status, "needsLogin", "the provider's sign-in is marked needs-sign-in");
     assert.equal(entry.ask, "zipCode", "carrying the page's ask");
   });
 
@@ -289,14 +316,14 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
       return true;
     });
 
-    assert.equal(getDomainAuthState("stub-b.test"), null, "no needs-sign-in mark lands without a registered provider");
+    assert.deepEqual(getSubjectsNeedingLogin(), [], "no needs-sign-in mark lands without a registered provider");
     assert.equal(classifyCalls[0]?.indicators, undefined, "no indicators exist to forward without a provider match");
   });
 
-  test("marks a site's domain that a domain configuration carries, warning once and naming the site, when no provider owns it", async (t) => {
+  test("marks a site that a domain configuration carries, warning once and naming the site, when no provider owns it", async (t) => {
 
     /* Traced path: the authWall arm for a site no provider owns. USA Network's channel website carries a builtin domain configuration and no provider, so the
-     * wall marks its domain, which the login alert then lists, and the warning and the error name the site as the service list does, with the remedy sentence.
+     * wall marks its site, which the login alert then lists, and the warning and the error name the site as the service list does, with the remedy sentence.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
@@ -315,9 +342,37 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     const warnLines = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("needs you to log in"));
 
-    assert.equal(getDomainAuthState("usanetwork.com")?.status, "needsLogin", "the wall sighting marks the site's domain needs-sign-in");
+    assert.deepEqual(getSubjectsNeedingLogin(), [{ domain: "usanetwork.com", kind: "site" }], "the wall sighting marks the site needs-sign-in");
     assert.equal(warnLines.length, 1, "the wall is reported at WARN once");
     assert.equal(warnLines[0]?.arguments[1], "USA Network", "naming the site");
+  });
+
+  test("a wall on a plain YouTube page names YouTube and marks the site youtube.com, leaving YouTube TV's sign-in unmarked", async (t) => {
+
+    /* The real resolver and the real registry decide, so a plain YouTube address reads as the site youtube.com, which no sign-in record holds, though YouTube
+     * TV's record sits on the same registrable domain. The site carries a builtin domain configuration, so the wall names it as the service list does.
+     */
+    t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at youtube.com/signin", kind: "authWall" });
+
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.youtube.com/watch", { ...deps, getProviderForSignIn, resolveSignInSubject });
+
+    assert.ok(answer?.message.startsWith("Tune failed: YouTube needs you to log in "), "the wall names YouTube");
+    assert.deepEqual(getSubjectsNeedingLogin(), [{ domain: "youtube.com", kind: "site" }], "and marks the site alone, YouTube TV's sign-in unmarked");
+  });
+
+  test("a wall on a YouTube TV page names YouTube TV and marks its sign-in, leaving the site youtube.com unmarked", async (t) => {
+
+    // The real resolver reads tv.youtube.com as YouTube TV's record, so the provider its module names reads the wall and the mark is filed under the record's id.
+    t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at tv.youtube.com/signin", kind: "authWall" });
+
+    const answer = await classifyBlockedTune(makeStubPage(), "https://tv.youtube.com/live", { ...deps, getProviderForSignIn, resolveSignInSubject });
+
+    assert.ok(answer?.message.startsWith("Tune failed: YouTube TV needs you to log in "), "the wall names YouTube TV");
+    assert.deepEqual(getSubjectsNeedingLogin(), [{ id: "yttv", kind: "signIn" }], "and marks its sign-in alone, the site youtube.com unmarked");
   });
 
   test("surfaces the standing consent guidance text, character-identical, when a consent overlay blocks the page", async () => {
@@ -338,7 +393,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
       return true;
     });
 
-    assert.equal(getDomainAuthState("stub-c.test"), null, "a consent overlay never marks the domain");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "a consent overlay never marks a sign-in");
   });
 
   test("rethrows the video-wait rejection by reference when the page classifies as unknown", async () => {
@@ -363,20 +418,20 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     });
 
     assert.equal(classifyCalls.length, 1, "the failure routed through the classifier before rethrowing");
-    assert.equal(getDomainAuthState("stub-d.test"), null, "an unknown page never marks the domain");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "an unknown page never marks a sign-in");
   });
 
   test("classifyBlockedTune answers null for an unrecognized page, marking nothing", async () => {
 
     /* Traced path: the default (unknown) arm of the classification the diagnosis throws from and a first tune's lapse reads before deciding on its reload. A null
      * answer is what leaves the failure as it stands, or lets an unrecognized first load reload, so an unknown page must answer null, not an error, with the
-     * classifier having run exactly once and the domain left unmarked.
+     * classifier having run exactly once and nothing marked.
      */
     const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-g.test/guide", deps);
 
     assert.equal(answer, null, "an unrecognized page answers null");
     assert.equal(classifyCalls.length, 1, "the classifier ran once");
-    assert.equal(getDomainAuthState("stub-g.test"), null, "an unknown page never marks the domain");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "an unknown page never marks a sign-in");
   });
 
   test("throws today's exact selection error with zero classifier invocation when requestedUrl is absent", async () => {
@@ -644,7 +699,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.deepEqual(answer.reason, { kind: "refused", wall: HOME_NETWORK_REASON }, "as the wall's refusal, carrying its reason");
     assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
     assert.equal(classifyCalls.length, 0, "the shown wall answered before the blocked-page classification ran");
-    assert.equal(getDomainAuthState("cox.com"), null, "a playback wall never marks the domain needs-sign-in");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "a playback wall never marks a sign-in");
     assert.equal(warn.mock.callCount(), 1, "the wall is reported once at WARN");
     assert.deepEqual(warn.mock.calls[0]?.arguments, [ "The tune failed because %s %s.", "Cox Contour TV", HOME_NETWORK_REASON ],
       "the WARN names the provider and the wall's reason");
@@ -668,7 +723,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.equal([ "abort", "session closed" ].some((pattern) => answer.message.toLowerCase().includes(pattern)), false,
       "the answer carries no pattern stream setup reads as a stream's own end");
     assert.equal(isCaptureInfrastructureError(answer), false, "the answer carries no capture-infrastructure signature");
-    assert.equal(getDomainAuthState("xfinity.com"), null, "a playback wall never marks the domain needs-sign-in");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "a playback wall never marks a sign-in");
   });
 
   test("a hidden overlay falls through to the classification, whose answer stands as it would without the wall", async (t) => {
@@ -704,7 +759,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.deepEqual(reads, [], "no wall was read");
     assert.equal(classifyCalls.length, 1, "the classification ran once");
     assert.ok(answer?.message.startsWith("Tune failed: Stub Provider needs you to log in"), "the classification's login answer stands");
-    assert.equal(getDomainAuthState("stub-wall-none.test")?.status, "needsLogin", "the classification's mark stands");
+    assert.equal(getSignInState({ id: "stub-sign-in", kind: "signIn" })?.status, "needsLogin", "the classification's mark stands");
   });
 
   test("a stream limit screen the provider declares answers ahead of its walls and the classification, marking and warning nothing", async (t) => {
@@ -724,7 +779,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.equal(answer.message, "Tune failed: Stub Provider is at its stream limit.", "naming the provider");
     assert.deepEqual(reads, [[ "readStreamLimitScreen", LIMIT_TEXT ]], "one read of the declared sentence, and no wall read");
     assert.equal(classifyCalls.length, 0, "the screen answered before the blocked-page classification ran");
-    assert.equal(getDomainAuthState("stub-wall-limit.test"), null, "a limit never marks the domain needs-sign-in");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "a limit never marks a sign-in");
     assert.equal(warn.mock.callCount(), 0, "and writes no warning of its own");
   });
 

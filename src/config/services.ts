@@ -2,19 +2,19 @@
  *
  * services.ts: Service group management for multi-service channels.
  */
-import type { AskPage, BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel,
-  ServiceGroup } from "../types/index.ts";
+import type { AskPage, BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceChoice, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup,
+  SignInSubject } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
-import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
+import { DOMAIN_CONFIG, getSignInSubject, getSignInSubjectForDomain } from "../providers/index.ts";
+import { LOG, domainOfHostname, extractDomain, formatError, ownEntry } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
 import type { SourceBand, SourceDelivery, SourceRead } from "./health.ts";
-import { getDomainAuthState, readSourceBand, readSourceDelivery } from "./health.ts";
+import { anySignInNeedsLogin, getSignInState, readSourceBand, readSourceDelivery } from "./health.ts";
 import { getDomainConfig, resolveSiteIcon } from "./profiles.ts";
 import { getUserDomains, subscribeToProfileWrites } from "./userProfiles.ts";
 import { pickIdentity, tuningOf } from "./channelIdentity.ts";
 import { readDeclaredStreamLimit, readSourceFailure, readStreamLimit } from "./demotion.ts";
-import { DOMAIN_CONFIG } from "../providers/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
 import type { StreamLimitReading } from "./demotion.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -75,6 +75,10 @@ function stripPredefinedSuffix(key: string): string {
 // Module-level storage for service groups, keyed by canonical channel key.
 const serviceGroups = new Map<string, ServiceGroup>();
 
+// The source facts table: each source's facts, keyed by source key, for every entry a group lists and every other key of the resolved map, built and cleared with the
+// groups.
+const sourceFacts = new Map<string, SourceFacts>();
+
 // Reference to the resolved channels map (post canonical+variant inheritance). All consumer reads go through here, so it stores ResolvedChannel values where
 // every entry has both identity and binding populated.
 let channelsRef: Record<string, ResolvedChannel> = {};
@@ -84,6 +88,26 @@ let channelSources = new Map<string, ChannelSourceChoice>();
 
 // One of a channel's sources, as its service group lists it.
 export type SourceEntry = ServiceGroup["variants"][number];
+
+/**
+ * What the channel list knows of one source: the entry its channel's list carries, and the registrable domain, the hostname and the sign-in subject of the address
+ * the source's channel tunes.
+ */
+export interface SourceFacts {
+
+  // The registrable domain of the channel's address, as extractDomain reads it, or "" for a key that resolves to no channel or a channel with no address.
+  readonly domain: string;
+
+  // The entry the channel's list carries for the source, its service tag, list tag and label: for a source a group lists, the very entry the group holds.
+  readonly entry: SourceEntry;
+
+  // The hostname of the channel's address, or "" for a key that resolves to no channel, a channel with no address or an address that does not parse.
+  readonly hostname: string;
+
+  // The sign-in subject the channel's address belongs to, as resolveSignInSubject resolves it, or null for a key that resolves to no channel or a channel with
+  // no address.
+  readonly subject: Nullable<SignInSubject>;
+}
 
 // A source as a channel's own order shows it: in rank, its switch read.
 export type SourceRow = SourceEntry & { readonly off: boolean };
@@ -126,6 +150,44 @@ export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): st
 }
 
 /**
+ * Resolves the sign-in subject an address belongs to: the sign-in record whose state it reads, or the site it stands as when no record holds it. Only PrismCast's
+ * builtin tables decide which record an address belongs to, so a user's own domain mapping or profile, and a channel's profile, never join a record's state or
+ * split one, and a user's site keeps a subject of its own. The first builtin site row the URL matches, its hostname's or else its registrable domain's, decides
+ * as a whole row: the record it declares, which a service's own site listing as a channel website can, else the record its service tag names as an id, else
+ * the site of the URL's registrable domain. A row decides with every field it holds, so a hostname's row never borrows a field its registrable domain's row
+ * sets, where readBuiltinDomainField falls through field by field. With no builtin row, the record whose domain is the URL's registrable domain answers, else
+ * that site, so a provider's login host such as secure.verizon.com stays on its record. The input is a URL, read as every read of the builtin rows reads one,
+ * so a bare host matches no row: an address that does not parse is read as written, as extractDomain answers it, the record whose domain is that text or else
+ * its site. The address is parsed once, its registrable domain derived from the parsed hostname through domainOfHostname, because a sweep reading the sign-in
+ * state of every source it lists resolves each source's address here. A record's subject is the one frozen value the registry keeps for it, read by the row's
+ * id or by the domain in one lookup, so every address of a record answers the same value, and a site's subject is built for the address.
+ * @param url - The address, a full URL such as "https://tv.youtube.com/live".
+ * @returns The subject the address belongs to.
+ */
+export function resolveSignInSubject(url: string): SignInSubject {
+
+  // An address that does not parse names no hostname, so it matches no row and its domain is the address as written.
+  const hostname = URL.parse(url)?.hostname;
+  const domain = (hostname === undefined) ? url : domainOfHostname(hostname);
+  const row = (hostname === undefined) ? undefined : (ownEntry(DOMAIN_CONFIG, hostname) ?? ownEntry(DOMAIN_CONFIG, domain));
+  const id = row?.signInId ?? row?.serviceTag;
+  const subject = row ? ((id === undefined) ? undefined : getSignInSubject(id)) : getSignInSubjectForDomain(domain);
+
+  return subject ?? { domain, kind: "site" };
+}
+
+/**
+ * Resolves the sign-in subject of a source: the subject its facts hold, the one resolveSignInSubject answers for the URL of the channel the source's key resolves
+ * to, read from getSourceFacts as the source's domain is, so a :predefined key reads the original predefined channel a selection of that key tunes.
+ * @param key - The source's channel key.
+ * @returns The source's subject, or null when the key resolves to no channel or the channel carries no URL.
+ */
+export function getSourceSignInSubject(key: string): Nullable<SignInSubject> {
+
+  return getSourceFacts(key).subject;
+}
+
+/**
  * Reports whether a source is on a channel website, a site with no login or a TV Everywhere sign-in rather than a subscription service: one its service tag reads
  * as Channel Website, having no service of its own, or one on a builtin site row that declares channelWebsite, a network's own site that carries a service tag. A
  * channel website plays previews to a viewer who is not signed in, so a play on one proves no login.
@@ -162,51 +224,30 @@ function resolveLookupChannel(key: string): ResolvedChannel | Channel | undefine
 }
 
 /**
- * Gets the service tag for a channel key. A key in a service group reads the tag buildServiceGroups computed for its own entry, which for a :predefined key is the
- * original predefined service's. Any other key reads the tag resolveServiceTag derives for the channel resolveLookupChannel resolves, so a :predefined key whose
- * group carries no entry of its own reads the original predefined channel, and a key that resolves to no channel reads "direct".
+ * Gets the service tag for a channel key: the tag its facts' entry carries, read by the exact key. A key a service group lists reads the tag buildServiceGroups
+ * computed for its own entry, which for a :predefined key is the original predefined service's, and any other key the tag resolveServiceTag reads for the
+ * channel the key resolves to, so a :predefined key whose group carries no entry of its own reads the original predefined channel, and a key that resolves to no
+ * channel reads "direct".
  * @param key - The channel key.
  * @returns The service tag string.
  */
 export function getServiceTagForChannel(key: string): string {
 
-  // The group is found by the base key, but only the exact key matches: a user override's group lists the custom canonical ahead of its :predefined entry, so
-  // the base key's entry would answer a :predefined key with the custom URL's tag.
-  const variant = serviceGroups.get(stripPredefinedSuffix(key))?.variants.find((v) => (v.key === key));
-
-  if(variant) {
-
-    return variant.tag;
-  }
-
-  const channel = resolveLookupChannel(key);
-
-  if(!channel) {
-
-    return "direct";
-  }
-
-  return resolveServiceTag(channel);
+  return getSourceFacts(key).entry.tag;
 }
 
 /**
- * Returns the auth domain for a channel key. Domain is the natural auth boundary - browser cookies and sessions scope to it. Multi-channel services work correctly
- * because all their channels share one domain, and canonical channels work correctly because each has its own domain. The key resolves through
- * resolveLookupChannel, as the service tag's does, so a :predefined key reads the original predefined channel a selection of that key tunes rather than the
- * user's custom version.
+ * Returns the registrable domain of a channel key's URL, the domain a source's health entry, its delivered sizes and its stream limit are read on. A source's
+ * sign-in state belongs to the sign-in subject getSourceSignInSubject resolves, never to this domain, since one domain can hold both a sign-in record's pages
+ * and a site no record holds, as youtube.com holds YouTube TV's record and the plain YouTube site. The domain is the one the source's facts hold, read from
+ * getSourceFacts as the service tag is, so a :predefined key reads the original predefined channel a selection of that key tunes rather than the user's custom
+ * version.
  * @param key - The channel key.
  * @returns The extracted domain from the channel's URL, or empty string if the channel or URL cannot be resolved.
  */
-export function getAuthDomainForChannel(key: string): string {
+export function getSourceDomain(key: string): string {
 
-  const channel = resolveLookupChannel(key);
-
-  if(!channel?.url) {
-
-    return "";
-  }
-
-  return extractDomain(channel.url);
+  return getSourceFacts(key).domain;
 }
 
 /**
@@ -222,19 +263,6 @@ export function resolveSourceIcon(key: string, service?: { readonly domain?: str
   const url = resolveLookupChannel(key)?.url;
 
   return { domain: service?.domain ?? (url ? extractDomain(url) : ""), iconUrl: service?.iconUrl ?? (url ? resolveSiteIcon(url) : undefined) };
-}
-
-/**
- * Returns the auth domain of the head of a channel's rank under its current service order: the domain of the source getFirstSource names for the canonical key,
- * read before any source that probably cannot play moves to the end of the walk. A tune's health mark and its delivered-size records are filed under the source
- * that tune reached, with that source's own domain read through getAuthDomainForChannel, so this read answers the domain of the source the user ranked first, which
- * a tune passes over while that source cannot play.
- * @param canonicalKey - The canonical channel key.
- * @returns The auth domain of the selected service variant, or empty string if the channel or its URL cannot be resolved.
- */
-export function resolveChannelAuthDomain(canonicalKey: string): string {
-
-  return getAuthDomainForChannel(getFirstSource(canonicalKey));
 }
 
 /**
@@ -265,7 +293,7 @@ export function findServiceEntries(canonicalKey: string, serviceTag: string): st
  * Finds a channel's entry on a service: the first of its group's entries with the service's tag, in group order, the canonical and then its variants sorted by key.
  * The answer is the group's order and never the key convention a Browse switch composes, so a user's variant that sorts ahead of the catalog's answers for the
  * service. The channel's original answers only when no other entry does, so a real entry beside it on the service wins and an add finds the original and copies nothing.
- * A channel with no group answers by its own tag, and a group with no entry on the tag answers none.
+ * A channel with no group answers by the tag its facts hold, a key that resolves to no channel answers none, and a group with no entry on the tag answers none.
  * @param canonicalKey - The canonical channel key.
  * @param serviceTag - The service tag.
  * @returns The entry's key, or undefined when the channel holds no entry on the service.
@@ -281,9 +309,7 @@ export function findServiceEntry(canonicalKey: string, serviceTag: string): stri
     return onService.find((key) => !hasPredefinedSuffix(key)) ?? onService[0];
   }
 
-  const channel = resolveLookupChannel(canonicalKey);
-
-  return (channel && (resolveServiceTag(channel) === serviceTag)) ? canonicalKey : undefined;
+  return ((resolveLookupChannel(canonicalKey) !== undefined) && (getServiceTagForChannel(canonicalKey) === serviceTag)) ? canonicalKey : undefined;
 }
 
 /**
@@ -690,6 +716,65 @@ export function sourceEntry(key: string, label: string, channel: Pick<Channel, "
 }
 
 /**
+ * Derives a source's facts from its key and the channel the key resolves to: its entry, the one the caller's group built for the key or else the one sourceEntry
+ * builds under the label getChannelServiceLabel gives the channel, and the domain through extractDomain, the hostname from the parsed address and the subject
+ * through resolveSignInSubject of that channel's address. A channel with no address holds no domain, hostname or subject, and an address that does not parse
+ * holds no hostname, while its domain and subject read as extractDomain and resolveSignInSubject read such an address. A key that resolves to no channel holds
+ * the unlabeled Channel Website entry a list holds for it, unless its group built one, and none of an address's facts. buildServiceGroups fills the table
+ * through here, and getSourceFacts derives a key the table lacks through here as well.
+ * @param key - The source's key.
+ * @param channel - The channel the key resolves to, or undefined for a key that resolves to none.
+ * @param entry - The entry the key's group built, by default the channel's own entry under its service label.
+ * @returns The source's facts.
+ */
+function deriveSourceFacts(key: string, channel: Pick<ResolvedChannel, "profile" | "service" | "url"> | undefined,
+  entry: SourceEntry = channel ? sourceEntry(key, getChannelServiceLabel(channel), channel, false) :
+    { custom: false, key, label: "", listTag: "direct", tag: "direct" }): SourceFacts {
+
+  const url = channel?.url;
+
+  if(!url) {
+
+    return { domain: "", entry, hostname: "", subject: null };
+  }
+
+  return { domain: extractDomain(url), entry, hostname: URL.parse(url)?.hostname ?? "", subject: resolveSignInSubject(url) };
+}
+
+/**
+ * Builds the entry a group lists for a source and files the source's facts under its key, so the group and the table hold the one entry object. The entry is
+ * built from the channel the group lists, and the address's facts are read off the channel the key resolves to, as for a key no group lists, because a group
+ * can list a :predefined key whose catalog entry is a variant, which the key resolves to no channel for.
+ * @param key - The entry's key.
+ * @param label - The entry's display label.
+ * @param channel - The channel the group builds the entry from.
+ * @param custom - Whether the entry is the channel's custom source.
+ * @returns The entry.
+ */
+function fileSourceEntry(key: string, label: string, channel: Pick<Channel, "profile" | "url">, custom: boolean): SourceEntry {
+
+  const entry = sourceEntry(key, label, channel, custom);
+
+  sourceFacts.set(key, deriveSourceFacts(key, resolveLookupChannel(key), entry));
+
+  return entry;
+}
+
+/**
+ * Gets what the channel list knows of a source: the facts the last build of the service groups filed under its key, or, for a key the table lacks, the facts
+ * derived for the channel the key resolves to, which nothing keeps, so a key a request names adds no state. The table holds every entry a group lists and every
+ * other key of the resolved map, so the keys it lacks are those read before the first build, a :predefined key no group lists and a key that resolves to no
+ * channel. A tune's attempt reads its facts off the channel it took as its stream was set up rather than here, because it tunes that channel's address whatever
+ * an edit since has written.
+ * @param key - The source's key: a canonical key, a variant key or a :predefined key.
+ * @returns The source's facts.
+ */
+export function getSourceFacts(key: string): SourceFacts {
+
+  return sourceFacts.get(key) ?? deriveSourceFacts(key, resolveLookupChannel(key));
+}
+
+/**
  * Reports whether a user override sits on a service its channel already reaches: an entry shares its URL's domain and reads the same service. A profile a user mapped to
  * a service of its own sets the override apart from an entry on the same domain, so it is a custom source beside them whatever domain its URL is on.
  * @param override - The override's profile and URL.
@@ -728,6 +813,10 @@ export function wouldBeCustomSource(canonicalKey: string, binding: Pick<Channel,
  * at all. Any other override gets a "Custom (domain)" entry plus the :predefined path back to the original service, forming a two-entry group even for a single-service
  * channel.
  *
+ * The source facts table is built here with the groups: each entry a group lists is the entry of the facts filed under its key, and every other key of the map gets
+ * facts of its own under its channel's service label, so every source the channel list holds reads its tag, list tag, label, domain, hostname and subject from
+ * the table between one build and the next.
+ *
  * After grouping, every stored source choice is read against the rebuilt variant structure: a name the channel's group no longer holds is pruned, and an entry whose
  * channel is gone or that holds nothing is dropped. This is the single resolution boundary for stale names; read-side resolvers stay pure.
  * @param channels - The merged channel map (predefined + user channels).
@@ -737,6 +826,7 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
 
   channelsRef = channels;
   serviceGroups.clear();
+  sourceFacts.clear();
 
   // Pass 1: Collect variant keys grouped by their canonical key. Entries without canonicalKey are canonicals or standalone channels.
   const variantsByCanonical = new Map<string, string[]>();
@@ -786,18 +876,18 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
 
         // Scenario A: property override on a known service. The canonical gets the same label as if it weren't overridden. The modified-dot indicator in the
         // table renderer handles the visual distinction.
-        variants.push(sourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
+        variants.push(fileSourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
       } else {
 
         // Scenario B: genuinely custom binding. "Custom (domain)" is a real service variant. The :predefined entry gives the user a path back to the original
         // predefined service URL without permanently reverting their other customizations.
-        variants.push(sourceEntry(canonicalKey, "Custom (" + extractDomain(canonical.url) + ")", canonical, true));
-        variants.push(sourceEntry(canonicalKey + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false));
+        variants.push(fileSourceEntry(canonicalKey, "Custom (" + extractDomain(canonical.url) + ")", canonical, true));
+        variants.push(fileSourceEntry(canonicalKey + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false));
         tunings.add(tuningOf(predefined));
       }
     } else {
 
-      variants.push(sourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
+      variants.push(fileSourceEntry(canonicalKey, getChannelServiceLabel(canonical), canonical, false));
     }
 
     variantKeys.sort();
@@ -828,7 +918,7 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
         }
 
         tunings.add(tuningOf(variant));
-        variants.push(sourceEntry(variantKey, getChannelServiceLabel(variant), variant, false));
+        variants.push(fileSourceEntry(variantKey, getChannelServiceLabel(variant), variant, false));
       }
     }
 
@@ -878,14 +968,24 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
 
     // Scenario B: genuinely custom binding. Create a 2-entry group so the user can switch between their custom URL and the predefined service.
     const variants: ServiceGroup["variants"] = [
-      sourceEntry(key, "Custom (" + extractDomain(userChannel.url) + ")", userChannel, true),
-      sourceEntry(key + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false)
+      fileSourceEntry(key, "Custom (" + extractDomain(userChannel.url) + ")", userChannel, true),
+      fileSourceEntry(key + PREDEFINED_SUFFIX, predefined.service ?? getServiceDisplayName(predefined.url), predefined, false)
     ];
 
     const group: ServiceGroup = { canonicalKey: key, variants };
 
     serviceGroups.set(key, group);
     LOG.debug("config:general", "Service group '%s' (override): variants=%s.", key, variants.map((v) => v.key).join(", "));
+  }
+
+  // Every key of the map no group lists an entry under gets facts of its own, labeled as its channel's service: a channel with no group, a user-keyed copy a group
+  // folds and a variant whose canonical the map lacks.
+  for(const [ key, channel ] of Object.entries(channels)) {
+
+    if(!sourceFacts.has(key)) {
+
+      sourceFacts.set(key, deriveSourceFacts(key, channel));
+    }
   }
 
   // Build the domain-to-predefined-channel reverse index. This enables the manual add form to show an inline hint when the entered URL matches a predefined
@@ -1039,8 +1139,8 @@ export function pruneChoice(choice: ChannelSourceChoice, held: ReadonlySet<strin
   return ((pruned !== null) && choiceNames(choice).isSubsetOf(held)) ? choice : pruned;
 }
 
-// Module-load side effect: a profile or domain write moves the tags and labels a group holds, so the rebuild reads the last merged map. Only an override whose service
-// the write moves can change a group's keys, and a name that change prunes leaves the cache at once and the file at the next boot.
+// Module-load side effect: a profile or domain write moves the tags and labels the groups and the source facts table hold, so the rebuild reads the last merged map.
+// Only an override whose service the write moves can change a group's keys, and a name that change prunes leaves the cache at once and the file at the next boot.
 subscribeToProfileWrites(() => {
 
   buildServiceGroups(channelsRef);
@@ -1325,42 +1425,23 @@ export function countOwnOrders(): number {
 }
 
 /**
- * Lists a channel's sources: its group's entries in group order, or the one entry a channel with no group is.
+ * Lists a channel's sources: its group's entries in group order, or the one entry a channel with no group is, its facts' entry, which carries its service label.
  * @param canonicalKey - The canonical channel key.
  * @returns The sources.
  */
 function listSources(canonicalKey: string): ServiceGroup["variants"] {
 
-  const group = serviceGroups.get(canonicalKey);
-
-  if(group) {
-
-    return group.variants;
-  }
-
-  const channel = resolveLookupChannel(canonicalKey);
-  const tag = getServiceTagForChannel(canonicalKey);
-
-  return [{ custom: false, key: canonicalKey, label: "", listTag: channel ? listTagOf(canonicalKey, channel, tag) : tag, tag }];
-}
-
-// A group's entries carry the labels buildServiceGroups computed, and the one entry a channel with no group is carries none, so a surface that names a source fills it
-// here.
-function withSourceLabels<T extends SourceEntry>(canonicalKey: string, sources: readonly T[]): readonly T[] {
-
-  const channel = serviceGroups.has(canonicalKey) ? undefined : resolveLookupChannel(canonicalKey);
-
-  return channel ? sources.map((source) => ({ ...source, label: getChannelServiceLabel(channel) })) : sources;
+  return serviceGroups.get(canonicalKey)?.variants ?? [getSourceFacts(canonicalKey).entry];
 }
 
 /**
- * Lists a channel's sources for a surface that names them: its group's entries in group order, or the one entry a channel with no group is, labeled.
+ * Lists a channel's sources for a surface that names them: its group's entries in group order, or the one labeled entry a channel with no group is.
  * @param canonicalKey - The canonical channel key.
  * @returns The sources.
  */
 export function listChannelSources(canonicalKey: string): readonly SourceEntry[] {
 
-  return withSourceLabels(canonicalKey, listSources(canonicalKey));
+  return listSources(canonicalKey);
 }
 
 /**
@@ -1431,7 +1512,7 @@ export function getSourceRows(canonicalKey: string): readonly SourceRow[] {
 
   const off = new Set(channelSources.get(canonicalKey)?.off);
 
-  return withSourceLabels(canonicalKey, orderSources(canonicalKey).map((source) => ({ ...source, off: off.has(source.key) })));
+  return orderSources(canonicalKey).map((source) => ({ ...source, off: off.has(source.key) }));
 }
 
 /**
@@ -1441,7 +1522,7 @@ export function getSourceRows(canonicalKey: string): readonly SourceRow[] {
  */
 export function getDefaultSourceRows(canonicalKey: string): readonly SourceRow[] {
 
-  return withSourceLabels(canonicalKey, orderSources(canonicalKey, {}).map((source) => ({ ...source, off: false })));
+  return orderSources(canonicalKey, {}).map((source) => ({ ...source, off: false }));
 }
 
 /**
@@ -1462,7 +1543,7 @@ export type DemotionReason = "atLimit" | "failedRecently" | "needsLogin";
 
 /**
  * Reads whether a source is one no login is tracked for: a channel's custom source, or a channel the user added on Channel Website, each a URL the user typed. The
- * login panel reads such a source as untracked, and no login state of its domain demotes it, so the panel, the source's chip and the order agree.
+ * login panel reads such a source as untracked, and no login state of its sign-in subject demotes it, so the panel, the source's chip and the order agree.
  * @param sourceKey - The source's key.
  * @returns True when no login is tracked for the source.
  */
@@ -1480,14 +1561,22 @@ export function isUntrackedSource(sourceKey: string): boolean {
 }
 
 /**
- * Reads whether a tracked source's domain needs a login, the reason a tune tries the source last until the user logs in. The domain's state is read first, because
- * almost no domain needs a login and the untracked test walks the channel's sources.
+ * Reads whether a tracked source's sign-in subject needs a login, the reason a tune tries the source last until the user logs in. Whether any subject needs a
+ * login is read first, because almost none does and the tune walk and the table ask this of every source, so the common case resolves no subject. The source's
+ * subject is read next, and the untracked test, which walks the channel's sources, last.
  * @param sourceKey - The source's key.
- * @returns True when the source's domain reads needs-login and a login is tracked for it.
+ * @returns True when the source's sign-in subject reads needs-login and a login is tracked for it.
  */
 export function sourceNeedsLogin(sourceKey: string): boolean {
 
-  return (getDomainAuthState(getAuthDomainForChannel(sourceKey))?.status === "needsLogin") && !isUntrackedSource(sourceKey);
+  if(!anySignInNeedsLogin()) {
+
+    return false;
+  }
+
+  const subject = getSourceSignInSubject(sourceKey);
+
+  return (subject !== null) && (getSignInState(subject)?.status === "needsLogin") && !isUntrackedSource(sourceKey);
 }
 
 /**
@@ -1510,7 +1599,7 @@ export function getRecentFailurePhrase(sourceKey: string): Nullable<string> {
  */
 export function getStreamLimitReading(sourceKey: string): Nullable<StreamLimitReading> {
 
-  return readStreamLimit(getAuthDomainForChannel(sourceKey));
+  return readStreamLimit(getSourceDomain(sourceKey));
 }
 
 /**
@@ -1620,7 +1709,7 @@ export interface RankInputs {
   // Whether the source's service declares that an account plays one stream at a time.
   readonly oneStream: boolean;
 
-  // The channel and auth domain the source's facts were read under, null for a source that resolves to no channel, so a reader that says more of the source
+  // The channel and the source's domain its facts were read under, null for a source that resolves to no channel, so a reader that says more of the source
   // reads it as the ranking did.
   readonly read: Nullable<SourceRead>;
 
@@ -1667,16 +1756,16 @@ const RANK_KEYS: readonly (readonly [ RankKey, (a: RankInputs, b: RankInputs) =>
 ];
 
 /**
- * Resolves what a source's health is read under: its channel as a tune of it resolves it, whose binding the health store composes, and its auth domain. A
+ * Resolves what a source's health is read under: its channel as a tune of it resolves it, whose binding the health store composes, and its domain. A
  * source that resolves to no channel has no binding to read under, so it answers none.
  * @param sourceKey - The source's key.
- * @returns The channel and the auth domain, or null for a source that resolves to no channel.
+ * @returns The channel and the source's domain, or null for a source that resolves to no channel.
  */
 export function resolveSourceRead(sourceKey: string): Nullable<SourceRead> {
 
   const channel = getResolvedChannel(sourceKey);
 
-  return channel ? { channel, domain: getAuthDomainForChannel(sourceKey) } : null;
+  return channel ? { channel, domain: getSourceDomain(sourceKey) } : null;
 }
 
 /**
@@ -1696,7 +1785,7 @@ export interface RankSource {
 }
 
 /**
- * Reads what automatic ranking reads of one source, each fact once, under the binding and the auth domain a tune of the source reads: its band from the health
+ * Reads what automatic ranking reads of one source, each fact once, under the binding and the source's domain a tune of it reads: its band from the health
  * store, whether its service declares one stream through the demotion memory's registered reader, its delivery from the health store, and whether its list tag
  * names a channel website. A source that resolves to no channel has no binding to read under, so it reads healthy and never established.
  * @param source - The source.
@@ -1712,8 +1801,8 @@ function readRankInputs({ index, listTag, sourceKey }: RankSource): RankInputs {
     delivery: read ? readSourceDelivery(sourceKey, read) : null,
     index,
 
-    // A source that resolves to no channel still reads its declared limit, through the auth domain its lookup resolves.
-    oneStream: readDeclaredStreamLimit(read?.domain ?? getAuthDomainForChannel(sourceKey)) === 1,
+    // A source that resolves to no channel still reads its declared limit, through the domain its lookup resolves.
+    oneStream: readDeclaredStreamLimit(read?.domain ?? getSourceDomain(sourceKey)) === 1,
     read,
     sourceKey,
     website: listTag === "direct"

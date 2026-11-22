@@ -7,15 +7,15 @@
  * the production stream reader its rows register.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, findServiceEntries, findServiceEntry, getAuthDomainForChannel, getChannelServiceTags, getDemotionReasons, getEffectiveOrder,
-  getFirstSource, getResolvedChannel, getServiceGroup, getServiceTagForChannel, getSourceListTag, hasAlternativeService, isChannelAvailableByService, readTuneWalk,
-  setChannelSources, setServiceOrder } from "./services.ts";
+import { buildServiceGroups, findServiceEntries, findServiceEntry, getChannelServiceTags, getDemotionReasons, getEffectiveOrder, getFirstSource,
+  getResolvedChannel, getServiceGroup, getServiceTagForChannel, getSourceDomain, getSourceListTag, getSourceSignInSubject, hasAlternativeService,
+  isChannelAvailableByService, readTuneWalk, setChannelSources, setServiceOrder } from "./services.ts";
 import { recordSourceFailure, recordStreamLimit, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ResolvedChannelMap } from "../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { markDomainAuthRequired } from "./health.ts";
+import { markSignInNeedsLogin } from "./health.ts";
 import { serviceStreamReader } from "../streaming/hls.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
@@ -421,10 +421,10 @@ describe("the walk with sources that probably cannot play", () => {
     recordSourceFailure({ channel, phrase: "did not find the channel", sourceKey });
   }
 
-  test("moves a source whose domain needs login and one that failed recently after the rest, each part in its rank order", () => {
+  test("moves a source whose site needs login and one that failed recently after the rest, each part in its rank order", () => {
 
     setServiceOrder([ "direct", "hulu", "yttv" ]);
-    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+    markSignInNeedsLogin({ domain: "cnn.com", kind: "site" });
     failRecently("cnn-hulu");
 
     assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", ranked: false, walk: [ "cnn-yttv", "cnn", "cnn-hulu" ] },
@@ -434,10 +434,23 @@ describe("the walk with sources that probably cannot play", () => {
     assert.deepEqual(getDemotionReasons("cnn-yttv"), []);
   });
 
+  test("moves a source whose sign-in record needs login after the rest", () => {
+
+    setServiceOrder([ "direct", "hulu", "yttv" ]);
+
+    assert.deepEqual(getSourceSignInSubject("cnn-hulu"), { id: "hulu", kind: "signIn" }, "precondition: the Hulu source's subject is Hulu's sign-in record");
+
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
+
+    assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", ranked: false, walk: [ "cnn", "cnn-yttv", "cnn-hulu" ] }, "the Hulu source is tried last");
+    assert.deepEqual(getDemotionReasons("cnn-hulu"), ["needsLogin"], "for its sign-in's login");
+    assert.deepEqual(getDemotionReasons("cnn"), [], "while the website, on a site of its own, stays");
+  });
+
   test("leaves the rank and its head unmoved, so the record, the filter and the bindings read the source the user ranked first", () => {
 
     setServiceOrder([ "direct", "hulu", "yttv" ]);
-    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+    markSignInNeedsLogin({ domain: "cnn.com", kind: "site" });
 
     assert.deepEqual(getEffectiveOrder("cnn"), [ "cnn", "cnn-hulu", "cnn-yttv" ]);
     assert.equal(getFirstSource("cnn"), "cnn");
@@ -445,7 +458,7 @@ describe("the walk with sources that probably cannot play", () => {
 
   test("moves nothing with no list saved or for a variant key, each walking its head alone", () => {
 
-    markDomainAuthRequired(getAuthDomainForChannel("cnn"));
+    markSignInNeedsLogin({ domain: "cnn.com", kind: "site" });
     failRecently("cnn-hulu");
 
     assert.deepEqual(readTuneWalk("cnn").walk, ["cnn"], "with no list the walk is its head alone, though the head needs a login");
@@ -455,11 +468,14 @@ describe("the walk with sources that probably cannot play", () => {
     assert.deepEqual(readTuneWalk("cnn-hulu").walk, ["cnn-hulu"], "a URL naming a source tunes that source, though it failed recently");
   });
 
-  test("never moves an untracked source for its domain's login, and moves it when it failed recently", () => {
+  test("never moves an untracked source for its service's login, and moves it when it failed recently", () => {
 
     overrideAmcThrillers();
     setServiceOrder([ "direct", "sling", "hulu" ]);
-    markDomainAuthRequired(getAuthDomainForChannel("amcthrillers"));
+
+    assert.deepEqual(getSourceSignInSubject("amcthrillers"), { id: "hulu", kind: "signIn" }, "precondition: the custom source's subject is Hulu's sign-in record");
+
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
     assert.deepEqual(getDemotionReasons("amcthrillers"), [], "the custom source's login is tracked by nothing");
     assert.deepEqual(readTuneWalk("amcthrillers").walk, [ "amcthrillers", "amcthrillers:predefined" ], "so it stays first");
@@ -479,7 +495,7 @@ describe("the walk with sources that probably cannot play", () => {
     test("moves a source on a domain a held-none mark holds after the rest, which needs no stream registered", () => {
 
       setServiceOrder([ "direct", "hulu", "yttv" ]);
-      recordStreamLimit({ domain: getAuthDomainForChannel("cnn-hulu"), held: 0 });
+      recordStreamLimit({ domain: getSourceDomain("cnn-hulu"), held: 0 });
 
       assert.deepEqual(readTuneWalk("cnn"), { first: "cnn", ranked: false, walk: [ "cnn", "cnn-yttv", "cnn-hulu" ] }, "Hulu is tried last, the head of the rank unmoved");
       assert.deepEqual(getDemotionReasons("cnn-hulu"), ["atLimit"]);
@@ -498,7 +514,7 @@ describe("the walk with sources that probably cannot play", () => {
       setServiceOrder([ "direct", "directv", "hulu" ]);
 
       assert.deepEqual(readTuneWalk("abc").walk, [ "abc", "abc-directv", "abc-hulu" ], "with no stream held nothing moves");
-      assert.deepEqual(asked, [getAuthDomainForChannel("abc-directv")], "and the count is asked once, for the one service that declares a limit");
+      assert.deepEqual(asked, [getSourceDomain("abc-directv")], "and the count is asked once, for the one service that declares a limit");
     });
   });
 });

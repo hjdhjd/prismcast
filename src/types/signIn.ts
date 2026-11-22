@@ -1,19 +1,27 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * signIn.ts: Sign-in record type definitions for PrismCast: the record, the wall, route, steps and renewal it declares, and the verdict a reading of its state gives.
+ * signIn.ts: Sign-in record type definitions for PrismCast: the record, the wall, route, steps and renewal it declares, the subject a sign-in state belongs to, and
+ * the verdict a reading of its state gives.
  */
 import type { Nullable } from "./shared.ts";
 
 /**
  * The thing a person signs into once, whose state PrismCast reads, keeps and restores. Its id names the provider folder or the sign-in row that declares it, its
- * entry in the automatic login setting and the slots its automatic login and its session renewal hold, and its state key is the key the health store files its
- * sign-in state under. The rest says how the sign-in is reached and kept: the page an automatic login starts on, the wall a logged-out page shows, the markers
- * a signed-in page carries and those a signed-out page shows, how Chrome supplies the saved login, the answer an automatic login waits for before it closes
- * its page, the controls a login page offers beyond its form, and the renewal a short-lived session needs.
+ * entry in the automatic login setting, the slots its automatic login and its session renewal hold, and the entry the health store keeps its sign-in state and
+ * its automatic login attempt record in, and its domain is the registrable domain its own pages sit on. The rest says how the sign-in is reached and kept: the
+ * page an automatic login starts on, the wall a logged-out page shows, the markers a signed-in page carries and those a signed-out page shows, how Chrome
+ * supplies the saved login, the answer an automatic login waits for before it closes its page, the controls a login page offers beyond its form, and the
+ * renewal a short-lived session needs.
  */
 export interface SignIn {
 
-  // The record's identity in the registry. A service's tuning module that names this record carries the same string as its slug.
+  // The registrable domain the sign-in's own pages sit on, which no other record declares. It answers page questions and never says where state is kept: an
+  // address on it that no builtin site row decides belongs to this record, a stream holding a page on it holds back the record's own background pages, and a
+  // reading of the record's page takes a landing under its declared route picker as signed in only on it.
+  readonly domain: string;
+
+  // The record's identity in the registry, the key its sign-in state and its automatic login attempt record are kept under. A service's tuning module that names
+  // this record carries the same string as its slug.
   readonly id: string;
 
   // The name a person knows the sign-in by, in the log lines and the login alert.
@@ -47,17 +55,26 @@ export interface SignIn {
   // config/profiles.ts, so a domain configuration declaring a loginUrl for this page, a user mapping's among them, opens that page in its place.
   readonly startPage: string;
 
-  // The key the health store files the sign-in's state under: the needs-login and verified entries a guide read, a renewal and an automatic login write for it, the
-  // ask a page raised and the record of an automatic login attempt. A tune's wall and a play mark the registrable domain of the address they loaded, which for the
-  // service's own channels is this key.
-  readonly stateKey: string;
-
   // The controls a login page offers beyond its form. Omitted for a sign-in whose login page offers none.
   readonly steps?: SignInSteps;
 
   // What the logged-out page shows, read by the blocked-page classifier, the guide read's login watch, the session renewal and the automatic login. Omitted for a
   // sign-in whose logged-out page shows no login page.
   readonly wall?: AuthWallIndicators;
+}
+
+/**
+ * Whose sign-in state an address belongs to: a sign-in record, named by its id, or a site no record holds, named by its registrable domain. The kind tells the two
+ * apart, never the shape of a string, so a record's id and a site's domain can never stand for each other, a dotless host such as localhost included.
+ */
+export type SignInSubject = { readonly id: string; readonly kind: "signIn" } | { readonly domain: string; readonly kind: "site" };
+
+/**
+ * Answers whether two sign-in subjects are the same: the same record by its id, or the same site by its domain. A record and a site are never the same subject.
+ */
+export function sameSignInSubject(a: SignInSubject, b: SignInSubject): boolean {
+
+  return (a.kind === "signIn") ? ((b.kind === "signIn") && (a.id === b.id)) : ((b.kind === "site") && (a.domain === b.domain));
 }
 
 /**
@@ -109,8 +126,8 @@ export interface AskPage {
  * a person for something besides a login or as signed out by the controls it shows, and unconfirmed when what was read says neither, which leaves the state as it
  * stands. Each source of sign-in state gives one, at the moment it reads its page: the guide read, confirmed for a walk with channels its provider's validator,
  * when it has one, accepts, logged out at the login wall, unconfirmed for a consent overlay or a page that explains nothing, and for a walk the validator
- * rejects what one read of its page decides by a site's page reading's rule, save that a page showing it signed out answers unconfirmed on a state key holding
- * no entry; a tune's wall, logged out; the session renewal, confirmed for a renewal or a current session and logged out for a session its own site reads as
+ * rejects what one read of its page decides by a site's page reading's rule, save that a page showing it signed out answers unconfirmed for a sign-in whose
+ * state holds no entry; a tune's wall, logged out; the session renewal, confirmed for a renewal or a current session and logged out for a session its own site reads as
  * signed out; an automatic login, logged out where it stops on a page its sign-in record declares as asking a person for something besides a login; and a
  * reading of a site's own page, logged out at a login or declared ask address or by its signed-out controls or its record's declared signed-out markers alone,
  * confirmed by its signed-in controls or its record's declared signed-in markers alone, and unconfirmed otherwise. The source gives the verdict, so a flag that

@@ -18,7 +18,7 @@ import { PREDEFINED_SUFFIX, getResolvedChannel } from "../config/services.ts";
 import type { PixelSize, ResolvedChannel } from "../types/index.ts";
 import { StreamSetupError, setupStream } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { flushHealthStateNow, loadHealthState, markDomainAuthRequired } from "../config/health.ts";
+import { flushHealthStateNow, loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { initializeUserProfiles, mutateProfiles } from "../config/userProfiles.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -322,7 +322,7 @@ describe("setupStream - the source a tune reaches", () => {
       data.channels["mine"] = { channelSelector: "FOXD2C", name: "Mine", profile: "foxLive", url: "https://www.fox.com/live/channels" };
     });
 
-    markDomainAuthRequired("fox.com");
+    markSignInNeedsLogin({ id: "foxone", kind: "signIn" });
 
     const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "mine" });
 
@@ -336,7 +336,7 @@ describe("setupStream - the source a tune reaches", () => {
       data.channels["mine"] = { channelSelector: "FOXD2C", name: "Mine", url: "https://www.fox.com/live/channels" };
     });
 
-    markDomainAuthRequired("fox.com");
+    markSignInNeedsLogin({ id: "foxone", kind: "signIn" });
 
     const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "mine" });
 
@@ -351,7 +351,7 @@ describe("setupStream - the source a tune reaches", () => {
       data.channels["amcthrillers"] = { channelSelector: "FOXD2C", name: "AMC Thrillers", url: "https://www.fox.com/live/channels" };
     });
 
-    markDomainAuthRequired("fox.com");
+    markSignInNeedsLogin({ id: "foxone", kind: "signIn" });
 
     const { failure } = await tuneToFailure(t, { channel: resolvedChannel("amcthrillers"), channelName: "amcthrillers", sourceKey: "amcthrillers" });
 
@@ -370,32 +370,32 @@ describe("setupStream - the source a tune reaches", () => {
       data.channels["mine"] = { channelSelector: "FOXD2C", name: "Mine", profile: "foxLive", url: "https://www.fox.com/live/channels" };
     });
 
-    /* The key is a catalog channel's original, which no list holds while no override sets it apart, and it resolves to the original's own domain, the one the
-     * guidance reads for the attempt's source, so that domain is the one marked needs-sign-in.
+    /* The key is a catalog channel's original, which no list holds while no override sets it apart, and it resolves to the original's own site, the subject the
+     * guidance reads for the attempt's source, so that site is the one marked needs-sign-in.
      */
-    markDomainAuthRequired("abc.com");
+    markSignInNeedsLogin({ domain: "abc.com", kind: "site" });
 
     const { failure } = await tuneToFailure(t, { channel: resolvedChannel("mine"), channelName: "mine", sourceKey: "abc" + PREDEFINED_SUFFIX });
 
     assert.match(failure.userMessage, /^Mapped Service needs login\./);
   });
 
-  test("a failed tune's sign-in guidance reads the domain of the source the attempt tuned, never that of the channel's first source", async (t) => {
+  test("a failed tune's sign-in guidance reads the sign-in of the source the attempt tuned, never that of the channel's first source", async (t) => {
 
-    // The attempt tunes a source the user added on Fox's domain while the channel's first source is its Hulu one, so the domains the guidance could read differ.
+    // The attempt tunes a source the user added on Fox's domain while the channel's first source is its Hulu one, so the sign-ins the guidance could read differ.
     await mutateChannels((data) => {
 
       data.channels["abc-mine"] = { canonicalKey: "abc", channelSelector: "FOXD2C", url: "https://www.fox.com/live/channels" };
       data.channelSources["abc"] = { first: ["abc-hulu"] };
     });
 
-    markDomainAuthRequired("hulu.com");
+    markSignInNeedsLogin({ id: "hulu", kind: "signIn" });
 
     const headFlagged = await tuneToFailure(t, { channel: resolvedChannel("abc-mine"), channelName: "abc", sourceKey: "abc-mine" });
 
     assert.equal(headFlagged.failure.userMessage, "Failed to start stream.", "the first source needing login leads an attempt on another source with no guidance");
 
-    markDomainAuthRequired("fox.com");
+    markSignInNeedsLogin({ id: "foxone", kind: "signIn" });
 
     const sourceFlagged = await tuneToFailure(t, { channel: resolvedChannel("abc-mine"), channelName: "abc", sourceKey: "abc-mine" });
 

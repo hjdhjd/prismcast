@@ -2,7 +2,7 @@
  *
  * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service
  * list: who it names, a provider's service, a sign-in row's and a site, by which name, with which domain and icon URL, and in what order, and the stop an
- * automatic login attempt's record ends in, carried while the service's automatic login is on, beside a flag and on a domain whose flag a dismissal cleared,
+ * automatic login attempt's record ends in, carried while the service's automatic login is on, beside a flag and on a sign-in whose flag a dismissal cleared,
  * and the too-slow line, at and past its count of slow tries in a row and through a try begun there, and gone at a dismissal or with the setting off.
  * renderLoginAlert is read for the view's strings: the badge's words, the service display span and the escaping of each name, each line's words for a login,
  * an ask and a stop, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are read through the status stream: one emit
@@ -11,8 +11,10 @@
  * one loginCheck event per report. collectLoginChecks is read for the checks in progress the reports keep: a checking report listing its service and a
  * verdict removing it, one entry per service, the order the checks started, the names read at the collect, and none during a graceful shutdown.
  */
-import { LOGIN_ATTEMPT_STOPS, clearDomainAuthRequirement, clearLoginAttempt, endLoginAttempt, endLoginAttemptTooSlow, markDomainAuth, markDomainAuthRequired,
+import { DOMAIN_CONFIG, getSignIn } from "../../providers/index.ts";
+import { LOGIN_ATTEMPT_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, markSignInNeedsLogin, markSignInVerified,
   recordLoginAttempt } from "../../config/health.ts";
+import type { SignIn, SignInSubject } from "../../types/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildServiceGroups, getAllServiceTags, setServiceOrder } from "../../config/services.ts";
@@ -20,18 +22,18 @@ import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refres
   reportLoginCheck } from "./loginAlert.ts";
 import { defaultAutomaticLoginDeps, noteAutomaticLoginCheck, requestAutomaticLogin, setAutomaticLoginStopObserver,
   stopAutomaticLogin } from "../../browser/automaticLogin.ts";
-import { initializeUserChannels, mutateChannels } from "../../config/userChannels.ts";
+import { initializeUserChannels, mutateChannels, readListedSubjectChannels } from "../../config/userChannels.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { AutomaticLoginDeps } from "../../browser/automaticLogin.ts";
 import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../config/index.ts";
-import { DOMAIN_CONFIG } from "../../providers/index.ts";
 import { LOG } from "../../utils/index.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
 import type { LoginAttemptStop } from "../../config/health.ts";
 import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
 import type { StatusEventType } from "../../streaming/statusEmitter.ts";
 import assert from "node:assert/strict";
+import { makeSignIn } from "../../providers/index.helpers.ts";
 import { mutateProfiles } from "../../config/userProfiles.ts";
 import { setGracefulShutdown } from "../../browser/index.ts";
 import { subscribeToStatus } from "../../streaming/statusEmitter.ts";
@@ -40,16 +42,35 @@ import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
 // The reference instant the store's clock starts at.
 const BASE_TIME_MS = 1700000000000;
 
-// The registrable domains of the Fios TV, Fox One and Hulu guide pages, the keys their needs-login flags are recorded under.
-const FIOS_DOMAIN = "verizon.com";
-const FOX_DOMAIN = "fox.com";
-const HULU_DOMAIN = "hulu.com";
+// The Fios TV, Fox One and Hulu sign-in records' subjects, the keys their needs-login flags are recorded under.
+const FIOS: SignInSubject = { id: "fios", kind: "signIn" };
+const FOX: SignInSubject = { id: "foxone", kind: "signIn" };
+const HULU: SignInSubject = { id: "hulu", kind: "signIn" };
 
-// The state key of Disney+'s sign-in row, a record no provider's module names, whose site row declares the icon its service shows.
-const DISNEY_DOMAIN = "disneyplus.com";
+// The subject of Disney+'s sign-in row, a record no provider's module names, whose site row declares the icon its service shows.
+const DISNEY: SignInSubject = { id: "disneyplus", kind: "signIn" };
 
-// A domain no sign-in record holds, carrying a builtin domain configuration: USA Network's channel website.
+// A domain no sign-in record holds, carrying a builtin domain configuration: USA Network's channel website, and the site it stands as.
 const SITE_DOMAIN = "usanetwork.com";
+const SITE: SignInSubject = { domain: SITE_DOMAIN, kind: "site" };
+
+/**
+ * Reads a sign-in record from the registry by its id, the record an automatic login attempt's record is filed by.
+ * @param id - The record's id.
+ * @returns The record.
+ */
+function signInOf(id: string): SignIn {
+
+  const signIn = getSignIn(id);
+
+  assert.ok(signIn, "precondition: the registry holds the record " + id);
+
+  return signIn;
+}
+
+// The Hulu and Disney+ sign-in records, each automatic login attempt's record a row writes being filed by its record.
+const HULU_SIGN_IN = signInOf("hulu");
+const DISNEY_SIGN_IN = signInOf("disneyplus");
 
 // The domains and icon URLs the service list carries for Fios TV and Hulu, the ones the Services link draws each service's icon from.
 const FIOS_ICON_URL = "https://tv.verizon.com/favicon.ico";
@@ -123,17 +144,17 @@ function statusEmits(body: () => void, type: StatusEventType = "loginAlert"): un
 
 describe("collectLoginAlerts", () => {
 
-  test("lists a provider whose domain needs login, named by its Service Setup name", () => {
+  test("lists a provider whose sign-in needs login, named by its Service Setup name", () => {
 
-    markDomainAuthRequired(FIOS_DOMAIN);
+    markSignInNeedsLogin(FIOS);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: FIOS_SERVICE_DOMAIN, iconUrl: FIOS_ICON_URL, name: "Fios TV", tag: "fios" }]);
   });
 
   test("omits a provider whose service the running list turns off", () => {
 
-    markDomainAuthRequired(FIOS_DOMAIN);
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(FIOS);
+    markSignInNeedsLogin(HULU);
     setServiceOrder(["hulu"]);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "only the enabled service is named");
@@ -141,43 +162,43 @@ describe("collectLoginAlerts", () => {
 
   test("carries the domain and icon URL the service list gives the service, the ones the Services link draws from, rather than its login domain", () => {
 
-    // Fios TV's login is recorded under its registrable domain, which differs from the service's own, so an entry carrying the login domain reads apart here.
-    markDomainAuthRequired(FIOS_DOMAIN);
+    // Fios TV's sign-in record sits on its registrable domain, verizon.com, which differs from the service's own, so an entry carrying it reads apart here.
+    markSignInNeedsLogin(FIOS);
 
     const chip = getAllServiceTags().find(({ tag }) => tag === "fios");
     const [entry] = collectLoginAlerts();
 
-    assert.ok(chip?.domain && (chip.domain !== FIOS_DOMAIN), "precondition: the service's own domain differs from its login domain");
+    assert.ok(chip?.domain && (chip.domain !== "verizon.com"), "precondition: the service's own domain differs from its sign-in record's domain");
     assert.ok(entry, "the alert names the service");
     assert.equal(entry.domain, chip.domain, "the entry carries the service's own domain");
     assert.equal(entry.iconUrl, chip.iconUrl, "and the icon URL the chips read");
   });
 
-  test("omits a provider whose domain is verified or unknown", () => {
+  test("omits a provider whose sign-in is verified or unknown", () => {
 
-    markDomainAuth(FIOS_DOMAIN);
+    markSignInVerified(FIOS);
 
-    assert.deepEqual(collectLoginAlerts(), [], "a verified domain and an unknown one need no login");
+    assert.deepEqual(collectLoginAlerts(), [], "a verified sign-in and an unknown one need no login");
   });
 
   test("sorts the services by name", () => {
 
     // Hulu is flagged first, so an answer in the order the flags were recorded would put it ahead of Fios TV.
-    markDomainAuthRequired(HULU_DOMAIN);
-    markDomainAuthRequired(FIOS_DOMAIN);
+    markSignInNeedsLogin(HULU);
+    markSignInNeedsLogin(FIOS);
 
     assert.deepEqual(collectLoginAlerts().map(({ name }) => name), [ "Fios TV", "Hulu" ]);
   });
 
-  test("answers an empty list when no domain needs login", () => {
+  test("answers an empty list when no subject needs login", () => {
 
     assert.deepEqual(collectLoginAlerts(), []);
   });
 
-  test("lists a site no provider owns whose domain needs login while a channel lists a source there, named by its domain and drawn by its site row's icon", () => {
+  test("lists a site no provider owns that needs login while a channel lists a source there, named by its domain and drawn by its site row's icon", () => {
 
     // USA Network's channel website carries no provider, and catalog channels list their own site there under Channel Website, which every list enables.
-    markDomainAuthRequired(SITE_DOMAIN);
+    markSignInNeedsLogin(SITE);
     setServiceOrder(["hulu"]);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
@@ -187,7 +208,7 @@ describe("collectLoginAlerts", () => {
   test("omits a site no record holds once no channel lists a source on its domain under a tag the running list enables", () => {
 
     // An invented domain no record holds and no channel lists a source on, so its flag names no site whatever the list enables.
-    markDomainAuthRequired("unlisted-site.test");
+    markSignInNeedsLogin({ domain: "unlisted-site.test", kind: "site" });
 
     assert.deepEqual(collectLoginAlerts(), [], "with every service enabled, the unlisted site is not named");
   });
@@ -209,7 +230,7 @@ describe("collectLoginAlerts", () => {
 
       try {
 
-        markDomainAuthRequired("tagged-site.test");
+        markSignInNeedsLogin({ domain: "tagged-site.test", kind: "site" });
         setServiceOrder([ "hulu", "taggedsite" ]);
 
         assert.deepEqual(collectLoginAlerts(), [{ domain: "tagged-site.test", iconUrl: undefined, name: "Tagged Site" }],
@@ -232,15 +253,46 @@ describe("collectLoginAlerts", () => {
       }
     });
 
+  test("names no row for a flagged site youtube.com while only YouTube TV sources sit on its domain, and one once a channel lists a plain YouTube source",
+    async () => {
+
+      // The catalog lists youtube.com only through YouTube TV sources, which read YouTube TV's record, so the site holds no listed source until a user's channel
+      // on a plain YouTube page lists one under Channel Website, which every list enables.
+      await initializeUserChannels();
+
+      try {
+
+        markSignInNeedsLogin({ domain: "youtube.com", kind: "site" });
+
+        assert.ok(readListedSubjectChannels().signIns.has("yttv"), "precondition: YouTube TV sources list");
+        assert.deepEqual(collectLoginAlerts(), [], "the site is not named while only YouTube TV sources sit on its domain");
+
+        await mutateChannels((data) => {
+
+          data.channels["plain-youtube-live"] = { name: "Plain YouTube Live", url: "https://www.youtube.com/@plain/live" };
+        });
+
+        assert.deepEqual(collectLoginAlerts(), [{ domain: "youtube.com", iconUrl: DOMAIN_CONFIG["youtube.com"]?.iconUrl, name: "YouTube" }],
+          "and is named once a plain YouTube source lists");
+      } finally {
+
+        await mutateChannels((data) => {
+
+          Reflect.deleteProperty(data.channels, "plain-youtube-live");
+        });
+        buildServiceGroups({});
+      }
+    });
+
   test("lists a sign-in row's flagged service by its record's id, drawn by its site row's icon, while the running list enables its tag", () => {
 
     // Disney+'s row is a record no module names, and the service list gives its tag the domain and the icon its site row declares. With no list saved every tag
     // reads as enabled, so the row shows whether or not a channel lists a Disney+ source.
     const chip = getAllServiceTags().find(({ tag }) => tag === "disneyplus");
 
-    markDomainAuthRequired(DISNEY_DOMAIN);
+    markSignInNeedsLogin(DISNEY);
 
-    assert.equal(chip?.iconUrl, DOMAIN_CONFIG[DISNEY_DOMAIN]?.iconUrl, "precondition: the service list draws Disney+ by its site row's icon");
+    assert.equal(chip?.iconUrl, DOMAIN_CONFIG["disneyplus.com"]?.iconUrl, "precondition: the service list draws Disney+ by its site row's icon");
     assert.deepEqual(collectLoginAlerts(), [{ domain: chip?.domain, iconUrl: chip?.iconUrl, name: "Disney+", tag: "disneyplus" }],
       "the row is named as a service, keyed by its record's id, with its site row's icon");
 
@@ -251,7 +303,7 @@ describe("collectLoginAlerts", () => {
 
   test("carries the ask of a needs-login entry raised by a page asking for something besides a login", () => {
 
-    markDomainAuthRequired(FOX_DOMAIN, "zipCode");
+    markSignInNeedsLogin(FOX, "zipCode");
 
     assert.deepEqual(collectLoginAlerts().map((entry) => ({ ask: entry.ask, name: entry.name, tag: ("tag" in entry) ? entry.tag : null })),
       [{ ask: "zipCode", name: "Fox One", tag: "foxone" }]);
@@ -259,7 +311,7 @@ describe("collectLoginAlerts", () => {
 
   test("carries the ask of a site's needs-login entry as it carries a provider's", () => {
 
-    markDomainAuthRequired(SITE_DOMAIN, "zipCode");
+    markSignInNeedsLogin(SITE, "zipCode");
 
     assert.deepEqual(collectLoginAlerts(), [{ ask: "zipCode", domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }]);
   });
@@ -406,10 +458,10 @@ describe("refreshLoginAlert", () => {
 
     const views = statusEmits(() => {
 
-      markDomainAuthRequired(FIOS_DOMAIN);
+      markSignInNeedsLogin(FIOS);
       refreshLoginAlert();
       refreshLoginAlert();
-      markDomainAuthRequired(HULU_DOMAIN);
+      markSignInNeedsLogin(HULU);
       refreshLoginAlert();
     });
 
@@ -425,7 +477,7 @@ describe("installLoginAlertBridge", () => {
 
     // The last view is set to the empty one before the flag, so only a seed at install can make it match the flagged view the refresh renders.
     refreshLoginAlert();
-    markDomainAuthRequired(FIOS_DOMAIN);
+    markSignInNeedsLogin(FIOS);
 
     const unsubscribe = installLoginAlertBridge();
 
@@ -444,7 +496,7 @@ describe("installLoginAlertBridge", () => {
 
     try {
 
-      const views = statusEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); });
+      const views = statusEmits(() => { markSignInNeedsLogin(FIOS); });
 
       assert.equal(views.length, 1, "one emit for the flag");
       assert.deepEqual(views[0], renderLoginAlert([{ domain: FIOS_SERVICE_DOMAIN, iconUrl: FIOS_ICON_URL, name: "Fios TV", tag: "fios" }]));
@@ -457,13 +509,13 @@ describe("installLoginAlertBridge", () => {
   test("refreshes the alert once when a standing flag gains an ask", () => {
 
     // The plain flag stands before the install, so the seeded view already names the service as a login, and the ask is the one change the refresh can send.
-    markDomainAuthRequired(FOX_DOMAIN);
+    markSignInNeedsLogin(FOX);
 
     const unsubscribe = installLoginAlertBridge();
 
     try {
 
-      const views = statusEmits(() => { markDomainAuthRequired(FOX_DOMAIN, "zipCode"); });
+      const views = statusEmits(() => { markSignInNeedsLogin(FOX, "zipCode"); });
 
       assert.equal(views.length, 1, "one emit for the ask");
       assert.ok((views[0] as LoginAlertView).lines.includes("needs you to finish logging in."), "carrying the unfinished login's words");
@@ -479,11 +531,11 @@ describe("installLoginAlertBridge", () => {
 
     unsubscribe();
 
-    assert.deepEqual(statusEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); }), [], "a health event after the unsubscribe emits nothing");
+    assert.deepEqual(statusEmits(() => { markSignInNeedsLogin(FIOS); }), [], "a health event after the unsubscribe emits nothing");
   });
 });
 
-/* The stop of an automatic login: Hulu's needs-login flag stands, a record of an automatic login attempt on its domain ends in a stop, and the running list of
+/* The stop of an automatic login: Hulu's needs-login flag stands, a record of an automatic login attempt on its sign-in ends in a stop, and the running list of
  * services whose automatic login is on, which the suite's teardown empties, says whether the line shows it. Each row reads the line's text with its tags
  * stripped, so the words are read byte for byte as a person reads them.
  */
@@ -499,25 +551,25 @@ describe("an automatic login's stop", () => {
   };
 
   /**
-   * Records an automatic login attempt on a domain and ends it with a stop, each step asserted as the precondition it is.
-   * @param domain - The auth domain.
+   * Records an automatic login attempt on a sign-in record and ends it with a stop, each step asserted as the precondition it is.
+   * @param signIn - The sign-in record.
    * @param stop - The stop to end the record with.
    */
-  async function stopAttempt(domain: string, stop: LoginAttemptStop): Promise<void> {
+  async function stopAttempt(signIn: SignIn, stop: LoginAttemptStop): Promise<void> {
 
-    assert.equal(await recordLoginAttempt(domain), true, "precondition: the record landed");
-    assert.equal(endLoginAttempt(domain, stop), true, "precondition: the stop ended the record");
+    assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+    assert.equal(endLoginAttempt(signIn, stop), true, "precondition: the stop ended the record");
   }
 
   test("each stop shows in its own words, the line and menu row offering Log in alone, while the badge and the logged-out pop-up stay a login's", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
     for(const stop of LOGIN_ATTEMPT_STOPS) {
 
       // eslint-disable-next-line no-await-in-loop
-      await stopAttempt(HULU_DOMAIN, stop);
+      await stopAttempt(HULU_SIGN_IN, stop);
 
       const entries = collectLoginAlerts();
       const { badge, lines, menu } = renderLoginAlert(entries);
@@ -531,14 +583,14 @@ describe("an automatic login's stop", () => {
       assert.equal(renderLoginCheck({ service: "hulu", state: "loggedOut" }).message, "Hulu still needs you to log in.", "the logged-out pop-up says nothing of it");
 
       // The lift a confirmed login check makes, so the next stop starts from no record.
-      clearLoginAttempt(HULU_DOMAIN);
+      clearLoginAttempt(HULU_SIGN_IN);
     }
   });
 
   test("a stop shows only while the service's automatic login is on", async () => {
 
-    markDomainAuthRequired(HULU_DOMAIN);
-    await stopAttempt(HULU_DOMAIN, "unrecognized");
+    markSignInNeedsLogin(HULU);
+    await stopAttempt(HULU_SIGN_IN, "unrecognized");
     CONFIG.channels.automaticLoginServices = ["hulu"];
 
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STOP_WORDS.unrecognized + "Log in", "precondition: the stop shows");
@@ -556,11 +608,11 @@ describe("an automatic login's stop", () => {
   test("an unfinished record, and no record at all, show a login's words while the service's automatic login is on", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
     assert.deepEqual(collectLoginAlerts().map((entry) => "stop" in entry), [false], "no record stands, so the entry carries no stop");
 
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed, unfinished");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed, unfinished");
 
     assert.deepEqual(collectLoginAlerts().map((entry) => "stop" in entry), [false], "an unfinished record carries no stop");
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "and the line says a login's words");
@@ -585,15 +637,15 @@ describe("an automatic login's stop", () => {
 
     // The record stands unfinished before the install, so the seeded view says a login's words, and the stop is the one change a refresh can send.
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed");
 
     const unsubscribe = installLoginAlertBridge();
 
     try {
 
-      assert.deepEqual(statusEmits(() => { endLoginAttempt(HULU_DOMAIN, "needsPerson"); }), [], "the end raised no health event for the bridge to refresh on");
+      assert.deepEqual(statusEmits(() => { endLoginAttempt(HULU_SIGN_IN, "needsPerson"); }), [], "the end raised no health event for the bridge to refresh on");
 
       const views = statusEmits(() => {
 
@@ -615,9 +667,9 @@ describe("an automatic login's stop", () => {
     // real observer call app.ts wires.
     t.mock.method(LOG, "warn", () => { /* The stop's warning is the automatic login suite's to read. */ });
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed");
 
     const unsubscribe = installLoginAlertBridge();
 
@@ -640,14 +692,14 @@ describe("an automatic login's stop", () => {
 
     // The flag carries no ask, so the seeded view already says the stop's words, and the dismissal leaves the stop holding the same row.
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
-    await stopAttempt(HULU_DOMAIN, "needsPerson");
+    markSignInNeedsLogin(HULU);
+    await stopAttempt(HULU_SIGN_IN, "needsPerson");
 
     const unsubscribe = installLoginAlertBridge();
 
     try {
 
-      assert.deepEqual(statusEmits(() => { clearDomainAuthRequirement(HULU_DOMAIN); }), [], "the dismissal's refresh found the view the page already holds");
+      assert.deepEqual(statusEmits(() => { clearSignInNeedsLogin(HULU); }), [], "the dismissal's refresh found the view the page already holds");
       assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", stop: "needsPerson", tag: "hulu" }],
         "the stopped record alone holds the row");
       assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STOP_WORDS.needsPerson + "Log in", "on the stop's words");
@@ -661,14 +713,14 @@ describe("an automatic login's stop", () => {
 
     // The ask's words take the seeded line's place, so the dismissal that clears the ask with its flag is the one change the refresh sends.
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN, "oneTimeCode");
-    await stopAttempt(HULU_DOMAIN, "needsPerson");
+    markSignInNeedsLogin(HULU, "oneTimeCode");
+    await stopAttempt(HULU_SIGN_IN, "needsPerson");
 
     const unsubscribe = installLoginAlertBridge();
 
     try {
 
-      const views = statusEmits(() => { clearDomainAuthRequirement(HULU_DOMAIN); });
+      const views = statusEmits(() => { clearSignInNeedsLogin(HULU); });
 
       assert.equal(views.length, 1, "one emit for the dismissal");
       assert.equal(textOf((views[0] as LoginAlertView).lines), "Hulu" + STOP_WORDS.needsPerson + "Log in", "the ask's words give way to the stop's");
@@ -681,18 +733,18 @@ describe("an automatic login's stop", () => {
   test("a verified entry hides the row a stopped record holds alone", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    await stopAttempt(HULU_DOMAIN, "unrecognized");
+    await stopAttempt(HULU_SIGN_IN, "unrecognized");
 
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STOP_WORDS.unrecognized + "Log in", "precondition: the stop alone holds a row");
 
-    markDomainAuth(HULU_DOMAIN);
+    markSignInVerified(HULU);
 
     assert.deepEqual(collectLoginAlerts(), [], "the verified entry hides it");
   });
 
   test("the setting off, or the service off, hides the row a stopped record holds alone", async () => {
 
-    await stopAttempt(HULU_DOMAIN, "unrecognized");
+    await stopAttempt(HULU_SIGN_IN, "unrecognized");
 
     assert.deepEqual(collectLoginAlerts(), [], "with the service's automatic login off, the stop holds no row");
 
@@ -706,19 +758,19 @@ describe("an automatic login's stop", () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
 
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed, unfinished");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed, unfinished");
     assert.deepEqual(collectLoginAlerts(), [], "an unfinished record is no stop");
   });
 
-  test("a flagged domain whose record ended too slow shows a login's words, and a too-slow record on a domain with no entry holds no row", async () => {
+  test("a flagged sign-in whose record ended too slow shows a login's words, and a too-slow record on a sign-in with no entry holds no row", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
 
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the record landed");
-    assert.equal(endLoginAttemptTooSlow(HULU_DOMAIN, 1), true, "precondition: the record ended too slow");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(HULU_SIGN_IN, 1), true, "precondition: the record ended too slow");
     assert.deepEqual(collectLoginAlerts(), [], "a too-slow record is no stop, so with no entry it holds no row");
 
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "the flag's entry carries no stop");
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "and the line says a login's words");
@@ -728,8 +780,8 @@ describe("an automatic login's stop", () => {
 
     // The record and its stop an automatic login of Disney+'s row writes, landed here through the store's own writers, with the row's id in the setting.
     CONFIG.channels.automaticLoginServices = ["disneyplus"];
-    markDomainAuthRequired(DISNEY_DOMAIN);
-    await stopAttempt(DISNEY_DOMAIN, "needsPerson");
+    markSignInNeedsLogin(DISNEY);
+    await stopAttempt(DISNEY_SIGN_IN, "needsPerson");
 
     const entries = collectLoginAlerts();
     const { lines, menu } = renderLoginAlert(entries);
@@ -746,20 +798,21 @@ describe("an automatic login's stop", () => {
     }
   });
 
-  test("a stopped record on a site's domain holds no row alone, and a site's row never carries a stop", async () => {
+  test("a stopped record under an id no sign-in record holds shows no row alone, and a site's row never carries a stop", async () => {
 
-    await stopAttempt(SITE_DOMAIN, "unrecognized");
+    // A site holds no attempt record, so the nearest a stop comes to one is a record filed under USA Network's tag, which names no sign-in record.
+    await stopAttempt(makeSignIn({ guideUrl: "https://www." + SITE_DOMAIN + "/", label: "USA Network", slug: "usa" }), "unrecognized");
 
-    assert.deepEqual(collectLoginAlerts(), [], "a site's stopped record holds no row");
+    assert.deepEqual(collectLoginAlerts(), [], "a stopped record no sign-in record holds shows no row");
 
-    markDomainAuthRequired(SITE_DOMAIN);
+    markSignInNeedsLogin(SITE);
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
       "and its flag's row carries no stop");
   });
 });
 
-/* The too-slow line: Hulu's needs-login flag stands, a record of an automatic login attempt on its domain ended too slow with a count of slow tries in a row,
+/* The too-slow line: Hulu's needs-login flag stands, a record of an automatic login attempt on its sign-in ended too slow with a count of slow tries in a row,
  * and the running list of services whose automatic login is on, which the suite's teardown empties, says whether the line shows it.
  */
 describe("the too-slow line", () => {
@@ -776,25 +829,26 @@ describe("the too-slow line", () => {
   const STAYED_SLOW_WORDS = " needs you to log in. PrismCast couldn't finish logging in to Hulu automatically. Its login page stayed too slow to load.";
 
   /**
-   * Records an automatic login attempt on a domain and ends it too slow with a count of slow tries in a row, each step asserted as the precondition it is.
-   * @param domain - The auth domain.
+   * Records an automatic login attempt on a sign-in record and ends it too slow with a count of slow tries in a row, each step asserted as the precondition it
+   * is.
+   * @param signIn - The sign-in record.
    * @param slowTries - The count the record ends with.
    */
-  async function slowRecord(domain: string, slowTries: number): Promise<void> {
+  async function slowRecord(signIn: SignIn, slowTries: number): Promise<void> {
 
-    assert.equal(await recordLoginAttempt(domain), true, "precondition: the record landed");
-    assert.equal(endLoginAttemptTooSlow(domain, slowTries), true, "precondition: the record ended too slow");
+    assert.equal(await recordLoginAttempt(signIn), true, "precondition: the record landed");
+    assert.equal(endLoginAttemptTooSlow(signIn, slowTries), true, "precondition: the record ended too slow");
   }
 
-  test("the line shows at and past the count on a flagged domain, and a login's words below it", async () => {
+  test("the line shows at and past the count on a flagged sign-in, and a login's words below it", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
+    markSignInNeedsLogin(HULU);
 
     for(const slowTries of [ 1, SLOW_TRIES_IN_A_ROW - 1, SLOW_TRIES_IN_A_ROW, SLOW_TRIES_IN_A_ROW + 1 ]) {
 
       // eslint-disable-next-line no-await-in-loop -- Each record lands before its line is read.
-      await slowRecord(HULU_DOMAIN, slowTries);
+      await slowRecord(HULU_SIGN_IN, slowTries);
 
       const shown = slowTries >= SLOW_TRIES_IN_A_ROW;
 
@@ -808,8 +862,8 @@ describe("the too-slow line", () => {
   test("the row carries a login's Log in and Dismiss, and its menu row and badge read as a login's", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
-    await slowRecord(HULU_DOMAIN, SLOW_TRIES_IN_A_ROW);
+    markSignInNeedsLogin(HULU);
+    await slowRecord(HULU_SIGN_IN, SLOW_TRIES_IN_A_ROW);
 
     const { badge, lines, menu } = renderLoginAlert(collectLoginAlerts());
 
@@ -823,32 +877,32 @@ describe("the too-slow line", () => {
   test("the too-slow words give way to the stop's once the next record ends in the ceiling's stop, its row offering Log in alone", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
-    await slowRecord(HULU_DOMAIN, SLOW_TRIES_IN_A_ROW);
+    markSignInNeedsLogin(HULU);
+    await slowRecord(HULU_SIGN_IN, SLOW_TRIES_IN_A_ROW);
 
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + TOO_SLOW_WORDS + "Log inDismiss", "the too-slow words, with Log in and Dismiss");
-    assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "precondition: the next try's record landed");
-    assert.equal(endLoginAttempt(HULU_DOMAIN, "stayedSlow"), true, "precondition: the next record ended in the ceiling's stop");
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the next try's record landed");
+    assert.equal(endLoginAttempt(HULU_SIGN_IN, "stayedSlow"), true, "precondition: the next record ended in the ceiling's stop");
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + STAYED_SLOW_WORDS + "Log in", "the stop's words, with Log in alone");
   });
 
   test("a dismissal takes the row with its flag, the record keeping its count", async () => {
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
-    await slowRecord(HULU_DOMAIN, SLOW_TRIES_IN_A_ROW);
+    markSignInNeedsLogin(HULU);
+    await slowRecord(HULU_SIGN_IN, SLOW_TRIES_IN_A_ROW);
 
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + TOO_SLOW_WORDS + "Log inDismiss", "precondition: the line shows");
 
-    clearDomainAuthRequirement(HULU_DOMAIN);
+    clearSignInNeedsLogin(HULU);
 
     assert.deepEqual(collectLoginAlerts(), [], "the dismissal took the row");
   });
 
   test("the setting turned off shows a login's words", async () => {
 
-    markDomainAuthRequired(HULU_DOMAIN);
-    await slowRecord(HULU_DOMAIN, SLOW_TRIES_IN_A_ROW);
+    markSignInNeedsLogin(HULU);
+    await slowRecord(HULU_SIGN_IN, SLOW_TRIES_IN_A_ROW);
     CONFIG.channels.automaticLoginServices = ["hulu"];
 
     assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + TOO_SLOW_WORDS + "Log inDismiss", "precondition: the line shows");
@@ -875,17 +929,17 @@ describe("the too-slow line", () => {
       isSavedLoginApprovalOn: () => true, isSignInInUse: () => true, syncWindowVisibility: async (): Promise<void> => { /* No window to settle. */ } };
 
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markDomainAuthRequired(HULU_DOMAIN);
-    await slowRecord(HULU_DOMAIN, SLOW_TRIES_IN_A_ROW);
+    markSignInNeedsLogin(HULU);
+    await slowRecord(HULU_SIGN_IN, SLOW_TRIES_IN_A_ROW);
     setAutomaticLoginStopObserver(() => { told++; });
 
     try {
 
-      requestAutomaticLogin(HULU_DOMAIN, deps);
+      requestAutomaticLogin("hulu", deps);
       clock.advanceToNext();
 
       // A try's own record lands once its page opens, plain and unfinished, so the row lands it in the try's place while the try waits for its browser.
-      assert.equal(await recordLoginAttempt(HULU_DOMAIN), true, "the try's record landed plain and unfinished");
+      assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "the try's record landed plain and unfinished");
       assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + TOO_SLOW_WORDS + "Log inDismiss", "the running try keeps the line");
 
       browser.reject(new Error("The row's browser never came."));
@@ -917,16 +971,16 @@ describe("renderLoginCheck", () => {
   test("names a service through the login alert's lookup", () => {
 
     // The pop-up and the alert's line read the service's name through the same lookup, so the two name the service alike.
-    markDomainAuthRequired(FOX_DOMAIN);
+    markSignInNeedsLogin(FOX);
 
     assert.deepEqual(collectLoginAlerts().map((entry) => ({ name: entry.name, tag: ("tag" in entry) ? entry.tag : null })), [{ name: "Fox One", tag: "foxone" }],
       "the alert names the service by its Service Setup name");
     assert.equal(renderLoginCheck({ service: "foxone", state: "checking" }).message, "Checking your Fox One login...", "the pop-up names it the same way");
   });
 
-  test("renders a logged-out check of a service whose domain's entry carries an ask in the unfinished login's words", () => {
+  test("renders a logged-out check of a service whose sign-in's entry carries an ask in the unfinished login's words", () => {
 
-    markDomainAuthRequired(FOX_DOMAIN, "zipCode");
+    markSignInNeedsLogin(FOX, "zipCode");
 
     assert.deepEqual(renderLoginCheck({ service: "foxone", state: "loggedOut" }), { message: "Fox One still needs you to finish logging in. Its page is asking for " +
       "something PrismCast can't complete on its own.", service: "foxone", state: "loggedOut", type: "warning" });

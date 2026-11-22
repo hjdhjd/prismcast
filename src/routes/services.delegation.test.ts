@@ -38,14 +38,15 @@
  */
 import type { BackgroundPageNoticeOptions, GuideRead, PrecachingDeps } from "../browser/precaching.ts";
 import type { Browser, Page } from "puppeteer-core";
-import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, SignIn } from "../types/index.ts";
+import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, SignIn, SignInSubject } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, awaitBackgroundPageNotice, heldPageWaitMs, isBackgroundPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
   withBackgroundPage, withProviderGuidePage } from "../browser/precaching.ts";
+import { LOG, extractDomain } from "../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { CONFIG } from "../config/index.ts";
-import { LOG } from "../utils/index.ts";
+import type { ListedSubjectChannels } from "../config/userChannels.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ProviderChannelCache } from "../browser/tuning/cache.ts";
 import type { Server } from "node:http";
@@ -184,7 +185,6 @@ const stubPrecachingDeps: PrecachingDeps = {
   getProviderForSignIn: (id: string): ProviderModule | undefined => ((id === stubProvider.signIn.id) ? stubProvider : undefined),
   getProviderSlugs: (): string[] => [DRIVEN_SLUG],
   getSignIn: (id: string): SignIn | undefined => ((id === stubProvider.signIn.id) ? stubProvider.signIn : undefined),
-  getSignInsForStateKey: (stateKey: string): SignIn[] => ((stateKey === stubProvider.signIn.stateKey) ? [stubProvider.signIn] : []),
   getStreamCount: (): number => 0,
   isBrowserConnected: (): boolean => true,
   isGracefulShutdown: (): boolean => false,
@@ -193,8 +193,10 @@ const stubPrecachingDeps: PrecachingDeps = {
 
     persistedLineups.push({ channels, slug });
   },
-  readListedDomainChannels: (): ReadonlyMap<string, null> => new Map(),
+  readListedSubjectChannels: (): ListedSubjectChannels => ({ signIns: new Map(), sites: new Map() }),
   registerManagedPage: (): void => { /* Stub pages need no bookkeeping. */ },
+  resolveSignInSubject: (url: string): SignInSubject => ((extractDomain(url) === stubProvider.signIn.domain) ? { id: stubProvider.signIn.id, kind: "signIn" } :
+    { domain: extractDomain(url), kind: "site" }),
   startOverlayHandling: async (_page: Page, _profile: unknown, options: StartOverlayHandlingOptions): Promise<void> => {
 
     pageEvents.push("poll:" + options.phase);
