@@ -215,6 +215,19 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /\.btn-icon-login\.health-failed:hover\s*\{\s*color:\s*var\(--interactive-delete\);\s*\}/, "hover-preservation rule present");
   });
 
+  test("a button drawn as link text carries the look alone, with no size or spacing, and the wizard's Add another domain keeps its size and padding", () => {
+
+    // Each rule here sits on one line of the sheet, so each assertion reads the line its rule opens.
+    const lines = generateLandingPageStyles().split("\n");
+    const rule = (opening: string): string => lines.find((line) => line.startsWith(opening)) ?? "";
+
+    assert.equal(rule(".btn-link {"), ".btn-link { background: none; border: none; color: var(--interactive-primary); cursor: pointer; }",
+      "no background, no border, the link color and the pointer, and nothing of size or spacing");
+    assert.equal(rule(".btn-link:hover {"), ".btn-link:hover { text-decoration: underline; }", "an underline on hover");
+    assert.equal(rule(".wizard-add-domain {"), ".wizard-add-domain { font-size: 13px; padding: 4px 0; }", "the wizard's button keeps its size and padding alone");
+    assert.equal(lines.some((line) => line.includes(".wizard-add-domain:hover")), false, "and takes its underline from the class");
+  });
+
   test("includes login modal and restart modal styling", () => {
 
     const css = generateLandingPageStyles();
@@ -387,6 +400,25 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /\.service-login \{ flex-basis: 100%;/, "so the switch, its note and any risk line take the row's width below its first line");
     assert.ok(css.includes(".service-list-other .service-login { display: none; }"), "a row out of the list hides them, as it hides its anchor");
     assert.ok(css.includes(".service-list-other .anchor-toggle { display: none; }"), "whose own rule stands");
+  });
+
+  test("a switch's full note stays hidden until its container opens, and then stands in the place of its short line, which shows while the note is closed", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.service-login-switch \{ display: flex;/, "the switch and its How it works button stand on one line");
+    assert.ok(css.includes(".service-login-details { display: none; }"), "the full note hides while its container is closed");
+    assert.ok(css.includes(".service-login-expanded .service-login-details { display: block; }"), "and shows once it opens");
+    assert.deepEqual(css.split("\n").filter((line) => line.includes(".service-login-summary")), [".service-login-expanded .service-login-summary { display: none; }"],
+      "the short line hides while the note is open, and under no other rule, so a closed note's short line shows");
+  });
+
+  test("the How it works button reads at its note's size with no padding, in the page's font and line height rather than a button's own", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.ok(css.includes(".service-note { font-size: 12px;"), "precondition: a note reads at 12px");
+    assert.ok(css.split("\n").includes(".service-login .btn-link { font-family: inherit; font-size: 12px; line-height: inherit; padding: 0; }"));
   });
 
   test("a service's name reads 14px on each kind of row", () => {

@@ -52,6 +52,9 @@ const TV_EVERYWHERE_LOGIN_LABEL = "Automatic TV Everywhere login";
 // The name a screen reader gives a switch: its label and the service's name.
 const switchName = (label: string, name: string): string => label + " for " + name;
 
+// What the button on a switch's line reads, which opens the switch's full note in its short line's place and closes it again.
+const HOW_IT_WORKS_LABEL = "How it works";
+
 // The note beside a switch that logs back in with the password Chrome saved: what the route does, then the terms box every such login page may show.
 const routeNote = (name: string): string => "When " + name + " logs you out, PrismCast logs back in with the password Chrome saved.";
 const TERMS_BOX_NOTE = "If the login page shows a box for agreeing to its terms, PrismCast ticks it.";
@@ -66,6 +69,12 @@ const STEP_NOTES: Readonly<Record<keyof SignInSteps, Nullable<(name: string) => 
   close: null,
   remember: () => "It also ticks the box that keeps you signed in."
 };
+
+// Who asks a sign-in of Channel Website's switch, which its note and its short line each name.
+const CHANNEL_WEBSITE_ASKER = "a channel website";
+
+// The short line under a switch that signs in through a TV provider, naming who asks.
+const tvProviderLine = (asker: string): string => "When " + asker + " asks you to sign in with your TV provider, PrismCast does it for you.";
 
 // The note beside a switch that signs in through a TV provider, naming who asks and the site that shows a terms prompt, and the sentences Channel Website's note
 // adds on how PrismCast finds a channel website's lapsed link: its daily check while nothing plays, and on a site that check cannot read, the tune that reaches it.
@@ -103,7 +112,7 @@ function automaticLoginNote(tag: string, name: string): string {
 
   if(tag === CHANNEL_WEBSITE_TAG) {
 
-    return tvProviderNote("a channel website", "the site") + " " + CHANNEL_WEBSITE_LAPSE_NOTE;
+    return tvProviderNote(CHANNEL_WEBSITE_ASKER, "the site") + " " + CHANNEL_WEBSITE_LAPSE_NOTE;
   }
 
   if(linksThroughTvProvider(tag)) {
@@ -123,10 +132,34 @@ function automaticLoginNote(tag: string, name: string): string {
 }
 
 /**
- * Renders a service's automatic login switch with its note, and with the risk line under a switch whose sign-in record asks Chrome for its saved login. The switch
- * names the note and the risk line as its description, so a screen reader reads the words beside it with it.
+ * Composes the short line under a service's automatic login switch, by the split automaticLoginNote makes: Channel Website's and a TV Everywhere service's from the
+ * TV provider line naming who asks, and a service that logs back in with the password Chrome saved from the route's sentence that opens its note.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @param name - The service's name, as its row shows it.
+ * @returns The short line.
+ */
+function automaticLoginSummary(tag: string, name: string): string {
+
+  if(tag === CHANNEL_WEBSITE_TAG) {
+
+    return tvProviderLine(CHANNEL_WEBSITE_ASKER);
+  }
+
+  if(linksThroughTvProvider(tag)) {
+
+    return tvProviderLine(name);
+  }
+
+  return routeNote(name);
+}
+
+/**
+ * Renders a service's automatic login switch on a line with its How it works button, the short line under it, the full note the button opens in the short line's
+ * place, and the risk line under a switch whose sign-in record asks Chrome for its saved login, outside the short line and the note. The switch names the short
+ * line and the risk line as its description, so a screen reader reads the words beside it with it, and never the full note, which it would read whole at each
+ * focus. The button carries no id, so a placed panel gives the focus back to it by its data-service-control value, as it does the row's other controls.
  * @param options - The switch's options.
- * @param options.idPrefix - What the row's box's id starts with, which the note's and the risk line's ids start with as well.
+ * @param options.idPrefix - What the row's box's id starts with, which the short line's, the full note's and the risk line's ids start with as well.
  * @param options.isOn - Whether the service's automatic login is on.
  * @param options.name - The service's name, as its row shows it.
  * @param options.tag - The service tag.
@@ -135,15 +168,20 @@ function automaticLoginNote(tag: string, name: string): string {
 function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: string; isOn: boolean; name: string; tag: string }): string {
 
   const label = automaticLoginLabel(tag);
+  const accessibleName = switchName(label, name);
   const noteId = idPrefix + "-" + tag + "-login-note";
+  const detailsId = idPrefix + "-" + tag + "-login-details";
   const riskId = idPrefix + "-" + tag + "-login-risk";
   const asksChrome = getSignIn(tag)?.route === "askChrome";
 
-  return "<div class=\"service-login\"><label class=\"export-option-label\"><input" + serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId,
-    "aria-label": switchName(label, name), checked: isOn, "class": "form-checkbox", "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label,
-    "data-service-control": "login", type: "checkbox" }) + ">" + escapeHtml(label) + "</label><span class=\"service-note\" id=\"" + escapeHtml(noteId) + "\">" +
-    escapeHtml(automaticLoginNote(tag, name)) + "</span>" + (asksChrome ? "<span class=\"service-note\" id=\"" + escapeHtml(riskId) + "\">" +
-    escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") + "</div>";
+  return "<div class=\"service-login\"><div class=\"service-login-switch\"><label class=\"export-option-label\"><input" +
+    serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId, "aria-label": accessibleName, checked: isOn, "class": "form-checkbox",
+      "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label, "data-service-control": "login", type: "checkbox" }) + ">" + escapeHtml(label) +
+    "</label><button" + serializeAttrs({ "aria-controls": detailsId, "aria-expanded": "false", "aria-label": HOW_IT_WORKS_LABEL + ": " + accessibleName,
+    "class": "btn-link", "data-click-action": ACTIONS.toggleServiceLoginNote, "data-service-control": "note", type: "button" }) + ">" + HOW_IT_WORKS_LABEL +
+    "</button></div><span class=\"service-note service-login-summary\" id=\"" + escapeHtml(noteId) + "\">" + escapeHtml(automaticLoginSummary(tag, name)) +
+    "</span><span class=\"service-note service-login-details\" id=\"" + escapeHtml(detailsId) + "\">" + escapeHtml(automaticLoginNote(tag, name)) + "</span>" +
+    (asksChrome ? "<span class=\"service-note\" id=\"" + escapeHtml(riskId) + "\">" + escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") + "</div>";
 }
 
 /**
@@ -271,8 +309,9 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
     ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
 
-    // The switch comes last, so with the row wrapping it and its note take a line of their own below the row's name while the row's first line keeps its controls,
-    // and the focus meets the controls in the order the eye does. A row out of the list holds its switch too, where the stylesheet hides it, as it holds its anchor.
+    // The switch comes last, so with the row wrapping it, its How it works button and the short line or note under them take their own lines below the row's name
+    // while the row's first line keeps its controls, and the focus meets the controls in the order the eye does. A row out of the list holds its switch too, where
+    // the stylesheet hides it, as it holds its anchor.
     ...((automaticLogin === undefined) ? [] : [renderAutomaticLoginSwitch({ idPrefix, isOn: automaticLogin, name, tag })]),
     "</li>"
   ].join("");

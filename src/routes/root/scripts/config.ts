@@ -976,10 +976,16 @@ export function generateConfigSubtabScript(): string {
     "    updateSelectorSuggestions('edit-url-' + sourceKey, 'edit-' + sourceKey + '-selectorList');",
     "  }",
 
+    // Open or close a disclosure: its container takes the class that marks it open, and the button that opens it says whether it is. Each disclosure keeps a class
+    // of its own, because the stylesheet and the page's readers know each one by it.
+    "  function setDisclosure(container, openClass, button, open) {",
+    "    container.classList.toggle(openClass, open);",
+    "    button.setAttribute('aria-expanded', String(open));",
+    "  }",
+
     // Open or close a row's Settings. Its suggestions run the first time it opens and then follow its URL.
     "  function setSourceSettings(row, open) {",
-    "    row.classList.toggle('source-row-expanded', open);",
-    "    row.querySelector('.source-settings-toggle').setAttribute('aria-expanded', String(open));",
+    "    setDisclosure(row, 'source-row-expanded', row.querySelector('.source-settings-toggle'), open);",
     "    if(open && !row.dataset.suggested) {",
     "      row.dataset.suggested = 'true';",
     "      suggestForSourceRow(row);",
@@ -1803,6 +1809,10 @@ export function generateConfigSubtabScript(): string {
      *
      * A new row takes the icon its service's row already drew wherever the panel would draw the same one, because every save's answer brings a whole panel and an
      * image built again loads again, which shows as a flicker down the list with each change. A row whose name, domain or icon address moved draws its own.
+     *
+     * A note the user opened under a service's automatic login switch stays open on the new row of its tag, because the switch's own save brings a whole panel and
+     * a person reads the note before turning the switch on. The notes open before the icons, the focus and the glide read the rows, so a row below an open note
+     * glides from where it stood to where it stands. A row the new panel holds no switch for carries nothing.
      */
     "  function placeServicesPanel(html) {",
     "    acceptedServicesPanel = html;",
@@ -1815,11 +1825,16 @@ export function generateConfigSubtabScript(): string {
     "    const id = active?.id;",
     "    const tops = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), (old) => [ old.getAttribute('data-tag'), old.getBoundingClientRect().top ]));",
     "    const icons = new Map(Array.from(servicesSection.querySelectorAll('.service-row'), iconOf).map(({ icon, key }) => [ key, icon ]));",
+    "    const openNotes = Array.from(servicesSection.querySelectorAll('.service-login-expanded'), (login) => login.closest('.service-row').getAttribute('data-tag'));",
     "    servicesSection.innerHTML = html;",
     "    const placed = readPanelOrder();",
     "    if(savedServiceOrder.length === 0) savedServiceOrder = placed;",
     "    hasUnsavedArrangement &&= (placed.length === 0);",
     "    if(hasUnsavedArrangement) { servicesList.show(kept); recountLeaveNotice(servicesSection, servicesList.order()); }",
+    "    for(const open of openNotes) {",
+    "      const login = serviceRowOf(servicesSection, open)?.querySelector('.service-login');",
+    "      if(login) setDisclosure(login, 'service-login-expanded', login.querySelector('[aria-controls]'), true);",
+    "    }",
     "    channelTable.drawOwnOrders();",
     "    const rows = Array.from(servicesSection.querySelectorAll('.service-row'));",
     "    for(const { icon, key } of rows.map(iconOf)) { if(icons.has(key)) icon.replaceWith(icons.get(key)); }",
@@ -2919,6 +2934,10 @@ export function generateConfigSubtabScript(): string {
     "togglePredefinedChannel(target.dataset.channelKey, target.dataset.enabled === 'true'));",
     "  window.registerAction('" + ACTIONS.toggleProfileReference + "', (target) => toggleProfileReference(target));",
     "  window.registerAction('" + ACTIONS.toggleSection + "', (target) => toggleSection(target.dataset.sectionId));",
+    "  window.registerAction('" + ACTIONS.toggleServiceLoginNote + "', (target) => {",
+    "    const login = target.closest('.service-login');",
+    "    setDisclosure(login, 'service-login-expanded', target, !login.classList.contains('service-login-expanded'));",
+    "  });",
     "  window.registerAction('" + ACTIONS.toggleSource + "', (target) => refreshSourcesView(target.closest('form')));",
     "  window.registerAction('" + ACTIONS.toggleSourceSettings + "', (target) => {",
     "    const row = target.closest('.source-row');",

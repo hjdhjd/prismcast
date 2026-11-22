@@ -123,6 +123,7 @@ export const ACTIONS = {
   togglePredefinedChannel: "toggle-predefined-channel",
   toggleProfileReference: "toggle-profile-reference",
   toggleSection: "toggle-section",
+  toggleServiceLoginNote: "toggle-service-login-note",
   toggleServiceRow: "toggle-service-row",
   toggleSource: "toggle-source",
   toggleSourceSettings: "toggle-source-settings",

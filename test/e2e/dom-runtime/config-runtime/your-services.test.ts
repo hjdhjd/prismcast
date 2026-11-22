@@ -2923,6 +2923,26 @@ describe("the automatic login switches", () => {
   const showsLogin = (ctx: DisposableDomTestContext, tag: string): boolean => ctx.evaluate("getComputedStyle(" + loginSwitch(tag) +
     ".closest('.service-login')).display") !== "none";
 
+  // The script expression reaching a row's How it works button, by the note it controls, so a row reading where the focus lands reads it apart from the
+  // data-service-control value that lands it there.
+  const noteButton = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] .service-login [aria-controls]");
+
+  // A row's note as the page shows it: its button's aria-expanded, and whether its full note and its short line show, by the display the stylesheet gives each.
+  interface NoteReading {
+
+    readonly expanded: null | string;
+    readonly note: boolean;
+    readonly summary: boolean;
+  }
+
+  const noteOf = (ctx: DisposableDomTestContext, tag: string): NoteReading => ctx.evaluateJson("(() => { const button = " + noteButton(tag) + "; " +
+    "const shows = (part) => getComputedStyle(button.closest('.service-login').querySelector(part)).display !== 'none'; " +
+    "return { expanded: button.getAttribute('aria-expanded'), note: shows('.service-login-details'), summary: shows('.service-login-summary') }; })()") as NoteReading;
+
+  // How a closed note and an open one read.
+  const CLOSED_NOTE: NoteReading = { expanded: "false", note: false, summary: true };
+  const OPEN_NOTE: NoteReading = { expanded: "true", note: true, summary: false };
+
   /**
    * Runs a row on a page and turns off at its end every switch the server holds on, once every request the row sent has settled, since the configuration outlives
    * a page context.
@@ -2992,6 +3012,51 @@ describe("the automatic login switches", () => {
       assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is off for Hulu.", type: "success" });
     });
   });
+
+  test("a ranked row's How it works opens its full note in its short line's place and closes it again, aria-expanded following, and no other row's note moves",
+    async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      setBox(ctx, "hulu", true);
+
+      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, CLOSED_NOTE ], "each note starts closed, its short line showing");
+
+      ctx.evaluate(noteButton("hulu") + ".click();");
+
+      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, OPEN_NOTE ],
+        "a click shows Hulu's note in its short line's place, and Channel Website's stays closed");
+
+      ctx.evaluate(noteButton("hulu") + ".click();");
+
+      assert.deepEqual([ noteOf(ctx, "direct"), noteOf(ctx, "hulu") ], [ CLOSED_NOTE, CLOSED_NOTE ], "a second click closes it, its short line showing again");
+    });
+
+  test("a note open with its button focused stays open through the panel its switch's save places, the focus on its button and every other note closed",
+    async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      await withSwitches(ctx, async () => {
+
+        setBox(ctx, "hulu", true);
+        ctx.evaluate(noteButton("hulu") + ".click();");
+        holdRequests(ctx, [LOGIN]);
+        setLogin(ctx, "hulu", true);
+        ctx.evaluate(noteButton("hulu") + ".focus();");
+        markPanel(ctx);
+        await releaseHeld(ctx, LOGIN);
+
+        assert.equal(panelStands(ctx), false, "precondition: the switch's answer places a new panel");
+        assert.deepEqual(loginOnPage(ctx, ["hulu"]), [true], "precondition: whose switch reads on");
+        assert.deepEqual(noteOf(ctx, "hulu"), OPEN_NOTE, "Hulu's note stays open on the new row, its button reading expanded");
+        assert.deepEqual(ctx.evaluateJson(all(".service-login-expanded", "el.closest('.service-row').getAttribute('data-tag')")), ["hulu"],
+          "and every other note stays closed");
+        assert.deepEqual(ctx.evaluateJson(all(".service-login [aria-controls][aria-expanded=\"true\"]", "el.closest('.service-row').getAttribute('data-tag')")),
+          ["hulu"], "with every other button reading collapsed");
+        assert.equal(ctx.evaluate("document.activeElement === " + noteButton("hulu")), true, "the focus stays on Hulu's button");
+      });
+    });
 
   /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why: in
    * its own sentence, or in the switch's own words when it carries none. A request that fails reads the panel afresh, in the row after these.

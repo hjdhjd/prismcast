@@ -216,8 +216,7 @@ export function generateLandingPageStyles(): string {
     // Domain row for adding multiple domains.
     ".wizard-domain-row { border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: 12px; margin-bottom: 8px; }",
     ".wizard-domain-row .field-group:last-child { margin-bottom: 0; }",
-    ".wizard-add-domain { background: none; border: none; color: var(--interactive-primary); cursor: pointer; font-size: 13px; padding: 4px 0; }",
-    ".wizard-add-domain:hover { text-decoration: underline; }",
+    ".wizard-add-domain { font-size: 13px; padding: 4px 0; }",
 
     // Shared wizard description and hint text. The description sits inside the header (below the title, above the border) providing modal-level context.
     // Hints are used for contextual guidance within individual steps.
@@ -504,6 +503,11 @@ export function generateLandingPageStyles(): string {
     ".btn-icon-login:hover { color: var(--interactive-primary); }",
     ".btn-icon-copy:hover { color: var(--interactive-primary); }",
     ".btn-icon-placeholder { display: inline-block; width: 28px; height: 28px; }",
+
+    // A button drawn as link text, for an action that reads as a link in the line around it. It carries the look alone, so each place that takes it states its own
+    // size and spacing in a rule of its own and no declaration here is overridden where the class is served.
+    ".btn-link { background: none; border: none; color: var(--interactive-primary); cursor: pointer; }",
+    ".btn-link:hover { text-decoration: underline; }",
 
     // Health indicator colors. The login icon uses both: health-success (provider verified) and health-failed (provider needs login). The health icon uses both
     // (channel last-tune result), and the login panel's state words read them as well.
@@ -900,10 +904,19 @@ export function generateLandingPageStyles(): string {
     ".service-list-other-section h3 { margin: 0 0 8px 0; font-size: 14px; }",
     ".service-list-hint { margin: 0 0 8px 0; font-size: 13px; color: var(--text-secondary); }",
 
-    // A row wraps, so a service's automatic login switch, which comes last, takes a line of its own below the row's name across the row, with its note and any risk
-    // line under it, while the row's first line keeps its controls.
+    // A row wraps, so a service's automatic login switch, which comes last, takes a line of its own below the row's name across the row with its How it works
+    // button beside it, and its short line, or its note while open, and any risk line under it, while the row's first line keeps its controls.
     ".service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }",
     ".service-login { flex-basis: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-bottom: 6px; }",
+    ".service-login-switch { display: flex; align-items: center; gap: 8px; }",
+
+    // The How it works button reads at its note's size, in the page's font and line height rather than a button's own.
+    ".service-login .btn-link { font-family: inherit; font-size: 12px; line-height: inherit; padding: 0; }",
+
+    // An open note stands in its short line's place, so no sentence reads twice.
+    ".service-login-details { display: none; }",
+    ".service-login-expanded .service-login-details { display: block; }",
+    ".service-login-expanded .service-login-summary { display: none; }",
 
     // The reorder control's grip, on a ranked service row and on a source row. It alone takes touch-action: none, so a touch on the rest of a row still scrolls the page.
     ".service-grip { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; " +

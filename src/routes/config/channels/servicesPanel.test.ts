@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * servicesPanel.test.ts: Tests for the automatic login switches the Services tab's service rows carry: which rows carry one and where it stands in the row, how it
- * reads the running list, the form of its label and its accessible name, the note and the risk line beside it and the description that names them, and the lists
- * that carry none. Each row renders a list over the builtin catalog with no channel listed and reads it through a synthetic document, so a row reads the markup a
- * page would; the rest of the panel is the DOM runtime's to drive.
+ * reads the running list, the form of its label and its accessible name, the short line under it, the How it works button and the full note it opens, the risk
+ * line beside them and the description that names the short line and the risk line, and the lists that carry none. Each row renders a list over the builtin
+ * catalog with no channel listed and reads it through a synthetic document, so a row reads the markup a page would; the rest of the panel is the DOM runtime's to
+ * drive.
  */
 import { afterEach, describe, test } from "node:test";
 import { generateServiceList, generateServicesPanel, generateUpgradePromptModal } from "./servicesPanel.ts";
@@ -17,17 +18,21 @@ import assert from "node:assert/strict";
 import { generateChannelsPanel } from "./table.ts";
 import { withDocument } from "../../../testing.helpers.ts";
 
-// What a row's switch shows and says: its service, the switch's label, accessible name, data-label and state, the note and the risk line beside it, and the ids
-// its description names, each resolved to the words of the element carrying it in the same row.
+// What a row's switch shows and says: its service, the switch's label, accessible name, data-label and state, the short line, the full note and the risk line
+// beside it, whether the risk line stands outside the short line's element and outside the full note's, and the ids its description names, as written and each
+// resolved to the words of the element carrying it in the same row.
 interface SwitchReading {
 
   readonly checked: boolean;
   readonly dataLabel: Nullable<string>;
   readonly described: readonly Nullable<string>[];
+  readonly describedIds: readonly string[];
   readonly label: string;
   readonly name: Nullable<string>;
   readonly note: Nullable<string>;
   readonly risk: Nullable<string>;
+  readonly riskApart: boolean;
+  readonly summary: Nullable<string>;
   readonly tag: string;
 }
 
@@ -49,6 +54,9 @@ const FOX_ONE_NOTE = "When Fox One asks you to sign in with your TV provider, wh
   "to share it with Fox One.";
 const RISK_LINE = "While this is on, any page of a site whose login Chrome saved can ask Chrome for that login without a prompt. It may not start working until " +
   "Chrome's next quiet restart.";
+
+// The short line the owner ruled under the switch of a service that logs back in with the password Chrome saved: the route's sentence.
+const routeLine = (name: string): string => "When " + name + " logs you out, PrismCast logs back in with the password Chrome saved.";
 
 // The sign-in records whose automatic login has a route, and those whose route asks Chrome for the saved login.
 const ROUTE_RECORDS = SIGN_INS.filter(({ route }) => route !== undefined);
@@ -74,13 +82,16 @@ function readSwitches(html: string): SwitchReading[] {
       return [];
     }
 
-    const byId = (id: string): Nullable<string> => Array.from(row.querySelectorAll("[id]")).find((element) => element.getAttribute("id") === id)?.textContent ?? null;
+    const elementOf = (id: string): Element | undefined => Array.from(row.querySelectorAll("[id]")).find((element) => element.getAttribute("id") === id);
+    const byId = (id: string): Nullable<string> => elementOf(id)?.textContent ?? null;
     const tag = row.getAttribute("data-tag") ?? "";
     const ids = (box.getAttribute("aria-describedby") ?? "").split(" ").filter((id) => id.length > 0);
+    const riskElement = elementOf("services-" + tag + "-login-risk");
 
-    return [{ checked: (box as unknown as { checked: boolean }).checked, dataLabel: box.getAttribute("data-label"), described: ids.map(byId),
-      label: box.closest("label")?.textContent ?? "", name: box.getAttribute("aria-label"), note: byId("services-" + tag + "-login-note"),
-      risk: byId("services-" + tag + "-login-risk"), tag }];
+    return [{ checked: (box as unknown as { checked: boolean }).checked, dataLabel: box.getAttribute("data-label"), described: ids.map(byId), describedIds: ids,
+      label: box.closest("label")?.textContent ?? "", name: box.getAttribute("aria-label"), note: byId("services-" + tag + "-login-details"),
+      risk: byId("services-" + tag + "-login-risk"), riskApart: (riskElement !== undefined) && [ "-login-note", "-login-details" ]
+        .every((suffix) => !(elementOf("services-" + tag + suffix)?.contains(riskElement) ?? false)), summary: byId("services-" + tag + "-login-note"), tag }];
   }));
 }
 
@@ -195,6 +206,23 @@ describe("the automatic login switches on the Services tab", () => {
     assert.equal(notes.get("foxone"), FOX_ONE_NOTE, "Fox One's note names Fox One and carries no sentence on the check or on tunes");
   });
 
+  test("each short line reads as ruled: Channel Website's and Fox One's name who asks for a TV provider sign-in, and a route record's is its route's sentence", () => {
+
+    const summaries = new Map(readSwitches(tabList()).map(({ summary, tag }) => [ tag, summary ]));
+    const names = new Map(withDocument(tabList(), (window) => Array.from(window.document.querySelectorAll(".service-row"),
+      (row) => [ row.getAttribute("data-tag") ?? "", row.getAttribute("data-name") ?? "" ] as const)));
+
+    assert.equal(summaries.get("direct"), "When a channel website asks you to sign in with your TV provider, PrismCast does it for you.",
+      "Channel Website's names a channel website");
+    assert.equal(summaries.get("foxone"), "When Fox One asks you to sign in with your TV provider, PrismCast does it for you.", "Fox One's names Fox One");
+    assert.equal(summaries.get("hulu"), routeLine("Hulu"), "Hulu's is the route's sentence");
+
+    for(const { id } of ROUTE_RECORDS) {
+
+      assert.equal(summaries.get(id), routeLine(names.get(id) ?? ""), id + "'s short line is the route's sentence");
+    }
+  });
+
   test("the risk line stands under each switch whose record asks Chrome for its saved login, in the same words, and under no other", () => {
 
     const switches = readSwitches(tabList());
@@ -202,14 +230,38 @@ describe("the automatic login switches on the Services tab", () => {
     assert.deepEqual(ASKS_CHROME, [ "directv", "disneyplus", "hulu", "xfinity" ], "precondition: these records ask Chrome");
     assert.deepEqual(switches.filter(({ risk }) => risk !== null).map(({ tag }) => tag).toSorted(), ASKS_CHROME, "each of them carries the risk line, and no other");
     assert.ok(switches.filter(({ risk }) => risk !== null).every(({ risk }) => risk === RISK_LINE), "in the same words under each");
+    assert.ok(switches.filter(({ risk }) => risk !== null).every(({ riskApart }) => riskApart), "outside the short line's element and outside the full note's");
   });
 
-  test("each switch is described by its note and, under a record that asks Chrome, its risk line, each id standing on the element carrying those words", () => {
+  test("each switch is described by its short line and, under a record that asks Chrome, its risk line, each id standing on the element carrying those words, " +
+    "and never by its full note", () => {
 
-    for(const { described, note, risk, tag } of readSwitches(tabList())) {
+    for(const { described, describedIds, risk, summary, tag } of readSwitches(tabList())) {
 
-      assert.deepEqual(described, (risk === null) ? [note] : [ note, risk ], tag + "'s switch names the words beside it");
-      assert.ok(note !== null, tag + "'s note stands in its row under its id");
+      assert.deepEqual(described, (risk === null) ? [summary] : [ summary, risk ], tag + "'s switch names the words beside it");
+      assert.ok(summary !== null, tag + "'s short line stands in its row under its id");
+      assert.equal(describedIds.includes("services-" + tag + "-login-details"), false, tag + "'s switch never names its full note");
+    }
+  });
+
+  test("each switch's line carries a How it works button after the switch's label, closed, controlling the full note and named for the switch", () => {
+
+    const buttons = withDocument(tabList(), (window) => Array.from(window.document.querySelectorAll("[data-service-control=\"login\"]"), (box) => {
+
+      const button = box.closest("label")?.nextElementSibling;
+
+      return { button: button ? { action: button.getAttribute("data-click-action"), controls: button.getAttribute("aria-controls"),
+        element: button.tagName.toLowerCase(), expanded: button.getAttribute("aria-expanded"), id: button.getAttribute("id"), name: button.getAttribute("aria-label"),
+        type: button.getAttribute("type"), words: button.textContent } : null, switchName: box.getAttribute("aria-label") ?? "",
+      tag: box.closest(".service-row")?.getAttribute("data-tag") ?? "" };
+    }));
+
+    assert.ok(buttons.length > 2, "precondition: the list holds several switches");
+
+    for(const { button, switchName, tag } of buttons) {
+
+      assert.deepEqual(button, { action: ACTIONS.toggleServiceLoginNote, controls: "services-" + tag + "-login-details", element: "button", expanded: "false", id: null,
+        name: "How it works: " + switchName, type: "button", words: "How it works" }, tag + "'s button reads How it works, controls its full note and names its switch");
     }
   });
 

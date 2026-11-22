@@ -448,7 +448,7 @@ export function generateChannelsSubtabScript(): string {
     "        html += '</div>';",
     "        html += '</div>';",
     "      }",
-    "      html += '<button type=\"button\" class=\"wizard-add-domain\" id=\"wizard-add-domain-btn\">+ Add another domain</button>';",
+    "      html += '<button type=\"button\" class=\"btn-link wizard-add-domain\" id=\"wizard-add-domain-btn\">+ Add another domain</button>';",
     "    }",
 
     // Step 5: Review and Save.
