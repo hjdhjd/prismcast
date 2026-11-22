@@ -25,6 +25,7 @@ import { huluProvider } from "../providers/hulu/tuning.ts";
 import { isAnySelectorRendered } from "./consent.ts";
 import { readLoginPage } from "./automaticLogin.ts";
 import { readSignInPage } from "./signInState.ts";
+import { readTvEverywhereLoginPage } from "./tvEverywhereLogin.ts";
 import { spectrumProvider } from "../providers/spectrum/tuning.ts";
 import { xfinityProvider } from "../providers/xfinity/tuning.ts";
 import { yttvProvider } from "../providers/yttv/tuning.ts";
@@ -46,6 +47,7 @@ function makeSignals(overrides: Partial<BlockedPageSignals> = {}): BlockedPageSi
     indicatorHostMatched: false,
     indicatorSelectorMatched: false,
     landedUrl: "https://www.example.test/guide",
+    providerLinkShown: false,
     requestedUrl: "https://www.example.test/guide",
     ...overrides
   };
@@ -56,13 +58,14 @@ const QUALIFYING_CONTAINER: SignInContainerRecord = { hasPasswordInput: false, h
 
 /* Builds a Page stub backed by a happy-dom document: url() returns the landed URL, and evaluate executes the real serialized in-page function against the fixture
  * document, recording the function's name. This runs the production shown-marker check (the provider marker probe and the CMP probe each read through it), the
- * embed-gate scanner, and the container collector unmocked, so the classification fixtures below exercise the same code a live page would. happy-dom lays out
+ * embed-gate scanner, the container collector and the sign-in reading's page function unmocked, so the classification fixtures below exercise the same code a
+ * live page would. The window sits at the landed URL and stands as the page's window while a function runs, as the sign-in reading reads it. happy-dom lays out
  * nothing, so every element reports an empty box and the shown-marker check reads it as not shown; each element matching one of the laid-out selectors is given a
  * non-empty box instead, the way a page that shows the element lays it out. The fixture document is handed back too, so a row can change the page between reads.
  */
 function makeDomBackedPage(html: string, landedUrl: string, laidOut: readonly string[] = []): { document: Window["document"]; evaluateCalls: string[]; page: Page } {
 
-  const window = new Window();
+  const window = new Window({ url: landedUrl });
 
   window.document.body.innerHTML = html;
 
@@ -75,21 +78,23 @@ function makeDomBackedPage(html: string, landedUrl: string, laidOut: readonly st
   }
 
   const calls = { evaluateCalls: [] as string[] };
-  const globalSlot = globalThis as { document?: unknown };
+  const globalSlot = globalThis as { document?: unknown; window?: unknown };
 
   const page = {
 
-    evaluate: async (fn: (arg: never) => unknown, arg?: unknown): Promise<unknown> => {
+    evaluate: async (fn: (...args: never[]) => unknown, ...args: unknown[]): Promise<unknown> => {
 
       calls.evaluateCalls.push(fn.name);
       globalSlot.document = window.document;
+      globalSlot.window = window;
 
       try {
 
-        return fn(arg as never);
+        return fn(...(args as never[]));
       } finally {
 
         delete globalSlot.document;
+        delete globalSlot.window;
       }
     },
     url: (): string => landedUrl
@@ -241,6 +246,40 @@ describe("decideBlockedPage", () => {
     assert.deepEqual(result, { evidence: "a provider login page selector matched at www.example.test/guide", kind: "authWall" },
       "the evidence names the page alone, since the read landed where it asked");
   });
+
+  test("a shown TV provider link with nothing else deciding classifies authWall carrying the link's kind, its evidence naming the page", () => {
+
+    // Traced path: the (d) arm, reached only once (a) to (c) found nothing. The evidence reads as every arm's does, the page's host and path with no query.
+    const result = decideBlockedPage(makeSignals({ landedUrl: "https://www.example.test/live?session=abc123", providerLinkShown: true }));
+
+    assert.deepEqual(result, { evidence: "a TV provider link is showing at www.example.test/live", kind: "authWall", providerLink: true });
+  });
+
+  test("a TV provider link on another host names the requested page in its evidence", () => {
+
+    const result = decideBlockedPage(makeSignals({ ...REDIRECTED, providerLinkShown: true }));
+
+    assert.deepEqual(result, { evidence: "a TV provider link is showing at auth.example.test/login instead of the requested www.example.test/guide",
+      kind: "authWall", providerLink: true }, "the evidence names where the read landed and the page it asked for");
+  });
+
+  test("a qualifying sign-in container outranks a TV provider link, whose kind it never carries (decision order c before d)", () => {
+
+    /* Traced path: with a qualifying container and the link each read, the (c) branch must return first. Swapping the order would answer the link's evidence and
+     * kind here, marking a site at its link where its page showed a login form.
+     */
+    const result = decideBlockedPage(makeSignals({ containers: [QUALIFYING_CONTAINER], providerLinkShown: true }));
+
+    assert.deepEqual(result, { evidence: "a login form is present at www.example.test/guide", kind: "authWall" }, "the form's evidence, carrying no link kind");
+  });
+
+  test("an indicator and a consent overlay each outrank a TV provider link (decision order a and b before d)", () => {
+
+    assert.deepEqual(decideBlockedPage(makeSignals({ indicatorSelectorMatched: true, providerLinkShown: true })), { evidence: "a provider login page selector " +
+      "matched at www.example.test/guide", kind: "authWall" }, "a declared marker answers with no link kind");
+    assert.deepEqual(decideBlockedPage(makeSignals({ consentOverlayPresent: true, providerLinkShown: true })), { kind: "consentOverlay" },
+      "and a consent overlay answers as itself");
+  });
 });
 
 describe("collectSignInContainers", () => {
@@ -268,6 +307,7 @@ describe("collectSignInContainers", () => {
     assert.equal(shownOf(collectSignInContainers), shownOf(isAnySelectorRendered));
     assert.equal(shownOf(readSignInPage), shownOf(isAnySelectorRendered));
     assert.equal(shownOf(readLoginPage), shownOf(isAnySelectorRendered));
+    assert.equal(shownOf(readTvEverywhereLoginPage), shownOf(isAnySelectorRendered));
   });
 
   test("a signed-in page's unseen inputs seed nothing, each way an input goes unseen", () => {
@@ -870,6 +910,80 @@ describe("classifyBlockedPage - Fox One's declared ZIP code page", () => {
         kind: "authWall" }, "a request on fox.com reads the site's ZIP code page");
       assert.deepEqual(offSite, { kind: "unknown" }, "and a request on another site reads the page as the generic probes do");
     });
+});
+
+describe("classifyBlockedPage - a channel website's TV provider link", () => {
+
+  // The channel website a failed tune requested and landed on, so no redirect strengthens or decides anything.
+  const SITE_URL = "https://www.network.test/live";
+
+  // A page whose one shown control is a channel website's TV provider link.
+  const LINK_PAGE = "<header><button>LINK TV PROVIDER</button></header><div class=\"player\"></div>";
+
+  test("a page showing a TV provider link alone classifies authWall carrying the link's kind when the caller asks for the link", async () => {
+
+    // Traced path: the gathering's link read, run once no indicator, consent overlay or qualifying container decided, through the sign-in reading's page function.
+    const { evaluateCalls, page } = makeDomBackedPage(LINK_PAGE, SITE_URL, ["button"]);
+    const result = await classifyBlockedPage(page, { clock, providerLinkWall: true, requestedUrl: SITE_URL });
+
+    assert.deepEqual(result, { evidence: "a TV provider link is showing at www.network.test/live", kind: "authWall", providerLink: true });
+    assert.ok(evaluateCalls.includes("readSignInPage"), "the link was read through the sign-in reading's page function");
+  });
+
+  test("the same page classifies unknown with no link read when the caller does not ask for the link", async () => {
+
+    /* Traced path: the gathering's flag test. A guide read, a walk's retry, a session renewal and every tune but a channel website's leave the option absent,
+     * so a gathering that read the link whatever its caller asked would mark this page's site, and read a page those callers never read for it.
+     */
+    const { evaluateCalls, page } = makeDomBackedPage(LINK_PAGE, SITE_URL, ["button"]);
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: SITE_URL });
+
+    assert.deepEqual(result, { kind: "unknown" }, "the page classifies as it would with no link arm");
+    assert.ok(!evaluateCalls.includes("readSignInPage"), "and the link is never read");
+  });
+
+  test("a TV provider link beside its unlink classifies unknown", async () => {
+
+    // A linked page can keep a link control in its header beside the unlink in its menu, so the link counts only while no unlink shows.
+    const { page } = makeDomBackedPage(LINK_PAGE + "<nav><button>Unlink TV Provider</button></nav>", SITE_URL, ["button"]);
+    const result = await classifyBlockedPage(page, { clock, providerLinkWall: true, requestedUrl: SITE_URL });
+
+    assert.deepEqual(result, { kind: "unknown" });
+  });
+
+  test("a hidden TV provider link classifies unknown", async () => {
+
+    const { page } = makeDomBackedPage(LINK_PAGE, SITE_URL);
+    const result = await classifyBlockedPage(page, { clock, providerLinkWall: true, requestedUrl: SITE_URL });
+
+    assert.deepEqual(result, { kind: "unknown" }, "a link with no box is no link a viewer sees");
+  });
+
+  test("the link read is skipped once a consent overlay or a qualifying sign-in container decided", async () => {
+
+    /* Traced path: the gathering's earlier-signal test. Each page shows the link beside a signal an earlier arm decides on, so a gathering that read the link
+     * anyway would still answer that arm, and only the recorded reads tell the skip apart.
+     */
+    const consent = makeDomBackedPage(LINK_PAGE + "<div id=\"didomi-host\"><div class=\"didomi-popup-notice\"></div></div>", SITE_URL, [ "button", "#didomi-host" ]);
+    const form = makeDomBackedPage(LINK_PAGE + "<form><input type=\"password\"><button>Go</button></form>", SITE_URL, [ "button", "input" ]);
+
+    assert.equal((await classifyBlockedPage(consent.page, { clock, providerLinkWall: true, requestedUrl: SITE_URL })).kind, "consentOverlay",
+      "a consent overlay answers first");
+    assert.ok(!consent.evaluateCalls.includes("readSignInPage"), "with no link read");
+    assert.deepEqual(await classifyBlockedPage(form.page, { clock, providerLinkWall: true, requestedUrl: SITE_URL }), { evidence: "a login form is present at " +
+      "www.network.test/live", kind: "authWall" }, "a login form answers with no link kind");
+    assert.ok(!form.evaluateCalls.includes("readSignInPage"), "with no link read");
+  });
+
+  test("a declared indicator decides with no page read at all, the link's included", async () => {
+
+    const { evaluateCalls, page } = makeDomBackedPage(LINK_PAGE, "https://auth.network.test/login", ["button"]);
+    const result = await classifyBlockedPage(page, { clock, indicators: { hosts: ["auth.network.test"] }, providerLinkWall: true, requestedUrl: SITE_URL });
+
+    assert.equal(result.kind, "authWall", "the host indicator answers");
+    assert.ok(!("providerLink" in result), "carrying no link kind");
+    assert.deepEqual(evaluateCalls, [], "and no page probe ran");
+  });
 });
 
 describe("landedPageOf", () => {

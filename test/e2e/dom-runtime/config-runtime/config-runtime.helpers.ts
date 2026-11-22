@@ -111,17 +111,24 @@ export function answerListSaves(ctx: DisposableDomTestContext): void {
  * Boots the page with the channels script running beside the configuration script, each with the shared and data scripts it reads, in the page's own order,
  * for the rows where an action of the channels script lands in the service list. The Setup Wizard is marked complete first, so it does not open as the
  * channels script loads, and the active stream count is seeded as setupConfigRuntime seeds it.
- * @param options - The page's options: beforeScripts is given the page just before the scripts run, so a row can plant what a script meets as it runs.
- * @returns The page with both scripts run.
+ * @param options - The page's options, each off by default.
+ * @param options.beforeScripts - Given the page just before the scripts run, so a row can plant what a script meets as it runs.
+ * @param options.hash - The address hash the page is built at, which createDomTestContext hands to the Window.
+ * @param options.tabScript - Whether the tab script runs too, in the page's order ahead of the channels and configuration scripts, with DOMContentLoaded then
+ *   dispatched on the document in the parser's place, since the harness writes the page before any script runs and a listener a script adds hears no load of
+ *   its own.
+ * @returns The page with its scripts run.
  */
-export async function setupPageScripts(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
+export async function setupPageScripts(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void; readonly hash?: string;
+  readonly tabScript?: boolean; }): Promise<DisposableDomTestContext> {
 
   // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
   // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
   await using stack = new AsyncDisposableStack();
 
-  const ctx = stack.use(await createDomTestContext());
-  const markers = [ "window.channelTable = {", "var channelSelectorsByDomain", "window.__wizardStrategies", "window.openTagManager", "window.submitSettingsForm" ];
+  const ctx = stack.use(await createDomTestContext({ hash: options?.hash }));
+  const markers = [ "window.channelTable = {", "var channelSelectorsByDomain", "window.__wizardStrategies", "window.openTagManager", "window.submitSettingsForm",
+    ...(options?.tabScript ? ["window.switchMainTab = switchTab"] : []) ];
 
   ctx.evaluate("window.activeStreamCount = 0; document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true');");
 
@@ -131,7 +138,12 @@ export async function setupPageScripts(options?: { readonly beforeScripts?: (ctx
 
   if(ran.length !== markers.length) {
 
-    throw new Error("setupPageScripts: expected the shared, data, channels and configuration scripts; got " + String(ran.length));
+    throw new Error("setupPageScripts: expected the shared, data, channels and configuration scripts, and the tab script when asked for; got " + String(ran.length));
+  }
+
+  if(options?.tabScript) {
+
+    ctx.evaluate("document.dispatchEvent(new Event('DOMContentLoaded'));");
   }
 
   stack.move();

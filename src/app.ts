@@ -24,9 +24,11 @@ import { getDefinedSourceKeys, initializeUserChannels } from "./config/userChann
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
 import { installAutomaticLoginTrigger, noteAutomaticLoginCheck, setAutomaticLoginStopObserver } from "./browser/automaticLogin.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
+import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, setTvEverywhereLoginStopObserver } from "./browser/tvEverywhereLogin.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
+import { setAutomaticLoginListObserver, setServiceOrderObserver } from "./config/services.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
 import type { CliOverrides } from "./config/index.ts";
@@ -47,7 +49,6 @@ import { loadResumeState } from "./streaming/hlsResume.ts";
 import morgan from "morgan";
 import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
-import { setServiceOrderObserver } from "./config/services.ts";
 import { setupRoutes } from "./routes/index.ts";
 import { snapshotStreamSettings } from "./config/streamSettings.ts";
 import { startHdhrServer } from "./hdhr/index.ts";
@@ -789,22 +790,26 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
    * snapshot carries, and keeps every open page's alert current as health events change which services need login. Turning a service on or off changes which of
    * them the alert names, so the service list's one observer refreshes the alert as well; the alert reads the running list, which the observer sees already
    * applied. The same observer hands the change to the precache scheduler, which reads the guide of each service the change picks at once and withdraws the
-   * queued read of each it unpicks.
+   * queued read of each it unpicks. Turning a service's automatic login on or off changes the stop words and the switch link the alert's lines carry, so the
+   * automatic login list's observer refreshes the alert too, once the switch's write has landed.
    */
   installLoginAlertBridge();
   setServiceOrderObserver((change): void => { refreshLoginAlert(); applyServiceOrderPicks(change); });
+  setAutomaticLoginListObserver(refreshLoginAlert);
 
   /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login of the service the session was opened for, or of the sign-in
    * record the address of its page resolves to when it named none, whatever that record's login state - a provider's with a fresh read of its guide and a
-   * sign-in row's with a reading of its page - or with a reading of the site's own page for a site no record holds while the site needs login, and the session
+   * sign-in row's with a reading of its page - or with a reading of the site's own page for a site no record holds, whatever the site's state, and the session
    * renewal resumes for the provider on the page's domain, the one way a renewal a signed-out session stopped is armed again. A guide read's check goes on the
    * requested-read queue ahead of the picks waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the
-   * login session held back. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick.
-   * Composition-root wiring - login.ts stays free of discovery, renewal and carry knowledge.
+   * login session held back. The TV Everywhere login clears the TV provider notes of the subject the session was for and drops the provider checks it was waiting on for
+   * that subject, whose own login check answers instead. A cookie carry comes last, so a sign-in the session kept in session cookies is persistent ahead of the
+   * schedule's next tick. Composition-root wiring - login.ts stays free of discovery, renewal, TV Everywhere login and carry knowledge.
    */
   setLoginModeEndObserver(({ service, url }): void => {
 
     requestLoginCheck({ service, url });
+    noteTvEverywhereLoginWindowEnd({ service, url });
     resumeSessionRenewal(url);
     requestCookieCarry();
   });
@@ -824,6 +829,13 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   installAutomaticLoginTrigger();
   setAutomaticLoginStopObserver(refreshLoginAlert);
   setAutomaticLoginCheckObserver(noteAutomaticLoginCheck);
+
+  /* Wire the TV Everywhere login beside it, on the same terms: its trigger turns the mark of a channel website at its TV provider link, or of a sign-in record
+   * declaring its TV provider link, Fox One's, into an attempt at linking, and each stop it writes refreshes the alert. Its check of a provider is a guide read,
+   * so no check observer reaches it.
+   */
+  installTvEverywhereLoginTrigger();
+  setTvEverywhereLoginStopObserver(refreshLoginAlert);
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams

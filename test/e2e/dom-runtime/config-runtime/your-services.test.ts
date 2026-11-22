@@ -1,13 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * your-services.test.ts: DOM-runtime coverage for the Services tab: the list control in the shared script, the record, the save and the reset in the configuration
- * script, the panel the server answers each with, and what a profile write's answer places. The harness and the guidance for adding tests sit in
- * config-runtime.helpers.ts. A row saving a list on the booted server clears it at its end, because the configuration outlives a page context.
+ * your-services.test.ts: DOM-runtime coverage for the Services tab: the list control in the shared script, the record, the save, the automatic login switches and
+ * the reset in the configuration script, the panel the server answers each with, and what a profile write's answer places. The harness and the guidance for adding
+ * tests sit in config-runtime.helpers.ts. A row saving a list or turning a switch on at the booted server clears it at its end, because the configuration outlives
+ * a page context.
  */
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 
@@ -25,6 +27,7 @@ const { getProviderBySlug } = await import("../../../../src/browser/channelSelec
 const { getServiceOrder, getTuneWalk, setServiceOrder } = await import("../../../../src/config/services.ts");
 const { markSignInNeedsLogin, markSignInVerified } = await import("../../../../src/config/health.ts");
 const configModule = await import("../../../../src/config/index.ts");
+const { registerConfigChangeHandler } = await import("../../../../src/config/reactivity.ts");
 const { ownOrderLabel } = await import("../../../../src/routes/root/scripts/ownOrderLabel.ts");
 const { mutateChannels } = await import("../../../../src/config/userChannels.ts");
 const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
@@ -34,8 +37,11 @@ const { postJson } = await import("../../../helpers/integration.helpers.ts");
 const SAVE: HeldRequest = { method: "POST", urlEnd: "/config/service-order" };
 const SAVES_SEEN = "window.harnessHeldCounts['POST /config/service-order']";
 
-// The requests an anchor, the automatic-ranking switch, a reset and its Undo make.
+// The requests an anchor, the automatic-ranking switch, an automatic login switch, the read of the Services panel after a failed request, a reset and its Undo
+// make.
 const ANCHOR: HeldRequest = { method: "POST", urlEnd: "/config/service-anchors" };
+const LOGIN: HeldRequest = { method: "POST", urlEnd: "/config/automatic-login" };
+const PANEL_READ: HeldRequest = { method: "GET", urlEnd: "/config/services-panel" };
 const RANKING: HeldRequest = { method: "POST", urlEnd: "/config/automatic-ranking" };
 const RESET_SAVE: HeldRequest = { method: "POST", urlEnd: "/config/channels/reset-sources" };
 const UNDO_SAVE: HeldRequest = { method: "POST", urlEnd: "/config/channels/restore-sources" };
@@ -2465,6 +2471,12 @@ describe("the automatic-ranking switch", () => {
     "; return { heading: card.querySelector('h3').textContent, hint: card.querySelector('span').textContent, label: card.querySelector('label').textContent }; })()") as
     CardWords;
 
+  // Reads the keys of the channel table's rows whose Sources cell carries the Ranked automatically badge, sorted, so one page's rows compare with another's
+  // whatever order each table holds them in.
+  const rankedRows = (ctx: DisposableDomTestContext): string[] => (ctx.evaluateJson("Array.from(document.querySelectorAll('tr[id^=\"display-row-\"]'))" +
+    ".filter((row) => Array.from(row.querySelectorAll('.badge-tag'), (badge) => badge.textContent).includes('Ranked automatically'))" +
+    ".map((row) => row.id.slice('display-row-'.length))") as string[]).toSorted();
+
   test("with no list saved the switch is disabled and its card says to save the order first", async () => {
 
     await using ctx = await setupConfigRuntime();
@@ -2597,7 +2609,7 @@ describe("the automatic-ranking switch", () => {
     });
   });
 
-  test("a change failing behind a landing places the column that landing held, the switch reading the choice the server holds", async () => {
+  test("a change whose request fails behind a landing places the column the server holds, the switch reading the choice that change saved", async () => {
 
     await withSavedList(([first]) => [ "direct", first ], async (ctx) => {
 
@@ -2615,8 +2627,8 @@ describe("the automatic-ranking switch", () => {
 
         await failHeld(ctx, RANKING);
 
-        assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure places the column the first landing held");
-        assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "and the switch reads on, as the server holds it");
+        assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure's read places the column the server holds");
+        assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "and the switch reads off, as the server holds it");
         assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save automatic ranking: The request failed.", type: "error" }]);
       } finally {
 
@@ -2624,6 +2636,34 @@ describe("the automatic-ranking switch", () => {
       }
     });
   });
+
+  test("a change whose request fails once the server took it reads the rows afresh with the column, each ranked row carrying its badge as on a fresh page",
+    async () => {
+
+      await withSavedList((tags) => [ ...tags, "direct" ], async (ctx) => {
+
+        try {
+
+          holdRequests(ctx, [RANKING]);
+          setSwitch(ctx, true);
+          await ctx.flushAsync();
+
+          assert.equal(configModule.CONFIG.channels.automaticRanking, true, "precondition: the server took the save");
+          assert.deepEqual(rankedRows(ctx), [], "precondition: no row carries the badge before the failure's read");
+
+          await failHeld(ctx, RANKING);
+
+          await using fresh = await setupConfigRuntime();
+
+          assert.ok(rankedRows(fresh).length > 0, "precondition: a fresh page's rows carry the badge");
+          assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "the failure's read places the switch on, as the server holds it");
+          assert.deepEqual(rankedRows(ctx), rankedRows(fresh), "and the rows beside it, each ranked row carrying its badge as a fresh page's does");
+        } finally {
+
+          await postJson(ctx, "/config/automatic-ranking", { enabled: false });
+        }
+      });
+    });
 });
 
 describe("the service anchors", () => {
@@ -2680,7 +2720,7 @@ describe("the service anchors", () => {
     });
   });
 
-  test("a toggle made while a save is out waits, the newest per service, and only the last landing places the panel and says so", async () => {
+  test("a toggle made while a save is out waits, the newest per service, each service's landing says what it saved, and the last places the panel", async () => {
 
     await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
 
@@ -2697,14 +2737,16 @@ describe("the service anchors", () => {
 
       assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "the first landing sends the one change the server does not hold");
       assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ true, true ], "the toggles stay as the user left them");
-      assert.deepEqual(settled(ctx).toasts, [], "a landing with a change behind it says nothing yet");
+      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, first) + " is anchored.", type: "success" }],
+        "a landing with only another service's change behind it says what it saved");
 
       await releaseHeld(ctx, ANCHOR);
 
       assert.equal(ctx.evaluate(ANCHORS_SEEN), 2, "nothing more goes");
       assert.deepEqual(configModule.CONFIG.channels.anchoredServices, [ first, second ], "the server holds each anchor");
       assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ true, true ], "the last answer's panel reads each anchored");
-      assert.deepEqual(settled(ctx).toasts, [{ text: nameOf(ctx, second) + " is anchored.", type: "success" }], "the last landing alone says so");
+      assert.deepEqual(settled(ctx).toasts, [ { text: nameOf(ctx, first) + " is anchored.", type: "success" },
+        { text: nameOf(ctx, second) + " is anchored.", type: "success" } ], "and the last landing says what it saved for the second service");
     });
   });
 
@@ -2736,14 +2778,17 @@ describe("the service anchors", () => {
     });
   });
 
-  for(const { outcome, release, toast } of [
-    { outcome: "the server refuses", release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, ANCHOR, ANCHOR_NEEDS_LIST_MESSAGE),
-      toast: ANCHOR_NEEDS_LIST_MESSAGE },
-    { outcome: "whose request fails", release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, ANCHOR),
-      toast: "Failed to save the service anchor: The request failed." }
+  /* A refusal puts back the panel last accepted, and a request that fails, which the held-answer harness lets the server take, places the panel the read after
+   * it answers, which holds the first service's anchor as the server took it.
+   */
+  for(const { anchored, outcome, placed, release, toast } of [
+    { anchored: [ false, false ], outcome: "the server refuses", placed: "puts back the panel last accepted",
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, ANCHOR, ANCHOR_NEEDS_LIST_MESSAGE), toast: ANCHOR_NEEDS_LIST_MESSAGE },
+    { anchored: [ true, false ], outcome: "whose request fails", placed: "places the panel the server holds",
+      release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, ANCHOR), toast: "Failed to save the service anchor: The request failed." }
   ]) {
 
-    test("a toggle " + outcome + " says why once, sends no change waiting behind it, its own or another service's, and puts back the panel last accepted",
+    test("a toggle " + outcome + " says why once, sends no change waiting behind it, its own or another service's, and " + placed,
       async () => {
 
         await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
@@ -2757,14 +2802,14 @@ describe("the service anchors", () => {
           await release(ctx);
 
           assert.equal(ctx.evaluate(ANCHORS_SEEN), 1, "no waiting change goes");
-          assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure places the panel last accepted");
-          assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, false ], "which reads each anchor as that panel holds it");
+          assert.equal(ctx.evaluate(one("[data-harness-old]") + " !== null"), false, "the failure " + placed);
+          assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), anchored, "which reads each anchor as that panel holds it");
           assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }], "the failure says why once, for every change of its kind");
         });
       });
   }
 
-  test("a toggle's tooltip names what a press does, following a press before its save lands, the landing's panel and the panel a failure puts back", async () => {
+  test("a toggle's tooltip names what a press does, following a press before its save lands, the landing's panel and the panel a failed request reads", async () => {
 
     await withAnchors(([first]) => [ "direct", first ], async (ctx, [first]) => {
 
@@ -2791,8 +2836,8 @@ describe("the service anchors", () => {
 
       await failHeld(ctx, ANCHOR);
 
-      assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "precondition: the failure puts back the panel holding the anchor");
-      assert.equal(tooltip(), "Release " + name, "and its toggle names the release");
+      assert.equal(ctx.evaluate(toggle(first) + ".checked"), false, "precondition: the failure's read places the panel the server holds, the anchor released");
+      assert.equal(tooltip(), "Anchor " + name + " in place", "and its toggle names the anchor");
     });
   });
 
@@ -2841,6 +2886,404 @@ describe("the service anchors", () => {
       assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first ], "precondition: the service is back on the list");
       assert.equal(ctx.evaluate(toggle(first) + ".checked"), true, "it comes back anchored");
       assert.equal(showsToggle(ctx, first), true, "and its toggle shows");
+    });
+  });
+});
+
+describe("the automatic login switches", () => {
+
+  // How many requests of a switch the held-answer harness has seen.
+  const LOGINS_SEEN = "(window.harnessHeldCounts['POST /config/automatic-login'] || 0)";
+
+  // What a failed save of Channel Website's switch says.
+  const DIRECT_FAILURE = "Failed to save the Automatic TV Everywhere login switch";
+
+  // How long a row's server holds a switch's write before its gate opens: the real-time interval the configuration layer's ordering suite gives a pending write,
+  // so a read of the panel that waited for nothing has answered before the write lands.
+  const FILE_IO_SETTLE_MS = 300;
+
+  /**
+   * The script expression reaching a row's automatic login switch.
+   * @param tag - The row's service tag.
+   * @returns The expression.
+   */
+  const loginSwitch = (tag: string): string => one(".service-row[data-tag=\"" + tag + "\"] [data-service-control=\"login\"]");
+
+  // Turns a row's switch on or off with the focus on it, through the page's delegated dispatcher, as a click on a real box leaves it.
+  const setLogin = (ctx: DisposableDomTestContext, tag: string, enabled: boolean): void => {
+
+    ctx.evaluate("(() => { const box = " + loginSwitch(tag) + "; box.focus(); box.checked = " + String(enabled) + "; " +
+      "box.dispatchEvent(new Event('change', { bubbles: true })); })();");
+  };
+
+  // Reads whether each row's switch reads on.
+  const loginOnPage = (ctx: DisposableDomTestContext, tags: readonly string[]): boolean[] => tags.map((tag) => ctx.evaluate(loginSwitch(tag) + ".checked") as boolean);
+
+  // Reads whether a row's switch shows, by the display the stylesheet gives the part of the row holding it.
+  const showsLogin = (ctx: DisposableDomTestContext, tag: string): boolean => ctx.evaluate("getComputedStyle(" + loginSwitch(tag) +
+    ".closest('.service-login')).display") !== "none";
+
+  /**
+   * Runs a row on a page and turns off at its end every switch the server holds on, once every request the row sent has settled, since the configuration outlives
+   * a page context.
+   * @param ctx - The page.
+   * @param body - The row.
+   */
+  const withSwitches = async (ctx: DisposableDomTestContext, body: () => Promise<void>): Promise<void> => {
+
+    try {
+
+      await body();
+    } finally {
+
+      await ctx.flushAsync();
+
+      for(const service of [...configModule.CONFIG.channels.automaticLoginServices]) {
+
+        // eslint-disable-next-line no-await-in-loop -- each switch lands before the next, so the list the store keeps reads every one of them off.
+        await postJson(ctx, "/config/automatic-login", { enabled: false, service });
+      }
+    }
+  };
+
+  test("with no list saved, a ranked row shows its switch and a row in Other Services holds its own out of sight, each off and saving through its action",
+    async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      assert.ok(rowsIn(ctx, "other").includes("hulu"), "precondition: Hulu sits in Other Services");
+      assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ false, false ], "each switch is off by default");
+      assert.equal(ctx.evaluate(loginSwitch("hulu") + ".getAttribute('data-change-action')"), ACTIONS.saveAutomaticLogin, "a switch saves through its action");
+      assert.deepEqual([ "direct", "hulu" ].map((tag) => showsLogin(ctx, tag)), [ true, false ], "Channel Website's ranked switch shows, and Hulu's does not");
+
+      setBox(ctx, "hulu", true);
+
+      assert.equal(showsLogin(ctx, "hulu"), true, "a service checked onto the list shows its switch");
+    });
+
+  test("a switch saves at once with no list saved, places the answer's panel with the focus kept on it, and names the service in its row's form", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      markPanel(ctx);
+      setLogin(ctx, "direct", true);
+      await ctx.flushAsync();
+
+      assert.equal(panelStands(ctx), false, "the answer's panel takes the place of the one the page held");
+      assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "the answer's switch reads on");
+      assert.equal(ctx.evaluate("document.activeElement === " + loginSwitch("direct")), true, "the focus stays on the switch");
+      assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, ["direct"], "the server holds the switch");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "the rows keep the arrangement no save has carried");
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" }]);
+
+      setLogin(ctx, "hulu", true);
+      await ctx.flushAsync();
+
+      assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, [ "direct", "hulu" ], "the server holds each switch");
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is on for Hulu.", type: "success" });
+
+      setLogin(ctx, "hulu", false);
+      await ctx.flushAsync();
+
+      assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, ["direct"], "turning one off drops it alone");
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is off for Hulu.", type: "success" });
+    });
+  });
+
+  /* A refusal with no list saved puts its own box back through the switch's restore, while the rows keep the arrangement no save has carried, and says why: in
+   * its own sentence, or in the switch's own words when it carries none. A request that fails reads the panel afresh, in the row after these.
+   */
+  for(const { outcome, prepare, release, toast } of [
+    { outcome: "the server refuses", prepare: (ctx: DisposableDomTestContext): void => holdRequests(ctx, [LOGIN]),
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, LOGIN, "The switch was refused."), toast: "The switch was refused." },
+    { outcome: "refused with no sentence", prepare: (ctx: DisposableDomTestContext): void => routeFetch(ctx, { "/config/automatic-login": { body: { success: false },
+      ok: false } }), release: async (ctx: DisposableDomTestContext): Promise<void> => ctx.flushAsync(), toast: DIRECT_FAILURE + "." }
+  ]) {
+
+    test("with no list saved, a switch save " + outcome + " says why and puts its own box back, the rows keeping their arrangement", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      await withSwitches(ctx, async () => {
+
+        setBox(ctx, "hulu", true);
+        prepare(ctx);
+        setLogin(ctx, "direct", true);
+
+        assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "precondition: the switch reads on while its save is out");
+
+        await release(ctx);
+
+        assert.deepEqual(loginOnPage(ctx, ["direct"]), [false], "the box goes back to the panel last accepted");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "and the rows keep the arrangement no save has carried");
+        assert.deepEqual(settled(ctx).toasts, [{ text: toast, type: "error" }]);
+      });
+    });
+  }
+
+  test("with no list saved, a switch save whose request fails once the server took it says why and reads its box as the server holds it, the rows keeping " +
+    "their arrangement", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      holdRequests(ctx, [LOGIN]);
+      setLogin(ctx, "direct", true);
+
+      assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "precondition: the switch reads on while its save is out");
+
+      // The server takes the save before its request fails, as every other failed request of this suite lets it, so the read after the failure finds it.
+      await ctx.flushAsync();
+      await failHeld(ctx, LOGIN);
+
+      assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "the box reads on, as the server holds it");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "and the rows keep the arrangement no save has carried");
+      assert.deepEqual(settled(ctx).toasts, [{ text: DIRECT_FAILURE + ": The request failed.", type: "error" }]);
+    });
+  });
+
+  test("with no list saved, a switch save whose request fails while the server is still writing it reads its box as the server holds it once the write lands, " +
+    "the rows keeping their arrangement", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      const entered = Promise.withResolvers<null>();
+      const gate = Promise.withResolvers<null>();
+
+      setBox(ctx, "hulu", true);
+
+      // The handler holds the switch's write at its commit until the gate opens. Its registration stands for the rest of the file, answering at once after the
+      // gate opens, and no other row registers the path.
+      registerConfigChangeHandler("channels.automaticLoginServices", async () => {
+
+        entered.resolve(null);
+        await gate.promise;
+
+        return [];
+      });
+
+      holdRequests(ctx, [LOGIN]);
+      setLogin(ctx, "direct", true);
+
+      try {
+
+        await entered.promise;
+
+        assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, [], "precondition: the running configuration does not hold the switch yet");
+
+        // The failure's settle waits on every request the page has out, the held write's own among them, so a timer opens the gate once the interval has passed.
+        const opened = delay(FILE_IO_SETTLE_MS).then(() => gate.resolve(null));
+
+        await failHeld(ctx, LOGIN);
+        await opened;
+      } finally {
+
+        gate.resolve(null);
+      }
+
+      assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "the box reads on, as the server holds it once the write lands");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "and the rows keep the arrangement no save has carried");
+      assert.deepEqual(settled(ctx).toasts, [{ text: DIRECT_FAILURE + ": The request failed.", type: "error" }]);
+    });
+  });
+
+  test("with no list saved, a switch save failing while another service's waits shows each box as the server holds it and says why once", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      holdRequests(ctx, [LOGIN]);
+      setLogin(ctx, "direct", true);
+      setLogin(ctx, "hulu", true);
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "precondition: the second save waits behind the first");
+
+      await failHeld(ctx, LOGIN);
+
+      assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "the waiting save never goes");
+      assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ true, false ],
+        "each box reads as the server holds it, the failed save's on and the discarded one's off");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "the rows keep their arrangement");
+      assert.deepEqual(settled(ctx).toasts, [{ text: DIRECT_FAILURE + ": The request failed.", type: "error" }], "the failure says why once, for every switch");
+    });
+  });
+
+  test("with a list saved, a switch save failing with another service's waiting behind it places the panel the server holds, each box as it holds it", async () => {
+
+    await withSavedList((tags) => [ "direct", ...tags.filter((tag) => tag === "hulu") ], async (ctx) => {
+
+      await withSwitches(ctx, async () => {
+
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", "hulu" ], "precondition: Hulu is on the list");
+
+        holdRequests(ctx, [LOGIN]);
+        setLogin(ctx, "direct", true);
+        setLogin(ctx, "hulu", true);
+        await ctx.flushAsync();
+        markPanel(ctx);
+        await failHeld(ctx, LOGIN);
+
+        assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "the waiting save never goes");
+        assert.equal(panelStands(ctx), false, "the failure's read places the panel the server holds");
+        assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ true, false ], "which reads each switch as the server holds it, the failed save's on");
+        assert.deepEqual(settled(ctx).toasts, [{ text: DIRECT_FAILURE + ": The request failed.", type: "error" }]);
+      });
+    });
+  });
+
+  test("with no list saved, Channel Website's and Hulu's switch saves held and released in turn each say what they saved, in the order they landed", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      holdRequests(ctx, [LOGIN]);
+      setLogin(ctx, "direct", true);
+      setLogin(ctx, "hulu", true);
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "precondition: Hulu's save waits behind Channel Website's");
+
+      await releaseHeld(ctx, LOGIN);
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" }],
+        "Channel Website's landing, with only another service's save behind it, says what it saved");
+
+      await releaseHeld(ctx, LOGIN);
+
+      assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, [ "direct", "hulu" ], "the server holds each switch");
+      assert.deepEqual(settled(ctx).toasts, [ { text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" },
+        { text: "Automatic login is on for Hulu.", type: "success" } ], "and Hulu's landing says what it saved after it");
+    });
+  });
+
+  // Runs a row on a page served with no list saved, Hulu checked onto the unsaved arrangement so its switch shows.
+  const withNoList = async (body: (ctx: DisposableDomTestContext) => Promise<void>): Promise<void> => {
+
+    await using ctx = await setupConfigRuntime();
+
+    setBox(ctx, "hulu", true);
+    await body(ctx);
+  };
+
+  // Runs a row on a page served with a list naming Channel Website and Hulu.
+  const withHuluListed = async (body: (ctx: DisposableDomTestContext) => Promise<void>): Promise<void> => {
+
+    await withSavedList((tags) => [ "direct", ...tags.filter((tag) => tag === "hulu") ], async (ctx) => body(ctx));
+  };
+
+  for(const { open, saved } of [ { open: withNoList, saved: "with no list saved" }, { open: withHuluListed, saved: "with a list saved" } ]) {
+
+    test(saved + ", a switch save whose request fails after the server took it reads the panel afresh, its box as the server holds it, and says why once",
+      async () => {
+
+        await open(async (ctx) => withSwitches(ctx, async () => {
+
+          holdRequests(ctx, [LOGIN]);
+          setLogin(ctx, "hulu", true);
+          await ctx.flushAsync();
+
+          assert.deepEqual(configModule.CONFIG.channels.automaticLoginServices, ["hulu"], "precondition: the server took the save");
+
+          markPanel(ctx);
+          await failHeld(ctx, LOGIN);
+
+          assert.equal(panelStands(ctx), false, "the failure's read places the panel the server holds");
+          assert.deepEqual(loginOnPage(ctx, ["hulu"]), [true], "whose box reads on, as the server holds it");
+          assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save the Automatic login switch: The request failed.", type: "error" }], "the failure says why once");
+        }));
+      });
+
+    test(saved + ", a switch save whose request fails, the read after it failing as well, leaves the box as the panel last accepted holds it", async () => {
+
+      await open(async (ctx) => withSwitches(ctx, async () => {
+
+        // A routed stub fails every request it holds no route for, the read of the panel among them.
+        routeFetch(ctx, { "/config/automatic-login": { throws: true } });
+        setLogin(ctx, "hulu", true);
+        await ctx.flushAsync();
+
+        assert.deepEqual(loginOnPage(ctx, ["hulu"]), [false], "the read's failure puts back what the failure would have, the box as the panel last accepted holds it");
+        assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to save the Automatic login switch: The request failed.", type: "error" }],
+          "and the failure alone says why");
+      }));
+    });
+  }
+
+  test("a switch changed while the read after a failed request is out goes once that read lands, and its own landing places the panel and says so", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    await withSwitches(ctx, async () => {
+
+      setBox(ctx, "hulu", true);
+      holdRequests(ctx, [ LOGIN, PANEL_READ ]);
+      setLogin(ctx, "direct", true);
+      await ctx.flushAsync();
+      await failHeld(ctx, LOGIN);
+
+      assert.equal(heldRequestCount(ctx, PANEL_READ), 1, "precondition: the failure's read is out");
+
+      setLogin(ctx, "hulu", true);
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "the change waits behind the read");
+
+      markPanel(ctx);
+      await releaseHeld(ctx, PANEL_READ);
+
+      assert.equal(ctx.evaluate(LOGINS_SEEN), 2, "the read's landing sends the change");
+      assert.equal(panelStands(ctx), true, "and holds its panel for the change's landing");
+
+      await releaseHeld(ctx, LOGIN);
+
+      assert.equal(panelStands(ctx), false, "the change's landing places its panel");
+      assert.deepEqual(loginOnPage(ctx, [ "direct", "hulu" ]), [ true, true ], "which reads each switch as the server holds it");
+      assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic login is on for Hulu.", type: "success" });
+    });
+  });
+
+  test("a switch changed while a list save is out waits for that landing, then goes, and its own landing places the panel and says so", async () => {
+
+    await withSavedList(([ first, second ]) => [ "direct", first, second ], async (ctx, [ first, second ]) => {
+
+      await withSwitches(ctx, async () => {
+
+        installSettleRig(ctx);
+        holdRequests(ctx, [ SAVE, LOGIN ]);
+        press(ctx, second, "up");
+        runSettle(ctx);
+        await ctx.flushAsync();
+        setLogin(ctx, "direct", true);
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(LOGINS_SEEN), 0, "the switch waits for the list's answer");
+
+        markPanel(ctx);
+        await releaseHeld(ctx, SAVE);
+
+        assert.equal(ctx.evaluate(LOGINS_SEEN), 1, "the list's landing sends the switch");
+        assert.equal(panelStands(ctx), true, "and holds its panel, drawn before the switch was saved");
+        assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "so the switch stays as the user left it");
+
+        await releaseHeld(ctx, LOGIN);
+
+        assert.equal(panelStands(ctx), false, "the switch's landing places its panel");
+        assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", second, first ], "which holds the list as moved");
+        assert.deepEqual(loginOnPage(ctx, ["direct"]), [true], "and the switch on");
+        assert.deepEqual(settled(ctx).toasts.at(-1), { text: "Automatic TV Everywhere login is on for Channel Website.", type: "success" });
+      });
     });
   });
 });
@@ -3617,12 +4060,12 @@ describe("one save queue for every write that places the Services panel", () => 
       assert.deepEqual([ heldRequestCount(ctx, ANCHOR), heldRequestCount(ctx, SAVE) ], [ 1, 0 ], "and nothing behind the failure goes");
       assert.deepEqual(settled(ctx).toasts, [ { text: "Failed to save the service anchor: The request failed.", type: "error" },
         { text: "Failed to save your services: An earlier save failed.", type: "error" } ], "the anchors say their failure once, and the list says its own");
-      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the rows go back to the panel last accepted");
-      assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ false, false ], "and each anchor with them");
+      assert.deepEqual(rowsIn(ctx, "ranked"), [ "direct", first, second ], "the rows go back to the list the server holds");
+      assert.deepEqual(anchoredOnPage(ctx, [ first, second ]), [ true, false ], "and each anchor as the server holds it, the failed request's taken");
     });
   });
 
-  test("a switch's failure met during a held row keeps the panel it puts back for the hold's end, which places the switch as that panel holds it", async () => {
+  test("a switch's failed request met during a held row keeps the panel it reads for the hold's end, which places the switch as the server holds it", async () => {
 
     await withAnchors(([ first, second ]) => [ "direct", first, second ], async (ctx, [first]) => {
 
@@ -3641,7 +4084,7 @@ describe("one save queue for every write that places the Services panel", () => 
       pointerEvent(ctx, "pointerup", rowTop(1));
 
       assert.equal(panelStands(ctx), false, "the hold's end places the panel");
-      assert.equal(ctx.evaluate(SWITCH + ".checked"), false, "whose switch reads off");
+      assert.equal(ctx.evaluate(SWITCH + ".checked"), true, "whose switch reads on, as the server holds it");
     });
   });
 

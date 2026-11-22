@@ -33,7 +33,7 @@
  */
 import type { AuthWallIndicators, DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, SignIn, SignInSubject } from
   "../types/index.ts";
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, armFlaggedRowReading, awaitBackgroundPageNotice, defaultPrecachingDeps, heldPageWaitMs,
@@ -43,11 +43,13 @@ import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStr
 import type { GuideWalk, LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { SIGN_IN_PAGE_RULE, readSignInPage } from "./signInState.ts";
 import type { SignInPageView, SignInWordKind } from "./signInState.ts";
-import { TestClock, settle } from "homebridge-plugin-utils/testing";
+import { TestClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "./login.ts";
-import { clearSignInNeedsLogin, getSignInState, markSignInNeedsLogin, markSignInVerified, recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
+import { clearSignInNeedsLogin, endTvEverywhereLogin, getLinkEntry, getSignInState, liftTvEverywhereLoginEnd, markSignInNeedsLogin, markSignInVerified,
+  recordLoginAttempt, subscribeToHealth } from "../config/health.ts";
 import { getServiceOrder, isChannelWebsite, setServiceOrder } from "../config/services.ts";
+import { makeFakePage, makePageResponse, nthOf } from "../testing.helpers.ts";
 import type { CaptureImpairment } from "./index.ts";
 import type { HealthEvent } from "../config/health.ts";
 import type { ListedSubjectChannels } from "../config/userChannels.ts";
@@ -64,7 +66,6 @@ import { getSignIn } from "../providers/index.ts";
 import { huluProvider } from "../providers/hulu/tuning.ts";
 import { makeSignIn } from "../providers/index.helpers.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
-import { nthOf } from "../testing.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
@@ -431,6 +432,29 @@ describe("recordDiscoveryOutcome", () => {
     assert.equal(warn.mock.calls.length, 0, "no WARN on unknown");
     assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "precache", "%s returned no channels and the page at %s did not classify as a login wall or " +
       "consent overlay; leaving its sign-in state unchanged.", "Stub Service", "www.case-unknown.test/guide" ]], "the debug line names the service and the page");
+  });
+
+  test("an empty result whose page shows a TV provider link classifies unknown as before, its page never read for the link", async (t) => {
+
+    /* A guide read never asks the classification for a channel website's link, so a page showing one beside nothing else the classification recognizes reads as
+     * it would with no link arm: unknown, with no mark. The sign-in page function answers the link for every read, so any read of it is the link read.
+     */
+    t.mock.method(LOG, "debug", () => { /* The unknown page's debug line is not under test here. */ });
+
+    const url = "https://www.case-link.test/guide";
+    const provider = makeProvider({ guideUrl: url });
+    let reads = 0;
+    const page = makePage(url, (arg) => (Array.isArray(arg) ? false : (((typeof arg === "object") && (arg !== null) && ("maxDepth" in arg)) ? [] : null)),
+      async (): Promise<SignInPageView> => {
+
+        reads++;
+
+        return { ...blankViewAt(url), controls: [["providerOut"]] };
+      });
+
+    assert.equal(await recordDiscoveryOutcome(provider, NO_CHANNELS, page, recorderDeps), "unconfirmed", "the page explains nothing");
+    assert.equal(getSignInState({ id: "stub-service", kind: "signIn" }), null, "and marks nothing");
+    assert.equal(reads, 0, "the link is never read");
   });
 
   test("a non-empty result with no validatePrecache marks the sign-in verified (today's semantics)", async () => {
@@ -1203,12 +1227,18 @@ describe("requestLoginCheck - a site's login check", () => {
   /**
    * Builds the site's page: every read answers the next entry of the row's script, the last again once the script runs out, and a read scripted to fail throws as
    * a read on a page navigating mid-read does. The page records the address it loads, the arguments each read evaluates beside the page function, and its
-   * close, and its load answers at once unless the row hands its own.
+   * close, and its load answers at once unless the row hands its own. The network answers a row hands it arrive as the load is sent, each told, through the
+   * shared double's emit, to every response listener standing on the page then.
    * @param script - What each read answers.
    * @param load - The load the page's navigation answers with.
+   * @param answers - The network answers the page's load brings.
    * @returns The page.
    */
-  function makeSitePage(script: readonly ("fails" | SignInPageView)[], load: () => Promise<null> = async (): Promise<null> => null): Page {
+  function makeSitePage(script: readonly ("fails" | SignInPageView)[], load: () => Promise<null> = async (): Promise<null> => null,
+    answers: readonly HTTPResponse[] = []): Page {
+
+    // The page's response side is the shared double's: its listener registration and removal, and its emit, which tells each answer to every listener standing.
+    const responses = makeFakePage();
 
     let reads = 0;
 
@@ -1233,11 +1263,16 @@ describe("requestLoginCheck - a site's login check", () => {
 
         pageEvents.push("goto:" + url);
 
+        for(const answer of answers) {
+
+          responses.emit("response", answer);
+        }
+
         return load();
       },
       isClosed: (): boolean => false,
-      off: (): void => { /* No listener is recorded. */ },
-      on: (): void => { /* No listener is recorded. */ }
+      off: responses.page.off.bind(responses.page),
+      on: responses.page.on.bind(responses.page)
     } as unknown as Page;
   }
 
@@ -1333,30 +1368,64 @@ describe("requestLoginCheck - a site's login check", () => {
     }
   }
 
-  test("opens no page and writes nothing for a site whose domain needs no login, or once a graceful shutdown has begun", async () => {
-
-    const deps = makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED]));
-
-    requestLoginCheck({ service: null, url: LOGIN_URL }, deps);
-
-    assert.equal(hasSiteReading(SITE), false, "a domain with no entry starts no reading");
-
-    markSignInVerified(SITE_SUBJECT);
-    events = [];
-    requestLoginCheck({ service: null, url: LOGIN_URL }, deps);
-
-    assert.equal(hasSiteReading(SITE), false, "nor does a verified one");
+  test("opens no page and writes nothing once a graceful shutdown has begun", async () => {
 
     flag();
-    requestLoginCheck({ service: null, url: LOGIN_URL }, { ...deps, isGracefulShutdown: (): boolean => true });
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED]), { isGracefulShutdown: (): boolean => true }));
 
-    assert.equal(hasSiteReading(SITE), false, "nor a flagged one once a shutdown has begun");
+    assert.equal(hasSiteReading(SITE), false, "a flagged site starts no reading once a shutdown has begun");
 
     await runFor(6);
 
     assert.deepEqual(pageEvents, [], "no page was opened");
     assert.deepEqual(events, [], "nothing was written");
     assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "and the flag the shutdown met stands");
+  });
+
+  test("reads a site holding no state or a verified one: a reading that finds it logged in marks it verified, and one that cannot tell or finds it logged out " +
+    "writes nothing", async () => {
+
+    // A site with no state is read, and neither a reading that cannot tell nor a logged-out one gives it a state.
+    for(const view of [ SILENT, UNLINKED ]) {
+
+      pageEvents = [];
+      requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([view])));
+
+      // eslint-disable-next-line no-await-in-loop -- Each case's reading answers before the next begins.
+      await runFor(20);
+
+      assert.deepEqual(pageEvents, [ "open", "goto:" + SITE_URL, "close" ], "the site with no state was read for " + JSON.stringify(view.controls));
+      assert.equal(getSignInState(SITE_SUBJECT), null, "and keeps no state after a reading of " + JSON.stringify(view.controls));
+      assert.deepEqual(events, [], "with nothing written");
+    }
+
+    // A reading that finds it logged in marks it verified.
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED])));
+
+    await runFor(6);
+
+    const verified = getSignInState(SITE_SUBJECT);
+
+    assert.equal(verified?.status, "verified", "the site with no state was marked verified");
+    assert.deepEqual(emitted(), [[ SITE_SUBJECT, "success" ]], "with one event");
+
+    // A verified site is read too: a reading that cannot tell leaves its entry as it stood, and a later one that finds it logged in renews it.
+    events = [];
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([SILENT])));
+
+    await runFor(20);
+
+    assert.deepEqual(getSignInState(SITE_SUBJECT), verified, "a reading that cannot tell leaves the verified entry as it stood");
+    assert.deepEqual(events, [], "with nothing written");
+
+    storeClock.advance(60000);
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED])));
+
+    await runFor(6);
+
+    assert.ok((getSignInState(SITE_SUBJECT)?.timestamp ?? 0) > verified.timestamp, "a reading that finds it logged in renews the verified entry");
+    assert.deepEqual(emitted(), [[ SITE_SUBJECT, "success" ]], "with one event");
+    assert.equal(clock.pending, 0, "leaving nothing on the clock");
   });
 
   test("answers that it cannot tell in the request's own turn, opening no page, for a stream on the site, a browser gone or impaired, or no channel listed there",
@@ -1422,6 +1491,36 @@ describe("requestLoginCheck - a site's login check", () => {
     assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the flag stands");
     assert.deepEqual(events, [], "and nothing was written");
     assert.equal(hasSiteReading(SITE), false, "while the reading still dropped its controller");
+  });
+
+  test("a site whose link entry holds a TV Everywhere login's end is read though it needs no login: a reading that cannot tell lifts it, a logged-out one keeps it, " +
+    "and a confirmed one lifts it through the verified mark", async () => {
+
+    // Each case ends the site's last TV Everywhere login with a stop and leaves no flag, so only the end takes the check to the site's page.
+    for(const [ view, end, status ] of [ [ SILENT, undefined, undefined ], [ UNLINKED, "noService", undefined ], [ LINKED, undefined, "verified" ] ] as const) {
+
+      endTvEverywhereLogin(SITE_SUBJECT, "noService");
+      requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([view])));
+
+      // eslint-disable-next-line no-await-in-loop -- Each case's reading answers before the next begins.
+      await runFor(20);
+
+      assert.equal(getLinkEntry(SITE_SUBJECT)?.end, end, "the end after a reading of " + JSON.stringify(view.controls));
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, status, "the state after a reading of " + JSON.stringify(view.controls));
+
+      liftTvEverywhereLoginEnd(SITE_SUBJECT);
+      clearSignInNeedsLogin(SITE_SUBJECT);
+    }
+
+    // A flag beside the end: a reading that cannot tell clears the flag and lifts the end.
+    flag();
+    endTvEverywhereLogin(SITE_SUBJECT, "unrecognized");
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([SILENT])));
+
+    await runFor(20);
+
+    assert.equal(getLinkEntry(SITE_SUBJECT)?.end, undefined, "the end is lifted");
+    assert.equal(getSignInState(SITE_SUBJECT), null, "and the flag cleared");
   });
 
   test("a reading that finds the site logged out leaves the flag standing when the page helper throws after the reading answered", async () => {
@@ -1587,7 +1686,7 @@ describe("requestLoginCheck - a site's login check", () => {
     await runFor(1);
 
     storeClock.advance(1000);
-    markSignInNeedsLogin(SITE_SUBJECT, "oneTimeCode");
+    markSignInNeedsLogin(SITE_SUBJECT, { ask: "oneTimeCode" });
     events = [];
 
     await runFor(15);
@@ -1629,6 +1728,81 @@ describe("requestLoginCheck - a site's login check", () => {
     }
   });
 
+  /* The site's own network answers on its TV provider link, in the shapes the platform's recorded answers take, each value invented: its user answer for an
+   * account signed in through its TV provider and for an anonymous one, Adobe's REST profiles answer holding no profile, and Adobe's REST authorize answer for
+   * a preview's temporary pass, which decides nothing.
+   */
+  const FOOD_USER_URL = "https://us1-prod-direct.watch.foodnetwork.com/users/me";
+  const linkedAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ data: { attributes: { anonymous: false, authProviders: ["gauth"] },
+    type: "user" } }), url: FOOD_USER_URL });
+  const unlinkedAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://sp.auth.adobe.com/api/v2/CASE/profiles" });
+  const previewAnswer = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ decisions: [{ authorized: true, mvpd: "TempPass_CASE" }] }), method: "POST",
+    url: "https://api.auth.adobe.com/api/v2/case/decisions/authorize/TempPass_CASE" });
+
+  test("a channel website's own answer on its TV provider link answers over its page's reading, in each direction", async () => {
+
+    // The page reads neither side, which alone would clear the flag, and the site's answer of an account linked through its TV provider marks it verified.
+    flag();
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([SILENT], undefined, [linkedAnswer()])));
+
+    await runFor(16);
+
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "the site's linked answer marked the site verified where its page could not tell");
+    assert.deepEqual(emitted(), [[ SITE_SUBJECT, "success" ]], "with one event");
+
+    // The page reads its link control alone, and the site's answer of no profile keeps the flag where the page alone would read the site linked.
+    flag();
+    requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED], undefined, [unlinkedAnswer()])));
+
+    await runFor(6);
+
+    assert.equal(getSignInState(SITE_SUBJECT)?.status, "needsLogin", "the site's unlinked answer kept the flag over a page reading it linked");
+    assert.deepEqual(events, [], "and nothing was written");
+    assert.equal(clock.pending, 0, "leaving nothing on the clock");
+  });
+
+  test("a channel website's page answers where none of the site's answers decided, and a site that is no channel website reads no answer at all",
+    async (t) => {
+
+      // The site answers only a preview's temporary pass, which decides nothing, so the page's reading of its link control decides.
+      flag();
+      requestLoginCheck({ service: null, url: LOGIN_URL }, makeSiteDeps(async (): Promise<Page> => makeSitePage([LINKED], undefined, [previewAnswer()])));
+
+      await runFor(6);
+
+      assert.equal(getSignInState(SITE_SUBJECT)?.status, "verified", "the page's reading decided");
+
+      // An account site's page reads its account signed out, and the linked answer its page receives is never read, so the flag stands.
+      const account = "case-account.test";
+      const channel = { name: "Case Account", url: "https://www." + account + "/live" } as ResolvedChannel;
+      const view: SignInPageView = { controls: [["accountOut"]], host: "www." + account, loaded: true, marked: false, markedOut: false, path: "/live" };
+      const answer = linkedAnswer();
+      const read = t.mock.method(answer, "text");
+
+      await mutateProfiles((data) => {
+
+        data.domains["www." + account] = { profile: "standard", service: "Case Account", serviceTag: "caseaccount" };
+      });
+
+      try {
+
+        flag({ domain: account, kind: "site" });
+        requestLoginCheck({ service: null, url: "https://www." + account + "/login" }, makeSiteDeps(async (): Promise<Page> => makeSitePage([view], undefined, [answer]),
+          { readListedSubjectChannels: (): Listing => listingOf({ sites: [[ account, channel ]] }) }));
+
+        await runFor(6);
+
+        assert.equal(getSignInState({ domain: account, kind: "site" })?.status, "needsLogin", "the account site's page decided");
+        assert.equal(read.mock.callCount(), 0, "and the answer its page received was never read");
+      } finally {
+
+        await mutateProfiles((data) => {
+
+          Reflect.deleteProperty(data.domains, "www." + account);
+        });
+      }
+    });
+
   test("a page closed before its load settles leaves the load's rejection handled", async (t) => {
 
     // The load never settles until the page closes, which rejects it as a closed page's navigation rejects, after the reading has answered.
@@ -1659,7 +1833,7 @@ describe("requestLoginCheck - a site's login check", () => {
     assert.equal(clock.pending, 0, "leaving nothing on the clock");
   });
 
-  test("a login on a plain YouTube page queues no YouTube TV check and reads the YouTube channel while the site is flagged, a login on Fios's sign-in host " +
+  test("a login on a plain YouTube page queues no YouTube TV check and reads the YouTube channel, a login on Fios's sign-in host " +
     "checks Fios, and one on Google's sign-in host checks nothing", async () => {
 
     /* The listing holds a YouTube TV channel ahead of a plain YouTube channel, both on youtube.com, so a login read by its domain alone would check YouTube TV
@@ -1693,7 +1867,7 @@ describe("requestLoginCheck - a site's login check", () => {
       requestLoginCheck({ service: null, url: "https://accounts.google.com/signin" }, gone);
 
       assert.deepEqual(checks, [], "and a login on Google's sign-in host checks nothing");
-      assert.equal(hasSiteReading("google.com"), false, "nor reads the site, which holds no flag");
+      assert.equal(hasSiteReading("google.com"), false, "nor reads the site, where no channel is listed");
     } finally {
 
       setLoginCheckObserver(() => { /* No observer between rows. */ });
@@ -2110,7 +2284,7 @@ describe("requestLoginCheck - a site's login check", () => {
       await runFor(1);
 
       storeClock.advance(1000);
-      markSignInNeedsLogin(ROW_SUBJECT, "oneTimeCode");
+      markSignInNeedsLogin(ROW_SUBJECT, { ask: "oneTimeCode" });
       events = [];
 
       await runFor(15);
@@ -2550,7 +2724,7 @@ describe("requestLoginCheck - a site's login check", () => {
         const cases: [ string, () => void, () => void ][] = [
 
           [ "an unflagged row", (): void => { /* Nothing is flagged. */ }, (): void => { /* Nothing to clear. */ } ],
-          [ "a flag with an ask", (): void => markSignInNeedsLogin(ROW_SUBJECT, "zipCode"), (): void => clearSignInNeedsLogin(ROW_SUBJECT) ],
+          [ "a flag with an ask", (): void => markSignInNeedsLogin(ROW_SUBJECT, { ask: "zipCode" }), (): void => clearSignInNeedsLogin(ROW_SUBJECT) ],
           [ "a site no record holds", (): void => flag(), (): void => clearSignInNeedsLogin(SITE_SUBJECT) ],
           [ "a provider's record", (): void => flag({ id: "hulu", kind: "signIn" }), (): void => clearSignInNeedsLogin({ id: "hulu", kind: "signIn" }) ],
           [ "a row not in use", (): void => {
@@ -2861,27 +3035,31 @@ describe("requestLoginCheck - a site's login check", () => {
         /* The row fires the pass while a reading's page has closed and its window sync is pending: a person's check of the row reads the row's page and closes
          * it, and the window sync the page helper runs after the page's release is held, so the check's reading stands under the row's id with no page of the
          * record held until the sync ends and the reading answers. The sync is held by its condition, the call made once no page of the record is held, and the
-         * row awaits that call. What the pass's turn meets is read at its fire and asserted once the row has run to its end, so a row that fails leaves no held
-         * sync to the next.
+         * row waits a bounded number of turns for that call, so a change that keeps the reading from its held sync fails the row by the wait's name. What the
+         * pass's turn meets is read at its fire and asserted once the row has run to its end, and the gate holding the sync is released on every exit of the row,
+         * a failed wait's among them, so a row that fails leaves no held sync to the next.
          */
-        const synced = Promise.withResolvers<undefined>();
+        let synced = false;
+
         const gate = Promise.withResolvers<undefined>();
         const deps = readingOf(SIGNED_IN, { syncWindowVisibility: async (): Promise<void> => {
 
           if(!isBackgroundPageHeld(ROW.id)) {
 
-            synced.resolve(undefined);
+            synced = true;
             await gate.promise;
           }
         } });
 
+        t.after(() => { gate.resolve(undefined); });
+
         flag(ROW_SUBJECT);
         requestLoginCheck(BY_SERVICE, deps);
 
-        // The reading's waits run on the scheduler's clock, so the row runs the clock across the reading, which comes to rest at the held sync, and then awaits
-        // the sync's call.
+        // The reading's waits run on the scheduler's clock, so the row runs the clock across the reading, which comes to rest at the held sync, and then reads the
+        // sync's call, which has been made by then, so the wait answers at once.
         await runFor(8);
-        await synced.promise;
+        await settleUntil(() => synced, { description: "the check's reading to reach its held window sync" });
 
         const heldAtFire = isBackgroundPageHeld(ROW.id);
         const readingAtFire = hasSiteReading(ROW.id);
@@ -3218,6 +3396,35 @@ describe("withBackgroundPage", () => {
       ...overrides
     };
   }
+
+  test("runs the overlay poll in the phase its option names, handing the poll its click gate, and runs none with no phase", async () => {
+
+    const handed: unknown[] = [];
+    const polled: (readonly [ string, boolean ])[] = [];
+
+    // The session's gate records the page it is handed and answers false, so a poll whose gate answers false having handed it the helper's own page holds the
+    // session's gate bound to that page.
+    const mayClick = (page: Page): boolean => {
+
+      handed.push(page);
+
+      return false;
+    };
+    const deps = makeHelperDeps(() => makeHeldPage("held-overlay"), { startOverlayHandling: async (page, _profile, options): Promise<void> => {
+
+      polled.push([ options.phase, (options.mayClick?.() === false) && (handed.at(-1) === page) ]);
+    } });
+
+    for(const overlay of [ "discovery", "tvEverywhereLogin", null ] as const) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each session runs to its close before the next opens.
+      await withBackgroundPage({ holder: "held-overlay", mayClick, ...((overlay === null) ? {} : { overlay }), url: "https://www.held-overlay.test/home",
+        waitUntil: null, work: async (): Promise<undefined> => undefined }, deps);
+    }
+
+    assert.deepEqual(polled, [ [ "discovery", true ], [ "tvEverywhereLogin", true ] ],
+      "each phase named starts its poll with the session's click gate bound to the helper's page, and none starts none");
+  });
 
   /**
    * Opens a session of a provider through the helper and holds it open until the row releases it.

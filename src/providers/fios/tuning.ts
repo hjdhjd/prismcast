@@ -29,7 +29,7 @@ import { fiosSignIn as signIn } from "./signIn.ts";
  *
  * The site keeps its sign-in in a token that lives thirty minutes, kept in local storage, and renews it six minutes before its stored expiry only while one of its
  * pages is open; a load already inside that window renews at once, and a load whose bootup fails clears the session. So its sign-in record in signIn.ts declares
- * the renewal: the scheduler opens the site's home page shortly before the stored expiry, and the record's expiry reader tells it whether the token moved forward.
+ * the renewal: session renewal opens the site's home page shortly before the stored expiry, and the record's expiry reader tells it whether the token moved forward.
  *
  * Whether the site plays a subscribed station depends on where its session is: each entitlement carries a rights code, and the session's bootup, in the same
  * store, says whether the session is in the home. So the listing - discovery's answer and the cached lineup - carries only the channels the site plays in this

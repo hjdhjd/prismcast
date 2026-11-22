@@ -21,6 +21,7 @@ export * from "./markup.ts";
 export * from "./morganStream.ts";
 export * from "./network.ts";
 export * from "./never.ts";
+export * from "./observer.ts";
 export * from "./pid.ts";
 export * from "./plainObject.ts";
 export * from "./platform.ts";

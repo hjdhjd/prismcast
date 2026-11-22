@@ -389,6 +389,8 @@ describe("setupRootEndpoint", () => {
     assert.ok(registered.size > 30, "should register many action handlers (sanity check); got " + String(registered.size));
     assert.ok(emitted.has(ACTIONS.saveAutomaticRanking) && registered.has(ACTIONS.saveAutomaticRanking),
       "the Services tab's automatic-ranking switch emits its action, and the configuration script registers it");
+    assert.ok(emitted.has(ACTIONS.saveAutomaticLogin) && registered.has(ACTIONS.saveAutomaticLogin),
+      "each service's automatic login switch emits its action, and the configuration script registers it");
 
     const orphanEmissions = Array.from(emitted).filter((name) => !registered.has(name)).toSorted();
 

@@ -3,7 +3,7 @@
  * login.ts: Login mode management for PrismCast.
  */
 import type { Browser, Page } from "puppeteer-core";
-import { LOG, boundedWait, formatError } from "../utils/index.ts";
+import { LOG, boundedWait, formatError, tellObserver } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { loadDocument } from "./navigation.ts";
@@ -420,16 +420,7 @@ export async function endLoginMode(): Promise<void> {
 
   // Notify the login-end observer with the ended session's service and URL, read from the active session this end captured before it entered closing, since
   // the closing state carries neither. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
-  if(loginModeEndObserver) {
-
-    try {
-
-      loginModeEndObserver({ service: ended.service, url: ended.url });
-    } catch(error) {
-
-      LOG.warn("The login-end observer failed: %s.", formatError(error));
-    }
-  }
+  tellObserver("login-end", loginModeEndObserver, { service: ended.service, url: ended.url });
 
   /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. It runs once the end's
    * closing state has given way, to idle or to a state set meanwhile, as the observer does, so the relaunch's own login guard never meets this session.

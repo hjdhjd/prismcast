@@ -1,25 +1,31 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * service.test.ts: Tests for the channel source, service-order and automatic-ranking endpoints. The endpoints validate input shape and route to the channel
- * store's mutateChannels, mutateServiceOrder and mutateAutomaticRanking. Each endpoint describe builds the real channel store in a temp data directory, and we drive
- * the validation paths and the success responses with mock req/res against it; one list row reads the unsaved-change warning a success carries when the
- * configuration file refuses the write.
+ * service.test.ts: Tests for the channel source, service-order, automatic-ranking, service anchor and automatic login endpoints and the Services panel's read. The
+ * endpoints validate input shape and route to the channel store's mutateChannels, mutateServiceOrder, mutateAutomaticRanking, mutateServiceAnchor and
+ * mutateAutomaticLoginService. Each endpoint describe builds the real channel store in a temp data directory, and we drive the validation paths and the success
+ * responses with mock req/res against it; a list row and an automatic login row read the unsaved-change warning a success carries when the configuration file
+ * refuses the write. The Services panel's read waits for the configuration writes in progress, so a row holding the configuration store's queue reads whether
+ * the read has answered once a bounded real-time interval has passed, since the store's file I/O never completes in microtask turns, and opens its gate in a
+ * finally, so a failed row leaves no later row waiting on the store's queue.
  */
-import { ANCHORED_NOT_BOOLEAN_MESSAGE, ANCHOR_NEEDS_LIST_MESSAGE, RANKING_NEEDS_LIST_MESSAGE, RANKING_NOT_BOOLEAN_MESSAGE, REPEATED_SERVICE_MESSAGE,
-  UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
+import { ANCHORED_NOT_BOOLEAN_MESSAGE, ANCHOR_NEEDS_LIST_MESSAGE, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE, ENABLED_NOT_BOOLEAN_MESSAGE, RANKING_NEEDS_LIST_MESSAGE,
+  REPEATED_SERVICE_MESSAGE, UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { format, isDeepStrictEqual } from "node:util";
 import { getChannelListing, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { getChannelSource, getServiceOrder, getTuneWalk, mutateServiceOrder, readTuneWalk, setServiceOrder } from "../../../../config/services.ts";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { CONFIG } from "../../../../config/index.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { UNHELD_CHANNEL_MESSAGE } from "./crud.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { generateServicesPanel } from "../servicesPanel.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { isDeepStrictEqual } from "node:util";
 import { makeReqRes } from "../../../express.helpers.ts";
+import { mutateConfigThen } from "../../../../config/userConfig.ts";
 import os from "node:os";
 import path from "node:path";
 
@@ -58,6 +64,32 @@ function findRoute(routes: CapturedRoute[], method: CapturedRoute["method"], rou
   return route.handler;
 }
 
+/**
+ * Reads the patch an answer carries as the kind of its counts and the rows it renders, which the builder's patch of no row reads as [ "object", [] ].
+ * @param answer - The answer.
+ * @returns The counts' kind and the rows, each undefined for an answer carrying no patch.
+ */
+function patchShape(answer: Record<string, unknown>): [ string, unknown ] {
+
+  const patch = answer["patch"] as Record<string, unknown> | undefined;
+
+  return [ typeof patch?.["counts"], patch?.["rows"] ];
+}
+
+/**
+ * Reads a service row's switch in an answer's panel.
+ * @param answer - The answer, carrying the Services panel.
+ * @param tag - The row's service tag.
+ * @returns The switch's input tag, or an empty string when the row holds none.
+ */
+function switchOf(answer: Record<string, unknown>, tag: string): string {
+
+  const panel = answer["panelHtml"] as string;
+  const start = panel.indexOf("data-tag=\"" + tag + "\"");
+
+  return /<input[^>]*data-service-control="login"[^>]*>/.exec(panel.slice(start, panel.indexOf("</li>", start)))?.[0] ?? "";
+}
+
 describe("registerServiceRoutes", () => {
 
   test("registers each service-related endpoint", () => {
@@ -73,7 +105,9 @@ describe("registerServiceRoutes", () => {
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-order")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/automatic-ranking")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-anchors")));
-    assert.equal(routes.length, 7, "the service routes are these and no other");
+    assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/automatic-login")));
+    assert.ok(routes.find((r) => (r.method === "get") && (r.path === "/config/services-panel")));
+    assert.equal(routes.length, 9, "the service routes are these and no other");
   });
 });
 
@@ -384,7 +418,7 @@ describe("POST /config/automatic-ranking", () => {
     for(const { answer, status } of await Promise.all([ post({ enabled: "true" }), post({}) ])) {
 
       assert.equal(status, 400);
-      assert.equal(answer["error"], RANKING_NOT_BOOLEAN_MESSAGE);
+      assert.equal(answer["error"], ENABLED_NOT_BOOLEAN_MESSAGE);
     }
 
     assert.equal(CONFIG.channels.automaticRanking, false, "the switch stands");
@@ -625,4 +659,338 @@ describe("POST /config/service-anchors", () => {
     assert.deepEqual(rows.map(({ key }) => key), ["abc"], "the one row whose badge moved renders again");
     assert.ok(!(rows[0]?.displayRow ?? "").includes(">Own order</span>"), "and it follows the list");
   });
+});
+
+describe("POST /config/automatic-login", () => {
+
+  let dir: string;
+  let originalOrder: string[];
+  let turn: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-automatic-login-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    originalOrder = getServiceOrder();
+    CONFIG.channels.automaticLoginServices = [];
+
+    const { app, routes } = makeMockApp();
+
+    registerServiceRoutes(app);
+
+    turn = findRoute(routes, "post", "/config/automatic-login");
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.automaticLoginServices = [];
+    setServiceOrder(originalOrder);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // Posts a body to the route, answering the status it set, absent for a success, and the body it answered.
+  const post = async (body: unknown): Promise<{ readonly answer: Record<string, unknown>; readonly status: unknown }> => {
+
+    const { json, req, res, status } = makeReqRes({ body });
+
+    await turn(req, res, () => undefined);
+
+    return { answer: json.mock.calls[0]?.arguments[0] as Record<string, unknown>, status: status.mock.calls[0]?.arguments[0] };
+  };
+
+  // Reads the list the configuration file holds.
+  const savedList = async (): Promise<unknown> => (JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")) as {
+    channels?: { automaticLoginServices?: unknown };
+  }).channels?.automaticLoginServices;
+
+  test("a switch that is not true or false is refused with the shared sentence, and a service no switch serves with its own, each writing nothing", async () => {
+
+    setServiceOrder([]);
+
+    const refusals = await Promise.all([ { enabled: "true", service: "hulu" }, { service: "hulu" }, { enabled: true, service: "fios" },
+      { enabled: true, service: "no-such-service" }, { enabled: true, service: ["hulu"] }, { enabled: true } ].map(async (body) => post(body)));
+
+    assert.deepEqual(refusals.map(({ answer, status }) => [ status, answer["error"] ]), [ [ 400, ENABLED_NOT_BOOLEAN_MESSAGE ], [ 400, ENABLED_NOT_BOOLEAN_MESSAGE ],
+      [ 400, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE ], [ 400, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE ], [ 400, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE ],
+      [ 400, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE ] ], "each body is refused with its sentence, Fios's record declaring neither a route nor a TV provider link");
+    assert.equal(ENABLED_NOT_BOOLEAN_MESSAGE, "enabled must be true or false.", "the shared sentence reads as the automatic-ranking route's did");
+    assert.deepEqual(CONFIG.channels.automaticLoginServices, [], "no service's automatic login is on");
+  });
+
+  for(const { list, saved } of [ { list: [], saved: "with no list saved" }, { list: [ "direct", "hulu" ], saved: "with a list saved" } ]) {
+
+    test(saved + ", a switch writes the running configuration and the file, logs in its row's form and answers the panel holding the switch as written",
+      async (t) => {
+
+        setServiceOrder(list);
+
+        const info = t.mock.method(LOG, "info", () => undefined);
+        const hulu = await post({ enabled: true, service: "hulu" });
+
+        assert.equal(hulu.status, undefined, "the write succeeds");
+        assert.equal(hulu.answer["success"], true);
+        assert.deepEqual([ hulu.answer["enabled"], hulu.answer["service"] ], [ true, "hulu" ], "the answer names the switch as written");
+        assert.equal(hulu.answer["persistenceWarning"], undefined, "a write the file took carries no unsaved-change warning");
+        assert.deepEqual(patchShape(hulu.answer), [ "object", [] ], "the answer carries the builder's patch, holding the counts and no row");
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, ["hulu"], "the running configuration holds the list");
+        assert.deepEqual(await savedList(), ["hulu"], "the configuration file reads it back");
+        assert.match(switchOf(hulu.answer, "hulu"), / checked /, "the answer's panel shows Hulu's switch on");
+
+        const direct = await post({ enabled: true, service: " direct " });
+
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, [ "hulu", "direct" ], "a padded tag reads as the tag it pads, joining the list's end");
+        assert.match(switchOf(direct.answer, "direct"), / checked /, "the answer's panel shows Channel Website's switch on");
+
+        const off = await post({ enabled: false, service: "hulu" });
+
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, ["direct"], "turning one off drops its tag alone");
+        assert.deepEqual(await savedList(), ["direct"]);
+        assert.match(switchOf(off.answer, "hulu"), /data-service-control="login"/, "precondition: the answer's panel holds Hulu's switch");
+        assert.doesNotMatch(switchOf(off.answer, "hulu"), / checked /, "the answer's panel shows Hulu's switch off");
+        assert.deepEqual(info.mock.calls.map((call) => call.arguments).filter(([message]) => String(message).endsWith(" was turned %s for %s."))
+          .map((args) => format(...args)), [ "Automatic login was turned on for Hulu.", "Automatic TV Everywhere login was turned on for Channel Website.",
+          "Automatic login was turned off for Hulu." ], "each save logs in its row's form, naming the service as its row does");
+      });
+  }
+
+  test("with a saved list leaving Hulu out, turning Hulu's switch on answers enabled, the file holds the switch and the answered panel draws it on, as saved",
+    async () => {
+
+      setServiceOrder([ "direct", "yttv" ]);
+
+      const { answer, status } = await post({ enabled: true, service: "hulu" });
+
+      assert.equal(status, undefined, "the write succeeds");
+      assert.deepEqual([ answer["enabled"], answer["service"] ], [ true, "hulu" ], "the answer names the switch as written");
+      assert.deepEqual(await savedList(), ["hulu"], "the configuration file holds Hulu's switch");
+      assert.match(switchOf(answer, "hulu"), / checked /, "the answer's panel shows Hulu's switch on though the list leaves Hulu out");
+    });
+
+  test("answers its success with the unsaved-change warning when the configuration file refuses the write, the running list holding the switch", async () => {
+
+    // A directory standing where the configuration file belongs fails the store's read, so the process write applies to the running configuration alone.
+    await rm(path.join(dir, "config.json"), { force: true });
+    await mkdir(path.join(dir, "config.json"));
+
+    const { answer, status } = await post({ enabled: true, service: "hulu" });
+
+    assert.equal(status, undefined, "the write succeeds");
+    assert.equal(answer["persistenceWarning"], UNSAVED_CHANGE_WARNING);
+    assert.deepEqual(CONFIG.channels.automaticLoginServices, ["hulu"], "the running configuration holds the list");
+  });
+
+  test("a throw after the write answers 500 naming the switch in its row's form, each form in its own words, and the error log reads the same", async (t) => {
+
+    setServiceOrder([]);
+
+    // The route's own log line throws, after the store has taken the write.
+    t.mock.method(LOG, "info", (message: string) => {
+
+      if(message.endsWith(" was turned %s for %s.")) {
+
+        throw new Error("The log is unwritable");
+      }
+    });
+
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const hulu = await post({ enabled: true, service: "hulu" });
+    const direct = await post({ enabled: true, service: "direct" });
+
+    assert.deepEqual([ hulu, direct ].map(({ answer, status }) => [ status, answer["error"] ]), [
+      [ 500, "Failed to save the Automatic login switch: The log is unwritable" ],
+      [ 500, "Failed to save the Automatic TV Everywhere login switch: The log is unwritable" ] ], "each answer names the switch as its row does");
+    assert.deepEqual(error.mock.calls.map((call) => format(...call.arguments)), [ "Failed to save the Automatic login switch: The log is unwritable.",
+      "Failed to save the Automatic TV Everywhere login switch: The log is unwritable." ], "and the error log reads the same");
+    assert.deepEqual(CONFIG.channels.automaticLoginServices, [ "hulu", "direct" ], "precondition: each write landed before its line threw");
+  });
+});
+
+describe("GET /config/services-panel", () => {
+
+  let dir: string;
+  let originalOrder: string[];
+  let read: RequestHandler;
+  let turn: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-services-panel-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    originalOrder = getServiceOrder();
+    CONFIG.channels.automaticLoginServices = [];
+
+    const { app, routes } = makeMockApp();
+
+    registerServiceRoutes(app);
+
+    read = findRoute(routes, "get", "/config/services-panel");
+    turn = findRoute(routes, "post", "/config/automatic-login");
+  });
+
+  afterEach(async () => {
+
+    CONFIG.channels.automaticLoginServices = [];
+    setServiceOrder(originalOrder);
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // Reads the panel as the route answers it, with the headers the route set.
+  const readPanel = async (): Promise<{ readonly answer: Record<string, unknown>; readonly headers: unknown[][] }> => {
+
+    const { json, req, res, setHeader } = makeReqRes();
+
+    await read(req, res, () => undefined);
+
+    return { answer: json.mock.calls[0]?.arguments[0] as Record<string, unknown>, headers: setHeader.mock.calls.map((call) => [...call.arguments]) };
+  };
+
+  // The real time a row gives a read to answer while it holds the store's queue: the interval the configuration layer's ordering suite gives a pending write,
+  // the store's read, write and readback of a small file with room to spare, so a read that waited for nothing has answered by then.
+  const FILE_IO_SETTLE_MS = 300;
+
+  /**
+   * Holds the configuration store's queue with a store write whose follow-up waits until the row opens the gate, so every configuration write made after it
+   * queues behind it.
+   * @returns entered, which resolves once the held write has landed and its follow-up holds the queue; held, the held write; and open, which opens the gate.
+   */
+  const holdStore = (): { readonly entered: Promise<null>; readonly held: Promise<void>; readonly open: () => void } => {
+
+    const entered = Promise.withResolvers<null>();
+    const gate = Promise.withResolvers<null>();
+    const held = mutateConfigThen(() => async (): Promise<void> => {
+
+      entered.resolve(null);
+      await gate.promise;
+    });
+
+    return { entered: entered.promise, held, open: (): void => gate.resolve(null) };
+  };
+
+  /**
+   * Sends a request to a route without waiting for its answer.
+   * @param handler - The route.
+   * @param body - The request's body, absent for a read.
+   * @returns answer, which reads what the route answered; answered, which reads whether it has answered yet; and done, which settles once the route has.
+   */
+  const request = (handler: RequestHandler, body?: unknown): { readonly answer: () => Record<string, unknown>; readonly answered: () => boolean;
+    readonly done: Promise<unknown>; } => {
+
+    const { json, req, res } = makeReqRes((body === undefined) ? {} : { body });
+
+    return { answer: (): Record<string, unknown> => json.mock.calls[0]?.arguments[0] as Record<string, unknown>, answered: (): boolean => json.mock.callCount() > 0,
+      done: Promise.resolve(handler(req, res, () => undefined)) };
+  };
+
+  // Reads the inode of the configuration file. Every landed write renames a new file over it, so an inode the same after a call shows the store wrote nothing.
+  const configFileInode = async (): Promise<number> => (await stat(path.join(dir, "config.json"))).ino;
+
+  test("answers the panel the builder renders, the builder's patch holding the counts and rendering every listed row, and is never stored", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const { answer, headers } = await readPanel();
+    const [ counts, rows ] = patchShape(answer);
+    const listed = getChannelListing().map(({ key }) => key);
+
+    assert.ok(listed.length > 0, "precondition: the listing holds channels");
+    assert.equal(answer["success"], true);
+    assert.equal(answer["panelHtml"], generateServicesPanel(), "the answer carries the panel the builder renders");
+    assert.equal(counts, "object", "and the builder's patch, holding the counts");
+    assert.deepEqual((rows as { key: string }[]).map(({ key }) => key), listed, "and rendering every listed row, its keys the listing's in order");
+    assert.deepEqual(headers, [[ "Cache-Control", "no-store" ]], "and the answer is never stored");
+  });
+
+  test("after the switch route turned Hulu's switch on, the panel reads Hulu's switch checked", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const { json, req, res } = makeReqRes({ body: { enabled: true, service: "hulu" } });
+
+    await turn(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "precondition: the switch saved");
+
+    assert.match(switchOf((await readPanel()).answer, "hulu"), / checked /, "the panel shows Hulu's switch on");
+  });
+
+  test("a read made while a switch save waits on the configuration store answers once that save lands, its panel showing the switch as saved", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const hold = holdStore();
+    const switched = request(turn, { enabled: true, service: "hulu" });
+    const shown = request(read);
+    let answeredWhileHeld = true;
+
+    try {
+
+      await delay(FILE_IO_SETTLE_MS);
+      answeredWhileHeld = shown.answered();
+    } finally {
+
+      hold.open();
+    }
+
+    await Promise.all([ hold.held, switched.done, shown.done ]);
+
+    assert.equal(answeredWhileHeld, false, "the read waits while the switch's save does");
+    assert.equal(switched.answer()["success"], true, "precondition: the switch saved");
+    assert.deepEqual(CONFIG.channels.automaticLoginServices, ["hulu"], "the running configuration holds the switch");
+    assert.match(switchOf(shown.answer(), "hulu"), / checked /, "the read's panel shows Hulu's switch on, as the save left it");
+  });
+
+  test("a read made with no save in progress writes nothing to the configuration file and answers the panel as the server holds it", async () => {
+
+    setServiceOrder([ "direct", "hulu" ]);
+
+    const switched = request(turn, { enabled: true, service: "hulu" });
+
+    await switched.done;
+
+    assert.equal(switched.answer()["success"], true, "precondition: the switch saved");
+
+    const inode = await configFileInode();
+    const shown = request(read);
+
+    await shown.done;
+
+    assert.equal(await configFileInode(), inode, "the read wrote nothing to the configuration file");
+    assert.match(switchOf(shown.answer(), "hulu"), / checked /, "the read's panel shows Hulu's switch on, as the server holds it");
+  });
+
+  test("a read made while a switch save the configuration file refuses waits on the store answers once that save commits, its panel showing the switch on",
+    async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+      setServiceOrder([ "direct", "hulu" ]);
+
+      const hold = holdStore();
+      const switched = request(turn, { enabled: true, service: "hulu" });
+      const shown = request(read);
+      let answeredWhileHeld = true;
+
+      try {
+
+        // The held write has landed its own file once its follow-up runs, so a directory put where that file stands fails the switch's write at the store's
+        // read once the queue lets it go, as the switch describe's refusal row fails it.
+        await hold.entered;
+        await rm(path.join(dir, "config.json"), { force: true });
+        await mkdir(path.join(dir, "config.json"));
+        await delay(FILE_IO_SETTLE_MS);
+        answeredWhileHeld = shown.answered();
+      } finally {
+
+        hold.open();
+      }
+
+      await Promise.all([ hold.held, switched.done, shown.done ]);
+
+      assert.equal(answeredWhileHeld, false, "the read waits while the switch's save does");
+      assert.equal(switched.answer()["success"], true, "the switch answers its success");
+      assert.equal(switched.answer()["persistenceWarning"], UNSAVED_CHANGE_WARNING, "with the unsaved-change warning, since the file refused the write");
+      assert.deepEqual(CONFIG.channels.automaticLoginServices, ["hulu"], "the running configuration holds the switch");
+      assert.match(switchOf(shown.answer(), "hulu"), / checked /, "the read's panel shows Hulu's switch on, as the running configuration holds it");
+    });
 });

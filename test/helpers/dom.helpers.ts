@@ -83,6 +83,12 @@ export interface ExtractedScript {
  */
 export interface DomTestContextOptions {
 
+  /**
+   * The address hash the Window is built at, "#" included, so the tab selection script the harness runs reads it as a browser's first load does and no hashchange
+   * fires for it. Defaults to none, the address a fresh visit carries.
+   */
+  readonly hash?: string;
+
   /** Path on the bootApp to load. Defaults to "/" - the landing page. */
   readonly path?: string;
 
@@ -198,7 +204,7 @@ export type DisposableDomTestContext = DomTestContext & AsyncDisposable;
  * from other scripts loading alongside it. Tests that need EventSource evaluate EVENT_SOURCE_STUB through evaluate() rather than the harness installing a
  * global polyfill.
  *
- * @param options - Optional path / persistence-bypass overrides. See DomTestContextOptions.
+ * @param options - Optional address hash / path / persistence-bypass overrides. See DomTestContextOptions.
  * @returns A disposable DOM-runtime context. Bind via `await using ctx = await createDomTestContext()`.
  */
 export async function createDomTestContext(options?: DomTestContextOptions): Promise<DisposableDomTestContext> {
@@ -234,7 +240,8 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
   // Construct the happy-dom Window with script evaluation disabled. The parser will still create <script> elements when we set the HTML, but their bodies
   // do not execute automatically - leaving the test in control of which scripts run. The url field is what window.location.origin resolves to and what
-  // window.fetch uses to resolve relative URLs.
+  // window.fetch uses to resolve relative URLs, and its hash, when a row names one, is the address the page's first load reads, which stands through the page's
+  // write below.
   const window = new Window({
 
     settings: {
@@ -246,7 +253,7 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
       // intervals keep their delays, their own cap being timer.maxIntervalTime.
       timer: { maxTimeout: 0 }
     },
-    url: booted.urlFor("/")
+    url: booted.urlFor("/") + (options?.hash ?? "")
   });
 
   // Register Window close as a cleanup hook BEFORE we trigger any DOM operations. happy-dom's Window has internal async tasks (microtasks, timers) that

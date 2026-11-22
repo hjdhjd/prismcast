@@ -3,7 +3,7 @@
  * health.ts: Source health, sign-in state, and delivered-size state persistence for PrismCast.
  */
 import { DELTA_ELIGIBLE_BINDING_KEYS, SERVICE_ASKS, largerSize, pixelArea, sameSize } from "../types/index.ts";
-import { LOG, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
+import { LOG, assertNever, isPlainObject, ownEntry, runOutsideStreamContext } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ServiceAsk, SignIn, SignInSubject } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
@@ -56,7 +56,9 @@ import { tuningOf } from "./channelIdentity.ts";
  *    removes it back to unknown, and on nothing else: a non-empty discovery that cannot prove paid access clears it only when its page reads signed in, because
  *    channels coming back without that proof say nothing about the login the entry reports. A needs-sign-in entry raised by a page that asks a person for
  *    something besides a login carries that ask, and one raised by a login page carries no ask key at all, so an entry without one is a login: every reader of
- *    the flag reads an entry as a login whatever it carries, and the login alert's words read the ask.
+ *    the flag reads an entry as a login whatever it carries, and the login alert's words read the ask. A site's needs-sign-in entry raised at its TV provider
+ *    link, by a channel website's failed tune showing that link, carries the link's kind beside it, so a reader tells that wall from the site's own sign-in. The
+ *    kind has no lifetime of its own: every later mark writes the entry whole, taking it off or putting it back, and it clears with the flag.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
@@ -99,8 +101,19 @@ import { tuningOf } from "./channelIdentity.ts";
  *    state and no attempt record, each service reading unknown and no record standing. Its write drops the signIns and sites maps under stamp 8, and the next upgrade,
  *    reading a file stamped 8, runs no schema step and reads neither the domains map nor the loginAttempts map that binary wrote.
  *
+ * 5. TV provider link entries - one entry per subject a TV Everywhere login has linked or tried to link through a TV provider the person is logged in to, a channel
+ *    website's site or Fox One's sign-in record: the end of its latest TV Everywhere login, the provider its link last confirmed through, and the providers that refused
+ *    it or asked for a person. The entries live in maps of their own beside the state maps, so a mark, a dismissal, the prune and the TTL leave them standing, and no
+ *    verb on them emits a health event. A start is written at once on the store's queue, as an attempt record is, and every other change at the debounce. An
+ *    end stands until a verified mark of the subject, which lifts it inside its own flush and event, or a lift; a provider note stands until a later note of
+ *    that provider or a clear takes it. A site's entry stays after the last channel listing its site is gone, so the map is bounded by the sites ever linked through a TV
+ *    provider rather than by the sites a channel lists.
+ *
+ *    Downgrade note: a binary of schema 8 that predates the entry drops it at its next write, so one more TV Everywhere login runs at the next lapse.
+ *
  * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. In the file a sign-in
- * record holds one entry under its id in the signIns map, its state and its attempt record, and a site one entry under its domain in the sites map, its state:
+ * record holds one entry under its id in the signIns map, its state, its attempt record and its link entry, and a site one entry under its domain in the sites
+ * map, its state and its link entry:
  * the write composes each entry from the maps in memory, which keep each lifetime apart, with only the fields it holds, and the load splits it again. Expired
  * and malformed results and sign-in states are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired
  * entries at the write chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally skip or drop the stale state of the single
@@ -186,9 +199,14 @@ export type EstablishedDelivery = { readonly mode: "capture" } | (Omit<SourceDel
  * A sign-in subject's state entry. status is "verified" when success evidence exists within the TTL window, or "needsLogin" when a confirmed provider auth wall
  * was observed and a person must sign in; the unknown state is represented by the absence of an entry. timestamp is the Unix millisecond instant the success
  * evidence was recorded (verified) or the wall was detected (needsLogin). ask names what the page that raised a needsLogin entry asks a person for besides a login;
- * it is absent on an entry raised by a login page, and a verified entry never carries one, so an entry with no ask is a login.
+ * it is absent on an entry raised by a login page, and a verified entry never carries one, so an entry with no ask is a login. providerLink records that a
+ * site's needsLogin entry was raised at its TV provider link, a channel website's failed tune showing that link, rather than at the site's own sign-in or a
+ * page asking for something else; it is written only with such a mark, a later mark of the subject writing the entry whole, and a verified entry never carries
+ * it. A binary of schema 8 that predates the field drops it at its load, so after a downgrade such a site reads as marked at its own sign-in until its next
+ * link wall.
  */
-export type SignInStateEntry = { ask?: ServiceAsk; status: "needsLogin"; timestamp: number } | { ask?: never; status: "verified"; timestamp: number };
+export type SignInStateEntry = { ask?: ServiceAsk; providerLink?: true; status: "needsLogin"; timestamp: number } |
+  { ask?: never; providerLink?: never; status: "verified"; timestamp: number };
 
 /**
  * What a result names: the channel the attempt tuned the source as, the registrable domain of its URL, and the source.
@@ -278,16 +296,68 @@ interface LoginAttemptEntry {
   slowTries?: number;
 }
 
-// A sign-in record's entry in health.json: its state and its automatic login attempt record, each absent while the record holds none.
+/**
+ * Every stop a TV Everywhere login, the linking of a channel website or Fox One through a TV provider the person is logged in to, can be recorded as ending in, the one
+ * definition the TvEverywhereLoginStop type derives from: needsPerson when a page asked for something only a person can complete, noAnswer when the login's time ran
+ * out before any reading confirmed the link, noService when no service the person is logged in to could link the subject, and unrecognized when a page showed
+ * something it does not recognize. A stop bars the next one as an unfinished end does, until a confirmed reading of the subject or the person's own login of it
+ * lifts the end.
+ */
+export const TV_EVERYWHERE_LOGIN_STOPS = [ "needsPerson", "noAnswer", "noService", "unrecognized" ] as const;
+
+/**
+ * Every way a TV Everywhere login is recorded as ending, the one definition the TvEverywhereLoginEnd type and the load's test of a persisted link entry derive from:
+ * unfinished, which the start writes before its first click, and each stop of TV_EVERYWHERE_LOGIN_STOPS, which the end writes in its place or with no start standing.
+ */
+export const TV_EVERYWHERE_LOGIN_ENDS = [ "unfinished", ...TV_EVERYWHERE_LOGIN_STOPS ] as const;
+
+/**
+ * How a TV Everywhere login is recorded as ending, one of TV_EVERYWHERE_LOGIN_ENDS.
+ */
+export type TvEverywhereLoginEnd = typeof TV_EVERYWHERE_LOGIN_ENDS[number];
+
+/**
+ * Why a TV Everywhere login stopped short of a link, one of TV_EVERYWHERE_LOGIN_STOPS.
+ */
+export type TvEverywhereLoginStop = typeof TV_EVERYWHERE_LOGIN_STOPS[number];
+
+/**
+ * What a TV Everywhere login notes of a TV provider it tried for a subject: that its link confirmed, that its login page asked for something only a person can complete,
+ * or that it refused the link.
+ */
+export type TvEverywhereLoginNote = "linked" | "needsPerson" | "refused";
+
+/**
+ * A subject's TV provider link entry, a site's or a sign-in record's, each field absent while the entry holds none of it, and the entry absent while it holds
+ * no field.
+ */
+export interface LinkEntry {
+
+  // How the subject's latest TV Everywhere login is recorded as ending, which bars the next one while it stands.
+  readonly end?: TvEverywhereLoginEnd;
+
+  // The id of the TV provider whose link last confirmed for the subject, which the next TV Everywhere login tries first.
+  readonly linkedBy?: string;
+
+  // The ids of the TV providers whose login page asked for something only a person can complete, each once, which the next TV Everywhere login skips.
+  readonly needsPerson?: readonly string[];
+
+  // The ids of the TV providers that refused the subject's link, each once, which the next TV Everywhere login skips.
+  readonly refused?: readonly string[];
+}
+
+// A sign-in record's entry in health.json: its state, its automatic login attempt record and its TV provider link entry, each absent while the record holds none.
 interface SignInContainer {
 
   attempt?: LoginAttemptEntry;
+  link?: LinkEntry;
   state?: SignInStateEntry;
 }
 
-// A site's entry in health.json: its state, absent while the site holds none.
+// A site's entry in health.json: its state and its TV provider link entry, each absent while the site holds none.
 interface SiteContainer {
 
+  link?: LinkEntry;
   state?: SignInStateEntry;
 }
 
@@ -401,10 +471,11 @@ const isHealthExpired = (timestamp: number, now: number): boolean => (now - time
  */
 const isSignInStateExpired = (entry: SignInStateEntry, now: number): boolean => (entry.status === "verified") && isHealthExpired(entry.timestamp, now);
 
-/* Copies a sign-in state for a reader, so no caller holds the store's own object. The single-key read and the snapshot share it, and it carries the ask by the
- * key's presence rather than its value, so every reader sees an entry's ask key exactly as the store holds it and an entry without one reaches it with no ask key.
+/* Copies a sign-in state for a reader, so no caller holds the store's own object. The single-key read and the snapshot share it, and it carries the ask and the
+ * TV provider link kind by each key's presence rather than its value, so every reader sees an entry's keys exactly as the store holds them.
  */
-const copySignInState = (entry: SignInStateEntry): SignInStateEntry => ("ask" in entry) ? { ...entry } : { status: entry.status, timestamp: entry.timestamp };
+const copySignInState = (entry: SignInStateEntry): SignInStateEntry => (("ask" in entry) || ("providerLink" in entry)) ? { ...entry } :
+  { status: entry.status, timestamp: entry.timestamp };
 
 // Returns true when a value is a finite number, the only timestamp a sign-in state can carry.
 const isTimestamp = (value: unknown): value is number => Number.isFinite(value);
@@ -414,11 +485,11 @@ const isServiceAsk = (value: unknown): value is ServiceAsk => (SERVICE_ASKS as r
 
 /* Adopts a persisted sign-in state at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed. Bare numbers are the
  * legacy timestamp form, whose presence meant verified. An object whose status is needsLogin or verified and whose timestamp is a finite number is copied to exactly
- * those fields, and a needsLogin entry's ask with them when SERVICE_ASKS holds it; anything else - a null, or a status the store never writes - is null. The v1 to
- * v2 schema migration converts whole files through this function, leaving out a value it answers null for, and the load path applies it per-value as well,
- * skipping such a value: an older binary performing a forward-compatible read of a v2 file writes bare numbers back into it without downgrading the schema
- * version, so the migration never re-runs for that file and tolerance has to live at the load boundary too, the schema 8 step passing each value through as
- * read for it. One converter for the migration and the load, one definition of the legacy form.
+ * those fields, and a needsLogin entry's ask with them when SERVICE_ASKS holds it and its TV provider link kind when it reads true; anything else - a null, or a
+ * status the store never writes - is null. The v1 to v2 schema migration converts whole files through this function, leaving out a value it answers null for,
+ * and the load path applies it per-value as well, skipping such a value: an older binary performing a forward-compatible read of a v2 file writes bare numbers
+ * back into it without downgrading the schema version, so the migration never re-runs for that file and tolerance has to live at the load boundary too, the
+ * schema 8 step passing each value through as read for it. One converter for the migration and the load, one definition of the legacy form.
  */
 const adoptSignInState = (value: unknown): Nullable<SignInStateEntry> => {
 
@@ -441,8 +512,14 @@ const adoptSignInState = (value: unknown): Nullable<SignInStateEntry> => {
     return null;
   }
 
-  // A needs-sign-in entry keeps an ask SERVICE_ASKS holds, and any other ask, or one on a verified entry, is left out, so the entry reads as the login it then is.
-  return ((status === "needsLogin") && isServiceAsk(ask)) ? { ask, status, timestamp } : { status, timestamp };
+  if(status === "verified") {
+
+    return { status, timestamp };
+  }
+
+  // A needs-sign-in entry keeps an ask SERVICE_ASKS holds and a TV provider link kind reading true, and any other value of each is left out, so the entry
+  // reads as the plain login mark it then is.
+  return { ...(isServiceAsk(ask) ? { ask } : {}), ...((value["providerLink"] === true) ? { providerLink: true as const } : {}), status, timestamp };
 };
 
 // Returns true when a value is a whole number of pixels above zero, the only dimension a delivered size can have.
@@ -510,6 +587,41 @@ const adoptLoginAttemptEntry = (value: unknown): LoginAttemptEntry => {
   }
 
   return { end, slowTries: (Number.isInteger(slowTries) && ((slowTries as number) >= 1)) ? (slowTries as number) : 1 };
+};
+
+// Returns true when a value is an end TV_EVERYWHERE_LOGIN_ENDS holds.
+const isTvEverywhereLoginEnd = (value: unknown): value is TvEverywhereLoginEnd => (TV_EVERYWHERE_LOGIN_ENDS as readonly unknown[]).includes(value);
+
+// Returns true when a value is a TV provider's id as a link entry keeps it, a string that is not empty.
+const isProviderId = (value: unknown): value is string => (typeof value === "string") && (value.length > 0);
+
+/* Builds a link entry in exactly the shape the store keeps: a field present only with a value, a list holding each id once and present only while it holds one,
+ * and no entry at all once no field is left. The verbs and the load build through this one rule, so an entry the verbs write is one the next load keeps, no
+ * empty entry or list reaches health.json, and every list it answers is a copy.
+ */
+const buildLinkEntry = ({ end, linkedBy, needsPerson = [], refused = [] }: LinkEntry): Nullable<LinkEntry> => {
+
+  const entry: LinkEntry = { ...((end === undefined) ? {} : { end }), ...((linkedBy === undefined) ? {} : { linkedBy }),
+    ...((needsPerson.length === 0) ? {} : { needsPerson: [...new Set(needsPerson)] }), ...((refused.length === 0) ? {} : { refused: [...new Set(refused)] }) };
+
+  return (Object.keys(entry).length === 0) ? null : entry;
+};
+
+/* Adopts a persisted link entry at the load boundary, or null when the file holds no plain object there or no field of it reads valid. Each field is kept when it
+ * reads valid, an end TV_EVERYWHERE_LOGIN_ENDS holds, a provider's id, or a list holding provider ids alone, and left out otherwise while the rest stand.
+ */
+const adoptLinkEntry = (value: unknown): Nullable<LinkEntry> => {
+
+  if(!isPlainObject(value)) {
+
+    return null;
+  }
+
+  const { end, linkedBy, needsPerson, refused } = value;
+  const idsOf = (list: unknown): string[] => (Array.isArray(list) && list.every(isProviderId)) ? list : [];
+
+  return buildLinkEntry({ ...(isTvEverywhereLoginEnd(end) ? { end } : {}), ...(isProviderId(linkedBy) ? { linkedBy } : {}), needsPerson: idsOf(needsPerson),
+    refused: idsOf(refused) });
 };
 
 // Returns true when a value is a result the store keeps: an instant and one of the outcomes.
@@ -623,6 +735,16 @@ const loginAttempts = new Map<string, LoginAttemptEntry>();
 const statesOf = (subject: SignInSubject): readonly [Map<string, SignInStateEntry>, string] => (subject.kind === "signIn") ? [ signInStates, subject.id ] :
   [ siteStates, subject.domain ];
 
+/* The TV provider link entries, each sign-in record's keyed by its id and each site's by its registrable domain, beside the state maps and apart from them, so
+ * a mark, a dismissal, the prune and the TTL, which replace or remove a state, leave an entry standing. An entry holds at least one field.
+ */
+const signInLinks = new Map<string, LinkEntry>();
+const siteLinks = new Map<string, LinkEntry>();
+
+// The link map a subject's entry is kept in, and its key there, on the terms statesOf reads a subject's state.
+const linksOf = (subject: SignInSubject): readonly [Map<string, LinkEntry>, string] => (subject.kind === "signIn") ? [ signInLinks, subject.id ] :
+  [ siteLinks, subject.domain ];
+
 /* Each source's lapse one-shot, keyed by source key, armed at the next moment the source's band or results move with no write. A write arms its source's again,
  * the removal of a source's entry disposes it, and a load disposes every one before it reads.
  */
@@ -674,8 +796,9 @@ const isNewerResult = (result: SourceResult, than: SourceResult): boolean => (re
  * skip or delete the stale state of the single key they touch, never the untouched remainder, so a source tuned once and never revisited would linger forever. We
  * run this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
  * process that stops mutating still sheds its expired state. A source left with no result and no delivery drops whole, and one holding a delivery keeps it. The
- * delivered-size map and the login attempt map carry no timestamp, so the prune leaves them alone: the delivered sizes are bounded by their keys instead, and a
- * login attempt record stands until a confirmed login check lifts it. A record's state and a site's age alike, so the prune walks each state map.
+ * delivered-size map, the login attempt map and the link maps carry no timestamp, so the prune leaves them alone: the delivered sizes are bounded by their keys
+ * instead, a login attempt record stands until a confirmed login check lifts it, and a link entry stands until its own verbs or a verified mark change it. A
+ * record's state and a site's age alike, so the prune walks each state map.
  */
 const pruneExpiredEntries = (): void => {
 
@@ -1063,6 +1186,17 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     }
   };
 
+  // A stored link entry is adopted where the file holds one, a value the adopter cannot read left out.
+  const adoptLink = (links: Map<string, LinkEntry>, key: string, value: unknown): void => {
+
+    const link = adoptLinkEntry(value);
+
+    if(link) {
+
+      links.set(key, link);
+    }
+  };
+
   // A write made while the file was read armed a lapse for the entry it wrote, so the lapses go with the entries the load replaces.
   disposeSourceLapses();
   sourceHealth.clear();
@@ -1070,6 +1204,8 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   signInStates.clear();
   siteStates.clear();
   loginAttempts.clear();
+  signInLinks.clear();
+  siteLinks.clear();
 
   /* A read that failed, or found no usable copy of the file, leaves the maps empty and the write chokepoint shut, for the reason healthStateLoaded states. A mark
    * made from here on lives in memory alone, and the file is left as it is for a person, after the store's own line about the read. A later load that reads the
@@ -1094,16 +1230,17 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
     }
   }
 
-  /* Each sign-in record's entry splits into its state and its attempt record, and each site's into its state. The attempt record is adopted only where the entry
-   * holds one, because the adopter reads any value, an absent one included, as a standing record, and a sign-in holding a state alone would otherwise load a
-   * record that holds back every automatic login on it until a login check lifts it. Every record an entry holds is kept, whatever it holds, because a standing
-   * record's presence is what stops another attempt on its sign-in, and a too-slow one carries its count.
+  /* Each sign-in record's entry splits into its state, its attempt record and its link entry, and each site's into its state and its link entry. The attempt
+   * record is adopted only where the entry holds one, because the adopter reads any value, an absent one included, as a standing record, and a sign-in holding a
+   * state alone would otherwise load a record that holds back every automatic login on it until a login check lifts it. Every record an entry holds is kept,
+   * whatever it holds, because a standing record's presence is what stops another attempt on its sign-in, and a too-slow one carries its count.
    */
   for(const [ id, value ] of Object.entries(result.data.signIns)) {
 
     const entry: SignInContainer = isPlainObject(value) ? value : {};
 
     adoptState(signInStates, id, entry.state);
+    adoptLink(signInLinks, id, entry.link);
 
     if(entry.attempt !== undefined) {
 
@@ -1113,7 +1250,10 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
 
   for(const [ domain, value ] of Object.entries(result.data.sites)) {
 
-    adoptState(siteStates, domain, isPlainObject(value) ? value["state"] : undefined);
+    const entry: SiteContainer = isPlainObject(value) ? value : {};
+
+    adoptState(siteStates, domain, entry.state);
+    adoptLink(siteLinks, domain, entry.link);
   }
 
   for(const [ key, value ] of Object.entries(result.data.deliveredSizes)) {
@@ -1146,8 +1286,8 @@ export async function loadHealthState(definedSourceKeys: Nullable<ReadonlySet<st
   }
 }
 
-/* Composes health.json's signIns map from the state map and the attempt map: each sign-in record holding a state or an attempt record takes one entry with the
- * fields it holds, so no entry stands empty and no field is written without a value. A site's entry holds its state alone, so the write composes that map inline.
+/* Composes health.json's signIns map from the state map, the attempt map and the link map: each sign-in record holding a state, an attempt record or a link entry
+ * takes one entry with the fields it holds, so no entry stands empty and no field is written without a value.
  */
 function composeSignInEntries(): Record<string, SignInContainer> {
 
@@ -1156,6 +1296,26 @@ function composeSignInEntries(): Record<string, SignInContainer> {
   for(const [ id, attempt ] of loginAttempts) {
 
     entries.set(id, { ...entries.get(id), attempt });
+  }
+
+  for(const [ id, link ] of signInLinks) {
+
+    entries.set(id, { ...entries.get(id), link });
+  }
+
+  return Object.fromEntries(entries);
+}
+
+/* Composes health.json's sites map from the state map and the link map on the terms composeSignInEntries takes: each site holding a state or a link entry takes
+ * one entry with the fields it holds, so a site holding a link entry and no state is written as its link alone.
+ */
+function composeSiteEntries(): Record<string, SiteContainer> {
+
+  const entries = new Map<string, SiteContainer>(Array.from(siteStates, ([ domain, state ]) => [ domain, { state } ]));
+
+  for(const [ domain, link ] of siteLinks) {
+
+    entries.set(domain, { ...entries.get(domain), link });
   }
 
   return Object.fromEntries(entries);
@@ -1198,7 +1358,7 @@ async function writeHealthState(): Promise<boolean> {
     writtenVersion = healthVersion;
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.signIns = composeSignInEntries();
-    state.sites = Object.fromEntries(Array.from(siteStates, ([ domain, siteState ]) => [ domain, { state: siteState } ]));
+    state.sites = composeSiteEntries();
     state.sources = Object.fromEntries(sourceHealth);
   });
 
@@ -1411,7 +1571,8 @@ function appendSourceResult({ channel, domain, source }: MarkedTune, outcome: So
  * through here, so each caller produces exactly one event and the entry it describes is constructed in exactly one place. A verified reading of a sign-in record
  * proves the service's login works whatever slowed its login page, so it also lifts a too-slow record of that sign-in with its count, inside the same flush and
  * event, and only a too-slow one: a record that blocks the next attempt waits for a confirmed login check, which alone proves the login that attempt went for. A
- * site holds no attempt record, so its verified reading lifts nothing.
+ * site holds no attempt record. A verified reading of any subject proves its link to a TV provider, or its login, live, so it also lifts any TV Everywhere login's
+ * end the subject's link entry holds, inside the same flush and event, leaving the rest of the entry standing.
  */
 function setSignInVerified(event: Omit<HealthEvent, "status" | "subject"> & { readonly subject: SignInSubject }): void {
 
@@ -1422,6 +1583,11 @@ function setSignInVerified(event: Omit<HealthEvent, "status" | "subject"> & { re
   if((event.subject.kind === "signIn") && (loginAttempts.get(event.subject.id)?.end === "tooSlow")) {
 
     loginAttempts.delete(event.subject.id);
+  }
+
+  if(linkEntryOf(event.subject)?.end !== undefined) {
+
+    setLinkEntry(event.subject, { ...linkEntryOf(event.subject), end: undefined });
   }
 
   flushHealthState();
@@ -1441,6 +1607,69 @@ function removeSignInState(subject: SignInSubject): void {
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { channelKey: "", status: "failed", subject, timestamp: healthClock.now() } satisfies HealthEvent);
+}
+
+/**
+ * Reads the link entry the store holds for a subject, the store's own object, for the verbs below and the verified chokepoint alone.
+ * @param subject - The subject whose entry to read.
+ * @returns The entry, or undefined when the subject holds none.
+ */
+function linkEntryOf(subject: SignInSubject): LinkEntry | undefined {
+
+  const [ links, key ] = linksOf(subject);
+
+  return links.get(key);
+}
+
+/**
+ * Sets a subject's link entry to the fields given, built as the store keeps an entry, and removes it once no field is left. The single write chokepoint for a
+ * link entry: it arms nothing and emits nothing, so each caller writes through its own flush, and a call that leaves the entry as it stood changes nothing.
+ * @param subject - The subject whose entry to set.
+ * @param fields - The entry's fields after the change.
+ * @returns True when the entry changed.
+ */
+function setLinkEntry(subject: SignInSubject, fields: LinkEntry): boolean {
+
+  const [ links, key ] = linksOf(subject);
+  const entry = buildLinkEntry(fields);
+
+  if(JSON.stringify(entry) === JSON.stringify(links.get(key) ?? null)) {
+
+    return false;
+  }
+
+  if(entry) {
+
+    links.set(key, entry);
+  } else {
+
+    links.delete(key);
+  }
+
+  return true;
+}
+
+/**
+ * Writes the health state at once for a durable record a caller just set, the automatic login's attempt record or a TV Everywhere login's start, and answers whether
+ * health.json holds it, so a password or a click never runs ahead of its trace. The record's change takes a version of its own, which a landed write has to
+ * reach, and the record must still stand at the answer, as the caller's test reads it.
+ * @param stands - Answers whether the record the caller set still stands.
+ * @returns True once a landed write copied the maps at or after the record's change while the record still stands, and false otherwise.
+ */
+async function writeRecordNow(stands: () => boolean): Promise<boolean> {
+
+  // The record is a change as a mark's arm is, and the version it takes is the one a landed write has to reach for the answer to be true.
+  const recordedVersion = ++healthVersion;
+
+  await writeHealthStateNow((message) => {
+
+    LOG.warn("Failed to write health state: %s.", message);
+  });
+
+  /* A landed write at or after the record's version lacks the record when a lift came before the write copied the maps, so the answer also asks that the record
+   * still stands, and a lift, a load or a record set in its place before the answer reads false.
+   */
+  return (persistedVersion !== null) && (persistedVersion >= recordedVersion) && stands();
 }
 
 // Public API.
@@ -1504,17 +1733,18 @@ export function markSignInVerified(subject: SignInSubject): void {
 
 /**
  * Records that a sign-in subject needs sign-in. Used when a confirmed provider authentication wall is observed. Overwrites any state the subject holds,
- * triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status. The entry carries an ask only when one is given,
- * so a mark raised by a login page writes no ask key at all.
+ * triggers a debounced flush, and emits a health event with an empty channelKey and the "needsLogin" status. The entry carries an ask and the TV provider link
+ * kind only when each is given, so a mark raised by a login page writes neither key, and a later mark of the subject takes off whatever the earlier one carried.
  * @param subject - The subject that needs sign-in.
- * @param ask - What the page that raised the mark asks a person for besides a login, or nothing for a login page.
+ * @param mark - What raised the mark: the ask of a page asking a person for something besides a login, and whether a channel website's TV provider link raised
+ *   it. Nothing for a login page.
  */
-export function markSignInNeedsLogin(subject: SignInSubject, ask?: ServiceAsk): void {
+export function markSignInNeedsLogin(subject: SignInSubject, { ask, providerLink }: { readonly ask?: ServiceAsk; readonly providerLink?: true } = {}): void {
 
   const now = healthClock.now();
   const [ states, key ] = statesOf(subject);
 
-  states.set(key, { ...((ask === undefined) ? {} : { ask }), status: "needsLogin", timestamp: now });
+  states.set(key, { ...((ask === undefined) ? {} : { ask }), ...(providerLink ? { providerLink } : {}), status: "needsLogin", timestamp: now });
 
   flushHealthState();
   healthEmitter.emit("healthChanged", { channelKey: "", status: "needsLogin", subject, timestamp: now } satisfies HealthEvent);
@@ -1906,18 +2136,8 @@ export async function recordLoginAttempt(signIn: SignIn): Promise<boolean> {
 
   loginAttempts.set(signIn.id, record);
 
-  // The record is a change as a mark's arm is, and the version it takes is the one a landed write has to reach for the answer to be true.
-  const recordedVersion = ++healthVersion;
-
-  await writeHealthStateNow((message) => {
-
-    LOG.warn("Failed to write health state: %s.", message);
-  });
-
-  /* A landed write at or after the record's version lacks the record when a lift came before the write copied the maps, so the answer also asks that the record
-   * this call set still stands, and a lift, a load or a record set in its place before the answer reads false.
-   */
-  return (persistedVersion !== null) && (persistedVersion >= recordedVersion) && (loginAttempts.get(signIn.id) === record);
+  // The record this call set stands only while the map still holds that very object, so a record set in its place reads as a lift.
+  return writeRecordNow(() => loginAttempts.get(signIn.id) === record);
 }
 
 /**
@@ -2035,6 +2255,157 @@ export function getLoginAttemptSlowTries(signIn: SignIn): number {
 export function getSignInsWithStoppedLoginAttempts(): string[] {
 
   return Array.from(loginAttempts.entries()).filter(([ , { end } ]) => isLoginAttemptStop(end)).map(([id]) => id);
+}
+
+/**
+ * Records the start of a TV Everywhere login on a subject, an unfinished end written into its link entry before its first click, and answers whether health.json
+ * holds it, so one cut short by a crash or a restart leaves its start barring the next one rather than clicking again. The start refuses while any end
+ * stands, and is written at once on the store's queue, through the write recordLoginAttempt takes. The answer is true only once a landed write copied the maps at
+ * or after the start while the start still stands, and false when an end already stands, when the latest load could not read health.json, when the write did
+ * not land, or when a verified mark, a lift or an end took the start before the answer. Emits no health event.
+ * @param subject - The subject the TV Everywhere login links, a site or a sign-in record.
+ * @returns True once health.json holds the start, and false otherwise.
+ */
+export async function recordTvEverywhereLoginStart(subject: SignInSubject): Promise<boolean> {
+
+  if(!healthStateLoaded || (linkEntryOf(subject)?.end !== undefined)) {
+
+    return false;
+  }
+
+  setLinkEntry(subject, { ...linkEntryOf(subject), end: "unfinished" });
+
+  // Only a start writes an unfinished end, and none is written while an end stands, so an unfinished end at the answer is this call's.
+  return writeRecordNow(() => linkEntryOf(subject)?.end === "unfinished");
+}
+
+/**
+ * Ends a subject's TV Everywhere login with the stop that ended it, whatever the entry holds, a start standing or none, so one that stops before its first click still
+ * bars the next one, and answers whether the end changed. A stop stands until a verified mark of the subject or a lift takes it. The end reaches health.json
+ * with the debounced write, armed only when the end changed. Emits no health event.
+ * @param subject - The subject whose TV Everywhere login stopped.
+ * @param stop - Why the TV Everywhere login stopped.
+ * @returns True when the entry's end changed.
+ */
+export function endTvEverywhereLogin(subject: SignInSubject, stop: TvEverywhereLoginStop): boolean {
+
+  const changed = setLinkEntry(subject, { ...linkEntryOf(subject), end: stop });
+
+  if(changed) {
+
+    flushHealthState();
+  }
+
+  return changed;
+}
+
+/**
+ * Lifts any TV Everywhere login's end a subject's link entry holds, an unfinished start or a stop, leaving the rest of the entry standing, as the person's own login of
+ * the subject does when its check cannot tell it still unlinked. The removal reaches health.json with the debounced write, armed only when an end stood. Emits no
+ * health event.
+ * @param subject - The subject whose TV Everywhere login's end to lift.
+ */
+export function liftTvEverywhereLoginEnd(subject: SignInSubject): void {
+
+  if(setLinkEntry(subject, { ...linkEntryOf(subject), end: undefined })) {
+
+    flushHealthState();
+  }
+}
+
+/**
+ * Notes what a TV Everywhere login found of a TV provider for a subject. A linked note makes the provider the one the subject's link was last confirmed through, tried
+ * first next time, and takes its id off the refused and needs-person lists, so a provider whose link confirmed only after its try had refused it is tried rather than
+ * skipped. A refused note and a needs-person note each add the id to its own list once and take it off the other. The change reaches health.json with the
+ * debounced write, armed only when the entry changed. Emits no health event.
+ * @param subject - The subject the TV Everywhere login links.
+ * @param id - The TV provider's id, its sign-in record's.
+ * @param note - What the TV Everywhere login found of the provider.
+ */
+export function noteTvEverywhereLoginProvider(subject: SignInSubject, id: string, note: TvEverywhereLoginNote): void {
+
+  const { end, linkedBy, needsPerson = [], refused = [] } = linkEntryOf(subject) ?? {};
+  // The entry's builder keeps each id once, so an id joining a list it is already on leaves the list as it stood.
+  const without = (list: readonly string[]): string[] => list.filter((listed) => listed !== id);
+  const joined = (list: readonly string[]): string[] => [ ...list, id ];
+
+  let fields: LinkEntry;
+
+  switch(note) {
+
+    case "linked": {
+
+      fields = { end, linkedBy: id, needsPerson: without(needsPerson), refused: without(refused) };
+
+      break;
+    }
+
+    case "needsPerson": {
+
+      fields = { end, linkedBy, needsPerson: joined(needsPerson), refused: without(refused) };
+
+      break;
+    }
+
+    case "refused": {
+
+      fields = { end, linkedBy, needsPerson: without(needsPerson), refused: joined(refused) };
+
+      break;
+    }
+
+    default: {
+
+      assertNever(note);
+    }
+  }
+
+  if(setLinkEntry(subject, fields)) {
+
+    flushHealthState();
+  }
+}
+
+/**
+ * Clears the refused and needs-person lists of a subject's link entry, the providers that refused its link and those that needed a person, so the next TV Everywhere
+ * login tries every provider the person is logged in to again, leaving the end and the linked provider standing. The person's own login of the subject asks for it.
+ * The change reaches health.json with the debounced write, armed only when a list stood. Emits no health event.
+ * @param subject - The subject whose lists to clear.
+ */
+export function clearTvEverywhereLoginNotes(subject: SignInSubject): void {
+
+  const { end, linkedBy } = linkEntryOf(subject) ?? {};
+
+  if(setLinkEntry(subject, { end, linkedBy })) {
+
+    flushHealthState();
+  }
+}
+
+/**
+ * Returns a copy of a subject's link entry, its lists copied, so no caller holds the store's own object. Emits no health event.
+ * @param subject - The subject whose entry to read.
+ * @returns The entry, or null when the subject holds none.
+ */
+export function getLinkEntry(subject: SignInSubject): Nullable<LinkEntry> {
+
+  const entry = linkEntryOf(subject);
+
+  return entry ? buildLinkEntry(entry) : null;
+}
+
+/**
+ * Returns every subject whose link entry ends in a stop, one of TV_EVERYWHERE_LOGIN_STOPS, the sign-in records first and then the sites: the subjects whose last TV
+ * Everywhere login could not finish its link and whose end still bars the next one. An unfinished end is no stop. Emits no health event.
+ * @returns The subjects whose TV Everywhere login ends in a stop, empty when none does.
+ */
+export function getSubjectsWithTvEverywhereLoginStops(): SignInSubject[] {
+
+  const stopped = (links: ReadonlyMap<string, LinkEntry>): string[] => Array.from(links).filter(([ , { end } ]) => (end !== undefined) && (end !== "unfinished"))
+    .map(([key]) => key);
+
+  return [ ...stopped(signInLinks).map((id): SignInSubject => ({ id, kind: "signIn" })),
+    ...stopped(siteLinks).map((domain): SignInSubject => ({ domain, kind: "site" })) ];
 }
 
 /**

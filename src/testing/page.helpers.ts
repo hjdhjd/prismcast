@@ -91,6 +91,9 @@ export interface FakePageOptions {
   // Answers a reload call as it is issued.
   onReload?: (call: PendingPageCall<Nullable<HTTPResponse>>, index: number) => void;
 
+  // Answers a keyboard.sendCharacter call as it is issued. Puppeteer's own sendCharacter resolves with nothing, and the double mirrors that.
+  onSendCharacter?: (call: PendingPageCall<undefined>, index: number) => void;
+
   // Answers a waitForFrame call as it is issued.
   onWaitForFrame?: (call: PendingPageCall<unknown>, index: number) => void;
 
@@ -118,6 +121,10 @@ export interface FakePage {
 
   // The frame doubles the main frame holds, in order, for a row that reports their lifecycle events through reportLifecycle.
   readonly childFrames: readonly unknown[];
+
+  // The clock's reading at each close call received, in issue order. A close settles at once and leaves the page reading closed, as Puppeteer's does once its
+  // target is gone, so a window a row opens through emit("popup") as a second double shows whether the code under test closed it.
+  readonly closes: number[];
 
   // Commits a main-frame navigation the way the browser does once a goto or a reload is under way: emits the main frame's navigation request, puts the page on
   // the URL (the page's current one unless another is named), and emits the main frame's framenavigated. No frame of the new document has reported a lifecycle
@@ -147,14 +154,14 @@ export interface FakePage {
   // Every metrics call received, in issue order.
   readonly metricsReads: PendingPageCall<Metrics>[];
 
-  // Every waitForNetworkIdle call received, in issue order.
-  readonly networkIdleWaits: PendingPageCall<undefined>[];
-
   // Every mouse.click call received, in issue order, each carrying the coordinates it was issued with.
   readonly mouseClicks: PendingPageCall<undefined>[];
 
   // Every goto call received, in issue order.
   readonly navigations: PendingPageCall<Nullable<HTTPResponse>>[];
+
+  // Every waitForNetworkIdle call received, in issue order.
+  readonly networkIdleWaits: PendingPageCall<undefined>[];
 
   // Every evaluateOnNewDocument call received, in issue order, each carrying the page function and the arguments it was registered with, so a test can run the
   // function itself against a document of its own.
@@ -174,6 +181,9 @@ export interface FakePage {
 
   // Every waitForSelector call received, in issue order.
   readonly selectorWaits: PendingPageCall<unknown>[];
+
+  // Every keyboard.sendCharacter call received, in issue order, each carrying the text it was issued with.
+  readonly sentCharacters: PendingPageCall<undefined>[];
 
   // Sets what browser().connected reports from here on, which reads true until a row sets it, so a row stands in for a browser gone while its page still reads
   // open, as Puppeteer's page does once its connection drops.
@@ -251,6 +261,50 @@ export function makePageRequest(options: PageRequestOptions = {}): HTTPRequest {
   } as unknown as HTTPRequest;
 }
 
+/**
+ * What a response double reports.
+ */
+export interface PageResponseOptions {
+
+  // The response's body, which text() answers, or null for a body that cannot be read, whose read rejects as Chrome's does for a page that went away before
+  // the read. Defaults to an empty body.
+  readonly body?: Nullable<string>;
+
+  // The method of the request the response answers. Defaults to GET.
+  readonly method?: string;
+
+  // The response's HTTP status. Defaults to 200.
+  readonly status?: number;
+
+  // The response's URL.
+  readonly url: string;
+}
+
+/**
+ * Builds a response double for a row that emits a page's response events, for code under test that reads an answer by its request's method, its status, its
+ * address and its body.
+ * @param options - What the response reports. See PageResponseOptions.
+ * @returns The response double.
+ */
+export function makePageResponse({ body = "", method = "GET", status = 200, url }: PageResponseOptions): HTTPResponse {
+
+  return {
+
+    request: (): HTTPRequest => ({ method: (): string => method }) as unknown as HTTPRequest,
+    status: (): number => status,
+    text: async (): Promise<string> => {
+
+      if(body === null) {
+
+        throw new Error("No resource with given identifier found.");
+      }
+
+      return body;
+    },
+    url: (): string => url
+  } as unknown as HTTPResponse;
+}
+
 // The page function the page wait reads a document's readiness with, as its source reads once its types are stripped: no parameters, answering the document's
 // readyState alone.
 const DOCUMENT_READINESS_READ = /^\(\)\s*=>\s*document\.readyState$/;
@@ -268,9 +322,9 @@ export function isDocumentReadinessRead(pageFunction: unknown): boolean {
 
 /**
  * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM and on network idle,
- * reading the page's performance metrics, clicking with the mouse, registering scripts to run on every new document, opening a CDP session, and registering and
- * removing event listeners, which the test fires through emit. A row stands in for a navigation committing and for each frame's document reaching
- * DOMContentLoaded and load through commitNavigation and reportLifecycle, with child frames that report on their own.
+ * reading the page's performance metrics, clicking with the mouse, sending text through the keyboard, registering scripts to run on every new document, opening
+ * a CDP session, closing the page, and registering and removing event listeners, which the test fires through emit. A row stands in for a navigation committing
+ * and for each frame's document reaching DOMContentLoaded and load through commitNavigation and reportLifecycle, with child frames that report on their own.
  * The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and nothing else, so a
  * structural conformance to Puppeteer's full Page interface would be noise rather than safety.
  * @param options - Handlers and initial values for the double's members.
@@ -279,6 +333,7 @@ export function isDocumentReadinessRead(pageFunction: unknown): boolean {
 export function makeFakePage(options: FakePageOptions = {}): FakePage {
 
   const clock = options.clock ?? systemClock;
+  const closes: number[] = [];
   const elementEvaluations: PendingPageCall<unknown>[] = [];
   const evaluations: PendingPageCall<unknown>[] = [];
   const frameWaits: PendingPageCall<unknown>[] = [];
@@ -291,6 +346,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   const newDocumentScripts: PendingPageCall<NewDocumentScriptEvaluation>[] = [];
   const reloads: PendingPageCall<Nullable<HTTPResponse>>[] = [];
   const selectorWaits: PendingPageCall<unknown>[] = [];
+  const sentCharacters: PendingPageCall<undefined>[] = [];
 
   let browserConnected = true;
   let closed = false;
@@ -337,6 +393,11 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       return promise;
     },
     browser: (): unknown => ({ connected: browserConnected, pages: async (): Promise<readonly unknown[]> => options.pages ?? [] }),
+    close: async (): Promise<void> => {
+
+      closes.push(clock.now());
+      closed = true;
+    },
 
     // The session is answered after a microtask yield, as makeFakeCdpPage answers its own, so the boundary Puppeteer's wire roundtrip puts between the call and
     // its session is one the code under test crosses here too.
@@ -385,6 +446,18 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       return promise;
     },
     isClosed: (): boolean => closed,
+    keyboard: {
+
+      sendCharacter: (...args: unknown[]): Promise<undefined> => {
+
+        const { call, promise } = openCall<undefined>(clock, ...args);
+
+        sentCharacters.push(call);
+        options.onSendCharacter?.(call, sentCharacters.length - 1);
+
+        return promise;
+      }
+    },
     mainFrame: (): unknown => mainFrame,
     metrics: (): Promise<Metrics> => {
 
@@ -494,6 +567,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   return {
 
     childFrames,
+    closes,
     commitNavigation: (url: string = currentUrl): void => {
 
       reported.clear();
@@ -543,6 +617,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       }
     },
     selectorWaits,
+    sentCharacters,
     setBrowserConnected: (value: boolean): void => {
 
       browserConnected = value;

@@ -6,6 +6,7 @@
 import { CHANNELS_SUBTAB_GROUP, MAIN_TAB_GROUP } from "../tabGroups.ts";
 import { ROW_SLIDE_EASING, ROW_SLIDE_MS, generateRowLandingDeclaration } from "./rowLanding.ts";
 import { ACTIONS } from "../../clientActions.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services.ts";
 import { generateClientEscapeAssignment } from "./clientEscape.ts";
 import { generateClientSafeUrlAssignment } from "./clientUrl.ts";
 import { generateOwnOrderLabelDeclaration } from "./ownOrderLabel.ts";
@@ -476,6 +477,11 @@ export function generateSharedUtilitiesScript(): string {
     "      if(served) this._focusFirst(served);",
     "    },",
 
+    // Whether a modal is served, for a script outside the stack that leaves the focus to a served modal.
+    "    isServing() {",
+    "      return this._served !== null;",
+    "    },",
+
     // Tab and Shift+Tab wrap at the served modal's ends and bring back a focus that left it, leaving every step between the ends to the browser. Escape is the X: it
     // clicks the modal's close button unless an input method is composing or a control already handled the key, and a modal with no X keeps Escape to itself.
     "    _onKeydown(event) {",
@@ -785,7 +791,7 @@ export function generateSharedUtilitiesScript(): string {
     // Other Services. Channel Website always ranks, first when the tags leave it out, as the server's render ranks it. Nothing calls onChange, because the user changed
     // nothing.
     "    function show(tags) {",
-    "      const shown = tags.includes('direct') ? tags : [ 'direct', ...tags ];",
+    "      const shown = tags.includes('" + CHANNEL_WEBSITE_TAG + "') ? tags : [ '" + CHANNEL_WEBSITE_TAG + "', ...tags ];",
     "      const rows = Array.from(root.querySelectorAll('.service-row'));",
     "      for(const row of rows) {",
     "        const listed = shown.includes(row.getAttribute('data-tag'));",

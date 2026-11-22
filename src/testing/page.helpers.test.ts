@@ -5,7 +5,8 @@
  * reader that answers a double's loaded URLs and the capture of a script a registration hands the double.
  */
 import { describe, test } from "node:test";
-import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, registeredScript } from "./page.helpers.ts";
+import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, makePageResponse, registeredScript } from "./page.helpers.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
 import { waitForPage } from "../browser/pageWait.ts";
@@ -162,6 +163,41 @@ describe("makeFakePage", () => {
     await click;
 
     assert.equal(settled, "resolved", "the recorded handle answers the outstanding call");
+  });
+
+  test("holds a keyboard sendCharacter open the same way, records the text it was issued with, and answers through its handler", async () => {
+
+    // The member a text path drives: production code sends one insertion of text with no key pressed, so what was sent is as much of the observation as that a
+    // send happened at all.
+    const fake = makeFakePage();
+
+    let settled = "pending";
+
+    const send = fake.page.keyboard.sendCharacter("Stub Provider").then(() => { settled = "resolved"; });
+
+    await flushMicrotasks(5);
+
+    assert.equal(fake.sentCharacters.length, 1, "the send was recorded");
+    assert.deepEqual(fake.sentCharacters[0]?.args, ["Stub Provider"], "carrying the text it was issued with");
+    assert.equal(settled, "pending", "an unanswered send stays outstanding");
+
+    fake.sentCharacters[0].resolve(undefined);
+
+    await send;
+
+    assert.equal(settled, "resolved", "the recorded handle answers the outstanding call");
+
+    const indexes: number[] = [];
+    const answered = makeFakePage({ onSendCharacter: (call, index): void => {
+
+      indexes.push(index);
+      call.resolve(undefined);
+    } });
+
+    await answered.page.keyboard.sendCharacter("Stub Provider");
+
+    assert.deepEqual(indexes, [0], "the handler answered the send with its index");
+    assert.equal(answered.sentCharacters.length, 1, "a send the handler answers is recorded as well");
   });
 
   test("reports one main frame whose url follows setUrl, and holds waitForFrame open the same way", async () => {
@@ -420,6 +456,28 @@ describe("makeFakePage", () => {
     await assert.rejects(makeFakePage().page.createCDPSession(), /no CDP session/, "a double built without one refuses");
   });
 
+  test("closes at once, records the clock's reading at each close, and reads closed after it, so a popup window is a second double", async () => {
+
+    const clock = new TestClock(1000);
+    const tab = makeFakePage({ clock });
+    const popup = makeFakePage({ clock });
+    const opened: unknown[] = [];
+
+    tab.page.on("popup", (window: unknown): void => { opened.push(window); });
+    tab.emit("popup", popup.page);
+
+    assert.deepEqual(opened, [popup.page], "the window reaches the tab's popup listener as a page of its own");
+    assert.equal(popup.page.isClosed(), false, "the window reads open until it is closed");
+
+    clock.advance(250);
+    await popup.page.close();
+
+    assert.deepEqual(popup.closes, [1250], "the close is recorded with the clock's reading");
+    assert.equal(popup.page.isClosed(), true, "the window reads closed after its close");
+    assert.deepEqual(tab.closes, [], "closing the window leaves the tab open");
+    assert.equal(tab.page.isClosed(), false, "the tab still reads open");
+  });
+
   test("builds a document response whose ok() follows the HTTP success range", async () => {
 
     // Both edges of the range, because code that branches on ok() is deciding whether a site answered at all - and a polarity that is wrong at 299 or at 300
@@ -481,6 +539,25 @@ describe("makePageRequest", () => {
     assert.equal(plain.resourceType(), "other", "the resource type Puppeteer reports for a request it cannot place");
     assert.equal(plain.url(), "https://page.helpers.test/request", "with the placeholder URL");
   });
+});
+
+describe("makePageResponse", () => {
+
+  test("reports the method, the status, the URL and the body it was built with, defaults to an empty GET 200, and rejects the read of an unreadable body",
+    async () => {
+
+      const answer = makePageResponse({ body: "{\"ok\":true}", method: "POST", status: 403, url: "https://answer.test/api/state?client=case" });
+      const plain = makePageResponse({ url: "https://answer.test/" });
+
+      assert.equal(answer.request().method(), "POST", "the method of the request it answers");
+      assert.equal(answer.status(), 403, "the status it was built with");
+      assert.equal(answer.url(), "https://answer.test/api/state?client=case", "its URL verbatim");
+      assert.equal(await answer.text(), "{\"ok\":true}", "and its body");
+      assert.equal(plain.request().method(), "GET", "a response built with no method answers a GET");
+      assert.equal(plain.status(), 200, "with a 200");
+      assert.equal(await plain.text(), "", "and an empty body");
+      await assert.rejects(makePageResponse({ body: null, url: "https://answer.test/" }).text(), /No resource/, "a body built as unreadable rejects its read");
+    });
 });
 
 describe("the page wait's read of the document's readiness", () => {

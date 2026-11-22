@@ -36,9 +36,13 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.
 - **Channel health indicators** - Green/red status dots and login badges show at-a-glance which channels are working and which services are logged in.
-- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with a Log in button, and a Dismiss button unless automatic login stopped at a step it could not complete and the alert says why, and once you finish logging in it checks the login with a fresh read of its guide or its page and shows the result.
-- **Automatic login** - When a service's login lapses, PrismCast can log it back in on its own with the password Chrome saved for it. It is off for every
-  service, and it stops and asks you to log in at any step only a person can complete.
+- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with a Log in button and a Dismiss button, and once
+  you finish logging in it checks the login with a fresh read of its guide or its page and shows the result. Where automatic login stopped at a step it could not
+  complete, the alert says why and only a channel website's row keeps its Dismiss button, and a line that automatic login could handle while its switch is off
+  links to that switch on the Services tab.
+- **Automatic login** - When a service's login lapses, PrismCast can log it back in on its own with the password Chrome saved for it, and it can sign you in to a
+  channel website through your TV provider. Each is off until you turn on its switch on the Services tab, and it stops and asks you to log in at any step only a
+  person can complete.
 - **Channel management** - Add, edit, and delete custom channels directly in the browser. No config files to edit.
 - **Live log viewer** - Stream server logs in real-time with level filtering, perfect for troubleshooting.
 - **Configuration UI** - Adjust all settings through an intuitive web interface with instant validation.
@@ -188,6 +192,8 @@ PrismCast includes a web-based configuration interface at `http://localhost:5589
 
 - **Manage channels** - View all available channels, add your own custom channels, or override the defaults
 - **Filter services** - Choose which streaming services are active in your environment and filter channels accordingly
+- **Turn on automatic login** - Choose on the Services tab which services PrismCast logs back in on its own, and whether it signs you in to channel websites
+  through your TV provider
 - **Adjust quality settings** - Choose from presets like 720p, 1080p, or 4K
 - **Configure HLS parameters** - Segment duration, buffer size, idle timeout
 - **Configure HDHomeRun** - Enable or disable Plex integration, set the HDHR port and device name
@@ -203,20 +209,19 @@ Configuration is stored in `~/.prismcast/config.json` and your TV provider sessi
 The logins Chrome saves for your TV providers live in PrismCast's Chrome profile folder (`~/.prismcast/chromedata/` by default), under
 Chrome's basic protection. A backup or copy of that folder, a Docker volume included, carries them.
 
-PrismCast can log a service back in on its own, with the password Chrome saved for it. Automatic login is off for every service, and it is offered for HBO Max,
-Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. To turn it on for a service, list the service's tag (`hbomax`, `cox`, `directv`, `disneyplus`, `hulu`,
-`paramountplus`, `sling` or `xfinity`) in `channels.automaticLoginServices` in `config.json` while PrismCast is stopped, or download your settings from the
-Configuration tab's Backup page, add the list to that file, and import it there. When the login of a service whose automatic login is on lapses, PrismCast makes one
-attempt in the background, tries again later when the service's login page was too slow to load, and otherwise makes no other until a login is confirmed. An attempt it
-cannot finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks that box the way you
-do when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in, automatic login agrees the way you
+PrismCast can log a service back in on its own, with the password Chrome saved for it. Automatic login is off for every service until you turn on the service's
+Automatic login switch on the Services tab of the Channels tab, and it is offered for HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. The
+note beside each switch sums up what PrismCast does for that service. When the login of a service whose automatic login is on lapses, PrismCast makes one attempt in
+the background, tries again later when the service's login page was too slow to load, and otherwise makes no other until a login is confirmed. An attempt it cannot
+finish leaves the login alert asking you to log in. When a service's login form has a box for agreeing to its terms, automatic login ticks that box the way you do
+when you sign in, and leaves every other box on the form alone. When HBO Max asks you to agree to its terms before you sign in, automatic login agrees the way you
 do. On Xfinity, automatic login also ticks Keep me signed in.
 
 While automatic login is on for Disney+, Hulu, DirecTV or Xfinity, any script on a page of a site whose login Chrome saved, third-party scripts included, can
 ask Chrome for that login without a prompt. That exposure comes with their automatic login, because Chrome does not fill their login pages on its own. Turning
 automatic login on for one of them takes effect at once when the running Chrome started with any of them on, and otherwise at Chrome's next quiet restart,
 which PrismCast runs once nothing has streamed for five minutes. Turning it off stops its attempts at once, while scripts keep their prompt-free answers until
-the quiet restart after it is off for all of them. A change made in `config.json` while PrismCast is stopped takes effect when it starts.
+the quiet restart after it is off for all of them.
 
 Automatic login needs Google Chrome 126 or later. It uses a login Chrome saved in PrismCast's own window, so log in there once and accept Chrome's offer to
 save the password. An attempt starts after PrismCast finds a service logged out, so the tune on that service that found it logged out still fails, and
@@ -227,6 +232,21 @@ shows a human check or asks for anything else a saved login cannot fill, or when
 for the password after the saved one goes in. Sling TV's login page may show a human check, which stops automatic login. To clear a stop, click the login
 alert's Log in button, finish logging in, accepting Chrome's offer to save or update the password, and click Done. Once PrismCast's check confirms the
 login, automatic login runs again the next time the login lapses.
+
+PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network, whenever the site asks you to sign in with
+your TV provider, whether for the first time or after its link lapses. This is off until you turn on the Automatic TV Everywhere login switch on Channel Website's
+row of the Services tab, and one switch covers every channel website. PrismCast notices that a site is asking you to sign in only when a tune finds it asking, so
+that tune falls back to another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in to the site for the next tune.
+To sign you in, PrismCast makes one attempt in the background: it clicks the site's TV provider button and chooses one of your services from the site's list,
+trying the services you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name into a site's
+provider search box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the way you do when you link
+the site yourself. PrismCast declines a cookie banner it recognizes, as it does when it tunes, and stops at anything else that is in the way. If the site sends
+PrismCast to a service's own login page, PrismCast checks that service's login and tries your next service, and it stops wherever the site's own page asks for a
+password or email. On Google's pages, when you link through YouTube TV, PrismCast chooses your Google account when Google shows only one, and continues past Google's
+request to share it with the site, the way you do when you link the site yourself. PrismCast remembers which service linked each site whose link it can confirm, and
+tries it first the next time. It makes no other attempt on that site until it confirms the site is linked or you log in to the site yourself, and an attempt it cannot
+finish leaves the login alert asking you to log in, where the site's row keeps its Dismiss button. PrismCast signs you in to Fox One the same way once its own
+Automatic TV Everywhere login switch is on.
 
 ## Platform Support
 

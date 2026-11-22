@@ -2,9 +2,11 @@
  *
  * blockedPage.ts: Blocked-page classification for empty channel discoveries in PrismCast.
  */
-import type { AskPage, AuthWallIndicators, Nullable, ServiceAsk } from "../types/index.ts";
+import type { AuthWallIndicators, Nullable, ServiceAsk } from "../types/index.ts";
+import { SIGN_IN_PAGE_RULE, askOf, readSignInPage } from "./signInState.ts";
+import type { SignInMarkers, SignInWordKind } from "./signInState.ts";
 import { consentOverlayPresent, isAnySelectorRendered } from "./consent.ts";
-import { evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts";
+import { displayUrlOf, evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { getSiteAskPages } from "../config/services.ts";
@@ -21,7 +23,12 @@ import { getSiteAskPages } from "../config/services.ts";
  * blockedPage.test.ts holds its text equal to the check's.
  *
  * Decision order: (a) declared indicators - the pages that ask a person for something besides a login first, the sign-in wall's and the requested site's own,
- * read from the landed URL alone, then the login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown.
+ * read from the landed URL alone, then the login hosts and the marker selectors - (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) a TV
+ * provider link, (e) unknown. The link arm reads a channel website's sign-in, which is its link to a TV provider: a shown control signInState.ts's rule reads
+ * as the link while no shown control reads as its unlink, gathered by one evaluate of that module's page function. One caller reaches it, a stream's
+ * establishment tune of a source on a channel website whose sign-in subject is a site, which alone sets the option asking for it. A guide read, a walk's retry,
+ * a session renewal, the login watch and every other tune classify with no link arm, so a sign-in record's needs-sign-in mark is raised where it would be
+ * without the arm, and the arm's mark is always a site's.
  * An ask page classifies as the provider's wall carrying what the page asks for, so the needs-sign-in mark it raises says so. Consent is checked before the
  * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk
  * runs its own consent-overlay poll (see consent.ts), which dismisses the banner proactively, so a consentOverlay classification here means that poll could not
@@ -38,8 +45,9 @@ import { getSiteAskPages } from "../config/services.ts";
  */
 
 // Ancestor depth bound for the container search in collectSignInContainers. Mirrors consent.ts's embed-gate ancestor bound - deep enough to find the form-like
-// wrapper around an input on a real page, shallow enough that the search can never escalate to a page-level container.
-const CONTAINER_SEARCH_DEPTH = 6;
+// wrapper around an input on a real page, shallow enough that the search can never escalate to a page-level container. A TV Everywhere login in tvEverywhereLogin.ts
+// bounds a TV provider tile's search for the other tiles of its picker by it as well.
+export const CONTAINER_SEARCH_DEPTH = 6;
 
 // Cap on the container text carried back across the evaluate boundary. Sign-in phrasing sits next to the inputs it describes, so a bounded snippet is enough; the
 // cap keeps a pathological container from shipping an entire page of text into Node.
@@ -60,23 +68,26 @@ const SIGN_IN_PHRASING_RE = new RegExp(SIGN_IN_PHRASING_SOURCE, "i");
 const BLOCKED_PAGE_CLASSIFY_TIMEOUT = 4000;
 
 // How often in milliseconds the login watch reads the page for a declared marker. Half a second finds a login page moments after it renders, and costs the walk
-// beside it one cheap page read each time.
-const LOGIN_WATCH_INTERVAL_MS = 500;
+// beside it one cheap page read each time. A TV Everywhere login in tvEverywhereLogin.ts reads its page and that page's windows at the same cadence.
+export const LOGIN_WATCH_INTERVAL_MS = 500;
 
 // How long in milliseconds a declared marker has to stay rendered, on every read, before the login watch stops the walk. A login page keeps its form until someone
 // signs in, so the hold costs a logged-out read a moment against the guide wait it ends, while a marker a signed-in page renders briefly as it boots, before it
-// has read its session, is gone before the hold ends and stops nothing.
-const LOGIN_WATCH_HOLD_MS = 2000;
+// has read its session, is gone before the hold ends and stops nothing. A TV Everywhere login holds a TV provider's login host this long, on every read, before it reads
+// the provider's login page there.
+export const LOGIN_WATCH_HOLD_MS = 2000;
 
 /**
  * The classification of a page whose discovery walk answered short of the whole lineup.
  *
  * - "authWall": the provider is presenting an authentication wall; evidence is a short human-readable summary naming the landed page's host and path, and the
  *   requested page's when the page landed on another host. ask names what a declared ask page requests of a person besides a login, and is absent for a login.
+ *   providerLink is set by the TV provider link arm alone, so a mark the classification raises records that a channel website's link raised it.
  * - "consentOverlay": a consent or cookie prompt is present and may be masking the guide (or a wall behind it).
  * - "unknown": nothing recognizable - the shortfall is unexplained and no state should change on its account.
  */
-export type BlockedPageClassification = { ask?: ServiceAsk; evidence: string; kind: "authWall" } | { kind: "consentOverlay" } | { kind: "unknown" };
+export type BlockedPageClassification = { ask?: ServiceAsk; evidence: string; kind: "authWall"; providerLink?: true } | { kind: "consentOverlay" } |
+  { kind: "unknown" };
 
 /**
  * Options for classifyBlockedPage().
@@ -88,6 +99,10 @@ export interface ClassifyBlockedPageOptions {
 
   // The wall of the sign-in the page belongs to, when its record declares one. Checked, with the requested site's own ask pages, ahead of the generic shape probe.
   indicators?: AuthWallIndicators;
+
+  // Whether the classification reads the page for a TV provider link once nothing earlier has decided. A channel website's tune alone sets it: a stream's
+  // establishment tune of a source on a channel website whose sign-in subject is a site.
+  providerLinkWall?: boolean;
 
   // The URL the discovery originally requested. Compared against the landed URL to strengthen evidence - a URL change alone never classifies.
   requestedUrl: string;
@@ -153,6 +168,10 @@ export interface BlockedPageSignals {
 
   // The URL the page actually landed on.
   readonly landedUrl: string;
+
+  // Whether the page shows a control carrying a TV provider link's words while no control it shows carries the link's unlink words, gathered only when the
+  // caller asks for the link and nothing earlier decided, and false otherwise.
+  readonly providerLinkShown: boolean;
 
   // The URL the discovery originally requested.
   readonly requestedUrl: string;
@@ -272,24 +291,6 @@ function hostnameOf(url: string): Nullable<string> {
 }
 
 /**
- * Reduces a URL to its host and path for evidence strings. Sign-in redirects carry per-session tokens (login challenges, device identifiers, API keys) in the
- * query string - noise with no diagnostic value that does not belong in a log users share when asking for help. Falls back to the raw string when the URL does
- * not parse, since evidence must always name where discovery landed.
- */
-function displayUrlOf(url: string): string {
-
-  try {
-
-    const parsed = new URL(url);
-
-    return parsed.host + parsed.pathname;
-  } catch {
-
-    return url;
-  }
-}
-
-/**
  * Reads where a page landed as its host and path, the form a classification's evidence names it in, for a line reporting a page the classifier could not explain.
  * Puppeteer's url() asserts the page's main frame, which a closed page may have lost, so a page that cannot say where it is answers "an unknown address" rather than
  * throwing into the line that names it.
@@ -308,30 +309,25 @@ export function landedPageOf(page: Page): string {
 }
 
 /**
- * Matches a hostname against a provider-declared host pattern using cookie-domain semantics: an exact match, or any subdomain of the pattern.
+ * Matches a hostname against a provider-declared host pattern using cookie-domain semantics: an exact match, or any subdomain of the pattern. The classification's
+ * login host indicator and a TV Everywhere login's read of a TV provider's login host each match through it.
  */
-const hostMatchesPattern = (hostname: string, pattern: string): boolean => (hostname === pattern) || hostname.endsWith("." + pattern);
+export const hostMatchesPattern = (hostname: string, pattern: string): boolean => (hostname === pattern) || hostname.endsWith("." + pattern);
 
 /**
- * Answers what a provider-declared ask page requests when a landed URL is that page, or null when it is none of them. The landed URL is read in the form the pages
- * are declared in, its host and path with no query, and one trailing slash on its path is ignored, so the page matches its declaration with or without the
- * slash while any other path on the same host matches nothing.
- * @param landedUrl - The URL the page landed on.
- * @param askPages - The provider's declared ask pages.
- * @returns What the page asks for, or null when the landed URL is none of them.
+ * The generic shape rule, container-scoped: a password input qualifies its container outright, and an email or text entry qualifies only alongside a submit
+ * affordance and sign-in phrasing in that container's own text. The decision core and the gathering share it, so the link read runs only where no container
+ * qualified.
  */
-export function askOf(landedUrl: string, askPages: readonly AskPage[]): Nullable<ServiceAsk> {
-
-  const landed = displayUrlOf(landedUrl).replace(/\/$/, "");
-
-  return askPages.find(({ page }) => page === landed)?.ask ?? null;
-}
+const isQualifyingContainer = (container: SignInContainerRecord): boolean => container.hasPasswordInput ||
+  (container.hasTextEntry && container.hasSubmitAffordance && SIGN_IN_PHRASING_RE.test(container.text));
 
 /**
  * The pure decision core: classifies a blocked page from its collected signals. Decision order is (a) provider indicators, an ask page ahead of the login host and
- * the marker, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown - see the module comment for the (b)-before-(c) rationale. The
- * landed-URL-differs signal strengthens authWall evidence but never suffices alone: with no indicator, no consent overlay, and no qualifying container, a redirect
- * classifies as unknown. Whichever arm reports a login page, its evidence names the requested page whenever the page landed on another host.
+ * the marker, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) a TV provider link, (e) unknown - see the module comment for the
+ * (b)-before-(c) rationale and the one caller whose signals can carry the link. The landed-URL-differs signal strengthens authWall evidence but never suffices
+ * alone: with no indicator, no consent overlay, no qualifying container and no link, a redirect classifies as unknown. Whichever arm reports a login page, its
+ * evidence names the requested page whenever the page landed on another host.
  * @param signals - The collected page signals.
  * @returns The classification.
  */
@@ -366,17 +362,20 @@ export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClass
     return { kind: "consentOverlay" };
   }
 
-  // (c) The generic shape rule, container-scoped: a password input qualifies its container outright; an email or text entry qualifies only alongside a submit
-  // affordance and sign-in phrasing in that container's own text.
-  const match = signals.containers.find((container) => container.hasPasswordInput ||
-    (container.hasTextEntry && container.hasSubmitAffordance && SIGN_IN_PHRASING_RE.test(container.text)));
-
-  if(match) {
+  // (c) The generic shape rule, container-scoped.
+  if(signals.containers.some(isQualifyingContainer)) {
 
     return { evidence: "a login form is present at " + displayUrlOf(signals.landedUrl) + redirectNote, kind: "authWall" };
   }
 
-  // (d) Nothing recognizable - including the URL-change-only case, which never suffices on its own.
+  // (d) A channel website's TV provider link, read only for the caller that asks for it and only where nothing above explained the page. The site's sign-in is
+  // its link, so the page is the site's wall, and the classification carries the link's kind for the mark it raises.
+  if(signals.providerLinkShown) {
+
+    return { evidence: "a TV provider link is showing at " + displayUrlOf(signals.landedUrl) + redirectNote, kind: "authWall", providerLink: true };
+  }
+
+  // (e) Nothing recognizable - including the URL-change-only case, which never suffices on its own.
   return { kind: "unknown" };
 }
 
@@ -396,12 +395,32 @@ export async function isDeclaredMarkerRendered(page: Page, selectors: readonly s
   return (selectors.length > 0) && await evaluateWithAbort(page, isAnySelectorRendered, [selectors], { clock, timeoutMs: BLOCKED_PAGE_CLASSIFY_TIMEOUT });
 }
 
+// The markers the link read looks for: none, since a declared marker is the account side's evidence and a channel website's sign-in is its link.
+const NO_MARKERS: SignInMarkers = { signedIn: [], signedOut: [] };
+
+/**
+ * Reads whether a page shows a TV provider link with no unlink beside it, in one evaluate of the sign-in reading's page function with its rule and no declared
+ * markers, inside the classification's bound: a shown control carrying the link's words counts only while no shown control carries the unlink's.
+ * @param page - The page to read.
+ * @param clock - The clock the read's bound arms on.
+ * @returns True when the page shows the link and no unlink.
+ * @throws Whatever the evaluate rejects with, a lapse of its bound included.
+ */
+async function readsProviderLink(page: Page, clock: Clock): Promise<boolean> {
+
+  const { controls } = await evaluateWithAbort(page, readSignInPage, [ SIGN_IN_PAGE_RULE, NO_MARKERS ], { clock });
+  const carries = (kind: SignInWordKind): boolean => controls.some((kinds) => kinds.includes(kind));
+
+  return carries("providerOut") && !carries("providerIn");
+}
+
 /**
  * Classifies a still-open page whose discovery walk answered short of the whole lineup. Gathers signals lazily in decision order - each probe is skipped once an
  * earlier signal already decides the outcome - and hands them to the pure decision core. The gathering is bounded by BLOCKED_PAGE_CLASSIFY_TIMEOUT internally,
  * so the classifier is both never-throwing AND never-hanging: every caller gets an advisory result within the budget with no wrapper of its own.
  * @param page - The still-open discovery page.
- * @param options - The clock, the sign-in's optional wall and the originally requested URL, whose site's own ask pages are read beside the wall's.
+ * @param options - The clock, the sign-in's optional wall, whether the page is read for a TV provider link, and the originally requested URL, whose site's own
+ *   ask pages are read beside the wall's.
  * @returns The page's classification.
  */
 export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPageOptions): Promise<BlockedPageClassification> {
@@ -431,8 +450,13 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
       const containers = (indicatorMatched || consentPresent) ? [] :
         await evaluateWithAbort(page, collectSignInContainers, [{ maxDepth: CONTAINER_SEARCH_DEPTH, textLimit: CONTAINER_TEXT_LIMIT }], { clock: options.clock });
 
+      // The link read runs only for a caller that asks for it, and only when no indicator, consent overlay or qualifying container has decided, so every other
+      // classification makes the page reads it made with no link arm.
+      const linkRead = (options.providerLinkWall === true) && !indicatorMatched && !consentPresent && !containers.some(isQualifyingContainer);
+      const providerLinkShown = linkRead && await readsProviderLink(page, options.clock);
+
       return decideBlockedPage({ consentOverlayPresent: consentPresent, containers, indicatorAsk, indicatorHostMatched, indicatorSelectorMatched, landedUrl,
-        requestedUrl: options.requestedUrl });
+        providerLinkShown, requestedUrl: options.requestedUrl });
     } catch {
 
       // The page closed or navigated mid-probe, or an evaluate failed. Classification is advisory evidence - an unreadable page is simply unknown.
@@ -498,5 +522,5 @@ export async function watchForLoginPage(page: Page, options: WatchForLoginPageOp
   }
 
   return decideBlockedPage({ consentOverlayPresent: false, containers: [], indicatorAsk: null, indicatorHostMatched: false, indicatorSelectorMatched: true,
-    landedUrl: page.url(), requestedUrl });
+    landedUrl: page.url(), providerLinkShown: false, requestedUrl });
 }

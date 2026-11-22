@@ -1,6 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * rowLanding.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, and the browser-runtime statement that installs the reading.
+ * rowLanding.ts: Where a held row would land, how fast its scrolling ancestor moves and how its rows move, how long a located row's highlight lasts, and the
+ * browser-runtime statement that installs the reading.
  */
 
 // How long a row takes to slide into a place, read by the stylesheet's slide transition and the shared script's glide.
@@ -11,6 +12,10 @@ export const ROW_SLIDE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
 // The shadow a lifted row casts in each theme. The stylesheet's lift rule reads it, and a glide reads that rule back through the row's computed style.
 export const ROW_LIFT_SHADOW = { dark: "0 2px 12px rgba(0, 0, 0, 0.6)", light: "0 2px 10px rgba(0, 0, 0, 0.22)" };
+
+// How long the highlight of a row the login alert's link located lasts, whatever the motion preference. The stylesheet alone reads it, since the animation's own
+// end takes the highlight's class off the row.
+export const ROW_LOCATED_MS = 2000;
 
 // A row's top and bottom, or the visible top and bottom of what a list scrolls in.
 interface VerticalSpan {

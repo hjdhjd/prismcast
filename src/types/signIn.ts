@@ -58,9 +58,30 @@ export interface SignIn {
   // The controls a login page offers beyond its form. Omitted for a sign-in whose login page offers none.
   readonly steps?: SignInSteps;
 
+  // The whole text, read without regard to case, of the control on the start page that opens a TV provider picker, which a TV Everywhere login of the sign-in
+  // clicks where a channel website's is found by the sign-in rule's provider-out words. Its presence is the offer: a sign-in that declares it can be linked
+  // through a TV provider the person is logged in to, and one that omits it never is.
+  readonly tvProviderLink?: string;
+
   // What the logged-out page shows, read by the blocked-page classifier, the guide read's login watch, the session renewal and the automatic login. Omitted for a
   // sign-in whose logged-out page shows no login page.
   readonly wall?: AuthWallIndicators;
+}
+
+/**
+ * A TV provider a channel website, or a sign-in record declaring its TV provider link, Fox One's, can be linked through: a sign-in record whose login a provider
+ * picker accepts, named as the pickers name it.
+ */
+export interface TvProvider {
+
+  // The id of the provider's sign-in record, whose state says whether the person is logged in to the provider.
+  readonly id: string;
+
+  // The hosts the provider's login page sits on, declared only for a provider whose login page sits off its record's domain.
+  readonly loginHosts?: readonly string[];
+
+  // The names a provider picker shows the provider under, in the order a pick tries them.
+  readonly names: readonly string[];
 }
 
 /**
@@ -137,10 +158,12 @@ export interface AskPage {
 export type LoginVerdict = "confirmed" | "loggedOut" | "unconfirmed";
 
 /**
- * A verdict as a source hands it to the sign-in state writer, with the ask of the page that raised it, which only a logged-out verdict carries: a logged-out
- * reading of a login page carries none, and no other verdict can carry one.
+ * A verdict as a source hands it to the sign-in state writer, with the ask of the page that raised it and whether a channel website's TV provider link raised
+ * it, which only a logged-out verdict carries: a logged-out reading of a login page carries neither, the link's kind is set by a failed channel website tune's
+ * link wall alone, which raises no ask, and no other verdict carries an ask or the link's kind.
  */
-export type SignInReading = { readonly verdict: Exclude<LoginVerdict, "loggedOut"> } | { readonly ask?: ServiceAsk; readonly verdict: "loggedOut" };
+export type SignInReading = { readonly verdict: Exclude<LoginVerdict, "loggedOut"> } |
+  { readonly ask?: ServiceAsk; readonly providerLink?: true; readonly verdict: "loggedOut" };
 
 /**
  * The identifiers a sign-in declares for its authentication wall, consumed by the blocked-page classifier when a discovery walk answers short of the whole lineup
@@ -172,9 +195,9 @@ export type AutomaticLoginRoute = "askChrome" | "chromeFill";
 
 /**
  * Cohesive configuration for a sign-in its site keeps in a short-lived token and renews only while one of its own pages is open, inside a window before the stored
- * expiry. The session renewal scheduler opens the sign-in's renewal page shortly before that expiry, holds it until the stored expiry moves forward, and closes it,
- * so a session nobody is watching stays signed in. Grouping the fields into one sub-object makes the contract atomic: a renewal page cannot be declared without
- * the timings that place its open inside the site's window, or without the reader that tells a renewal from a lapse.
+ * expiry. Session renewal opens the sign-in's renewal page shortly before that expiry, holds it until the stored expiry moves forward, and closes it, so a session
+ * nobody is watching stays signed in. Grouping the fields into one sub-object makes the contract atomic: a renewal page cannot be declared without the timings that
+ * place its open inside the site's window, or without the reader that tells a renewal from a lapse.
  */
 export interface SessionRenewalConfig {
 

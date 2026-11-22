@@ -16,6 +16,9 @@
  *
  * The log size handler is the third surface. Its rows open the file logger on a file of their own and hand the handler the candidate a save would, so the
  * trim it starts and the save it never holds up are each observed on disk.
+ *
+ * The composition root's wiring of the login alert's refreshes and of the login modules' triggers and observers is the fourth, read from app.ts itself, because
+ * startServer, which runs that wiring, cannot run here.
  */
 import type { IncomingMessage, Server } from "node:http";
 import type { PathLike, Stats } from "node:fs";
@@ -855,5 +858,44 @@ describe("applyLogSizeChanges", () => {
         await shutdownFileLogger();
       }
     });
+  });
+});
+
+describe("the login alert's refreshes", () => {
+
+  test("the automatic login list's observer is wired to the alert's refresh once the alert's bridge is installed, beside the service list's", async () => {
+
+    const app = await promises.readFile(new URL("./app.ts", import.meta.url), "utf8");
+    const bridge = app.indexOf("installLoginAlertBridge();");
+    const serviceList = app.indexOf("setServiceOrderObserver(");
+    const automaticLogin = app.indexOf("setAutomaticLoginListObserver(refreshLoginAlert);");
+
+    assert.ok((bridge >= 0) && (serviceList >= 0), "precondition: the composition root installs the bridge and wires the service list's observer");
+    assert.ok(automaticLogin > bridge, "the automatic login list's observer refreshes the alert once its bridge has seeded the view");
+    assert.equal(app.indexOf("setAutomaticLoginListObserver(", automaticLogin + 1), -1, "and it is wired once");
+  });
+
+  test("each login module's trigger and stop observer are wired once after the alert's bridge and before the browser adapter's install, and a login window's " +
+    "end reaches the TV Everywhere login", async () => {
+
+    const app = await promises.readFile(new URL("./app.ts", import.meta.url), "utf8");
+    const bridge = app.indexOf("installLoginAlertBridge();");
+    const adapter = app.indexOf("installBrowserAdapter(");
+    const loginEnd = app.indexOf("setLoginModeEndObserver(");
+    const loginEndBody = app.slice(loginEnd, app.indexOf("\n  });", loginEnd));
+
+    assert.ok((bridge >= 0) && (adapter > bridge) && (loginEnd >= 0), "precondition: the composition root installs the bridge, the adapter and the login-end observer");
+
+    // Each trigger comes after the bridge, so the alert its stops refresh is installed, and before the adapter's install, so no launch can raise a mark ahead of it.
+    for(const wiring of [ "installAutomaticLoginTrigger();", "setAutomaticLoginStopObserver(refreshLoginAlert);", "installTvEverywhereLoginTrigger();",
+      "setTvEverywhereLoginStopObserver(refreshLoginAlert);" ]) {
+
+      const at = app.indexOf(wiring);
+
+      assert.ok((at > bridge) && (at < adapter), wiring + " stands after the alert's bridge and before the browser adapter's install");
+      assert.equal(app.indexOf(wiring, at + 1), -1, wiring + " is wired once");
+    }
+
+    assert.ok(loginEndBody.includes("noteTvEverywhereLoginWindowEnd({ service, url });"), "the login-end observer tells the TV Everywhere login of the window's end");
   });
 });

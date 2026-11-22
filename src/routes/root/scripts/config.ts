@@ -1768,6 +1768,10 @@ export function generateConfigSubtabScript(): string {
     "  let isPanelHeld = false;",
     "  let hasUnsavedArrangement = false;",
 
+    // A service's row among a panel's rows, found by comparing each row's tag with the service rather than by a selector built from it, so a tag can match its own
+    // row or none.
+    "  const serviceRowOf = (root, tag) => Array.from(root.querySelectorAll('.service-row')).find((row) => row.getAttribute('data-tag') === tag);",
+
     // A service row's icon element and what it was drawn from, the row's service and name with the element's domain and icon address, so a placed panel can tell a
     // row that would draw the same icon again. An image that gave up on every address reads apart from one a new row would draw, so that row draws its own and
     // tries the addresses again.
@@ -1864,7 +1868,8 @@ export function generateConfigSubtabScript(): string {
     "  const ORDER_SETTLE_MS = 750;",
 
     // How long a save of the queue below may stay out before it fails as a failed request does, so one hung save cannot hold every later write of the tab. A
-    // save the server took after its limit ended it reads as failed until the next landing's panel shows what the server holds.
+    // control's save whose request fails, past its limit among them, reads the Services panel afresh, so the control shows what the server holds whether or not
+    // the server took the save.
     "  const SAVE_TIME_LIMIT_MS = 10000;",
 
     /* Every write whose answer places the Services panel goes through this one queue, one request at a time. Each route draws its panel and its patch right after
@@ -1874,16 +1879,21 @@ export function generateConfigSubtabScript(): string {
      *
      * The queue alone reads whether a save went through: an answer whose success is true lands, any other answer is a refusal, and a request that fails, one its
      * time limit ended among them, is a failure. An entry carries the request it makes, given the options of its turn, what its landing does, what its refusal
-     * says and what its failed request says, and its promise resolves once that has run, once the queue has discarded it, or once the page going has sent it.
-     * A kind that merges finds its own waiting entry and changes it in place, so a newer value keeps the place of the one it replaces. An entry saving the list
+     * says and what its failed request says, and a control's entry also carries the restore that puts its boxes back while no list is saved and a mark that its
+     * failed request reads the panel afresh. Its promise resolves once that has run, once the queue has discarded it, or once the page going has sent it. A
+     * kind that merges finds its own waiting entry and changes it in place, so a newer value keeps the place of the one it replaces. An entry saving the list
      * itself sends a settling list first, so no list the tab still holds goes out after the one it saves. The queue moves on however applying an outcome ends,
      * and a throw while applying one is reported as itself, because the save it answers has settled.
      *
      * A save that does not go through ends everything behind it, because the changes waiting were made on a tab showing that save as done, and which of them
-     * still stands on what the server holds is not the page's to tell: nothing waiting is sent, a settling list is dropped with its timer, and once a list is
+     * still stands on what the server holds is not the page's to tell: nothing waiting is sent and a settling list is dropped with its timer. Once a list is
      * saved, where the tab showed a change ahead of the server it goes back to the panel last accepted, which holds every control as the server last answered
-     * it. The save says why, and then each kind it discarded says once, through its own failed-request words, that an earlier save failed. An entry that
-     * merges with nothing always says so itself, because its caller's surface waits on it.
+     * it, and with none saved each control's restore puts its boxes back. A control's save whose request fails puts nothing back, because the server may have
+     * taken it before the request failed: the queue sends one read of the Services panel in its place, ahead of any change made after it, however many saves the
+     * failure discarded, and that read's landing places the panel the server holds. While the read is out the queue holds any panel, so no control goes back
+     * before it lands, and a read that does not go through puts back what the failure would have. The save says why, and then each kind it discarded says
+     * once, through its own failed-request words, that an earlier save failed, while the read says nothing of its own. An entry that merges with nothing always
+     * says so itself, because its caller's surface waits on it.
      */
     "  let waitingSaves = [];",
     "  let outSave = null;",
@@ -1925,12 +1935,13 @@ export function generateConfigSubtabScript(): string {
     "  }",
 
     // End the queue behind a save that did not go through, as the comment above the queue states. Every entry behind it leaves the queue before any failure
-    // runs, so the put-back that ends this finds nothing waiting to hold the panel for. The put-back runs only once a list is saved, and only when the save, or
-    // something it discarded, was a change the tab shows ahead of the server: a list, a control or a settling list. Every other failure only releases a panel a
-    // hold kept, for one reason: the panel last accepted then holds nothing the rows should go back to, because a failure carrying no change leaves them on the
-    // list the server holds, and while no list is saved the server holds none, so a put-back could only discard an arrangement no save has carried, the one a
-    // failed first save sent among them. A panel an earlier landing left waiting for the failed save still lands at that release, around an arrangement the
-    // user has made, as any panel placed while no list is saved does.
+    // runs, so the put-back that ends this finds nothing waiting to hold the panel for. A control's failed request sends the read of the panel in the put-back's
+    // place, handing it every restore the put-back would run. With a list saved the put-back runs only when the save, or something it discarded, was a change
+    // the tab shows ahead of the server: a list, a control, a settling list, or the read, which stands for the failed control's change. Every other failure only
+    // releases a panel a hold kept, because the panel last accepted then holds nothing the rows should go back to: a failure carrying no change leaves them on
+    // the list the server holds. While no list is saved the server holds none, so a put-back of the panel could only discard an arrangement no save has carried,
+    // the one a failed first save sent among them, and the put-back is each restore the ended saves carry, then the release. A panel an earlier landing left
+    // waiting for the failed save still lands at that release, around an arrangement the user has made, as any panel placed while no list is saved does.
     "  function endSavesBehind(entry, outcome) {",
     "    const discarded = waitingSaves;",
     "    const isListSettling = Boolean(settlingOrder);",
@@ -1946,9 +1957,32 @@ export function generateConfigSubtabScript(): string {
     "      behind.resolveLanding();",
     "    }",
     "    if(isListSettling && !spoken.has('list')) applyOutcome(() => failServiceOrder(reason));",
-    "    if((savedServiceOrder.length === 0) || (!entry.kind && !isListSettling && !discarded.some((behind) => behind.kind))) return releaseServicesPanel();",
+    "    const restores = new Set([ entry, ...discarded ].flatMap(({ restore }) => restore ? [restore] : []));",
+    "    if(('error' in outcome) && entry.readsPanelOnFailure) {",
+    "      void queueSave(panelRead(restores));",
+    "      return;",
+    "    }",
+    "    if(savedServiceOrder.length === 0) {",
+    "      for(const restore of restores) applyOutcome(restore);",
+    "      return releaseServicesPanel();",
+    "    }",
+    "    if(!entry.kind && !isListSettling && !discarded.some((behind) => behind.kind)) return releaseServicesPanel();",
     "    placeServicesPanel(acceptedServicesPanel);",
     "    processServiceDisplays();",
+    "  }",
+
+    // The read of the Services panel the queue sends after a control's failed request: an entry posting nothing, whose landing places the panel and its patch as
+    // every answer carrying the panel lands. It says nothing of its own, since the failure has said why, and it takes a kind of its own, so a read that does not
+    // go through puts back what the failure would have, its restore running each restore the failure handed it.
+    "  function panelRead(restores) {",
+    "    return {",
+    "      fail: () => {},",
+    "      kind: 'panel',",
+    "      land: (result) => applySavedServiceOrder(result),",
+    "      post: (options) => fetch('/config/services-panel', options).then((r) => r.json()),",
+    "      refuse: () => {},",
+    "      restore: () => { for(const restore of restores) applyOutcome(restore); }",
+    "    };",
     "  }",
 
     // The list a change on the Services tab made, until it settles: the newest list, the kinds of change it covers and its timer. A held row holds that timer off.
@@ -2197,17 +2231,22 @@ export function generateConfigSubtabScript(): string {
     "    });",
     "  }",
 
-    /* A control of the tab that saves as it changes: the automatic-ranking switch, and each service's anchor. Its saves go through the save queue, as the list's
-     * do, because answers landing out of order would leave a control, or the panel, on whichever landed last. A change made while any save is out or waiting waits
-     * in the queue, the newest per key replacing its waiting one in its place, and a waiting change the server already holds once a save of its key lands is
-     * dropped. A landing with a change of its control still waiting behind it applies its record and its patch and says nothing, so the control's last landing says
-     * what it saved, and the queue places the panel once nothing is out or waiting. A refusal or a failed request says why, and the queue's rule for a save that
-     * does not go through does the rest: nothing waiting behind it goes, and the panel last accepted goes back, which puts the control back to what the server
-     * last answered. Entries of one control are told apart from every other kind by the route it posts to.
+    /* A control of the tab that saves as it changes: the automatic-ranking switch, each service's anchor and each service's automatic login switch. Its saves go
+     * through the save queue, as the list's do, because answers landing out of order would leave a control, or the panel, on whichever landed last. A change made
+     * while any save is out or waiting waits in the queue, the newest per key replacing its waiting one in its place, and a waiting change the server already holds
+     * once a save of its key lands is dropped. A landing with a change of its own key still waiting behind it applies its record and its patch and says nothing,
+     * so each key's last landing says what it saved, another key's change waiting behind it among them, and the queue places the panel once nothing is out or
+     * waiting. A refusal or a failed request says why, and the queue's rule for a save that does not go through does the rest: nothing waiting behind it goes,
+     * and after a refusal, with a list saved the panel last accepted goes back, which puts the control back to what the server last answered, while with none
+     * saved the queue releases the panel and runs the control's restore. A failed request reads the Services panel afresh in place of that put-back, so the
+     * control shows what the server holds, the server having taken the save or not, and the put-back runs only where that read does not go through. Entries of
+     * one control are told apart from every other kind by the route it posts to.
      *
-     * Each control gives the route it posts to, the body a change posts, what a landing says, and the words a failure opens with.
+     * Each control gives the route it posts to, the body a change posts, what a landing says, and the words a failure of a key opens with, read as its entry is
+     * made. A control whose boxes stand while no list is saved also gives its restore, which the queue runs once the toasts are shown to put those boxes back to
+     * what the server last answered.
      */
-    "  function createImmediateSave({ body, failure, landed, url }) {",
+    "  function createImmediateSave({ body, failure, landed, restore, url }) {",
     "    const post = (key, value, options) => fetch(url, {",
     "      body: JSON.stringify(body(key, value)),",
     "      headers: { 'Content-Type': 'application/json' },",
@@ -2219,7 +2258,7 @@ export function generateConfigSubtabScript(): string {
     "      const waiting = waitingSaveOf(url, key);",
     "      if(waiting?.value === value) dropWaitingSave(waiting);",
     "      applySavedServiceOrder(result);",
-    "      if(waitingSaveOf(url)) return;",
+    "      if(waitingSaveOf(url, key)) return;",
     "      showToast(landed(key, result), 'success');",
     "      if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "    }",
@@ -2231,16 +2270,19 @@ export function generateConfigSubtabScript(): string {
     "          waiting.value = value;",
     "          return;",
     "        }",
+    "        const words = failure(key);",
     "        const entry = {",
     "          fail: (err) => {",
-    "            console.error(failure + '.', err);",
-    "            showToast(failure + ': ' + err.message, 'error');",
+    "            console.error(words + '.', err);",
+    "            showToast(words + ': ' + err.message, 'error');",
     "          },",
     "          key,",
     "          kind: url,",
     "          land: (result) => landSave(key, entry.value, result),",
     "          post: (options) => post(key, entry.value, options),",
-    "          refuse: (result) => { showToast(extractErrorMessage(result, failure + '.'), 'error'); },",
+    "          readsPanelOnFailure: true,",
+    "          refuse: (result) => { showToast(extractErrorMessage(result, words + '.'), 'error'); },",
+    "          restore,",
     "          value",
     "        };",
     "        void queueSave(entry);",
@@ -2248,26 +2290,82 @@ export function generateConfigSubtabScript(): string {
     "    };",
     "  }",
 
-    // The automatic-ranking switch. A save that does not go through leaves the box to the panel the queue puts back, which holds the choice the server last
-    // answered with, whatever the change that failed asked for.
+    // The automatic-ranking switch. A refusal leaves the box to the panel the queue puts back, which holds the choice the server last answered with, whatever the
+    // change refused asked for, and a failed request to the panel the queue reads afresh, which holds the choice the server holds.
     "  const rankingSave = createImmediateSave({",
     "    body: (key, enabled) => ({ enabled }),",
-    "    failure: 'Failed to save automatic ranking',",
+    "    failure: () => 'Failed to save automatic ranking',",
     "    landed: (key, result) => result.enabled ? 'Automatic ranking is on.' : 'Automatic ranking is off.',",
     "    url: '/config/automatic-ranking'",
     "  });",
 
-    // Each service's anchor, keyed by its tag. A save that does not go through leaves every anchor to the panel the queue puts back, which reads each as the server
-    // last answered it. A landing names the service by its row.
+    // Each service's anchor, keyed by its tag. A refusal leaves every anchor to the panel the queue puts back, which reads each as the server last answered it,
+    // and a failed request to the panel the queue reads afresh, which reads each as the server holds it. A landing names the service by its row.
     "  const anchorSave = createImmediateSave({",
     "    body: (service, anchored) => ({ anchored, service }),",
-    "    failure: 'Failed to save the service anchor',",
-    "    landed: (service, result) => {",
-    "      const row = Array.from(servicesSection.querySelectorAll('.service-row')).find((next) => next.getAttribute('data-tag') === service);",
-    "      return (row?.getAttribute('data-name') ?? service) + (result.anchored ? ' is anchored.' : ' is released.');",
-    "    },",
+    "    failure: () => 'Failed to save the service anchor',",
+    "    landed: (service, result) => (serviceRowOf(servicesSection, service)?.getAttribute('data-name') ?? service) +",
+    "      (result.anchored ? ' is anchored.' : ' is released.'),",
     "    url: '/config/service-anchors'",
     "  });",
+
+    /* Each service's automatic login switch, keyed by its tag. Its landing and its failure words name the switch by the label its row's switch carries and the
+     * service by the row's name, so each reads in the form the server rendered for that service. A refusal puts the switches back: with a list saved the queue
+     * puts back the panel last accepted, and with none saved the queue puts back no panel and runs the switch's restore, which sets every switch box to the state
+     * the panel last accepted holds for it. A failed request reads the panel afresh, whose landing sets every switch box to the state the server holds, and the
+     * same put-back runs only where that read does not go through. The queue runs the restore once however many switch saves the failure ended, and every save
+     * it discarded has left the queue by then, so the one pass reaches the box of each of them, another service's among them.
+     */
+    "  function loginWords(service) {",
+    "    const row = serviceRowOf(servicesSection, service);",
+    "    return { label: row.querySelector('[data-service-control=\"login\"]').getAttribute('data-label'), name: row.getAttribute('data-name') };",
+    "  }",
+
+    "  function restoreLoginSwitches() {",
+    "    const accepted = document.createElement('template');",
+    "    accepted.innerHTML = acceptedServicesPanel;",
+    "    for(const box of servicesSection.querySelectorAll('[data-service-control=\"login\"]')) {",
+    "      const held = serviceRowOf(accepted.content, box.closest('.service-row').getAttribute('data-tag'))?.querySelector('[data-service-control=\"login\"]');",
+    "      if(held) box.checked = held.hasAttribute('checked');",
+    "    }",
+    "  }",
+
+    "  const loginSave = createImmediateSave({",
+    "    body: (service, enabled) => ({ enabled, service }),",
+    "    failure: (service) => 'Failed to save the ' + loginWords(service).label + ' switch',",
+    "    landed: (service, result) => {",
+    "      const { label, name } = loginWords(service);",
+    "      return label + ' is ' + (result.enabled ? 'on' : 'off') + ' for ' + name + '.';",
+    "    },",
+    "    restore: restoreLoginSwitches,",
+    "    url: '/config/automatic-login'",
+    "  });",
+
+    /* Locate a service's row for the login alert's link to its automatic login switch, which the tab script calls once it has opened the Services tab and its
+     * subtab for an address naming the row, so nothing here opens a tab. The row is found by its tag as every row here is, so an address can name its own row or
+     * none, and a tag with no row or no switch locates nothing. The row scrolls to the middle of the view, smoothly unless the reader prefers reduced motion, and
+     * takes its highlight afresh, the class taken off and a reflow forced before it goes back on, so a second link to the same row restarts it. The switch takes
+     * the focus with the scroll left standing, as the page's other scripted focuses do, but never while the modal stack serves a modal, which keeps the focus.
+     */
+    "  window.showServiceRow = (tag) => {",
+    "    const row = serviceRowOf(servicesSection, tag);",
+    "    const control = row?.querySelector('[data-service-control=\"login\"]');",
+    "    if(!control) return;",
+    "    row.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });",
+    "    row.classList.remove('service-row-located');",
+    "    void row.offsetWidth;",
+    "    row.classList.add('service-row-located');",
+    "    if(!window.modalDialog.isServing()) control.focus({ preventScroll: true });",
+    "  };",
+
+    // A located row's highlight is its class's one animation, so the class leaves the row when that animation ends, whatever the motion preference, or is
+    // cancelled, as a tab or subtab switch that hides the panel cancels it, so in a browser that fires animationcancel the highlight never replays on the panel's
+    // return. One listener on the section hears each event for every row, so a row the panel replaces leaves nothing behind.
+    "  const endRowLocated = (event) => {",
+    "    if(event.target.classList?.contains('service-row-located')) event.target.classList.remove('service-row-located');",
+    "  };",
+    "  servicesSection.addEventListener('animationend', endRowLocated);",
+    "  servicesSection.addEventListener('animationcancel', endRowLocated);",
 
     // Show a toast warning when a save leaves a channel on a service off the list. Offers a one-click action to add it. Exposed on window so Browse Channels, which the
     // channels script runs, warns through the same toast as the add form.
@@ -2789,6 +2887,7 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.resetSourceRows + "', (target) => resetSourceRows(target));",
     "  window.registerAction('" + ACTIONS.resetTabToDefaults + "', (target) => resetTabToDefaults(target.dataset.tab));",
     "  window.registerAction('" + ACTIONS.revertChannel + "', (target) => revertChannel(target.dataset.channelKey));",
+    "  window.registerAction('" + ACTIONS.saveAutomaticLogin + "', (target) => loginSave.save(target.closest('.service-row').getAttribute('data-tag'), target.checked));",
     "  window.registerAction('" + ACTIONS.saveAutomaticRanking + "', (target) => rankingSave.save('enabled', target.checked));",
     "  window.registerAction('" + ACTIONS.saveServiceAnchor + "', (target) => anchorSave.save(target.closest('.service-row').getAttribute('data-tag'), target.checked));",
     "  window.registerAction('" + ACTIONS.saveServiceOrder + "', () => {",

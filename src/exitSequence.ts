@@ -19,6 +19,7 @@ import { stopAutomaticLogin } from "./browser/automaticLogin.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
 import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
+import { stopTvEverywhereLogin } from "./browser/tvEverywhereLogin.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 
@@ -204,8 +205,11 @@ export interface ExitSequenceDeps {
   // Cancels the precache scheduler's pending work, its periodic tick among it, and stops a walk in flight.
   readonly stopPrecaching: () => void;
 
-  // Cancels the session renewal scheduler's armed cycles and aborts a running one.
+  // Cancels session renewal's armed cycles and aborts a running one.
   readonly stopSessionRenewal: () => void;
+
+  // Cancels the TV Everywhere login's armed timers, aborts one in flight and drops its pending notes.
+  readonly stopTvEverywhereLogin: () => void;
 
   // Terminates one stream and runs its cleanup.
   readonly terminateStream: (streamId: number, channelName: string, reason: string) => void;
@@ -235,6 +239,7 @@ export const defaultExitSequenceDeps: ExitSequenceDeps = {
   stopHdhrServer,
   stopPrecaching,
   stopSessionRenewal,
+  stopTvEverywhereLogin,
   terminateStream
 };
 
@@ -354,15 +359,16 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
   }
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
-  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache, session renewal and automatic login
-  // schedulers, whose work browser launches, logins and needs-login marks arm rather than the boot starting it, are cancelled separately - their graceful-shutdown
-  // guards have already neutralized them through the flag set above, and these clear their pending timers, each stop also aborting a page its scheduler holds
-  // open.
+  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache, session renewal, automatic login and
+  // TV Everywhere login schedulers, whose work browser launches, logins and needs-login marks arm rather than the boot starting it, are cancelled separately - their
+  // graceful-shutdown guards have already neutralized them through the flag set above, and these clear their pending timers, each stop also aborting a page its
+  // scheduler holds open.
   await runStep({ bounded: true, name: "HDHomeRun stop", step: deps.stopHdhrServer });
   await runStep({ bounded: true, name: "background services disposal", step: deps.disposeBackgroundServices });
   guardStep({ name: "precache stop", step: deps.stopPrecaching });
   guardStep({ name: "session renewal stop", step: deps.stopSessionRenewal });
   guardStep({ name: "automatic login stop", step: deps.stopAutomaticLogin });
+  guardStep({ name: "TV Everywhere login stop", step: deps.stopTvEverywhereLogin });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
   // close below closes Chrome, and every page dies with it.

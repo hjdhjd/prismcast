@@ -16,7 +16,7 @@ export type { CategoryResolution, CategoryResolutionConfig, CategoryResolutionFa
   ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DiscoveredChannel, DocumentLoadBudget, GuideLineup, PlaybackWall, ProviderModule, StrategyNavigator,
   TuneResult } from "./selection.ts";
 export type { AskPage, AuthWallIndicators, AutomaticLoginRoute, LoginVerdict, ServiceAsk, SessionRenewalConfig, SignIn, SignInReading, SignInSteps,
-  SignInSubject } from "./signIn.ts";
+  SignInSubject, TvProvider } from "./signIn.ts";
 export type { ChannelSortField, Nullable, SortDirection } from "./shared.ts";
 export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, StreamingMode, UrlValidationResult, VideoSelectorType, VideoState } from "./streaming.ts";
 export { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, largerSize, pixelArea, sameSize } from "./streaming.ts";

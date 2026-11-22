@@ -73,8 +73,8 @@ export const fiosSignIn: SignIn = {
   id: "fios",
   name: "Fios TV",
 
-  // The site renews its short-lived sign-in token only from an open page of its own, so the scheduler opens the home page shortly before the stored expiry and
-  // holds it until the expiry moves forward.
+  // The site renews its short-lived sign-in token only from an open page of its own, so session renewal opens the home page shortly before the stored expiry
+  // and holds it until the expiry moves forward.
   renewal: { holdMs: FIOS_RENEWAL_HOLD_MS, leadMs: FIOS_RENEWAL_LEAD_MS, readExpiry: readFiosSessionExpiry, url: FIOS_HOME_URL },
 
   // The page every login of the service opens, a person's and an automatic login's attempt alike, the one the site row names as its login page.

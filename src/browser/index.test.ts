@@ -3990,7 +3990,7 @@ describe("createBrowserAdapter", () => {
    * tick arms is still there to fire when the row advances the clock through the quiet period, and reads a restart off the retiring double's teardown and the
    * restart's line. The rule reads the running setting, which each row moves and the describe's hook restores.
    */
-  const APPROVAL_LINE = "Restarting the browser so the automatic login setting takes effect (uptime: %sh %sm).";
+  const APPROVAL_LINE = "Restarting the browser so the automatic login change takes effect (uptime: %sh %sm).";
   const MAINTENANCE_LINE = "Restarting browser for scheduled maintenance (uptime: %sh %sm).";
 
   // How many times the info mock logged the given line.
@@ -4381,8 +4381,9 @@ describe("createBrowserAdapter", () => {
       assert.equal(world.adapter.noteCaptureRestored(marked.browser, mark), true, "the clear still answers true");
       assert.equal(world.adapter.captureImpairment(), null, "with the mark gone");
       assert.equal(warn.mock.callCount(), 1, "the observer's throw is logged at warn, once");
-      assert.equal(warn.mock.calls[0]?.arguments[0], "The capture-restored observer failed: %s.", "on the observer's own line");
-      assert.equal(warn.mock.calls[0].arguments[1], "The observer broke", "naming the observer's error as formatError writes it");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The %s observer failed: %s.", "on the line every observer's throw takes");
+      assert.equal(warn.mock.calls[0].arguments[1], "capture-restored", "naming the observer");
+      assert.equal(warn.mock.calls[0].arguments[2], "The observer broke", "and the observer's error as formatError writes it");
     } finally {
 
       unregisterManagedPage(held);
@@ -4404,8 +4405,9 @@ describe("createBrowserAdapter", () => {
     assert.equal(await world.adapter.acquire("page"), double.browser, "the acquire answers the browser the launch built");
     assert.equal(world.adapter.current(), double.browser, "and the supervisor publishes it");
     assert.equal(warn.mock.callCount(), 1, "the observer's throw is logged at warn, once");
-    assert.equal(warn.mock.calls[0]?.arguments[0], "The browser-ready observer failed: %s.", "on the observer's own line");
-    assert.equal(warn.mock.calls[0].arguments[1], "The observer broke", "naming the observer's error as formatError writes it");
+    assert.equal(warn.mock.calls[0]?.arguments[0], "The %s observer failed: %s.", "on the line every observer's throw takes");
+    assert.equal(warn.mock.calls[0].arguments[1], "browser-ready", "naming the observer");
+    assert.equal(warn.mock.calls[0].arguments[2], "The observer broke", "and the observer's error as formatError writes it");
   });
 
   test("a mark raises the alarm's sentence once", async (t) => {

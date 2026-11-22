@@ -8,11 +8,12 @@
  * for the steps over the channel records, the source bindings and the sign-in state, and at the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import type { HealthEvent, MarkedTune, SourceBand, SourceOutcome, SourceRead } from "./health.ts";
-import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, anySignInNeedsLogin, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow,
-  flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts,
-  getSubjectsNeedingLogin, isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin,
-  markSignInVerified, markSourceFailed, markSourcePlayed, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery, recordDeliveredFrameRate,
-  recordDeliveredSize, recordLoginAttempt, recordSourceDelivery, subscribeToHealth } from "./health.ts";
+import { LOGIN_ATTEMPT_ENDS, LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_ENDS, TV_EVERYWHERE_LOGIN_STOPS, anySignInNeedsLogin, clearLoginAttempt, clearSignInNeedsLogin,
+  clearTvEverywhereLoginNotes, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry,
+  getLoginAttemptEnd, getLoginAttemptSlowTries, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
+  isHealthStateLoaded, isLoginAttemptStanding, isLoginAttemptStop, liftTvEverywhereLoginEnd, listDeliveredSizeSources, loadHealthState, markSignInNeedsLogin,
+  markSignInVerified, markSourceFailed, markSourcePlayed, noteTvEverywhereLoginProvider, raiseDeliveredSize, readChannelTune, readSourceBand, readSourceDelivery,
+  recordDeliveredFrameRate, recordDeliveredSize, recordLoginAttempt, recordSourceDelivery, recordTvEverywhereLoginStart, subscribeToHealth } from "./health.ts";
 import { SERVICE_ASKS, sameSignInSubject } from "../types/index.ts";
 import { SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import type { SignIn, SignInSubject } from "../types/index.ts";
@@ -692,7 +693,7 @@ describe("the needs-sign-in entry's ask", () => {
 
     for(const [ domain, ask ] of domains) {
 
-      markSignInNeedsLogin(site(domain), ask);
+      markSignInNeedsLogin(site(domain), { ask });
 
       assert.deepEqual(getSignInState(site(domain)), { ask, status: "needsLogin", timestamp: BASE_TIME_MS }, domain + " reads back with its ask");
     }
@@ -709,12 +710,12 @@ describe("the needs-sign-in entry's ask", () => {
 
   test("a plain mark, a verified mark and a later plain mark each replace an entry carrying an ask with one carrying no ask key", () => {
 
-    markSignInNeedsLogin(site(DOMAIN), "zipCode");
+    markSignInNeedsLogin(site(DOMAIN), { ask: "zipCode" });
     markSignInNeedsLogin(site(DOMAIN));
 
     assert.deepEqual(getSignInState(site(DOMAIN)), { status: "needsLogin", timestamp: BASE_TIME_MS }, "a plain mark replaces it");
 
-    markSignInNeedsLogin(site(DOMAIN), "zipCode");
+    markSignInNeedsLogin(site(DOMAIN), { ask: "zipCode" });
     markSignInVerified(site(DOMAIN));
 
     assert.deepEqual(getSignInState(site(DOMAIN)), { status: "verified", timestamp: BASE_TIME_MS }, "a verified mark replaces it");
@@ -753,6 +754,105 @@ describe("the needs-sign-in entry's ask", () => {
       signIns: { "unheld-ask": loaded.needsLogin, "verified-ask": loaded.verified },
       sites: { "unheld-ask.test": loaded.needsLogin, "verified-ask.test": loaded.verified }
     }, "each entry loads as the store would write it, with no ask key");
+  });
+});
+
+/* The TV provider link kind a site's needs-sign-in entry carries when a channel website's failed tune raised it at the site's link. It is written only with such
+ * a mark and goes with the entry, so every row reads an entry whole, where a key planted with no value would show.
+ */
+describe("the needs-sign-in entry's TV provider link kind", () => {
+
+  // The site the rows mark, a channel website no sign-in record holds.
+  const DOMAIN = "link-kind.test";
+  const SITE = site(DOMAIN);
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("a link wall's mark carries the kind, read by the single-key read and the snapshot, and a mark given none carries no key", () => {
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS }, "the single-key read carries the kind");
+    assert.deepEqual(getHealthSnapshot().sites[DOMAIN], { providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS }, "and so does the snapshot");
+
+    markSignInNeedsLogin(site("no-kind.test"));
+    markSignInNeedsLogin(site("no-kind-ask.test"), { ask: "zipCode" });
+
+    assert.deepEqual(getSignInState(site("no-kind.test")), { status: "needsLogin", timestamp: BASE_TIME_MS }, "a plain mark carries no kind key");
+    assert.deepEqual(getSignInState(site("no-kind-ask.test")), { ask: "zipCode", status: "needsLogin", timestamp: BASE_TIME_MS }, "nor does an ask's mark");
+  });
+
+  test("a later mark of the other kind takes the kind off, and a link wall's mark over it puts the kind back", () => {
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    markSignInNeedsLogin(SITE);
+
+    assert.deepEqual(getSignInState(SITE), { status: "needsLogin", timestamp: BASE_TIME_MS }, "a mark at the site's own sign-in takes it off");
+
+    clock.advance(1000);
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS + 1000 }, "and a link wall's mark puts it back");
+  });
+
+  test("a dismissal and a verified mark each take the kind with the flag", () => {
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    clearSignInNeedsLogin(SITE);
+
+    assert.equal(getSignInState(SITE), null, "the dismissal takes the flag and its kind");
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    markSignInVerified(SITE);
+
+    assert.deepEqual(getSignInState(SITE), { status: "verified", timestamp: BASE_TIME_MS }, "and a verified mark replaces the flag and its kind with no kind key");
+  });
+
+  test("the kind survives a flush and a reload, and the load keeps it only as true on a needs-sign-in entry", async () => {
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    await flushHealthStateNow();
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS }, "a written kind loads back");
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      signIns: {},
+      sites: {
+
+        "kind-false.test": { state: { providerLink: false, status: "needsLogin", timestamp: BASE_TIME_MS } },
+        "kind-text.test": { state: { providerLink: "true", status: "needsLogin", timestamp: BASE_TIME_MS } },
+        "kind-true.test": { state: { ask: "zipCode", providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS } },
+        "kind-verified.test": { state: { providerLink: true, status: "verified", timestamp: BASE_TIME_MS } }
+      },
+      sources: {}
+    }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getHealthSnapshot().sites, {
+
+      "kind-false.test": { status: "needsLogin", timestamp: BASE_TIME_MS },
+      "kind-text.test": { status: "needsLogin", timestamp: BASE_TIME_MS },
+      "kind-true.test": { ask: "zipCode", providerLink: true, status: "needsLogin", timestamp: BASE_TIME_MS },
+      "kind-verified.test": { status: "verified", timestamp: BASE_TIME_MS }
+    }, "true is kept on a needs-sign-in entry, and any other value, or one on a verified entry, is left out");
   });
 });
 
@@ -952,7 +1052,7 @@ describe("getHealthSnapshot", () => {
     clock.advance(1000);
     markSourcePlayed("snap-channel", tuneOn("snap.com", "snap-source"), null);
     markSignInVerified(site("only-domain.com"));
-    markSignInNeedsLogin(signInOf("only-record"), "zipCode");
+    markSignInNeedsLogin(signInOf("only-record"), { ask: "zipCode" });
 
     // Lock the shape of the snapshot. The maps are objects keyed by source, by record id and by site domain; a source's value is its newest result, and a
     // record's or a site's its status-bearing entry.
@@ -2063,7 +2163,7 @@ describe("the automatic login attempt record", () => {
     assert.equal(await recordLoginAttempt(RECORD), true, "precondition: the record landed");
     assert.equal(endLoginAttempt(RECORD, "needsPerson"), true, "precondition: the stop ended the record");
 
-    markSignInNeedsLogin(SIGN_IN, "oneTimeCode");
+    markSignInNeedsLogin(SIGN_IN, { ask: "oneTimeCode" });
     clearSignInNeedsLogin(SIGN_IN);
 
     assert.equal(getSignInState(SIGN_IN), null, "precondition: the dismissal cleared the flag");
@@ -2092,6 +2192,218 @@ describe("the automatic login attempt record", () => {
     clearLoginAttempt(RECORD);
 
     assert.deepEqual(getSignInsWithStoppedLoginAttempts(), [], "the lift takes the record off the reader");
+  });
+});
+
+describe("the TV provider link entry", () => {
+
+  // The site the rows link, a channel website no sign-in record holds, and a record whose entry the file rows name.
+  const DOMAIN = "tv-everywhere-login.test";
+  const SITE = site(DOMAIN);
+
+  // A week and a day, past the verified entry's TTL.
+  const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("the start lands at once, refuses while an end stands, and lands again once the end is lifted", async () => {
+
+    // The first flush puts the file in place, so a start the verb left to the debounce reads absent below rather than failing the read.
+    await flushHealthStateNow();
+
+    assert.equal(await recordTvEverywhereLoginStart(SITE), true, "a start lands");
+    assert.deepEqual((await readWritten()).sites[DOMAIN], { link: { end: "unfinished" } }, "and the file holds it with nothing flushed after the answer");
+    assert.equal(await recordTvEverywhereLoginStart(SITE), false, "a standing start refuses another");
+    assert.equal(endTvEverywhereLogin(SITE, "noService"), true, "precondition: a stop takes the start's place");
+    assert.equal(await recordTvEverywhereLoginStart(SITE), false, "and a stop refuses a start as well");
+
+    liftTvEverywhereLoginEnd(SITE);
+
+    assert.equal(await recordTvEverywhereLoginStart(SITE), true, "a lifted end allows the next start");
+  });
+
+  test("the start answers false when a verified mark lifts it before its write copies the maps", async () => {
+
+    const started = recordTvEverywhereLoginStart(SITE);
+
+    markSignInVerified(SITE);
+
+    assert.equal(await started, false, "a start lifted before its write answers false");
+    assert.equal(getLinkEntry(SITE), null, "and no entry stands");
+  });
+
+  test("an end is written whatever the entry holds, a start standing or none, and answers whether it changed", async () => {
+
+    assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), true, "an end with no start standing is written");
+    assert.deepEqual(getLinkEntry(SITE), { end: "unrecognized" }, "as the entry's end");
+    assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), false, "the same end again changes nothing");
+
+    liftTvEverywhereLoginEnd(SITE);
+
+    assert.equal(await recordTvEverywhereLoginStart(SITE), true, "precondition: a start lands");
+    assert.equal(endTvEverywhereLogin(SITE, "needsPerson"), true, "an end over a standing start is written");
+    assert.deepEqual(getLinkEntry(SITE), { end: "needsPerson" }, "in the start's place");
+  });
+
+  test("the lift removes any end and leaves the provider notes standing", () => {
+
+    noteTvEverywhereLoginProvider(SITE, "hulu", "linked");
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    endTvEverywhereLogin(SITE, "noService");
+    liftTvEverywhereLoginEnd(SITE);
+
+    assert.deepEqual(getLinkEntry(SITE), { linkedBy: "hulu", refused: ["cox"] }, "the end is gone and the notes stand");
+  });
+
+  test("each note keeps its lists: a linked note names the provider and takes it off the refused and needs-person lists, and the others join their own list " +
+    "once and leave the other", () => {
+
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    noteTvEverywhereLoginProvider(SITE, "sling", "needsPerson");
+    noteTvEverywhereLoginProvider(SITE, "sling", "needsPerson");
+
+    assert.deepEqual(getLinkEntry(SITE), { needsPerson: ["sling"], refused: ["cox"] }, "each id joins its list once");
+
+    noteTvEverywhereLoginProvider(SITE, "sling", "refused");
+
+    assert.deepEqual(getLinkEntry(SITE), { refused: [ "cox", "sling" ] }, "a refused note takes its id off the needs-person list");
+
+    noteTvEverywhereLoginProvider(SITE, "cox", "needsPerson");
+
+    assert.deepEqual(getLinkEntry(SITE), { needsPerson: ["cox"], refused: ["sling"] }, "and a needs-person note takes its id off the refused list");
+
+    noteTvEverywhereLoginProvider(SITE, "sling", "linked");
+
+    assert.deepEqual(getLinkEntry(SITE), { linkedBy: "sling", needsPerson: ["cox"] }, "a linked note names the provider and takes it off the refused list");
+
+    noteTvEverywhereLoginProvider(SITE, "cox", "linked");
+
+    assert.deepEqual(getLinkEntry(SITE), { linkedBy: "cox" }, "and a later linked note replaces it, taking its own id off the needs-person list");
+  });
+
+  test("the clear removes the refused and needs-person lists and leaves the end and the linked provider", () => {
+
+    noteTvEverywhereLoginProvider(SITE, "hulu", "linked");
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    noteTvEverywhereLoginProvider(SITE, "sling", "needsPerson");
+    endTvEverywhereLogin(SITE, "noService");
+    clearTvEverywhereLoginNotes(SITE);
+
+    assert.deepEqual(getLinkEntry(SITE), { end: "noService", linkedBy: "hulu" });
+  });
+
+  test("a verified mark lifts the end inside its one event, the notes standing, a record's and a site's alike", async () => {
+
+    const captured: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => {
+
+      captured.push(event);
+    });
+
+    try {
+
+      for(const subject of [ SITE, signInOf("foxone") ]) {
+
+        captured.length = 0;
+
+        noteTvEverywhereLoginProvider(subject, "hulu", "linked");
+        // eslint-disable-next-line no-await-in-loop
+        assert.equal(await recordTvEverywhereLoginStart(subject), true, "precondition: a start lands");
+
+        markSignInVerified(subject);
+
+        assert.equal(captured.length, 1, "the mark emits its one event and the link verbs none");
+        assert.deepEqual(getLinkEntry(subject), { linkedBy: "hulu" }, "the end is lifted and the linked provider stands");
+      }
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("a dismissal, a needs-sign-in mark, the prune and an expired verified state each leave the entry standing", async () => {
+
+    endTvEverywhereLogin(SITE, "needsPerson");
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    clearSignInNeedsLogin(SITE);
+    markSignInVerified(SITE);
+
+    // The verified mark lifted the end, so the rows below read the entry the notes leave.
+    noteTvEverywhereLoginProvider(SITE, "cox", "refused");
+    clock.advance(PAST_TTL_MS);
+    getHealthSnapshot();
+    await flushHealthStateNow();
+
+    assert.equal(getSignInState(SITE), null, "precondition: the verified state expired");
+    assert.deepEqual(getLinkEntry(SITE), { refused: ["cox"] }, "the entry stands");
+    assert.deepEqual((await readWritten()).sites[DOMAIN], { link: { refused: ["cox"] } }, "and is written as the site's link alone");
+  });
+
+  test("the load adopts a valid entry whole and leaves out each field that reads otherwise, and a value that is no entry", async () => {
+
+    await writeFile(getHealthFilePath(), JSON.stringify({
+
+      deliveredSizes: {},
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      signIns: { foxone: { link: { end: "unfinished", linkedBy: "yttv" } } },
+      sites: {
+
+        "malformed.test": { link: { end: "givenUp", linkedBy: 7, needsPerson: [ "sling", 3 ], refused: [ "cox", "cox" ] } },
+        "no-entry.test": { link: "linked" },
+        "valid.test": { link: { end: "noService", linkedBy: "hulu", needsPerson: ["sling"], refused: ["cox"] }, state: { status: "needsLogin",
+          timestamp: BASE_TIME_MS } }
+      },
+      sources: {}
+    }), "utf8");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getLinkEntry(signInOf("foxone")), { end: "unfinished", linkedBy: "yttv" }, "a record's entry loads whole");
+    assert.deepEqual(getLinkEntry(site("valid.test")), { end: "noService", linkedBy: "hulu", needsPerson: ["sling"], refused: ["cox"] }, "and so does a site's");
+    assert.deepEqual(getLinkEntry(site("malformed.test")), { refused: ["cox"] }, "a field that reads otherwise is left out, and a list keeps each id once");
+    assert.equal(getLinkEntry(site("no-entry.test")), null, "a value that is no entry loads none");
+  });
+
+  test("a site holding an entry and no state is written as its link alone, and a subject holding none is written with no link", async () => {
+
+    endTvEverywhereLogin(SITE, "noService");
+    markSignInNeedsLogin(site("no-link.test"));
+    markSignInNeedsLogin(signInOf("no-link"));
+    await flushHealthStateNow();
+
+    const { signIns, sites } = await readWritten();
+
+    assert.deepEqual(sites[DOMAIN], { link: { end: "noService" } }, "the linked site is written as its link alone");
+    assert.deepEqual(sites["no-link.test"], { state: { status: "needsLogin", timestamp: BASE_TIME_MS } }, "a site with no entry is written with no link");
+    assert.deepEqual(signIns["no-link"], { state: { status: "needsLogin", timestamp: BASE_TIME_MS } }, "and so is a record");
+  });
+
+  test("the subjects with a TV Everywhere login's stop are listed records first, and an unfinished end is no stop", async () => {
+
+    endTvEverywhereLogin(SITE, "noService");
+    endTvEverywhereLogin(signInOf("foxone"), "needsPerson");
+
+    assert.equal(await recordTvEverywhereLoginStart(site("started.test")), true, "precondition: a start lands");
+    assert.deepEqual(getSubjectsWithTvEverywhereLoginStops(), [ signInOf("foxone"), SITE ]);
+  });
+
+  test("the stops hold each stop, and the ends hold unfinished and each stop, in that order", () => {
+
+    assert.deepEqual(TV_EVERYWHERE_LOGIN_STOPS, [ "needsPerson", "noAnswer", "noService", "unrecognized" ]);
+    assert.deepEqual(TV_EVERYWHERE_LOGIN_ENDS, [ "unfinished", "needsPerson", "noAnswer", "noService", "unrecognized" ]);
   });
 });
 

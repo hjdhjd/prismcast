@@ -7,7 +7,7 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEnt
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
 import { SIGN_INS, getSignInForDomain } from "../providers/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
-import { getServiceOrder, isAutomaticLoginEnabled, isServiceTagEnabled } from "../config/services.ts";
+import { getServiceOrder, isAutomaticLoginInEffect, isServiceTagEnabled } from "../config/services.ts";
 import { resolveMatchSelector, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -298,14 +298,15 @@ export function isDomainStreaming(domain: string, reads: DomainStreamReads): boo
 }
 
 /**
- * Reports whether Chrome's one-time approval of saved-login requests is needed, and is the one statement of that rule: it is needed while any sign-in record
- * whose route asks Chrome for its saved login has its automatic login on. The rule reads the setting alone and never a record's login state, so a health mark
- * never moves it. Each browser launch seeds the profile from it, and the restart tick compares it with what the running browser was launched with.
- * @returns True when a sign-in record declaring the "askChrome" route has its automatic login on.
+ * Reports whether Chrome's one-time approval of saved-login requests is needed, and is the one statement of that rule: it is needed while automatic login is in
+ * effect for any sign-in record whose route asks Chrome for its saved login. The rule reads whether automatic login is in effect, the switch and the service list,
+ * and never a record's login state, so a health mark never moves it while a change to the service list can. Each browser launch seeds the profile from it, and
+ * the restart tick compares it with what the running browser was launched with.
+ * @returns True when automatic login is in effect for a sign-in record declaring the "askChrome" route.
  */
 export function needsSavedLoginApproval(): boolean {
 
-  return SIGN_INS.some((signIn) => (signIn.route === "askChrome") && isAutomaticLoginEnabled(signIn.id));
+  return SIGN_INS.some((signIn) => (signIn.route === "askChrome") && isAutomaticLoginInEffect(signIn.id));
 }
 
 /**
@@ -402,8 +403,8 @@ export function providerNeedsLogin(provider: ProviderModule): boolean {
 export type SessionRenewalProvider = ProviderModule & { readonly signIn: SignIn & { readonly renewal: SessionRenewalConfig } };
 
 /**
- * Returns every registered provider module whose sign-in record declares a session renewal, in registry order. The session renewal scheduler reads it at each
- * launch and each sign-in, so a provider whose record declares the capability is renewed without the scheduler knowing which provider it is.
+ * Returns every registered provider module whose sign-in record declares a session renewal, in registry order. Session renewal reads it at each launch and each
+ * sign-in, so a provider whose record declares the capability is renewed without session renewal knowing which provider it is.
  * @returns The declaring provider modules, empty when none declares it.
  */
 export function getSessionRenewalProviders(): SessionRenewalProvider[] {

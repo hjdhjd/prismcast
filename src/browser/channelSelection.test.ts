@@ -795,6 +795,21 @@ describe("needsSavedLoginApproval", () => {
     assert.equal(needsSavedLoginApproval(), false, "a service with no route never needs the approval, whatever the setting names");
   });
 
+  test("is not needed for a service that asks Chrome while a saved list leaves it out, and is needed once the list names it", (t) => {
+
+    const original = getServiceOrder();
+
+    t.after(() => { setServiceOrder(original); });
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    setServiceOrder(["yttv"]);
+
+    assert.equal(needsSavedLoginApproval(), false, "Hulu's switch on needs no approval while the saved list leaves Hulu out");
+
+    setServiceOrder([ "yttv", "hulu" ]);
+
+    assert.equal(needsSavedLoginApproval(), true, "and needs it once the list names Hulu");
+  });
+
   test("reads the setting alone, so a login mark on a provider that asks Chrome never moves it", async () => {
 
     const disposeHealthStore = await useHealthStoreOnClock(new TestClock());

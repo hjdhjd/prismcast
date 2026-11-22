@@ -7,22 +7,26 @@
  * browser. The health module is real, so marking assertions go through getSignInState and getSubjectsNeedingLogin, a row that marks nothing reads the
  * snapshot's sign-in state maps empty, and each test establishes the store afresh so no mark carries from one test to the next. A provider's playback walls are
  * read from the page itself rather than through an injected collaborator, so the wall rows hand the classification a page whose evaluate answers the shared
- * shown-marker check.
+ * shown-marker check. The tune's own network reading is read from the page's entry as well, so the link rows start the tune's watch on their page and hand it
+ * the site's answer through a response double, as the establishment's watch reads it.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
 import type { ChannelSelectorResult, PlaybackWall, ProviderModule, SignInSubject } from "../types/index.ts";
+import type { HTTPResponse, Page } from "puppeteer-core";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyBlockedTune, initializePlayback } from "./video.ts";
+import { flushMicrotasks, makeFakePage, makePageResponse } from "../testing.helpers.ts";
 import { getHealthSnapshot, getSignInState, getSubjectsNeedingLogin } from "../config/health.ts";
+import { readTuneLink, watchTuneLink } from "./linkReading.ts";
 import type { HealthSnapshot } from "../config/health.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
-import type { Page } from "puppeteer-core";
 import { StreamLimitError } from "./streamLimit.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
+import { classifyBlockedPage } from "./blockedPage.ts";
 import { coxProvider } from "../providers/cox/tuning.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { getProviderForSignIn } from "./channelSelection.ts";
@@ -286,7 +290,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     mockDomainProviders = [{ ...stub, signIn } as unknown as ProviderModule];
     classifyResult = async (): Promise<BlockedPageClassification> => ({ ask: "zipCode", evidence, kind: "authWall" });
 
-    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-ask.test/guide", deps);
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-ask.test/guide", false, deps);
 
     assert.equal(answer?.message, "Tune failed: Stub Provider needs you to log in (" + evidence + "). Log in from the alert at the top of PrismCast's web page, " +
       "or from this channel's login icon in the channel table.", "the error reads as a login wall's");
@@ -356,7 +360,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at youtube.com/signin", kind: "authWall" });
 
-    const answer = await classifyBlockedTune(makeStubPage(), "https://www.youtube.com/watch", { ...deps, getProviderForSignIn, resolveSignInSubject });
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.youtube.com/watch", false, { ...deps, getProviderForSignIn, resolveSignInSubject });
 
     assert.ok(answer?.message.startsWith("Tune failed: YouTube needs you to log in "), "the wall names YouTube");
     assert.deepEqual(getSubjectsNeedingLogin(), [{ domain: "youtube.com", kind: "site" }], "and marks the site alone, YouTube TV's sign-in unmarked");
@@ -369,7 +373,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at tv.youtube.com/signin", kind: "authWall" });
 
-    const answer = await classifyBlockedTune(makeStubPage(), "https://tv.youtube.com/live", { ...deps, getProviderForSignIn, resolveSignInSubject });
+    const answer = await classifyBlockedTune(makeStubPage(), "https://tv.youtube.com/live", false, { ...deps, getProviderForSignIn, resolveSignInSubject });
 
     assert.ok(answer?.message.startsWith("Tune failed: YouTube TV needs you to log in "), "the wall names YouTube TV");
     assert.deepEqual(getSubjectsNeedingLogin(), [{ id: "yttv", kind: "signIn" }], "and marks its sign-in alone, the site youtube.com unmarked");
@@ -427,7 +431,7 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
      * answer is what leaves the failure as it stands, or lets an unrecognized first load reload, so an unknown page must answer null, not an error, with the
      * classifier having run exactly once and nothing marked.
      */
-    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-g.test/guide", deps);
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-g.test/guide", false, deps);
 
     assert.equal(answer, null, "an unrecognized page answers null");
     assert.equal(classifyCalls.length, 1, "the classifier ran once");
@@ -692,7 +696,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at watchtv.cox.com/listings", kind: "authWall" });
 
     const { page, reads } = makeWallPage(async (selector) => selector === "tv-overlay-ooh");
-    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", deps);
+    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", false, deps);
 
     assert.equal(answer?.message, "Tune failed: Cox Contour TV " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
     assert.ok(answer instanceof TuneFailureError, "the answer is typed");
@@ -716,7 +720,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     mockDomainProviders = [xfinityProvider];
 
     const { page } = makeWallPage(async (selector) => selector === "tv-overlay-ooh");
-    const answer = await classifyBlockedTune(page, "https://www.xfinity.com/stream/listings", deps);
+    const answer = await classifyBlockedTune(page, "https://www.xfinity.com/stream/listings", false, deps);
 
     assert.ok(answer, "the shown wall answers");
     assert.equal(answer.message, "Tune failed: Xfinity Stream " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
@@ -736,7 +740,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     mockDomainProviders = [coxProvider];
 
     const { page, reads } = makeWallPage(async () => false);
-    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", deps);
+    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", false, deps);
 
     assert.equal(answer, null, "the classification's unknown answer stands");
     assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
@@ -754,7 +758,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
       kind: "authWall" });
 
     const { page, reads } = makeWallPage(async () => true);
-    const answer = await classifyBlockedTune(page, "https://www.stub-wall-none.test/guide", deps);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-none.test/guide", false, deps);
 
     assert.deepEqual(reads, [], "no wall was read");
     assert.equal(classifyCalls.length, 1, "the classification ran once");
@@ -773,7 +777,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-wall-limit.test/login", kind: "authWall" });
 
     const { page, reads } = makeLimitPage(true);
-    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", deps);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", false, deps);
 
     assert.ok(answer instanceof StreamLimitError, "the screen answers the tune's limit");
     assert.equal(answer.message, "Tune failed: Stub Provider is at its stream limit.", "naming the provider");
@@ -790,7 +794,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     mockDomainProviders = [{ ...makeWallProvider([{ reason: "refuses wall a", selector: ".wall-a" }]), streamLimit: { known: 1, screenText: LIMIT_TEXT } }];
 
     const { page, reads } = makeLimitPage(false);
-    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", deps);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-limit.test/guide", false, deps);
 
     assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall a.", "the wall answers");
     assert.deepEqual(reads, [ [ "readStreamLimitScreen", LIMIT_TEXT ], [ "isAnySelectorRendered", ".wall-a" ] ], "the screen is read first, then the wall");
@@ -806,7 +810,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
       { reason: "refuses wall c", selector: ".wall-c" } ])];
 
     const { page, reads } = makeWallPage(async (selector) => selector !== ".wall-a");
-    const answer = await classifyBlockedTune(page, "https://www.stub-wall-order.test/guide", deps);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-order.test/guide", false, deps);
 
     assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall b.", "the first shown wall answers");
     assert.ok(answer instanceof TuneFailureError, "the answer is typed");
@@ -834,7 +838,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
       return true;
     });
 
-    const answer = await classifyBlockedTune(page, "https://www.stub-wall-failed.test/guide", deps);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-failed.test/guide", false, deps);
 
     assert.equal(answer, null, "the classification's unknown answer stands");
     assert.deepEqual(reads, [[".wall-a"]], "the failed read ended the wall reads");
@@ -854,7 +858,7 @@ describe("classifyBlockedTune - provider playback walls", () => {
     mockDomainProviders = [makeWallProvider([ { reason: "refuses wall a", selector: ".wall-a" }, { reason: "refuses wall b", selector: ".wall-b" } ])];
 
     const { page, reads } = makeWallPage(async (selector) => (selector === ".wall-a") ? Promise.withResolvers<boolean>().promise : true);
-    const pending = classifyBlockedTune(page, "https://www.stub-wall-hung.test/guide", { ...deps, clock });
+    const pending = classifyBlockedTune(page, "https://www.stub-wall-hung.test/guide", false, { ...deps, clock });
 
     await settle();
 
@@ -871,5 +875,259 @@ describe("classifyBlockedTune - provider playback walls", () => {
     assert.deepEqual(reads, [[".wall-a"]], "the lapse ended the wall reads");
     assert.equal(classifyCalls.length, 1, "the classification ran once the read lapsed");
     assert.deepEqual(clock.requested, [WALL_READ_BOUND_MS], "no later wall armed a bound of its own");
+  });
+});
+
+/* Builds a stub Page at a landed address that shows a TV provider link and nothing else the classification recognizes: the sign-in reading's page function
+ * answers one shown control carrying the link's kind, the container collector answers none, the stream limit read answers no screen, the shown-marker check
+ * answers nothing shown, and every other read, the embed-gate scanner's among them, answers that it found nothing. Each read is recorded by its function's name
+ * and runs the row's hook with that name before it answers, so a row acts in the moment the classifier reads, and each network answer a row hands the page is
+ * told, through the shared double's emit, to every response listener standing on it.
+ */
+function makeLinkPage(landedUrl: string,
+  onRead: (name: string) => void = () => { /* The read answers with nothing more. */ }): { answer: (response: HTTPResponse) => void; page: Page; reads: string[] } {
+
+  const reads: string[] = [];
+  const { host, pathname } = new URL(landedUrl);
+
+  // The answer each read takes, by its function's name.
+  const answerOf = (name: string): unknown => {
+
+    switch(name) {
+
+      case "collectSignInContainers": {
+
+        return [];
+      }
+
+      case "readSignInPage": {
+
+        return { controls: [["providerOut"]], host, loaded: true, marked: false, markedOut: false, path: pathname };
+      }
+
+      case "isAnySelectorRendered": {
+
+        return false;
+      }
+
+      case "readStreamLimitScreen": {
+
+        return { present: false };
+      }
+
+      default: {
+
+        return null;
+      }
+    }
+  };
+
+  const fake = makeFakePage({ onEvaluate: (call): void => {
+
+    const { name } = call.args[0] as { name: string };
+
+    reads.push(name);
+    onRead(name);
+    call.resolve(answerOf(name));
+  }, url: landedUrl });
+
+  return { answer: (response: HTTPResponse): void => { fake.emit("response", response); }, page: fake.page, reads };
+}
+
+describe("classifyBlockedTune - a channel website's TV provider link", () => {
+
+  // USA Network's live page, a channel website whose site a builtin domain configuration carries and no sign-in record holds.
+  const SITE_URL = "https://www.usanetwork.com/live";
+  const SITE: SignInSubject = { domain: "usanetwork.com", kind: "site" };
+
+  // The real classifier, the real registry's provider lookup and the real resolver, so the flag reaches the page read a tune's classification makes.
+  const realDeps: VideoTuneDeps = { ...deps, classifyBlockedPage, getProviderForSignIn, resolveSignInSubject };
+
+  beforeEach(async () => {
+
+    classifyCalls = [];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ kind: "unknown" });
+    mockDomainProviders = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("a channel website's tune asking for the link marks its site at its TV provider link, the mark carrying the link's kind", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+    const { page, reads } = makeLinkPage(SITE_URL);
+    const answer = await classifyBlockedTune(page, SITE_URL, true, realDeps);
+
+    assert.equal(answer?.message, "Tune failed: USA Network needs you to log in (a TV provider link is showing at www.usanetwork.com/live). Log in from the " +
+      "alert at the top of PrismCast's web page, or from this channel's login icon in the channel table.", "the error names the site and the link's evidence");
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: 0 }, "the site is marked at its link, carrying the kind");
+    assert.deepEqual(getSubjectsNeedingLogin(), [SITE], "and nothing else is marked");
+    assert.ok(reads.includes("readSignInPage"), "the link was read");
+  });
+
+  test("the same page classifies unknown and marks nothing for a provider's tune, a channel website on a provider's domain and a tune with no flag", async () => {
+
+    /* Each tune here is one launchTuneAttempt hands no flag: a provider's source, a channel website on a provider's domain, whose subject is that provider's
+     * record, and a channel website's tune that asks for no link. Each reads the page as it would with no link arm.
+     */
+    for(const url of [ "https://www.hulu.com/live", "https://sling.com/live", SITE_URL ]) {
+
+      const { page, reads } = makeLinkPage(url);
+
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await classifyBlockedTune(page, url, false, realDeps), null, url + " answers no error");
+      assert.ok(!reads.includes("readSignInPage"), url + " reads no link");
+    }
+
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked");
+  });
+
+  test("the link wall's mark of a site carries the link's kind, and a login form's and a declared ask page's marks of the same site carry none", async (t) => {
+
+    // The stubbed classification answers each kind of wall on the same site in turn, and each mark writes the site's entry whole.
+    t.mock.method(LOG, "warn", () => { /* The walls' warnings are not under test here. */ });
+
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a TV provider link is showing at www.usanetwork.com/live", kind: "authWall",
+      providerLink: true });
+    await classifyBlockedTune(makeStubPage(), SITE_URL, true, deps);
+
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: 0 }, "the link wall's mark carries the kind");
+
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at www.usanetwork.com/signin", kind: "authWall" });
+    await classifyBlockedTune(makeStubPage(), SITE_URL, true, deps);
+
+    assert.deepEqual(getSignInState(SITE), { status: "needsLogin", timestamp: 0 }, "a login form's mark carries none, taking the kind off");
+
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ ask: "zipCode", evidence: "the landed URL matches a provider page that needs a person at " +
+      "www.usanetwork.com/zip", kind: "authWall" });
+    await classifyBlockedTune(makeStubPage(), SITE_URL, true, deps);
+
+    assert.deepEqual(getSignInState(SITE), { ask: "zipCode", status: "needsLogin", timestamp: 0 }, "and a declared ask page's mark carries its ask alone");
+  });
+
+  /* The tune's own network reading, as the establishment runs it on its page from before its navigation: each row starts the tune's watch on the link page and
+   * hands it the site's answer, in the shape its platform's recorded answers take with every value invented, before the failed tune classifies the page.
+   */
+  const READING_START_MS = 1800000000000;
+  const regularProfile = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ profiles: { CaseProvider: { notAfter: READING_START_MS + 86400000,
+    notBefore: READING_START_MS, type: "regular" } } }), url: "https://sp.auth.adobe.com/api/v2/casemedia/profiles" });
+  const emptyProfiles = (): HTTPResponse => makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://sp.auth.adobe.com/api/v2/casemedia/profiles" });
+  const foodUser = (anonymous: boolean): HTTPResponse => makePageResponse({ body: JSON.stringify({ data: { attributes: anonymous ? { anonymous, packages: ["Free"] } :
+    { anonymous, authProviders: ["gauth"] }, type: "user" } }), url: "https://us1-prod-direct.watch.foodnetwork.com/users/me" });
+
+  /**
+   * Starts the tune's watch on a link page and hands it one answer of the site, letting the body read settle.
+   * @param landedUrl - The page's address.
+   * @param response - The site's answer.
+   * @returns The link page, its watch running.
+   */
+  async function answeredLinkPage(landedUrl: string, response: HTTPResponse): Promise<ReturnType<typeof makeLinkPage>> {
+
+    const linkPage = makeLinkPage(landedUrl);
+
+    watchTuneLink(linkPage.page, new TestClock(READING_START_MS));
+    linkPage.answer(response);
+    await flushMicrotasks();
+
+    return linkPage;
+  }
+
+  test("a tune whose own reading of the site's answers confirmed its link reads no link wall, and one whose reading found it unlinked still marks it", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+    const linked = await answeredLinkPage(SITE_URL, regularProfile());
+
+    assert.equal(await classifyBlockedTune(linked.page, SITE_URL, true, realDeps), null, "a confirmed reading leaves the failure as it stands");
+    assert.ok(!linked.reads.includes("readSignInPage"), "with no link read");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing marked");
+
+    const unlinked = await answeredLinkPage(SITE_URL, emptyProfiles());
+
+    assert.ok((await classifyBlockedTune(unlinked.page, SITE_URL, true, realDeps))?.message.startsWith("Tune failed: USA Network needs you to log in"),
+      "a logged-out reading leaves the link wall to answer");
+    assert.deepEqual(getSignInState(SITE), { providerLink: true, status: "needsLogin", timestamp: 0 }, "and the site is marked at its link");
+  });
+
+  test("a Food Network page at its Watch Live control is held back from the link wall by a signed-in user answer, and marked at it by an anonymous one",
+    async (t) => {
+
+      // Food Network's page reads its link control while linked, and its user answer is what tells a linked page apart.
+      const url = "https://watch.foodnetwork.com/channel/food-network";
+      const site: SignInSubject = { domain: "foodnetwork.com", kind: "site" };
+
+      t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
+
+      const linked = await answeredLinkPage(url, foodUser(false));
+
+      assert.equal(await classifyBlockedTune(linked.page, url, true, realDeps), null, "the signed-in answer holds the link wall back");
+      assert.equal(getSignInState(site), null, "marking nothing");
+
+      const unlinked = await answeredLinkPage(url, foodUser(true));
+
+      assert.ok((await classifyBlockedTune(unlinked.page, url, true, realDeps))?.message.startsWith("Tune failed: Food Network needs you to log in"),
+        "the anonymous answer leaves the link wall to answer");
+      assert.deepEqual(getSignInState(site), { providerLink: true, status: "needsLogin", timestamp: 0 }, "and the site is marked at its link");
+    });
+
+  test("a confirming authorize answer whose body finishes while the classifier reads the page's containers answers null and marks nothing on a known " +
+    "domain, and answers null with no needs-login error on a domain PrismCast does not know", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Counted through the mock. */ });
+
+    // USA Network's site, which a builtin domain configuration names, and an invented site no configuration names.
+    for(const url of [ SITE_URL, "https://www.stub-unknown-site.test/live" ]) {
+
+      // The confirming body is held until the classifier reads the page's containers, so the tune's reading holds nothing as the classification starts and
+      // the page read goes on to find the link wall.
+      const body = Promise.withResolvers<string>();
+      const authorize = makePageResponse({ method: "POST", url: "https://api.auth.adobe.com/api/v2/casemedia/decisions/authorize/CaseProvider" });
+
+      Object.assign(authorize, { text: async (): Promise<string> => body.promise });
+
+      const linkPage = makeLinkPage(url, (name): void => {
+
+        if(name === "collectSignInContainers") {
+
+          body.resolve(JSON.stringify({ decisions: [{ authorized: true, mvpd: "CaseProvider" }] }));
+        }
+      });
+
+      watchTuneLink(linkPage.page, new TestClock(READING_START_MS));
+      linkPage.answer(authorize);
+
+      // eslint-disable-next-line no-await-in-loop -- Each site's watch hears its answer before its classification starts.
+      await flushMicrotasks();
+
+      assert.equal(readTuneLink(linkPage.page), null, "precondition: the body is still being read as " + url + " classifies");
+
+      // eslint-disable-next-line no-await-in-loop -- Each site's classification runs on its own page.
+      const answer = await classifyBlockedTune(linkPage.page, url, true, realDeps);
+
+      assert.equal(readTuneLink(linkPage.page)?.verdict, "confirmed", "precondition: the body finished during " + url + "'s classification");
+      assert.ok(linkPage.reads.includes("readSignInPage"), "the page read found " + url + "'s link wall");
+      assert.equal(answer, null, url + " answers no error, its original failure standing");
+    }
+
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "nothing is marked");
+    assert.equal(warn.mock.callCount(), 0, "and nothing is warned");
+  });
+
+  test("a link page tuned at a sign-in record's address with the flag set reads no link and marks nothing", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* A wall's warning is not under test here. */ });
+
+    const url = "https://www.hulu.com/live";
+    const { page, reads } = makeLinkPage(url);
+
+    assert.equal(await classifyBlockedTune(page, url, true, realDeps), null, "the tune answers no error");
+    assert.ok(!reads.includes("readSignInPage"), "and reads no link");
+    assert.deepEqual(heldSignInStates(), { signIns: {}, sites: {} }, "and nothing is marked");
   });
 });

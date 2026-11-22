@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * index.ts: The providers' registry, which lists every sign-in record, each provider folder's and each row's, and composes the builtin site table from each
- * provider's site rows and the rows table.
+ * index.ts: The providers' registry, which lists every sign-in record, each provider folder's and each row's, composes the builtin site table from each
+ * provider's site rows and the rows table, and holds the TV provider table to the records it lists.
  */
-import type { BuiltinDomainConfig, SignIn, SignInSubject } from "../types/index.ts";
+import type { BuiltinDomainConfig, SignIn, SignInSubject, TvProvider } from "../types/index.ts";
 import { SIGN_IN_ROWS } from "./signIns.ts";
 import { SITE_ROWS } from "./sites.ts";
+import { TV_PROVIDERS } from "./tvProviders.ts";
 import { coxSignIn } from "./cox/signIn.ts";
 import { coxSites } from "./cox/sites.ts";
 import { directvSignIn } from "./directv/signIn.ts";
@@ -112,6 +113,31 @@ function checkDeclaredSignIns(table: Readonly<Record<string, BuiltinDomainConfig
   }
 }
 
+/**
+ * Holds every row of the TV provider table to a record the registry lists, each once. A row naming an id no record holds, or an id an earlier row names, throws
+ * at import, naming the id, rather than the table offering a provider no sign-in stands behind, or offering one twice, unseen.
+ * @param providers - The TV provider table.
+ */
+function checkTvProviders(providers: readonly TvProvider[]): void {
+
+  const listed = new Set<string>();
+
+  for(const { id } of providers) {
+
+    if(!getSignIn(id)) {
+
+      throw new Error("The TV provider table lists the sign-in " + id + ", which no record holds.");
+    }
+
+    if(listed.has(id)) {
+
+      throw new Error("The TV provider table lists the sign-in " + id + " twice.");
+    }
+
+    listed.add(id);
+  }
+}
+
 /* This mapping associates domain keys with site profiles, service display names, and service list tags. Most keys are concise second-level domains
  * (e.g., "nbc.com", "foodnetwork.com") matching the output of extractDomain(). Keys can also be full hostnames (e.g., "tv.youtube.com") for subdomain-specific
  * overrides - domain resolution in config/profiles.ts tries the full hostname first, then falls back to the concise domain, so "tv.youtube.com" takes precedence over
@@ -142,8 +168,13 @@ const indexedSignIns: readonly IndexedSignIn[] = SIGN_INS.map((signIn) => ({ sig
 const signInsById = indexSignIns(indexedSignIns, "id");
 const signInsByDomain = indexSignIns(indexedSignIns, "domain");
 
-// The site table's declared sign-ins are checked once the records are indexed, so a row naming no record refuses the import as a doubled id or domain does.
+// The site table's declared sign-ins and the TV provider table are checked once the records are indexed, so a row naming no record refuses the import as a
+// doubled id or domain does.
 checkDeclaredSignIns(DOMAIN_CONFIG);
+checkTvProviders(TV_PROVIDERS);
+
+// The TV provider table, re-exported from the registry that holds it to the records, so every reader takes the checked table.
+export { TV_PROVIDERS };
 
 /**
  * Looks up a sign-in record by its id, for the paths that start from a service's id with no tuning module in hand.
@@ -153,6 +184,16 @@ checkDeclaredSignIns(DOMAIN_CONFIG);
 export function getSignIn(id: string): SignIn | undefined {
 
   return signInsById.get(id)?.signIn;
+}
+
+/**
+ * Looks up a sign-in record's name by its id, for the names a log line or a page shows...an id no record holds stands as its own name.
+ * @param id - The record's id (e.g., "hulu", "foxone").
+ * @returns The record's name, or the id when no record holds it.
+ */
+export function getSignInName(id: string): string {
+
+  return getSignIn(id)?.name ?? id;
 }
 
 /**

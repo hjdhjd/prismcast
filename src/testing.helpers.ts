@@ -26,9 +26,9 @@
  *   - narrowing.helpers.ts    firstOf, nthOf
  *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double, its frames'
  *                             document lifecycle among it), DocumentLifecycleEvent, loadedUrlsOf (the URL of every document load a page double received),
- *                             PageRequestOptions, makePageRequest (a request double for a page's request events), isDocumentReadinessRead (whether a page
- *                             function is the page wait's read of the document's readiness), registeredScript (the script a registration hands a page's
- *                             evaluateOnNewDocument)
+ *                             PageRequestOptions, makePageRequest (a request double for a page's request events), PageResponseOptions, makePageResponse (a
+ *                             response double for a page's response events, its body among it), isDocumentReadinessRead (whether a page function is the
+ *                             page wait's read of the document's readiness), registeredScript (the script a registration hands a page's evaluateOnNewDocument)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
  *   - process.helpers.ts      assertNoUnhandledRejections, expectAt, ChildProcessDouble, ChildProcessDoubleOptions, makeChildProcessDouble (a child process a
  *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
@@ -44,7 +44,7 @@ export type { CaptureBrowserDouble } from "./testing/browser.helpers.ts";
 export type { CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp } from "./testing/cdp.helpers.ts";
 export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
 export type { ChildProcessDouble, ChildProcessDoubleOptions } from "./testing/process.helpers.ts";
-export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOptions, PendingPageCall } from "./testing/page.helpers.ts";
+export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOptions, PageResponseOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
 export type { FrameChain, FrameChainLevel, FrameEvaluate } from "./testing/frameChain.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
@@ -62,7 +62,8 @@ export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { collectStreamStatuses } from "./testing/status.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
-export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, registeredScript } from "./testing/page.helpers.ts";
+export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, makePageResponse, registeredScript } from
+  "./testing/page.helpers.ts";
 export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";

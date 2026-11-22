@@ -4,25 +4,29 @@
  * is written to that source's own entry: never a key composed from the URL's domain, never a channel's original, whose :predefined key names no stored entry, and
  * never a source removed while the tune ran, because a selector with no URL could tune nothing. And a failed tune's sign-in guidance names the source by the label its
  * channel's list gives it, a custom source's its group's, and a key the list does not hold by the channel's own service, which a profile can set apart from the service
- * of the URL's domain, and it reads the domain of the source the attempt tuned, so an attempt is never told that a source it did not tune needs login.
+ * of the URL's domain, and it reads the domain of the source the attempt tuned, so an attempt is never told that a source it did not tune needs login. An
+ * establishment told to read a channel website's TV provider link hands that to its tune, whose failure there marks the site at its link, and reads the site's own
+ * network answers on the link from the tune's load until its initialization settles, a confirmed answer holding the link wall back.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup suites use: a stub browser hands back a page that navigates without complaint,
  * and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The tune reaches the real selectChannel, where the Fox provider's
  * category resolver and its guide walk are the members a row substitutes: the resolver answers with a call sign, which fires the write, and the walk fails, which
- * ends the tune there.
+ * ends the tune there. The link row substitutes the tile strategy's walk the same way, and its page answers the classification's reads.
  */
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { CreatePageWithCaptureDeps, StreamSetupOptions } from "./setup.ts";
 import { PREDEFINED_SUFFIX, getResolvedChannel } from "../config/services.ts";
 import type { PixelSize, ResolvedChannel } from "../types/index.ts";
 import { StreamSetupError, setupStream } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { flushHealthStateNow, loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
+import { flushHealthStateNow, getSignInState, loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { initializeUserProfiles, mutateProfiles } from "../config/userProfiles.ts";
+import { makeFakePage, makePageResponse } from "../testing.helpers.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
+import { LOG } from "../utils/index.ts";
 import { Readable } from "node:stream";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
@@ -33,6 +37,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerStreamController } from "./registry.helpers.ts";
+import { tileClickStrategy } from "../browser/tuning/tileClick.ts";
 
 // The capture surface every establishment is handed.
 const SURFACE: PixelSize = { height: 1080, width: 1920 };
@@ -50,17 +55,21 @@ interface TuneOutcome {
 // channels.json as a row reads it, with the channel records at the top level.
 type ChannelsFile = Record<string, { channelSelector?: string; url?: string } | undefined>;
 
+// What a stub page's evaluate answers, read by the page function it is handed.
+type StubEvaluate = (fn: { name: string }) => Promise<unknown>;
+
 /**
  * Builds a stub page that navigates without complaint and answers the handful of members the path to channel selection touches.
  * @param url - The URL the page reports.
+ * @param evaluate - What the page's evaluate answers; nothing, unless a row reads the page.
  * @returns A stub page.
  */
-function makeStubPage(url: string): Page {
+function makeStubPage(url: string, evaluate: StubEvaluate = async (): Promise<unknown> => undefined): Page {
 
   return {
 
     close: async (): Promise<void> => { /* Nothing was opened. */ },
-    evaluate: async (): Promise<unknown> => undefined,
+    evaluate,
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
     goto: async (): Promise<undefined> => undefined,
     isClosed: (): boolean => false,
@@ -75,9 +84,10 @@ function makeStubPage(url: string): Page {
 /**
  * Builds the browser-boundary collaborators, each answering with the least the path to channel selection needs.
  * @param url - The URL the stub page reports.
+ * @param evaluate - What the stub page's evaluate answers; nothing, unless a row reads the page.
  * @returns The collaborators.
  */
-function makeDeps(url: string): CreatePageWithCaptureDeps {
+function makeDeps(url: string, evaluate?: StubEvaluate): CreatePageWithCaptureDeps {
 
   return {
 
@@ -87,10 +97,10 @@ function makeDeps(url: string): CreatePageWithCaptureDeps {
         videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
     awaitCaptureVerdict: async (): Promise<null> => null,
     emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
-    getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage(url) } as unknown as Browser),
+    getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage(url, evaluate) } as unknown as Browser),
     installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
     installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
-    openSharedWindowTab: async (): Promise<Page> => makeStubPage(url),
+    openSharedWindowTab: async (): Promise<Page> => makeStubPage(url, evaluate),
     reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
     startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },
     syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
@@ -207,6 +217,40 @@ describe("setupStream - the source a tune reaches", () => {
 
     return JSON.parse(await readFile(path.join(dir, "channels.json"), "utf8")) as ChannelsFile;
   }
+
+  /**
+   * Answers the classification's reads of USA Network's live page, which the link rows tune: the page shows a TV provider link and nothing else the
+   * classification recognizes, so the sign-in reading's page function answers one shown control carrying the link's kind, the container collector and the
+   * embed-gate scanner find nothing, and every other read answers nothing.
+   * @param fn - The page function the page evaluates.
+   * @param fn.name - Its name, by which the read is answered.
+   * @returns The read's answer.
+   */
+  const answerLinkPage: StubEvaluate = async ({ name }) => {
+
+    switch(name) {
+
+      case "collectSignInContainers": {
+
+        return [];
+      }
+
+      case "readSignInPage": {
+
+        return { controls: [["providerOut"]], host: "www.usanetwork.com", loaded: true, marked: false, markedOut: false, path: "/live" };
+      }
+
+      case "scanForEmbedGate": {
+
+        return null;
+      }
+
+      default: {
+
+        return undefined;
+      }
+    }
+  };
 
   test("a resolved selector lands on the variant the tune reached, and on no key composed from the domain's service", async (t) => {
 
@@ -400,5 +444,149 @@ describe("setupStream - the source a tune reaches", () => {
     const sourceFlagged = await tuneToFailure(t, { channel: resolvedChannel("abc-mine"), channelName: "abc", sourceKey: "abc-mine" });
 
     assert.match(sourceFlagged.failure.userMessage, /^Fox One needs login\./, "and the attempt's own source needing login leads it with its guidance");
+  });
+
+  test("an establishment told to read the TV provider link marks the site at its link when its tune fails there, and one not told marks nothing", async (t) => {
+
+    /* The flag goes from setupStream through the establishment's options into playback initialization, whose failed selection classifies the page. The page
+     * shows a TV provider link and nothing else the classification recognizes, and the tile strategy is substituted to fail, so the tune ends at the
+     * diagnosis on USA Network's channel website, a site a builtin domain configuration names and no sign-in record holds.
+     */
+    const url = "https://www.usanetwork.com/live";
+    const site = { domain: "usanetwork.com", kind: "site" } as const;
+    const channel = { channelSelector: "usa", name: "Mine", profile: "multiChannelTiles", url } as ResolvedChannel;
+
+    t.mock.method(tileClickStrategy, "execute", async () => ({ reason: "The stub walks no tiles.", success: false }));
+    t.mock.method(LOG, "warn", () => { /* The tune's warnings are not under test here. */ });
+
+    /**
+     * Runs the channel's tune through setupStream to its failure, told to read the link or not.
+     * @param providerLinkWall - Whether setup is told to read the link.
+     */
+    const tuneOnce = async (providerLinkWall?: boolean): Promise<void> => {
+
+      using stream = registerStreamController("link-wall-case");
+
+      await assert.rejects(setupStream({ bitrateMode: "variable", channel, channelName: "mine", codecString: "avc1.64002A", numericStreamId: 9432,
+        probeIdentity: { key: "link-wall-case", stamp: "link-wall-stamp" }, providerLinkWall, settings: makeStreamSettings(), signal: stream.controller.signal,
+        startTime: 1700000000000, streamId: "link-wall-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ }, makeDeps(url, answerLinkPage)),
+      StreamSetupError, "the tune ends in a setup failure");
+    };
+
+    await tuneOnce();
+
+    assert.equal(getSignInState(site), null, "a tune not told to read the link marks nothing");
+
+    await tuneOnce(true);
+
+    assert.deepEqual(getSignInState(site), { providerLink: true, status: "needsLogin", timestamp: 1700000000000 }, "a tune told to read it marks the site at its link");
+  });
+
+  test("a tune told to read the link reads the site's answers from its load through its initialization, a confirmed one holding the link wall back, and no " +
+    "listener stands once the tune has failed, whichever way it failed, while a tune not told reads none", async (t) => {
+
+    /* The same failing tune as the row above, on a page whose load brings the site's answer: the channel's authorization under its TV provider, or its empty
+     * profile list, each in the shape Adobe's recorded answers take with every value invented. The answer arrives as the tune navigates, before the tile walk
+     * fails inside the playback initialization, so the classification there reads it.
+     */
+    const url = "https://www.usanetwork.com/live";
+    const site = { domain: "usanetwork.com", kind: "site" } as const;
+    const channel = { channelSelector: "usa", name: "Mine", profile: "multiChannelTiles", url } as ResolvedChannel;
+    const linked = makePageResponse({ body: JSON.stringify({ decisions: [{ authorized: true, mvpd: "CaseProvider" }] }), method: "POST",
+      url: "https://api.auth.adobe.com/api/v2/casemedia/decisions/authorize/CaseProvider" });
+    const unlinked = makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://api.auth.adobe.com/api/v2/casemedia/profiles" });
+
+    // The shared double whose response side the page of the tune in progress takes, how many response listeners stood as its tile walk ran, and each page
+    // function the page evaluated.
+    let responses = makeFakePage();
+    let duringWalk = -1;
+    let evaluated: string[] = [];
+
+    // How many response listeners stand on the page of the tune in progress, read from the shared double's listener record.
+    const responseListeners = (): number => responses.listeners.filter(({ event }) => event === "response").length;
+
+    const evaluate: StubEvaluate = async (fn) => {
+
+      evaluated.push(fn.name);
+
+      return answerLinkPage(fn);
+    };
+
+    /**
+     * Runs the channel's tune through setupStream to its failure on a page whose load brings the site's answer, told to read the link or not, its stream stopped
+     * as its capture is acquired when the row says so, which ends the tune at its navigation, before the initialization begins.
+     * @param answer - The site's answer the page's load brings.
+     * @param providerLinkWall - Whether setup is told to read the link.
+     * @param stopAtCapture - Whether the stream stops as its capture is acquired.
+     * @returns How many response listeners stand on the page once the tune has failed.
+     */
+    const tuneWith = async (answer: HTTPResponse, providerLinkWall?: boolean, stopAtCapture = false): Promise<number> => {
+
+      const shared = makeFakePage();
+
+      responses = shared;
+
+      const page = Object.assign(makeStubPage(url, evaluate), {
+
+        goto: async (): Promise<undefined> => {
+
+          shared.emit("response", answer);
+
+          return undefined;
+        },
+        off: shared.page.off.bind(shared.page),
+        on: shared.page.on.bind(shared.page)
+      });
+
+      using stream = registerStreamController("link-reading-case");
+
+      const deps = makeDeps(url, evaluate);
+      const acquire = deps.acquireCaptureStream;
+
+      duringWalk = -1;
+      evaluated = [];
+
+      await assert.rejects(setupStream({ bitrateMode: "variable", channel, channelName: "mine", codecString: "avc1.64002A", numericStreamId: 9433,
+        probeIdentity: { key: "link-reading-case", stamp: "link-reading-stamp" }, providerLinkWall, settings: makeStreamSettings(), signal: stream.controller.signal,
+        startTime: 1700000000000, streamId: "link-reading-case", surface: SURFACE, url }, (): void => { /* No circuit break here. */ }, {
+
+        ...deps,
+        acquireCaptureStream: async (...args: Parameters<typeof acquire>): Promise<CaptureStream> => {
+
+          if(stopAtCapture) {
+
+            stream.controller.abort(new Error("The row stopped the stream."));
+          }
+
+          return acquire(...args);
+        },
+        openSharedWindowTab: async (): Promise<Page> => page
+      }), "the tune ends in a failure");
+
+      return responseListeners();
+    };
+
+    t.mock.method(LOG, "warn", () => { /* The tune's warnings are not under test here. */ });
+    t.mock.method(tileClickStrategy, "execute", async () => {
+
+      duringWalk = responseListeners();
+
+      return { reason: "The stub walks no tiles.", success: false };
+    });
+
+    assert.equal(await tuneWith(linked, true), 0, "the confirmed tune's reading stopped once its initialization settled");
+    assert.equal(duringWalk, 1, "after reading through the tile walk inside it");
+    assert.equal(getSignInState(site), null, "the confirmed answer held the link wall back, marking nothing");
+    assert.ok(!evaluated.includes("readSignInPage"), "with no link read");
+
+    assert.equal(await tuneWith(linked), 0, "a tune not told to read the link leaves no reading behind");
+    assert.equal(duringWalk, 0, "and reads none during its walk");
+
+    assert.equal(await tuneWith(unlinked, true), 0, "the unlinked tune's reading stopped as well");
+    assert.deepEqual(getSignInState(site), { providerLink: true, status: "needsLogin", timestamp: 1700000000000 },
+      "and its empty profile list left the link wall to mark the site");
+
+    assert.equal(await tuneWith(linked, true, true), 0, "a tune stopped before its initialization began leaves no reading behind");
+    assert.equal(duringWalk, -1, "precondition: its tile walk never ran");
   });
 });

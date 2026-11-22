@@ -5,6 +5,7 @@
  * subject the mark is filed under, whether the source is on a channel website, and the provider whose validateTune decides whether the tune proves a login. A write
  * while the tune runs therefore moves none of them, which is what a pretune attempt after a delay and a save during a slow setup both depend on. A play on a
  * channel website records its played result and proves no login, so its subject takes no entry, while a subscription service's play still verifies its sign-in.
+ * Setup is told to read a failed tune's page for the site's TV provider link only for a source on a channel website whose subject is a site.
  *
  * The rows drive the real registration, segmenter attachment and success mark through initializeStream, with its collaborators substituted at their
  * InitializeStreamDeps port, so no Chrome is involved. The substituted setup records what it was handed, answers with a real capture session over a stream double,
@@ -461,5 +462,33 @@ describe("initializeStream - a tune's marks name the source validation chose", (
     assert.equal(handed[0]?.onDeliveredSize, undefined, "and its monitor is given no recorder");
     assert.deepEqual(getStream(handed[0]?.numericStreamId ?? 0)?.sourceAttempts, [], "and the stream records no source attempt");
     assert.equal(getSignInState({ domain: "example.test", kind: "site" }), null, "the site is not signed in");
+  });
+
+  test("setup is told to read the TV provider link for a source on a channel website whose subject is a site, and for no other tune", async () => {
+
+    /* CNN's own site is a channel website no sign-in record holds, Hulu's source is a provider's, a custom source on bare sling.com is a channel website whose
+     * subject is Sling's record, and an ad-hoc stream reads no source, so only the first tune's failure would read the site's link.
+     */
+    setChannelSources({ cnn: { first: ["cnn"] } });
+
+    assert.equal(await tune("cnn"), "cnn", "precondition: the tune reaches CNN's own site");
+
+    setChannelSources({ abc: { first: ["abc-hulu"] } });
+
+    assert.equal(await tune("abc"), "abc-hulu", "precondition: the tune reaches the Hulu source");
+
+    for(const unwind of unwinds.splice(0)) {
+
+      unwind();
+    }
+
+    deleteChannelStreamId("abc");
+    await seedSource("abc", "abc-mine", "https://sling.com/live");
+
+    assert.equal(await tune("abc"), "abc-mine", "precondition: the tune reaches the custom source on bare sling.com");
+    assert.notEqual(await initializeStream({ channelName: "play-source-key", clientAddress: null, url: "https://example.test/live" }, makeDeps()), null,
+      "precondition: the ad-hoc tune completes");
+    assert.deepEqual(handed.map(({ providerLinkWall }) => providerLinkWall), [ true, false, false, false ],
+      "the channel website's site source alone asks for the link");
   });
 });

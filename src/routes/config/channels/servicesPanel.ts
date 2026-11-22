@@ -3,21 +3,22 @@
  * servicesPanel.ts: The server's render of the ranked service list and of the Services tab that holds it.
  *
  * The server composes every row, and the page moves the row nodes and replaces them from a save's answer, so one control serves each surface that ranks services with no
- * client markup: one row per service, in the ranked list or in Other Services, where a stylesheet rule hides what only a ranked row shows. The login panel a channel's
- * row opens lives here as well, because it reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the
- * list's icons.
+ * client markup: one row per service, in the ranked list or in Other Services, where a stylesheet rule hides what only a ranked row shows. On the Services tab a row also
+ * carries its service's anchor and, for a service PrismCast can sign in on its own, its automatic login switch with the note saying what that switch lets PrismCast
+ * do, each out of sight in Other Services so a service unchecked keeps them for its return. The login panel a channel's row opens lives here as well, because it
+ * reads each source's login as the list reads each service's, and so does the link above the channel table, which draws the list's icons.
  */
-import type { ChannelListingEntry, Nullable, SignInSubject } from "../../../types/index.ts";
-import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
-  getSourceLabel, getSourceSignInSubject, getTuneWalk, isServiceAnchored, isUntrackedSource, listChannelSources,
-  resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
+import { CHANNEL_WEBSITE_TAG, countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder,
+  getSourceLabel, getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
+  offersAutomaticLogin, resolveSignInSubject, resolveSourceIcon } from "../../../config/services.ts";
+import type { ChannelListingEntry, Nullable, SignInSteps, SignInSubject } from "../../../types/index.ts";
+import { escapeHtml, serializeAttrs } from "../../../utils/index.ts";
 import { generateAnchorToggle, generateRowGrip, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/userChannels.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { ICON_GLOBE } from "../../icons.ts";
 import type { SourceEntry } from "../../../config/services.ts";
-import { escapeHtml } from "../../../utils/index.ts";
 import { getSignIn } from "../../../providers/index.ts";
 import { getSignInState } from "../../../config/health.ts";
 import { ownOrderLabel } from "../../root/scripts/ownOrderLabel.ts";
@@ -42,6 +43,108 @@ const SAVE_FIRST_LIST_LABEL = "Save My Order";
 const RANKING_HINT = "PrismCast orders each channel's sources by how reliably they have played, then by picture quality, and uses your order where they tie. A " +
   "channel can turn this on or off for itself in its editor. Anchor a service to keep it where this list puts it on every channel.";
 const RANKING_NEEDS_LIST_HINT = "Save your order to use automatic ranking.";
+
+// The labels of the automatic login switch: a service's that logs back in with the password Chrome saved, and Channel Website's and a TV Everywhere service's, which
+// sign in through a TV provider. linksThroughTvProvider places each, through automaticLoginLabel.
+const AUTOMATIC_LOGIN_LABEL = "Automatic login";
+const TV_EVERYWHERE_LOGIN_LABEL = "Automatic TV Everywhere login";
+
+// The name a screen reader gives a switch: its label and the service's name.
+const switchName = (label: string, name: string): string => label + " for " + name;
+
+// The note beside a switch that logs back in with the password Chrome saved: what the route does, then the terms box every such login page may show.
+const routeNote = (name: string): string => "When " + name + " logs you out, PrismCast logs back in with the password Chrome saved.";
+const TERMS_BOX_NOTE = "If the login page shows a box for agreeing to its terms, PrismCast ticks it.";
+
+// What each step a sign-in record declares adds to its note, a step whose entry is null adding no sentence. The notes stay short, so a popup's close and a choice of
+// the password beside other ways in, which automatic login still takes, go unsaid, and the type asks for an entry for every step kind, so a kind added later is
+// decided here.
+const STEP_NOTES: Readonly<Record<keyof SignInSteps, Nullable<(name: string) => string>>> = {
+
+  agree: (name) => "If " + name + " asks you to agree to its terms before you log in, PrismCast agrees.",
+  choice: null,
+  close: null,
+  remember: () => "It also ticks the box that keeps you signed in."
+};
+
+// The note beside a switch that signs in through a TV provider, naming who asks and the site that shows a terms prompt, and the sentence Channel Website's note adds,
+// since a channel website's need to sign in is found only by a tune that reaches it.
+const tvProviderNote = (asker: string, site: string): string => "When " + asker + " asks you to sign in with your TV provider, whether for the first time or " +
+  "after its link lapses, PrismCast does it for you through a service you are logged in to. It uses no password, and the only thing it types is your TV " +
+  "provider's name. If " + site + " shows a terms prompt, PrismCast agrees to it the way you would, and with YouTube TV it chooses your Google account when " +
+  "Google shows only one and continues past Google's request to share it with " + site + ".";
+const CHANNEL_WEBSITE_TUNE_NOTE = "PrismCast finds out only when a tune reaches the site, so that tune uses another source or fails, and PrismCast then " +
+  "tries to sign you in for the next one.";
+
+// The line under the switch of a sign-in record whose automatic login asks Chrome for its saved login, the same under each.
+const SAVED_LOGIN_RISK_NOTE = "While this is on, any page of a site whose login Chrome saved can ask Chrome for that login without a prompt. It may not start " +
+  "working until Chrome's next quiet restart.";
+
+/**
+ * Reads the label of a service's automatic login switch, in the form linksThroughTvProvider gives it, which the switch, its accessible name and the switch's route
+ * read.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @returns The label.
+ */
+export function automaticLoginLabel(tag: string): string {
+
+  return linksThroughTvProvider(tag) ? TV_EVERYWHERE_LOGIN_LABEL : AUTOMATIC_LOGIN_LABEL;
+}
+
+/**
+ * Composes the note beside a service's automatic login switch: Channel Website's from the TV provider note and the sentence on its tunes, a TV Everywhere
+ * service's from the TV provider note under its own name, and a service that logs back in with the password Chrome saved from the route's note, the terms box's
+ * and the sentence of each step its sign-in record declares, in STEP_NOTES' order.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @param name - The service's name, as its row shows it.
+ * @returns The note.
+ */
+function automaticLoginNote(tag: string, name: string): string {
+
+  if(tag === CHANNEL_WEBSITE_TAG) {
+
+    return tvProviderNote("a channel website", "the site") + " " + CHANNEL_WEBSITE_TUNE_NOTE;
+  }
+
+  if(linksThroughTvProvider(tag)) {
+
+    return tvProviderNote(name, name);
+  }
+
+  const steps = getSignIn(tag)?.steps ?? {};
+  const stepNotes = (Object.keys(STEP_NOTES) as (keyof SignInSteps)[]).flatMap((step) => {
+
+    const note = STEP_NOTES[step];
+
+    return ((steps[step] !== undefined) && note) ? [note(name)] : [];
+  });
+
+  return [ routeNote(name), TERMS_BOX_NOTE, ...stepNotes ].join(" ");
+}
+
+/**
+ * Renders a service's automatic login switch with its note, and with the risk line under a switch whose sign-in record asks Chrome for its saved login. The switch
+ * names the note and the risk line as its description, so a screen reader reads the words beside it with it.
+ * @param options - The switch's options.
+ * @param options.idPrefix - What the row's box's id starts with, which the note's and the risk line's ids start with as well.
+ * @param options.isOn - Whether the service's automatic login is on.
+ * @param options.name - The service's name, as its row shows it.
+ * @param options.tag - The service tag.
+ * @returns The switch's HTML.
+ */
+function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: string; isOn: boolean; name: string; tag: string }): string {
+
+  const label = automaticLoginLabel(tag);
+  const noteId = idPrefix + "-" + tag + "-login-note";
+  const riskId = idPrefix + "-" + tag + "-login-risk";
+  const asksChrome = getSignIn(tag)?.route === "askChrome";
+
+  return "<div class=\"service-login\"><label class=\"export-option-label\"><input" + serializeAttrs({ "aria-describedby": asksChrome ? (noteId + " " + riskId) : noteId,
+    "aria-label": switchName(label, name), checked: isOn, "class": "form-checkbox", "data-change-action": ACTIONS.saveAutomaticLogin, "data-label": label,
+    "data-service-control": "login", type: "checkbox" }) + ">" + escapeHtml(label) + "</label><span class=\"service-note\" id=\"" + escapeHtml(noteId) + "\">" +
+    escapeHtml(automaticLoginNote(tag, name)) + "</span>" + (asksChrome ? "<span class=\"service-note\" id=\"" + escapeHtml(riskId) + "\">" +
+    escapeHtml(SAVED_LOGIN_RISK_NOTE) + "</span>" : "") + "</div>";
+}
 
 /**
  * The channels holding one set of service tags: the visible ones for the leave notice, which recounts from them as boxes change, and the enabled ones for each row's
@@ -117,7 +220,7 @@ export function offeredServiceOrder(): string[] {
 
   const list = getServiceOrder();
 
-  return (list.length > 0) ? list : [ "direct", ...recordedLoginTags() ];
+  return (list.length > 0) ? list : [ CHANNEL_WEBSITE_TAG, ...recordedLoginTags() ];
 }
 
 /**
@@ -125,6 +228,7 @@ export function offeredServiceOrder(): string[] {
  * box still takes it off the list.
  * @param options - The row's options.
  * @param options.anchored - Whether the service is anchored, absent on a surface that offers no anchor.
+ * @param options.automaticLogin - Whether the service's automatic login is on, absent on a surface that offers no switch and for a service that has none.
  * @param options.channels - How many enabled channels hold a source on the service that is not switched off.
  * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
  * @param options.info - What the service list knows of the service, absent for a tag it does not know.
@@ -132,15 +236,15 @@ export function offeredServiceOrder(): string[] {
  * @param options.tag - The service tag.
  * @returns The row's HTML.
  */
-function renderServiceRow({ anchored, channels, idPrefix, info, rank, tag }: { anchored?: boolean; channels: number; idPrefix: string;
-  info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
+function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, rank, tag }: { anchored?: boolean; automaticLogin?: boolean; channels: number;
+  idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; rank?: number; tag: string;
 }): string {
 
   const channelCount = (channels === 0) ? "No channels" : String(channels) + ((channels === 1) ? " channel" : " channels");
   const name = info?.displayName ?? tag;
   const safeName = escapeHtml(name);
   const id = escapeHtml(idPrefix + "-" + tag);
-  const isDirect = tag === "direct";
+  const isDirect = tag === CHANNEL_WEBSITE_TAG;
   const ranked = rank !== undefined;
   const boxState = (ranked ? " checked" : "") + (isDirect ? " disabled" : "");
 
@@ -166,6 +270,10 @@ function renderServiceRow({ anchored, channels, idPrefix, info, rank, tag }: { a
 
     // A row out of the list holds its anchor too, where the stylesheet hides it, so a service unchecked keeps its stored anchor for its return.
     ...((anchored === undefined) ? [] : [generateAnchorToggle({ action: ACTIONS.saveServiceAnchor, anchored, attributes: { "data-service-control": "anchor" }, name })]),
+
+    // The switch comes last, so with the row wrapping it and its note take a line of their own below the row's name while the row's first line keeps its controls,
+    // and the focus meets the controls in the order the eye does. A row out of the list holds its switch too, where the stylesheet hides it, as it holds its anchor.
+    ...((automaticLogin === undefined) ? [] : [renderAutomaticLoginSwitch({ idPrefix, isOn: automaticLogin, name, tag })]),
     "</li>"
   ].join("");
 }
@@ -173,16 +281,20 @@ function renderServiceRow({ anchored, channels, idPrefix, info, rank, tag }: { a
 /**
  * Renders the ranked service list: a row per service, the listed ones in `ol.service-list-ranked` in their rank and every other service in `.service-list-other` in name
  * order. Channel Website always ranks, because a list leaving it out still tunes it, so a list that leaves it out shows it first. A surface that anchors services
- * passes how each reads, and each row then carries its anchor toggle, so a surface that only ranks the list carries none.
+ * passes how each reads, and each row then carries its anchor toggle, so a surface that only ranks the list carries none. A surface that offers the automatic login
+ * switches passes how each reads, and each row of a service that has a switch then carries it.
  * @param options - The list's options.
  * @param options.idPrefix - What each box's id starts with.
  * @param options.isAnchored - Reads whether a service is anchored, absent on a surface that offers no anchor.
+ * @param options.isAutomaticLoginSwitchOn - Reads whether a service's automatic login switch is saved on, the stored setting the switch draws whatever the
+ *   service list holds, absent on a surface that offers no switch.
  * @param options.listing - The channel listing each row's channel count reads, which a caller already holding one passes.
  * @param options.order - The service tags to rank.
  * @returns The list's HTML.
  */
-export function generateServiceList({ idPrefix, isAnchored, listing = getChannelListing(), order }: { readonly idPrefix: string;
-  readonly isAnchored?: (tag: string) => boolean; readonly listing?: readonly ChannelListingEntry[]; readonly order: readonly string[];
+export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwitchOn, listing = getChannelListing(), order }: { readonly idPrefix: string;
+  readonly isAnchored?: (tag: string) => boolean; readonly isAutomaticLoginSwitchOn?: (tag: string) => boolean; readonly listing?: readonly ChannelListingEntry[];
+  readonly order: readonly string[];
 }): string {
 
   const channels = new Map<string, number>();
@@ -196,9 +308,10 @@ export function generateServiceList({ idPrefix, isAnchored, listing = getChannel
   }
 
   const infoByTag = getServiceMeta();
-  const ranked = order.includes("direct") ? order : [ "direct", ...order ];
-  const row = (tag: string, rank?: number): string => renderServiceRow({ anchored: isAnchored?.(tag), channels: channels.get(tag) ?? 0, idPrefix,
-    info: infoByTag.get(tag), rank, tag });
+  const ranked = order.includes(CHANNEL_WEBSITE_TAG) ? order : [ CHANNEL_WEBSITE_TAG, ...order ];
+  const row = (tag: string, rank?: number): string => renderServiceRow({ anchored: isAnchored?.(tag),
+    automaticLogin: offersAutomaticLogin(tag) ? isAutomaticLoginSwitchOn?.(tag) : undefined, channels: channels.get(tag) ?? 0, idPrefix, info: infoByTag.get(tag),
+    rank, tag });
   const rows = ranked.map((tag, index) => row(tag, index + 1));
   const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map(({ tag }) => row(tag));
 
@@ -314,7 +427,7 @@ export function generateServicesLink(): string {
   const infoByTag = getServiceMeta();
   const icons = getServiceOrder().slice(0, LINK_ICON_COUNT).map((tag) => {
 
-    if(tag === "direct") {
+    if(tag === CHANNEL_WEBSITE_TAG) {
 
       return "<span class=\"provider-generic-icon\" title=\"Channel Website\">" + ICON_GLOBE + "</span>";
     }
@@ -473,8 +586,10 @@ export function generateUpgradePromptModal(): string {
 /**
  * Renders the Services tab: the heading and intro, the list, and a side column holding the automatic-ranking switch, the count of channels with their own order and
  * the examples. With no list saved the tab opens as the upgrade prompt does, saying so and offering a Save My Order button, and it saves nothing until that is
- * pressed, so the switch is disabled and no row carries an anchor until then. The answer's panel has the list, so from there each change saves once the list settles,
- * and each anchor as it is pressed. The panel carries the list the server holds, which seeds the page's record of it.
+ * pressed, so the automatic-ranking switch is disabled and no row carries an anchor until then. The answer's panel has the list, so from there each change saves
+ * once the list settles, and each anchor as it is pressed. Each service's automatic login switch saves as it is pressed whether or not a list is saved, and draws
+ * as saved, so a service off a saved list keeps its saved switch, which acts again once the service is enabled. The panel carries the list the server holds,
+ * which seeds the page's record of it.
  * @returns The panel's HTML.
  */
 export function generateServicesPanel(): string {
@@ -497,8 +612,9 @@ export function generateServicesPanel(): string {
       "<p class=\"service-list-hint\">" + NOT_CHOSEN_LIST_NOTE + "</p>"
     ] : []),
 
-    // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes.
-    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), listing, order }),
+    // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes. The
+    // tab alone carries the automatic login switches too, whether or not a list is saved, and a refused switch puts back its boxes alone while none is.
+    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn, listing, order }),
     ...(notSaved ? [
       generateLeaveNotice({ listing, order }),
       "<button type=\"button\" class=\"btn btn-primary services-save\" data-click-action=\"" + ACTIONS.saveServiceOrder + "\">" + SAVE_FIRST_LIST_LABEL + "</button>"

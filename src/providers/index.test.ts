@@ -11,8 +11,10 @@
  * refused at import. The builtin site table is held to the bare sling.com row as the one declaring a sign-in, Sling's, with a row declaring an id no record
  * holds refused at import. The coordinator's lookup by a record's id is held to answer the module naming that record, and nothing for a row's id or an id no
  * record holds. With every provider module registered, the startup validation of the builtin profiles, the site rows and the catalog channels is held to pass.
+ * The TV provider table is held to its literal, each id naming a record, its ids in the order their services' display names sort, and an id no record holds or
+ * one it lists twice refused at import.
  */
-import { DOMAIN_CONFIG, SIGN_INS, getSignIn, getSignInForDomain } from "./index.ts";
+import { DOMAIN_CONFIG, SIGN_INS, TV_PROVIDERS, getSignIn, getSignInForDomain } from "./index.ts";
 import { describe, test } from "node:test";
 import { getDomainConfig, validateProfiles } from "../config/profiles.ts";
 import { getProviderBySlug, getProviderForSignIn, getProviderSlugs } from "../browser/channelSelection.ts";
@@ -70,7 +72,7 @@ const FOLDER_RECORDS: readonly SignIn[] = [
   { domain: "verizon.com", id: "fios", name: "Fios TV",
     renewal: { holdMs: 30000, leadMs: 240000, readExpiry: readFiosSessionExpiry, url: "https://tv.verizon.com/watch/home/" },
     startPage: "https://tv.verizon.com/watch/home/", wall: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] } },
-  { domain: "fox.com", id: "foxone", name: "Fox One", startPage: "https://www.fox.com", wall: { selectors: ["#email-input"] } },
+  { domain: "fox.com", id: "foxone", name: "Fox One", startPage: "https://www.fox.com", tvProviderLink: "TV Provider", wall: { selectors: ["#email-input"] } },
   { domain: "hbomax.com", id: "hbomax", name: "HBO Max", route: "chromeFill", startPage: "https://play.hbomax.com/channels",
     steps: { agree: "#modal-test-id-consent-modal button" }, wall: { selectors: ["a[href^=\"https://auth.hbomax.com/login\"]"] } },
   { domain: "hulu.com", id: "hulu", name: "Hulu", route: "askChrome", startPage: "https://www.hulu.com/hub/home",
@@ -220,6 +222,66 @@ describe("the sign-in registry", () => {
       "precondition: the registry imports in the child with Sling's site rows answered by the hook, the row declaring Sling's record");
     assert.ok((await importRegistryWith("/providers/sling/sites.ts", declaring("no-such-sign-in"))).includes("The site row for sling.com declares the sign-in " +
       "no-such-sign-in, which no record holds."), "a row declaring an id no record holds is refused at import, naming the row and the id");
+  });
+});
+
+describe("the TV provider table", () => {
+
+  test("lists each TV provider as the table declares it, every id naming a record the registry lists", () => {
+
+    assert.deepEqual(TV_PROVIDERS, [
+      { id: "cox", names: ["Cox"] },
+      { id: "directv", names: ["DIRECTV"] },
+      { id: "fios", names: [ "Fios", "Verizon" ] },
+      { id: "hulu", names: ["Hulu"] },
+      { id: "sling", names: ["Sling TV"] },
+      { id: "spectrum", names: [ "Spectrum", "Charter Spectrum" ] },
+      { id: "xfinity", names: ["Xfinity"] },
+      { id: "yttv", loginHosts: ["accounts.google.com"], names: ["YouTube TV"] }
+    ], "every row equals its literal");
+
+    for(const { id } of TV_PROVIDERS) {
+
+      assert.ok(getSignIn(id), "a record holds the id " + id);
+    }
+  });
+
+  test("runs its ids in the order their services' display names sort, the order Your Services shows them in with no list saved", () => {
+
+    // A service's display name is the first site row carrying its tag that names a service, the rule the service list reads it by.
+    const displayNames = new Map<string, string>();
+
+    for(const { service, serviceTag } of Object.values(DOMAIN_CONFIG)) {
+
+      if((serviceTag !== undefined) && (service !== undefined) && !displayNames.has(serviceTag)) {
+
+        displayNames.set(serviceTag, service);
+      }
+    }
+
+    const names = TV_PROVIDERS.map(({ id }) => {
+
+      const name = displayNames.get(id);
+
+      assert.ok(name, "a site row names the service of " + id);
+
+      return name;
+    });
+
+    assert.deepEqual(names, names.toSorted((left, right) => left.localeCompare(right)), "the display names in the table's order sort as the service list sorts them");
+  });
+
+  test("refuses at import an id no record holds and an id it lists twice, naming the id", async () => {
+
+    const table = (ids: readonly string[]): string => "export const TV_PROVIDERS = [ " + ids.map((id) => "{ id: " + JSON.stringify(id) + ", names: [\"Stub\"] }")
+      .join(", ") + " ];";
+
+    assert.equal(await importRegistryWith("/providers/tvProviders.ts", table(["hulu"])), "imported",
+      "precondition: the registry imports in the child with the TV provider table answered by the hook");
+    assert.ok((await importRegistryWith("/providers/tvProviders.ts", table(["no-such-sign-in"]))).includes("The TV provider table lists the sign-in " +
+      "no-such-sign-in, which no record holds."), "an id no record holds is refused at import, naming the id");
+    assert.ok((await importRegistryWith("/providers/tvProviders.ts", table([ "hulu", "hulu" ]))).includes("The TV provider table lists the sign-in hulu twice."),
+      "and an id listed twice is refused at import, naming the id");
   });
 });
 

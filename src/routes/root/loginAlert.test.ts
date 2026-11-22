@@ -1,23 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service
- * list: who it names, a provider's service, a sign-in row's and a site, by which name, with which domain and icon URL, and in what order, and the stop an
- * automatic login attempt's record ends in, carried while the service's automatic login is on, beside a flag and on a sign-in whose flag a dismissal cleared,
- * and the too-slow line, at and past its count of slow tries in a row and through a try begun there, and gone at a dismissal or with the setting off.
- * renderLoginAlert is read for the view's strings: the badge's words, the service display span and the escaping of each name, each line's words for a login,
- * an ask and a stop, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are read through the status stream: one emit
- * per change, a seeded install that sends nothing the page already shows, a health event refreshing the alert, and the unsubscribe ending that.
+ * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service list:
+ * who it names, a provider's service, a sign-in row's and a site, by which name, with which domain and icon URL, and in what order, and the stop an automatic login
+ * attempt's record ends in, carried while the service's automatic login is on, beside a flag and on a sign-in whose flag a dismissal cleared, and the too-slow line, at
+ * and past its count of slow tries in a row and through a try begun there, and gone at a dismissal or with the setting off, and the stop a TV Everywhere login ended in,
+ * a site's and Fox One's, carried while the switch that login reads is on, a site's only while its mark records a TV provider link and its row keeping its Dismiss
+ * through it, and the link a line carries to the automatic login switch its subject could use while that switch is off, in the form the switch takes, on the lines alone
+ * and never on a line carrying an ask, gone the moment a switch turned through its writer turns on.
+ * renderLoginAlert is read for the view's strings: the badge's words, the service display span and the escaping of each name, each line's words for a login, an ask and a
+ * stop, and the buttons each line and menu row carries.
+ * refreshLoginAlert and installLoginAlertBridge are read through the status stream: one emit per change, a seeded install that sends nothing the page already
+ * shows, a health event refreshing the alert, and the unsubscribe ending that.
  * renderLoginCheck is read for each state's text, kind and state, and for naming a service as the alert does, and reportLoginCheck through the status stream,
  * one loginCheck event per report. collectLoginChecks is read for the checks in progress the reports keep: a checking report listing its service and a
  * verdict removing it, one entry per service, the order the checks started, the names read at the collect, and none during a graceful shutdown.
  */
 import { DOMAIN_CONFIG, getSignIn } from "../../providers/index.ts";
-import { LOGIN_ATTEMPT_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, markSignInNeedsLogin, markSignInVerified,
-  recordLoginAttempt } from "../../config/health.ts";
+import { LOGIN_ATTEMPT_STOPS, TV_EVERYWHERE_LOGIN_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, endTvEverywhereLogin,
+  getLinkEntry, markSignInNeedsLogin, markSignInVerified, recordLoginAttempt, recordTvEverywhereLoginStart, subscribeToHealth } from "../../config/health.ts";
+import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { SignIn, SignInSubject } from "../../types/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { buildServiceGroups, getAllServiceTags, setServiceOrder } from "../../config/services.ts";
+import { buildServiceGroups, getAllServiceTags, mutateAutomaticLoginService, setAutomaticLoginListObserver, setServiceOrder } from "../../config/services.ts";
 import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck,
   reportLoginCheck } from "./loginAlert.ts";
 import { defaultAutomaticLoginDeps, noteAutomaticLoginCheck, requestAutomaticLogin, setAutomaticLoginStopObserver,
@@ -29,7 +34,6 @@ import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../config/index.ts";
 import { LOG } from "../../utils/index.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
-import type { LoginAttemptStop } from "../../config/health.ts";
 import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
 import type { StatusEventType } from "../../streaming/statusEmitter.ts";
 import assert from "node:assert/strict";
@@ -157,7 +161,8 @@ describe("collectLoginAlerts", () => {
     markSignInNeedsLogin(HULU);
     setServiceOrder(["hulu"]);
 
-    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "only the enabled service is named");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", setUpTag: "hulu", tag: "hulu" }],
+      "only the enabled service is named");
   });
 
   test("carries the domain and icon URL the service list gives the service, the ones the Services link draws from, rather than its login domain", () => {
@@ -293,7 +298,7 @@ describe("collectLoginAlerts", () => {
     markSignInNeedsLogin(DISNEY);
 
     assert.equal(chip?.iconUrl, DOMAIN_CONFIG["disneyplus.com"]?.iconUrl, "precondition: the service list draws Disney+ by its site row's icon");
-    assert.deepEqual(collectLoginAlerts(), [{ domain: chip?.domain, iconUrl: chip?.iconUrl, name: "Disney+", tag: "disneyplus" }],
+    assert.deepEqual(collectLoginAlerts(), [{ domain: chip?.domain, iconUrl: chip?.iconUrl, name: "Disney+", setUpTag: "disneyplus", tag: "disneyplus" }],
       "the row is named as a service, keyed by its record's id, with its site row's icon");
 
     setServiceOrder(["hulu"]);
@@ -303,7 +308,7 @@ describe("collectLoginAlerts", () => {
 
   test("carries the ask of a needs-login entry raised by a page asking for something besides a login", () => {
 
-    markSignInNeedsLogin(FOX, "zipCode");
+    markSignInNeedsLogin(FOX, { ask: "zipCode" });
 
     assert.deepEqual(collectLoginAlerts().map((entry) => ({ ask: entry.ask, name: entry.name, tag: ("tag" in entry) ? entry.tag : null })),
       [{ ask: "zipCode", name: "Fox One", tag: "foxone" }]);
@@ -311,7 +316,7 @@ describe("collectLoginAlerts", () => {
 
   test("carries the ask of a site's needs-login entry as it carries a provider's", () => {
 
-    markSignInNeedsLogin(SITE, "zipCode");
+    markSignInNeedsLogin(SITE, { ask: "zipCode" });
 
     assert.deepEqual(collectLoginAlerts(), [{ ask: "zipCode", domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }]);
   });
@@ -515,7 +520,7 @@ describe("installLoginAlertBridge", () => {
 
     try {
 
-      const views = statusEmits(() => { markSignInNeedsLogin(FOX, "zipCode"); });
+      const views = statusEmits(() => { markSignInNeedsLogin(FOX, { ask: "zipCode" }); });
 
       assert.equal(views.length, 1, "one emit for the ask");
       assert.ok((views[0] as LoginAlertView).lines.includes("needs you to finish logging in."), "carrying the unfinished login's words");
@@ -597,12 +602,15 @@ describe("an automatic login's stop", () => {
 
     CONFIG.channels.automaticLoginServices = [];
 
-    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "the entry carries no stop");
-    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "and the line says a login's words");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", setUpTag: "hulu", tag: "hulu" }],
+      "the entry carries no stop");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Set up automatic loginLog inDismiss",
+      "and the line says a login's words");
 
     CONFIG.channels.automaticLoginServices = ["cox"];
 
-    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Log inDismiss", "another service's automatic login shows none");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Set up automatic loginLog inDismiss",
+      "another service's automatic login shows none");
   });
 
   test("an unfinished record, and no record at all, show a login's words while the service's automatic login is on", async () => {
@@ -713,7 +721,7 @@ describe("an automatic login's stop", () => {
 
     // The ask's words take the seeded line's place, so the dismissal that clears the ask with its flag is the one change the refresh sends.
     CONFIG.channels.automaticLoginServices = ["hulu"];
-    markSignInNeedsLogin(HULU, "oneTimeCode");
+    markSignInNeedsLogin(HULU, { ask: "oneTimeCode" });
     await stopAttempt(HULU_SIGN_IN, "needsPerson");
 
     const unsubscribe = installLoginAlertBridge();
@@ -809,6 +817,238 @@ describe("an automatic login's stop", () => {
 
     assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
       "and its flag's row carries no stop");
+  });
+});
+
+/* The stop of a TV Everywhere login: a subject's link entry ends in a stop, a site's or Fox One's record's, and the running list of services whose automatic login is on,
+ * which the suite's teardown empties, says whether the line shows it by the switch that login reads: direct, Channel Website's, for a site, and the record's
+ * own id for a sign-in record. Each row reads the line's text with its tags stripped, so the words are read byte for byte as a person reads them.
+ */
+describe("a TV Everywhere login's stop", () => {
+
+  // The reason a line gives for each stop, after the words saying PrismCast couldn't finish linking the subject to your TV provider automatically.
+  const TV_EVERYWHERE_LOGIN_REASONS: Readonly<Record<TvEverywhereLoginStop, string>> = {
+
+    needsPerson: "Its page asked for something PrismCast can't complete on its own.",
+    noAnswer: "It ran out of time before the link was confirmed.",
+    noService: "None of the services you are logged in to could link it.",
+    unrecognized: "Its page showed something PrismCast didn't recognize."
+  };
+
+  /**
+   * Composes the words a line says after a subject's name for a stopped TV Everywhere login.
+   * @param name - The subject's name.
+   * @param stop - The stop the TV Everywhere login ended in.
+   * @returns The words.
+   */
+  function linkWords(name: string, stop: TvEverywhereLoginStop): string {
+
+    return " needs you to log in. PrismCast couldn't finish linking " + name + " to your TV provider automatically. " + TV_EVERYWHERE_LOGIN_REASONS[stop];
+  }
+
+  test("each stop shows in its own words on a site's line and on Fox One's, each only while the switch its TV Everywhere login reads is on", () => {
+
+    // The site is marked at its TV provider link, as a TV Everywhere login's own mark is raised, and Fox One by its record's wall.
+    markSignInNeedsLogin(SITE, { providerLink: true });
+    markSignInNeedsLogin(FOX);
+
+    for(const stop of TV_EVERYWHERE_LOGIN_STOPS) {
+
+      assert.equal(endTvEverywhereLogin(SITE, stop), true, "precondition: the site's TV Everywhere login ended in the " + stop + " stop");
+      assert.equal(endTvEverywhereLogin(FOX, stop), true, "precondition: Fox One's TV Everywhere login ended in the " + stop + " stop");
+
+      CONFIG.channels.automaticLoginServices = [];
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Fox One needs you to log in.Set up automatic TV Everywhere loginLog inDismissUSA Network " +
+        "needs you to log in.Log inDismiss", "with Channel Website's and Fox One's switches off, each line says a login's words and keeps its Dismiss");
+
+      CONFIG.channels.automaticLoginServices = ["direct"];
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Fox One needs you to log in.Set up automatic TV Everywhere loginLog inDismissUSA Network" +
+        linkWords("USA Network", stop) + "Log inDismiss", "Channel Website's switch shows the site's " + stop + " stop alone, the site's row keeping its Dismiss");
+
+      CONFIG.channels.automaticLoginServices = ["foxone"];
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Fox One" + linkWords("Fox One", stop) + "Log inUSA Network needs you to log in.Log inDismiss",
+        "Fox One's own switch shows its " + stop + " stop alone, its row offering Log in alone");
+
+      CONFIG.channels.automaticLoginServices = [ "direct", "foxone" ];
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => ({ tvEverywhereLoginStop: entry.tvEverywhereLoginStop,
+        ...(("tag" in entry) ? { tag: entry.tag } : { domain: entry.domain }) })), [ { tag: "foxone", tvEverywhereLoginStop: stop },
+        { domain: SITE_DOMAIN, tvEverywhereLoginStop: stop } ], "with each switch on, each entry carries its own " + stop + " stop");
+    }
+  });
+
+  test("a site's row keeps its Dismiss beside a stop, and a dismissal clears its flag and leaves the stop, which the site's next mark shows again", () => {
+
+    CONFIG.channels.automaticLoginServices = ["direct"];
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.equal(endTvEverywhereLogin(SITE, "noService"), true, "precondition: the site's TV Everywhere login stopped");
+
+    const { lines, menu } = renderLoginAlert(collectLoginAlerts());
+
+    assert.equal(textOf(lines), "USA Network" + linkWords("USA Network", "noService") + "Log inDismiss", "precondition: the line shows the stop");
+
+    for(const html of [ lines, menu ]) {
+
+      assert.deepEqual(buttonsOf(html).map(({ attrs, label }) => [ label, attrs.includes("data-domain=\"" + SITE_DOMAIN + "\"") ]), [ [ "Log in", false ],
+        [ "Dismiss", true ] ], "the line and the menu row keep the Dismiss carrying the site's domain");
+    }
+
+    clearSignInNeedsLogin(SITE);
+
+    assert.deepEqual(collectLoginAlerts(), [], "the dismissal took the row with the flag");
+    assert.equal(getLinkEntry(SITE)?.end, "noService", "and left the stop standing");
+
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network" + linkWords("USA Network", "noService") + "Log inDismiss",
+      "the site's next mark shows the stop's words again");
+  });
+
+  test("a site's line shows its stop only while its mark records a TV provider link, a mark at its own sign-in over the stop reading a login's words",
+    () => {
+
+      CONFIG.channels.automaticLoginServices = ["direct"];
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), true, "precondition: the site's TV Everywhere login stopped");
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network" + linkWords("USA Network", "unrecognized") + "Log inDismiss",
+        "marked at its TV provider link, the line shows the stop's words");
+
+      // A mark at the site's own account's sign-in writes its state whole, with no TV provider link kind, while the stop stands in its link entry.
+      markSignInNeedsLogin(SITE);
+
+      const entries = collectLoginAlerts();
+      const { lines } = renderLoginAlert(entries);
+
+      assert.equal(getLinkEntry(SITE)?.end, "unrecognized", "precondition: the stop still stands");
+      assert.deepEqual(entries.map((entry) => "tvEverywhereLoginStop" in entry), [false], "the site's entry carries no stop");
+      assert.equal(textOf(lines), "USA Network needs you to log in.Log inDismiss", "and its line says a login's words");
+      assert.deepEqual(buttonsOf(lines).map(({ label }) => label), [ "Log in", "Dismiss" ], "with its Log in and Dismiss");
+
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network" + linkWords("USA Network", "unrecognized") + "Log inDismiss",
+        "marked at its TV provider link again, the line shows the stop's words again");
+    });
+
+  test("an unfinished end is no stop: a site's line says a login's words and Fox One holding it and no state is not named", async () => {
+
+    CONFIG.channels.automaticLoginServices = [ "direct", "foxone" ];
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.equal(await recordTvEverywhereLoginStart(SITE), true, "precondition: the site's TV Everywhere login start landed");
+    assert.equal(await recordTvEverywhereLoginStart(FOX), true, "precondition: Fox One's TV Everywhere login start landed");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: SITE_DOMAIN, iconUrl: DOMAIN_CONFIG[SITE_DOMAIN]?.iconUrl, name: "USA Network" }],
+      "the site's entry carries no stop, and Fox One is not named");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network needs you to log in.Log inDismiss", "and the line says a login's words");
+  });
+
+  test("a site holding a stop and no state is never named, alone or beside another service's row", () => {
+
+    CONFIG.channels.automaticLoginServices = ["direct"];
+
+    assert.equal(endTvEverywhereLogin(SITE, "unrecognized"), true, "precondition: the site's TV Everywhere login stopped");
+    assert.deepEqual(collectLoginAlerts(), [], "the stop alone holds no site's row");
+
+    // A flagged service has the collect walk its subjects, so the site's absence is the walk's own and not the early answer for an alert naming nothing.
+    markSignInNeedsLogin(FIOS);
+
+    assert.deepEqual(collectLoginAlerts().map(({ name }) => name), ["Fios TV"], "and the walk names the flagged service alone");
+  });
+
+  test("Fox One holding a TV Everywhere login stop and no state is named while its switch is on, offering Log in alone, and not with its switch or service off", () => {
+
+    assert.equal(endTvEverywhereLogin(FOX, "unrecognized"), true, "precondition: Fox One's TV Everywhere login stopped");
+    assert.deepEqual(collectLoginAlerts(), [], "with its switch off the stop holds no row");
+
+    CONFIG.channels.automaticLoginServices = ["direct"];
+
+    assert.deepEqual(collectLoginAlerts(), [], "nor with Channel Website's switch alone on");
+
+    CONFIG.channels.automaticLoginServices = ["foxone"];
+
+    const entries = collectLoginAlerts();
+    const { lines, menu } = renderLoginAlert(entries);
+
+    assert.deepEqual(entries.map((entry) => ({ tag: ("tag" in entry) ? entry.tag : null, tvEverywhereLoginStop: entry.tvEverywhereLoginStop })),
+      [{ tag: "foxone", tvEverywhereLoginStop: "unrecognized" }], "the record holding no state is named for its stop");
+    assert.equal(textOf(lines), "Fox One" + linkWords("Fox One", "unrecognized") + "Log in", "the line says the stop's words");
+
+    for(const html of [ lines, menu ]) {
+
+      assert.deepEqual(buttonsOf(html).map(({ attrs, label }) => [ label, attrs.includes("data-service=\"foxone\"") ]), [[ "Log in", true ]],
+        "the line and the menu row offer Log in alone, carrying the record's tag");
+    }
+
+    setServiceOrder(["hulu"]);
+
+    assert.deepEqual(collectLoginAlerts(), [], "with Fox One off the running list, it holds no row");
+  });
+
+  test("Fox One's TV Everywhere login that ran out of time shows its own words on Fox One's row, offering Log in alone with its flag standing and with none", () => {
+
+    CONFIG.channels.automaticLoginServices = ["foxone"];
+    markSignInNeedsLogin(FOX);
+
+    assert.equal(endTvEverywhereLogin(FOX, "noAnswer"), true, "precondition: Fox One's TV Everywhere login ran out of time");
+
+    for(const state of [ "with its flag standing", "with no state" ]) {
+
+      const { lines, menu } = renderLoginAlert(collectLoginAlerts());
+
+      assert.equal(textOf(lines), "Fox One needs you to log in. PrismCast couldn't finish linking Fox One to your TV provider automatically. It ran out of time " +
+        "before the link was confirmed.Log in", state + ", the line gives the stop's reason");
+      assert.deepEqual([ lines, menu ].map((html) => buttonsOf(html).map(({ label }) => label)), [ ["Log in"], ["Log in"] ],
+        state + ", the line and the menu row offer Log in alone");
+
+      clearSignInNeedsLogin(FOX);
+    }
+  });
+
+  test("a record's automatic login stop shows ahead of its TV Everywhere login's, which shows once the attempt's record lifts", async () => {
+
+    // Hulu's record holds an automatic login stop and a TV Everywhere login stop here so one collect reads them side by side, each written through the
+    // store's own writers.
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    markSignInNeedsLogin(HULU);
+
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the attempt's record landed");
+    assert.equal(endLoginAttempt(HULU_SIGN_IN, "unrecognized"), true, "precondition: the attempt stopped");
+    assert.equal(endTvEverywhereLogin(HULU, "noService"), true, "precondition: the TV Everywhere login stopped");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in. PrismCast couldn't finish logging in to Hulu automatically. Its " +
+      "login page showed something PrismCast didn't recognize.Log in", "the automatic login's stop shows first");
+
+    clearLoginAttempt(HULU_SIGN_IN);
+
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + linkWords("Hulu", "noService") + "Log in",
+      "and the TV Everywhere login's once that record lifts");
+    // The render alone, with an automatic login stop and a TV Everywhere login stop on one entry.
+    const { lines } = renderLoginAlert([{ name: "Fox One", stop: "needsPerson", tag: "foxone", tvEverywhereLoginStop: "noService" }]);
+
+    assert.equal(textOf(lines), "Fox One needs you to log in. PrismCast couldn't finish logging in to Fox One automatically. Its login page asked for something " +
+      "PrismCast can't complete on its own.Log in", "the render reads the automatic login's stop first");
+  });
+
+  test("an ask's words take the line's place ahead of a TV Everywhere login's stop, Fox One's ZIP code row offering Log in alone", () => {
+
+    CONFIG.channels.automaticLoginServices = ["foxone"];
+    markSignInNeedsLogin(FOX, { ask: "zipCode" });
+
+    assert.equal(endTvEverywhereLogin(FOX, "needsPerson"), true, "precondition: the TV Everywhere login stopped at the ZIP code page");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Fox One needs you to finish logging in. Its page is asking for something PrismCast can't " +
+      "complete on its own.Log in");
+  });
+
+  test("escapes the subject's name the TV Everywhere login stop's words carry", () => {
+
+    const { lines } = renderLoginAlert([{ domain: "site.example.test", name: "A&B <Site>", tvEverywhereLoginStop: "noService" }]);
+
+    assert.ok(lines.includes("couldn't finish linking A&amp;B &lt;Site&gt; to your TV provider automatically."), "the words carry the escaped name");
+    assert.ok(!lines.includes("<Site>"), "and never the raw one");
   });
 });
 
@@ -909,8 +1149,10 @@ describe("the too-slow line", () => {
 
     CONFIG.channels.automaticLoginServices = [];
 
-    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "the entry carries no mark");
-    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + LOGIN_WORDS + "Log inDismiss", "and the line says a login's words");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", setUpTag: "hulu", tag: "hulu" }],
+      "the entry carries no mark");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu" + LOGIN_WORDS + "Set up automatic loginLog inDismiss",
+      "and the line says a login's words");
   });
 
   test("a try begun at the count keeps the line while its own record stands plain and unfinished, and its end takes the line away", async (t) => {
@@ -956,6 +1198,314 @@ describe("the too-slow line", () => {
   });
 });
 
+/* The link to a switch: a line whose subject could use an automatic login switch that is off links to that switch's row on the Services tab, a route record's
+ * in the service form and Fox One's and a site's in the TV Everywhere form. The running list of services whose automatic login is on, which the suite's teardown
+ * empties, is set directly where a row reads one state, and through the switch's own writer with the alert's refresh as its observer, as the composition root
+ * wires it, where a row reads what a switch's change sends.
+ */
+describe("the link to a switch", () => {
+
+  // The link each form renders on a line, after the words and ahead of the buttons.
+  const linkOf = (tag: string, words: string): string => "<a class=\"login-alert-setup\" href=\"#channels/services/" + tag + "\">" + words + "</a>";
+
+  // The words a line says after a site's name for a TV Everywhere login that stopped with no service to link it.
+  const NO_SERVICE_WORDS = " needs you to log in. PrismCast couldn't finish linking USA Network to your TV provider automatically. None of the services you are " +
+    "logged in to could link it.";
+
+  /**
+   * Turns a service's switch through its writer while the alert's refresh observes the list, and collects the views the status stream carries meanwhile, the
+   * last view the page holds being the one the row's state renders, so only a change is sent.
+   * @param tag - The switch's service tag.
+   * @param enabled - Whether the switch ends on.
+   * @returns The views emitted, and the health events raised meanwhile.
+   */
+  async function turnSwitch(tag: string, enabled: boolean): Promise<{ events: number; views: LoginAlertView[] }> {
+
+    const views: LoginAlertView[] = [];
+    let events = 0;
+
+    refreshLoginAlert();
+    setAutomaticLoginListObserver(refreshLoginAlert);
+
+    const unsubscribeStatus = subscribeToStatus((event, data) => {
+
+      if(event === "loginAlert") {
+
+        views.push(data as LoginAlertView);
+      }
+    });
+    const unsubscribeHealth = subscribeToHealth(() => { events++; });
+
+    try {
+
+      await mutateAutomaticLoginService(tag, enabled);
+    } finally {
+
+      unsubscribeHealth();
+      unsubscribeStatus();
+      setAutomaticLoginListObserver(() => { /* No page to refresh. */ });
+    }
+
+    return { events, views };
+  }
+
+  /**
+   * Runs a row with the channel store loaded, so a site's listed channel resolves as it does once PrismCast has started, and empties the resolved channels again
+   * at the row's end, as the suite's other rows that load the store do, so no later row reads a channel it did not load.
+   * @param row - The row's body.
+   */
+  async function withChannels(row: () => Promise<void> | void): Promise<void> {
+
+    await initializeUserChannels();
+
+    try {
+
+      await row();
+    } finally {
+
+      buildServiceGroups({});
+    }
+  }
+
+  test("a route record's line links to its switch while the switch is off, and the refresh at the switch's change sends the view without it", async () => {
+
+    markSignInNeedsLogin(HULU);
+
+    const { lines } = renderLoginAlert(collectLoginAlerts());
+
+    assert.deepEqual(collectLoginAlerts().map(({ setUpTag }) => setUpTag), ["hulu"], "the entry names Hulu's own switch");
+    assert.ok(lines.includes("needs you to log in.</span>" + linkOf("hulu", "Set up automatic login") + "<span class=\"login-alert-actions\">"),
+      "the line links to Hulu's row in the service form, after its words and ahead of its buttons");
+
+    const on = await turnSwitch("hulu", true);
+
+    assert.equal(on.views.length, 1, "the switch's change sends one view");
+    assert.equal(textOf(on.views[0]?.lines ?? ""), "Hulu needs you to log in.Log inDismiss", "and its line carries no link");
+
+    const off = await turnSwitch("hulu", false);
+
+    assert.equal(textOf(off.views[0]?.lines ?? ""), "Hulu needs you to log in.Set up automatic loginLog inDismiss", "turning the switch off brings the link back");
+  });
+
+  test("Fox One's line links to its own switch and a site's line marked at its TV provider link to Channel Website's, each in the TV Everywhere form",
+    async () => {
+
+      await withChannels(() => {
+
+        markSignInNeedsLogin(FOX);
+        markSignInNeedsLogin(SITE, { providerLink: true });
+
+        const { lines } = renderLoginAlert(collectLoginAlerts());
+
+        assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [ [ "Fox One", "foxone" ], [ "USA Network", "direct" ] ],
+          "Fox One names its own switch and the site Channel Website's");
+        assert.ok(lines.includes(linkOf("foxone", "Set up automatic TV Everywhere login")), "Fox One's line links in the TV Everywhere form");
+        assert.ok(lines.includes(linkOf("direct", "Set up automatic TV Everywhere login")), "and so does the site's");
+        assert.ok(!lines.includes("Set up automatic login<"), "and neither takes the service form");
+      });
+    });
+
+  test("a site's line carries no link while its listed channel is none, its sources resolving to no channel", () => {
+
+    // With no channel loaded the resolved channels are empty, so the catalog's sources on the site resolve to none and the listing answers no channel for it.
+    buildServiceGroups({});
+    markSignInNeedsLogin(SITE, { providerLink: true });
+
+    assert.equal(readListedSubjectChannels().sites.get(SITE_DOMAIN), null, "precondition: the site is listed with no channel");
+    assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "USA Network", undefined ]], "the site is named and names no switch");
+  });
+
+  test("a site's line carries no link where its listed channel is no channel website", async () => {
+
+    // An invented site a user's mapping gives a service tag of its own, so its one channel lists it as that service's rather than a channel website's.
+    await initializeUserChannels();
+    await mutateProfiles((data) => {
+
+      data.domains["tagged-site.test"] = { profile: "standard", service: "Tagged Site", serviceTag: "taggedsite" };
+    });
+    await mutateChannels((data) => {
+
+      data.channels["tagged-site-live"] = { name: "Tagged Site Live", url: "https://www.tagged-site.test/live" };
+    });
+
+    try {
+
+      markSignInNeedsLogin({ domain: "tagged-site.test", kind: "site" }, { providerLink: true });
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "Tagged Site", undefined ]],
+        "the site is named and names no switch");
+    } finally {
+
+      await mutateChannels((data) => {
+
+        Reflect.deleteProperty(data.channels, "tagged-site-live");
+      });
+      await mutateProfiles((data) => {
+
+        Reflect.deleteProperty(data.domains, "tagged-site.test");
+      });
+      buildServiceGroups({});
+    }
+  });
+
+  test("a youtube.com channel website marked at its own sign-in carries no link with Channel Website's switch off", async () => {
+
+    // A user channel on a plain YouTube page lists the site under Channel Website, so its listed channel reads as a channel website.
+    await initializeUserChannels();
+    await mutateChannels((data) => {
+
+      data.channels["plain-youtube-live"] = { name: "Plain YouTube Live", url: "https://www.youtube.com/@plain/live" };
+    });
+
+    try {
+
+      markSignInNeedsLogin({ domain: "youtube.com", kind: "site" });
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "YouTube", undefined ]], "the site is named with no link");
+    } finally {
+
+      await mutateChannels((data) => {
+
+        Reflect.deleteProperty(data.channels, "plain-youtube-live");
+      });
+      buildServiceGroups({});
+    }
+  });
+
+  test("a site marked first at its own sign-in carries no link, and gains it once marked at its TV provider link", async () => {
+
+    await withChannels(() => {
+
+      markSignInNeedsLogin(SITE);
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network needs you to log in.Log inDismiss",
+        "the mark at its own sign-in links nothing");
+
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network needs you to log in.Set up automatic TV Everywhere loginLog inDismiss",
+        "the mark at its TV provider link links to Channel Website's switch");
+    });
+  });
+
+  test("Hulu's one-time code line and Fox One's ZIP code line carry no link with their switches off", () => {
+
+    markSignInNeedsLogin(HULU, { ask: "oneTimeCode" });
+    markSignInNeedsLogin(FOX, { ask: "zipCode" });
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [ [ "Fox One", undefined ], [ "Hulu", undefined ] ],
+      "neither entry names a switch");
+    assert.ok(!renderLoginAlert(collectLoginAlerts()).lines.includes("login-alert-setup"), "and neither line links to one");
+  });
+
+  test("a site's line carries no link while no TV provider is among the enabled services, and carries it with one enabled and logged out", async () => {
+
+    await withChannels(() => {
+
+      markSignInNeedsLogin(SITE, { providerLink: true });
+      setServiceOrder(["disneyplus"]);
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "USA Network", undefined ]],
+        "with Disney+ alone enabled, no TV provider could link the site");
+
+      setServiceOrder(["hulu"]);
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "USA Network", "direct" ]],
+        "with Hulu enabled, logged in or not, the line links to Channel Website's switch");
+    });
+  });
+
+  test("Fox One's line carries no link while no TV provider is among the enabled services, and links to its own switch with one enabled", () => {
+
+    markSignInNeedsLogin(FOX);
+    setServiceOrder(["foxone"]);
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "Fox One", undefined ]],
+      "with Fox One enabled and no TV provider, none could link it");
+
+    setServiceOrder([ "foxone", "hulu" ]);
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => [ entry.name, entry.setUpTag ]), [[ "Fox One", "foxone" ]],
+      "with Hulu enabled beside it, logged in or not, the line links to Fox One's switch");
+  });
+
+  test("the lines of Fios, Spectrum and YouTube TV, records serving no switch, carry no link", () => {
+
+    for(const id of [ "fios", "spectrum", "yttv" ]) {
+
+      markSignInNeedsLogin({ id, kind: "signIn" });
+    }
+
+    assert.deepEqual(collectLoginAlerts().map((entry) => entry.setUpTag), [ undefined, undefined, undefined ], "no entry names a switch");
+    assert.ok(!renderLoginAlert(collectLoginAlerts()).lines.includes("login-alert-setup"), "and no line links to one");
+  });
+
+  test("the badge menu's rows carry no link, while the lines do", async () => {
+
+    await withChannels(() => {
+
+      markSignInNeedsLogin(HULU);
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      const { lines, menu } = renderLoginAlert(collectLoginAlerts());
+
+      assert.equal(lines.split("login-alert-setup").length - 1, 2, "precondition: each line links to its switch");
+      assert.equal(textOf(menu), "HuluLog inDismissUSA NetworkLog inDismiss", "the menu rows carry their names and buttons alone");
+      assert.ok(!menu.includes("login-alert-setup"), "and no link");
+    });
+  });
+
+  test("a line whose switch is on carries no link", async () => {
+
+    await withChannels(() => {
+
+      CONFIG.channels.automaticLoginServices = [ "direct", "foxone", "hulu" ];
+      markSignInNeedsLogin(HULU);
+      markSignInNeedsLogin(FOX);
+      markSignInNeedsLogin(SITE, { providerLink: true });
+
+      assert.deepEqual(collectLoginAlerts().map((entry) => entry.setUpTag), [ undefined, undefined, undefined ], "no entry names a switch that is on");
+      assert.ok(!renderLoginAlert(collectLoginAlerts()).lines.includes("login-alert-setup"), "and no line links to one");
+    });
+  });
+
+  test("a record holding an old automatic login stop links to its switch while it is off, and shows the stop's words and Log in alone once it is on, " +
+    "with nothing armed", async () => {
+
+    markSignInNeedsLogin(HULU);
+
+    assert.equal(await recordLoginAttempt(HULU_SIGN_IN), true, "precondition: the record landed");
+    assert.equal(endLoginAttempt(HULU_SIGN_IN, "needsPerson"), true, "precondition: the attempt stopped");
+    assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "Hulu needs you to log in.Set up automatic loginLog inDismiss",
+      "with the switch off, the line links to it and shows no stop");
+
+    const { events, views } = await turnSwitch("hulu", true);
+
+    assert.equal(textOf(views[0]?.lines ?? ""), "Hulu needs you to log in. PrismCast couldn't finish logging in to Hulu automatically. Its login page asked for " +
+      "something PrismCast can't complete on its own.Log in", "the switch turned on shows the stop's words and Log in alone, and no link");
+    assert.equal(events, 0, "and raises no health event, the one thing an automatic login arms on");
+  });
+
+  test("a site holding an old TV Everywhere login stop links to Channel Website's switch while it is off, and shows the stop's words with its Dismiss once it is on",
+    async () => {
+
+      await withChannels(async () => {
+
+        markSignInNeedsLogin(SITE, { providerLink: true });
+
+        assert.equal(endTvEverywhereLogin(SITE, "noService"), true, "precondition: the site's TV Everywhere login stopped");
+        assert.equal(textOf(renderLoginAlert(collectLoginAlerts()).lines), "USA Network needs you to log in.Set up automatic TV Everywhere loginLog inDismiss",
+          "with the switch off, the line links to it and shows no stop");
+
+        const { events, views } = await turnSwitch("direct", true);
+
+        assert.equal(textOf(views[0]?.lines ?? ""), "USA Network" + NO_SERVICE_WORDS + "Log inDismiss",
+          "the switch turned on shows the stop's words with Log in and Dismiss, and no link");
+        assert.equal(events, 0, "and raises no health event, the one thing a TV Everywhere login arms on");
+      });
+    });
+});
+
 describe("renderLoginCheck", () => {
 
   test("renders each state's text and kind, with the check's service and state beside them", () => {
@@ -980,7 +1530,7 @@ describe("renderLoginCheck", () => {
 
   test("renders a logged-out check of a service whose sign-in's entry carries an ask in the unfinished login's words", () => {
 
-    markSignInNeedsLogin(FOX, "zipCode");
+    markSignInNeedsLogin(FOX, { ask: "zipCode" });
 
     assert.deepEqual(renderLoginCheck({ service: "foxone", state: "loggedOut" }), { message: "Fox One still needs you to finish logging in. Its page is asking for " +
       "something PrismCast can't complete on its own.", service: "foxone", state: "loggedOut", type: "warning" });

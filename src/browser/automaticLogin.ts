@@ -4,9 +4,10 @@
  */
 import type { BackgroundPageDeps, LoginCheck } from "./precaching.ts";
 import type { Dialog, Frame, HTTPRequest, HTTPResponse, Page, ResourceType } from "puppeteer-core";
-import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, isPageDeathError, isPageGone, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
+import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, isPageDeathError, isPageGone, pollUntil, runOutsideStreamContext,
+  tellObserver } from "../utils/index.ts";
 import type { Nullable, ServiceAsk, SignIn, SignInSteps } from "../types/index.ts";
-import { askOf, landedPageOf } from "./blockedPage.ts";
+import { askOf, recordSignInVerdict } from "./signInState.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, isLoginOnScreen,
   isSavedLoginApprovalOn, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { endLoginAttempt, endLoginAttemptTooSlow, getLoginAttemptSlowTries, getSignInState, isHealthStateLoaded, isLoginAttemptStanding, recordLoginAttempt,
@@ -18,22 +19,24 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { LoginAttemptStop } from "../config/health.ts";
 import { askChromeForSavedLogin } from "./savedLogin.ts";
 import { clickSelectorByCoordinate } from "./pointerClick.ts";
+import { createSlotScheduler } from "./slotScheduler.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { getSignIn } from "../providers/index.ts";
-import { isAutomaticLoginEnabled } from "../config/services.ts";
+import { isAutomaticLoginInEffect } from "../config/services.ts";
 import { isPageWaitError } from "./pageWait.ts";
+import { landedPageOf } from "./blockedPage.ts";
 import { loadDocument } from "./navigation.ts";
-import { recordSignInVerdict } from "./signInState.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { resolveLoginPage } from "../config/profiles.ts";
 import { startOverlayHandling } from "./consent.ts";
 
-/* A service whose login lapses while its automatic login is on gets one background login attempt, on a page of its own opened through the shared page helper
- * in precaching.ts, after health.json holds the attempt's record. Automatic login is off for every service by default, and only a service whose sign-in record
- * declares a route offers it. The record is the attempt limit: recordLoginAttempt writes it inside the page before any site loads, a standing record drops every
- * later attempt on the sign-in, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit,
- * save that a relaunch or a gone browser after the password submit ends the attempt submitted, so its login check follows while the record still bars a second
- * submit.
+/* A service whose login lapses while its automatic login is in effect gets one background login attempt, on a page of its own opened through the shared page helper in
+ * precaching.ts, after health.json holds the attempt's record. Automatic login is off for every service by default, and only a service whose sign-in record declares a
+ * route offers it. Wherever this module reads the setting, the request's arm, the fire's switch gate and the give-way among them, it reads isAutomaticLoginInEffect, the
+ * service's switch on and the service list enabling the service, so a service a saved list leaves out reads as one whose switch is off, its saved switch acting again
+ * once the service is enabled. The record is the attempt limit: recordLoginAttempt writes it inside the page before any site loads, a standing record drops every later
+ * attempt on the sign-in, and only a confirmed login check lifts it, so a crash, a relaunch or a restart costs one manual login and never a second submit, save that a
+ * relaunch or a gone browser after the password submit ends the attempt submitted, so its login check follows while the record still bars a second submit.
  *
  * The one end that leaves the way open is too slow: an attempt whose login page was still loading when its time ran out, before any password went in. Its
  * record carries the slow tries in a row and blocks nothing, so the attempt is tried again SLOW_RETRY_DELAY_MS out, and SLOW_ALERT_RETRY_DELAY_MS out from
@@ -44,13 +47,13 @@ import { startOverlayHandling } from "./consent.ts";
  * The series ends at SLOW_TRIES_CEILING slow tries in a row: the slow end that reaches it writes the stop stayedSlow in place of a too-slow end, which warns
  * and tells the stop observer as every stop does and stands until a confirmed login check, so nothing more is tried until a login is confirmed.
  *
- * Each offering sign-in record has one slot, held under its id and written only through writeSlot: armed with the timer of its attempt, or running, carrying
- * the slow tries its attempt record held as the attempt began. How each lifecycle event moves a slot:
+ * Each offering sign-in record has one slot, held under its id and written only through the module's slot scheduler: armed with the timer of its attempt, or
+ * running, carrying the slow tries its attempt record held as the attempt began. How each lifecycle event moves a slot:
  *
- * - A needs-login mark from the health store, which every login wall a tune, a guide read or a session renewal meets already raises, reaches the trigger, which
- *   asks for an attempt on the mark's sign-in record. The record, when it declares a route, has automatic login on and holds no slot, is armed a few seconds
- *   out, so the page that raised the mark has closed. A mark on a site arms nothing, since only a record has a route, a mark from a page that asks a person for
- *   something besides a login arms nothing, and a mark on a record whose slot stands arms nothing more.
+ * - A needs-login mark from the health store, which every login wall a tune, a guide read or a session renewal meets already raises, reaches the trigger, which asks for
+ *   an attempt on the mark's sign-in record. The record, when it declares a route, has automatic login in effect and holds no slot, is armed a few seconds out, so the
+ *   page that raised the mark has closed. A mark on a site arms nothing, since only a record has a route, a mark from a page that asks a person for something besides a
+ *   login arms nothing, and a mark on a record whose slot stands arms nothing more.
  * - A fire reads its gates in a fixed order, synchronously, with no await before the helper acquires the browser: a shutdown, no browser, the setting off, a
  *   service not in use, a health store whose load could not read health.json, a sign-in not needing a login or asking for something else, a standing
  *   record, a route that asks Chrome while the running Chrome lacks its one-time approval, and a login on screen each drop the slot, so no blank tab opens when
@@ -67,14 +70,14 @@ import { startOverlayHandling } from "./consent.ts";
  *   its page has closed. The check's confirmed answer lifts the record, and its logged-out answer ends the record as unrecognized. The cap before a password
  *   submit, or a start page whose load gives up at its ceiling while still loading, ends the attempt too slow, and its settle writes the slow tries in a row
  *   and arms the next try, or at SLOW_TRIES_CEILING writes the stop stayedSlow and arms nothing.
- * - A login on screen and the setting turned off are read before every click, the overlay poll's on the attempt's page among them, before the ask of Chrome
- *   and at every turn of every page wait, the fill wait's among them, from the attempt's start, and an impaired browser there once the attempt has run past
- *   its limit, so a person always takes over and a repair relaunch waits at most the limit for an attempt inside it. A read that would give way holds the
- *   overlay poll's clicks, and ends the attempt at the walk's next turn: as a yield before the password submit, with no end written and the record standing
- *   until a confirmed login check, and as a submitted login after it, its login check and cookie carry following. A dialog or popup on the page stops the
- *   attempt before the password submit, and the page closing or its browser going away fails it there; after the password submit each ends it submitted, its
- *   login check following while the record still bars a second submit. A tune of the same service during an attempt meets the login wall and fails fast, as
- *   it would with no attempt running.
+ * - A login on screen and the setting turned off are read before every click, the overlay poll's on the attempt's page among them, again once a pointer
+ *   click's settle has passed, before the ask of Chrome and at every turn of every page wait, the fill wait's among them, from the attempt's start, and an
+ *   impaired browser there once the attempt has run past its limit, so a person always takes over and a repair relaunch waits at most the limit for an
+ *   attempt inside it. A read that would give way holds the overlay poll's clicks, and ends the attempt at the walk's next turn: as a yield before the
+ *   password submit, with no end written and the record standing until a confirmed login check, and as a submitted login after it, its login check and
+ *   cookie carry following. A dialog or popup on the page stops the attempt before the password submit, and the page closing or its browser going away fails
+ *   it there; after the password submit each ends it submitted, its login check following while the record still bars a second submit. A tune of the same
+ *   service during an attempt meets the login wall and fails fast, as it would with no attempt running.
  * - A browser relaunch, for any cause, kills the attempt's page, which ends the attempt with no end written, failed before the password submit and submitted
  *   after it, its login check following; the record stands however the attempt ends, so the relaunched browser never repeats the attempt.
  * - A slot armed for the next try after a too-slow end clears through the fire's own gates: a confirmed login check or a verified reading marks the sign-in
@@ -98,24 +101,26 @@ import { startOverlayHandling } from "./consent.ts";
  * by a stream's tune, so an arm often happens inside that tune's context, and an attempt is the process's work rather than that stream's.
  */
 
-// How far out a needs-login mark arms an attempt, in milliseconds, so the page that raised the mark has closed before the attempt opens one of its own.
-const ARM_DELAY_MS = 5000;
+// How far out a needs-login mark arms an attempt, in milliseconds, so the page that raised the mark has closed before the attempt opens one of its own. A
+// TV Everywhere login in tvEverywhereLogin.ts arms this far out too, on the mark of a channel website or of a sign-in record declaring its TV provider link.
+export const ARM_DELAY_MS = 5000;
 
-// How far out a fire that found the browser or the service's site busy arms the attempt again, in milliseconds.
-const REARM_DELAY_MS = 60000;
+// How far out a fire that found the browser or the service's site busy arms the attempt again, in milliseconds, and a TV Everywhere login's fire that found the same.
+export const REARM_DELAY_MS = 60000;
 
 /* The attempt's limit, from the first statement of its page's work to that page's close, in milliseconds. It sits under heldPageWaitMs, the bound on a wait
  * for another page of a service to close, so a channel browser read waiting on the attempt's page never lapses on it, however long the start page's load
  * takes. A page still loading as the limit comes due holds the attempt to ATTEMPT_CAP_MS, past that bound, so a channel browser read waiting on it can fail
  * busy and an age or approval restart waits for it, while a person's login on screen, the setting turned off and an impaired browser end it at the walk's next turn.
  * A login check of the record waits through the whole attempt instead, since the attempt's page declares ATTEMPT_CAP_MS as its hold and the check waits
- * heldPageWaitMs past that hold's end, so the requested reads queued behind a provider's check wait with it, for up to ATTEMPT_CAP_MS plus heldPageWaitMs.
+ * heldPageWaitMs past that hold's end, so the requested reads queued behind a provider's check wait with it, for up to ATTEMPT_CAP_MS plus heldPageWaitMs. A
+ * TV Everywhere login's try, one TV provider's turn at linking a site, is held to this limit as well.
  */
-const ATTEMPT_DEADLINE_MS = 60000;
+export const ATTEMPT_DEADLINE_MS = 60000;
 
 // The attempt's cap, counted from the same first statement, in milliseconds: the longest a page still loading holds the attempt, which then ends too slow
-// before a password submit and submitted after one.
-const ATTEMPT_CAP_MS = 180000;
+// before a password submit and submitted after one. A TV Everywhere login's page is held to it as well, every try included.
+export const ATTEMPT_CAP_MS = 180000;
 
 // How far out a too-slow end arms the next try, in milliseconds, while its slow tries in a row are fewer than SLOW_TRIES_IN_A_ROW.
 const SLOW_RETRY_DELAY_MS = 600000;
@@ -135,9 +140,10 @@ const FILL_WAIT_MS = 5000;
 
 /* How long a page has to show a marker, a form or another input, a click has to change the page, and a control has to take a click, each in milliseconds. A
  * page wait counts from the page's last loading moment, read from the page's own requests in flight by isStillLoading, so it lapses only once the page has
- * been quiet for this long, and never sooner than this long after the wait began.
+ * been quiet for this long, and never sooner than this long after the wait began. A TV Everywhere login waits this long for a site's link control and for a TV provider's
+ * tile.
  */
-const PAGE_WAIT_MS = 20000;
+export const PAGE_WAIT_MS = 20000;
 
 // The cadence of the page reads, in milliseconds.
 const READ_CADENCE_MS = 500;
@@ -207,7 +213,7 @@ export interface AutomaticLoginDeps extends BackgroundPageDeps {
   readonly getLoginAttemptSlowTries: typeof getLoginAttemptSlowTries;
   readonly getSignIn: typeof getSignIn;
   readonly getSignInState: typeof getSignInState;
-  readonly isAutomaticLoginEnabled: typeof isAutomaticLoginEnabled;
+  readonly isAutomaticLoginInEffect: typeof isAutomaticLoginInEffect;
   readonly isBackgroundPageHeld: typeof isBackgroundPageHeld;
   readonly isBrowserConnected: typeof isBrowserConnected;
   readonly isGracefulShutdown: typeof isGracefulShutdown;
@@ -239,7 +245,7 @@ export const defaultAutomaticLoginDeps: AutomaticLoginDeps = {
   getLoginAttemptSlowTries,
   getSignIn,
   getSignInState,
-  isAutomaticLoginEnabled,
+  isAutomaticLoginInEffect,
   isBackgroundPageHeld,
   isBrowserConnected,
   isGracefulShutdown,
@@ -263,13 +269,9 @@ export const defaultAutomaticLoginDeps: AutomaticLoginDeps = {
 // A slot's state: the timer of its attempt, or the attempt in progress with the slow tries in a row its record held as the attempt began.
 type AttemptSlot = { readonly kind: "armed"; readonly timer: Disposable } | { readonly kind: "running"; readonly slowTries: number };
 
-// Every offering sign-in record's slot, by its id. writeSlot is its only writer.
-const slots = new Map<string, AttemptSlot>();
-
-/* The stop controller every attempt carries, as the page helper's abort signal and its waits' signal. The exit sequence's stop aborts it, which closes a running
- * attempt's page, and puts a fresh one in its place, so the stop leaves the module as a new process finds it.
- */
-let stopController = new AbortController();
+// Every offering sign-in record's slot, by its id, and the stop controller every attempt carries as the page helper's abort signal and its waits' signal, each
+// held by the module's slot scheduler, the slots' only writer.
+const scheduler = createSlotScheduler<AttemptSlot>((slot: AttemptSlot): Disposable | undefined => (slot.kind === "armed") ? slot.timer : undefined);
 
 // The stop observer injected by the composition root (app.ts) through setAutomaticLoginStopObserver(), so this module stays free of the page that shows a
 // stop. Null until wired.
@@ -412,32 +414,6 @@ const TARGET_WORDS: Readonly<Record<ClickTarget, string>> = { agree: "its terms 
   entry: "its sign-in marker", submit: "its submit control" };
 
 /**
- * Writes a sign-in record's slot, and is the only code that does. It disposes the timer the current slot holds when the next slot does not hold that same
- * timer, compared by identity, and then stores the next slot, or drops the slot when there is none, so no path can replace an armed slot and leave its timer
- * armed. Disposing a timer that already fired does nothing, so a fire moves its own slot through here as well.
- * @param id - The sign-in record's id.
- * @param next - The slot to store, or null to drop it.
- */
-function writeSlot(id: string, next: Nullable<AttemptSlot>): void {
-
-  const timerOf = (slot: Nullable<AttemptSlot> | undefined): Disposable | undefined => (slot?.kind === "armed") ? slot.timer : undefined;
-  const current = timerOf(slots.get(id));
-
-  if(current && (current !== timerOf(next))) {
-
-    current[Symbol.dispose]();
-  }
-
-  if(next) {
-
-    slots.set(id, next);
-  } else {
-
-    slots.delete(id);
-  }
-}
-
-/**
  * Arms a sign-in record's attempt, replacing whatever timer its slot held.
  * @param signIn - The offering sign-in record.
  * @param delayMs - How far out the attempt fires, in milliseconds.
@@ -445,13 +421,8 @@ function writeSlot(id: string, next: Nullable<AttemptSlot>): void {
  */
 function armSlot(signIn: SignIn, delayMs: number, deps: AutomaticLoginDeps): void {
 
-  // The callback runs outside any stream context, whatever context the arm ran in, so nothing the attempt does or logs is attributed to a stream.
-  const timer = deps.clock.schedule(() => runOutsideStreamContext(() => {
-
-    void runAttempt(signIn, deps);
-  }), delayMs);
-
-  writeSlot(signIn.id, { kind: "armed", timer });
+  scheduler.arm(signIn.id, { armed: (timer: Disposable): AttemptSlot => ({ kind: "armed", timer }), clock: deps.clock, delayMs,
+    fire: async (): Promise<void> => runAttempt(signIn, deps) });
 }
 
 /**
@@ -482,8 +453,8 @@ export function installAutomaticLoginTrigger(deps: AutomaticLoginDeps = defaultA
 }
 
 /**
- * Asks for an automatic login on a sign-in record that needs one: arms it a few seconds out when it declares a route, has automatic login on and holds no slot,
- * so a repeat mark arms nothing more. A mark raised by a page asking a person for something besides a login arms nothing, since no attempt could finish that
+ * Asks for an automatic login on a sign-in record that needs one: arms it a few seconds out when it declares a route, has automatic login in effect and holds
+ * no slot, so a repeat mark arms nothing more. A mark raised by a page asking a person for something besides a login arms nothing, since no attempt could finish that
  * page, and neither does an id no record holds. Returns at once during a graceful shutdown. Everything else is read again when the attempt fires.
  * @param id - The id of the sign-in record the needs-login mark names.
  * @param deps - The injected dependencies; defaults to defaultAutomaticLoginDeps.
@@ -500,7 +471,7 @@ export function requestAutomaticLogin(id: string, deps: AutomaticLoginDeps = def
       return;
     }
 
-    if((signIn.route === undefined) || !deps.isAutomaticLoginEnabled(id) || slots.has(id)) {
+    if((signIn.route === undefined) || !deps.isAutomaticLoginInEffect(id) || scheduler.has(id)) {
 
       return;
     }
@@ -527,13 +498,7 @@ export function setAutomaticLoginStopObserver(observer: () => void): void {
  */
 function tellStopObserver(): void {
 
-  try {
-
-    stopObserver?.();
-  } catch(error) {
-
-    LOG.warn("The automatic login stop observer failed: %s.", formatError(error));
-  }
+  tellObserver("automatic login stop", stopObserver);
 }
 
 /**
@@ -580,13 +545,7 @@ export function noteAutomaticLoginCheck(check: LoginCheck, deps: AutomaticLoginD
  */
 export function stopAutomaticLogin(): void {
 
-  stopController.abort();
-  stopController = new AbortController();
-
-  for(const id of Array.from(slots.keys())) {
-
-    writeSlot(id, null);
-  }
+  scheduler.stop();
 }
 
 /**
@@ -599,7 +558,7 @@ export function stopAutomaticLogin(): void {
  */
 export function isAutomaticLoginTooSlow(signIn: SignIn, deps: AutomaticLoginDeps = defaultAutomaticLoginDeps): boolean {
 
-  const slot = slots.get(signIn.id);
+  const slot = scheduler.get(signIn.id);
   const running = (slot?.kind === "running") ? slot.slowTries : 0;
 
   return Math.max(running, deps.getLoginAttemptSlowTries(signIn)) >= SLOW_TRIES_IN_A_ROW;
@@ -617,7 +576,7 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
   const { id, name, route, startPage } = signIn;
 
   // A fire finds its own record in the slot, because every write that replaces an armed record disposes that record's timer first.
-  if(slots.get(id)?.kind !== "armed") {
+  if(scheduler.get(id)?.kind !== "armed") {
 
     return;
   }
@@ -625,7 +584,7 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
   const drop = (reason: string): void => {
 
     LOG.debug("browser:automaticLogin", "Skipping the automatic login of %s: %s.", name, reason);
-    writeSlot(id, null);
+    scheduler.write(id, null);
   };
   const rearm = (reason: string): void => {
 
@@ -652,7 +611,7 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
     return;
   }
 
-  if(!deps.isAutomaticLoginEnabled(id)) {
+  if(!deps.isAutomaticLoginInEffect(id)) {
 
     drop("its automatic login is off");
 
@@ -731,14 +690,14 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
     return;
   }
 
-  const { signal } = stopController;
+  const signal = scheduler.signal();
   const running: AttemptSlot = { kind: "running", slowTries };
 
   // The attempt opens the page a person's login of its service opens, the record's start page after the one login page override, so a user mapping's loginUrl
   // moves each of them. It is resolved once, with nothing awaited, so the page the helper prepares, the opening line and the load name one address.
   const loginPage = deps.resolveLoginPage(startPage);
 
-  writeSlot(id, running);
+  scheduler.write(id, running);
 
   LOG.debug("browser:automaticLogin", "Opening %s to log in to %s automatically.", loginPage, name);
 
@@ -756,8 +715,8 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
      * walk's give-way, so no tick clicks once the attempt would give way. The page declares the attempt's cap as its hold, so a login check of the record
      * waits through the attempt rather than lapsing on it.
      */
-    outcome = await withBackgroundPage({ discoveryOverlay: true, holdMs: ATTEMPT_CAP_MS, holder: id,
-      mayClick: (): boolean => giveWayReason(signIn, progress, deps) === null, signal, url: loginPage, waitUntil: null,
+    outcome = await withBackgroundPage({ holdMs: ATTEMPT_CAP_MS, holder: id, mayClick: (): boolean => giveWayReason(signIn, progress, deps) === null,
+      overlay: "discovery", signal, url: loginPage, waitUntil: null,
       work: async ({ page }): Promise<AttemptOutcome> => attemptLogin({ loginPage, page, progress, signIn, signal }, deps) }, deps);
   } catch(error) {
 
@@ -765,10 +724,7 @@ async function runAttempt(signIn: SignIn, deps: AutomaticLoginDeps): Promise<voi
   }
 
   // A stop during the attempt has already dropped the slot, and a slot armed since then is another attempt's.
-  if(slots.get(id) === running) {
-
-    writeSlot(id, null);
-  }
+  scheduler.release(id, running);
 
   settleAttempt(signIn, outcome, slowTries, deps);
 }
@@ -1620,7 +1576,8 @@ async function awaitFill(walk: AttemptWalk, found: PageRead): Promise<FormStep> 
 /**
  * Ticks a box of the login form before its submit when the read found it unticked, with the hit-tested pointer click the submit takes and no in-page fallback,
  * once the attempt has read whether to give way. A popup's close control showing before the password submit hands the page back to be judged instead, so
- * the popup is closed before any box is ticked. The box takes one click, and the read after the read cadence decides. A terms-agreement box still unticked,
+ * the popup is closed before any box is ticked. The box takes one click, whose gate reads the give-way again once its settle has passed, a refused tick
+ * ending the attempt as that give-way before the box is judged, and the read after the read cadence decides. A terms-agreement box still unticked,
  * or one the click could not reach, ends the attempt before a submit the site would refuse, while a keep-signed-in box, which the login does not need, leaves
  * the submit to go on without it. A tick leaves the page's shape as it was, so the submit waits for a change from the read the tick left.
  * @param walk - The attempt's page walk.
@@ -1630,7 +1587,7 @@ async function awaitFill(walk: AttemptWalk, found: PageRead): Promise<FormStep> 
  */
 async function tickBox(walk: AttemptWalk, filled: PageRead, box: "remember" | "terms"): Promise<FormStep> {
 
-  const { deps, page, signIn } = walk;
+  const { signIn } = walk;
 
   if(filled.reading[box]?.checked !== false) {
 
@@ -1649,8 +1606,13 @@ async function tickBox(walk: AttemptWalk, filled: PageRead, box: "remember" | "t
     return gaveWay;
   }
 
-  const clicked = await deps.clickSelectorByCoordinate(page, LOGIN_TAG_SELECTORS[box], { clock: deps.clock, inPageFallback: false, piercing: true,
-    signal: walk.signal });
+  const clicked = await clickTagged(walk, box);
+
+  if(typeof clicked !== "boolean") {
+
+    return clicked;
+  }
+
   const read = clicked ? await nextRead(walk) : filled;
 
   if(read.reading[box]?.checked === false) {
@@ -1683,7 +1645,7 @@ async function tickBox(walk: AttemptWalk, filled: PageRead, box: "remember" | "t
  */
 function giveWayReason(signIn: SignIn, progress: AttemptProgress, deps: AutomaticLoginDeps): Nullable<string> {
 
-  if(!deps.isAutomaticLoginEnabled(signIn.id)) {
+  if(!deps.isAutomaticLoginInEffect(signIn.id)) {
 
     return "its automatic login was turned off";
   }
@@ -1697,11 +1659,11 @@ function giveWayReason(signIn: SignIn, progress: AttemptProgress, deps: Automati
 }
 
 /**
- * Reads whether the attempt gives way, through giveWayReason. It is read before every click, before the ask of Chrome, at every turn of every page wait, the
- * fill wait's among them, and at every turn of the declared answer's wait, so no click or ask lands once the setting is off or beside a person's login, a
- * waiting attempt ends at its next turn, a person's login check never waits on the attempt's page, and a repair relaunch waits at most the limit for an
- * attempt inside it. Before the password submit the attempt ends as a yield, its record standing until a confirmed login check, and after it as a submitted
- * login, whose login check and cookie carry follow.
+ * Reads whether the attempt gives way, through giveWayReason. It is read before every click and again once its settle has passed, before the ask of Chrome,
+ * at every turn of every page wait, the fill wait's among them, and at every turn of the declared answer's wait, so no click or ask lands once the setting is
+ * off or beside a person's login, a waiting attempt ends at its next turn, a person's login check never waits on the attempt's page, and a repair relaunch
+ * waits at most the limit for an attempt inside it. Before the password submit the attempt ends as a yield, its record standing until a confirmed login
+ * check, and after it as a submitted login, whose login check and cookie carry follow.
  * @param walk - The attempt's page walk.
  * @returns The attempt's end when it gives way, or null when it goes on.
  */
@@ -1716,6 +1678,32 @@ function giveWay(walk: AttemptWalk): Nullable<AttemptOutcome> {
   }
 
   return progress.passwordSubmitted ? { kind: "submitted", reason } : { kind: "yielded", reason };
+}
+
+/**
+ * Clicks a control the latest read tagged with the hit-tested pointer click through open shadow roots and no in-page fallback, its gate reading whether the
+ * attempt gives way once more after the click's settle and before each page call after it, so a person who opens a login while the click settles meets no
+ * click. A click the gate refused answers the end the gate read, which every caller returns before it reads anything of its own, so a refused click reads as
+ * the give-way it is and never as a box that took no tick or a control that took no click.
+ * @param walk - The attempt's page walk.
+ * @param control - The control to click.
+ * @returns Whether the click landed, or the attempt's end when its gate refused it.
+ */
+async function clickTagged(walk: AttemptWalk, control: ClickTarget | "remember" | "terms"): Promise<boolean | AttemptOutcome> {
+
+  const { deps, page, signal } = walk;
+
+  // The end the click's gate read, kept so a refused click answers it.
+  const gate: { ended: Nullable<AttemptOutcome> } = { ended: null };
+
+  const clicked = await deps.clickSelectorByCoordinate(page, LOGIN_TAG_SELECTORS[control], { clock: deps.clock, inPageFallback: false, mayClick: (): boolean => {
+
+    gate.ended = giveWay(walk);
+
+    return gate.ended === null;
+  }, piercing: true, signal });
+
+  return gate.ended ?? clicked;
 }
 
 /**
@@ -1735,13 +1723,14 @@ function popupShows(walk: AttemptWalk, reading: LoginPageReading): boolean {
 /**
  * Clicks a popup's close control, an agree control, a sign-in choice, an entry marker or a submit control and waits for the page to change. The control is
  * clicked once it is there and, for a submit, enabled, with a hit-tested pointer click through open shadow roots and no in-page fallback, retried while
- * covered within the page wait; whether to give way is read at every turn, before its click and its read. A control that leaves the page before its click,
- * an entry marker or a sign-in choice a terms prompt comes to cover, any control but the close while a popup's close shows before the password submit, or a
- * submit whose page reads at another address or in another shape than its form was judged on hands the page back to be judged, so a popup is closed before
- * any other click and a new form is filled and asked for before any submit, and one never found, enabled or clickable within the page wait stops the
- * attempt. A hand-back follows a read taken after the read cadence, or hands a popup showing on the read the control was judged on straight to the close's
- * click, so a page that keeps changing is judged at most once a read cadence. A page handed straight back twice in a row with nothing read between ends the
- * attempt in walkLoginPages, since a second such hand-back would never yield.
+ * covered within the page wait; whether to give way is read at every turn, before its click and its read, and again once the click's settle has passed, a
+ * refused click ending the attempt as that give-way before the page wait's lapse is read. A control that leaves the page before its click, an entry marker
+ * or a sign-in choice a terms prompt comes to cover, any control but the close while a popup's close shows before the password submit, or a submit whose
+ * page reads at another address or in another shape than its form was judged on hands the page back to be judged, so a popup is closed before any other
+ * click and a new form is filled and asked for before any submit, and one never found, enabled or clickable within the page wait stops the attempt. A
+ * hand-back follows a read taken after the read cadence, or hands a popup showing on the read the control was judged on straight to the close's click, so a
+ * page that keeps changing is judged at most once a read cadence. A page handed straight back twice in a row with nothing read between ends the attempt in
+ * walkLoginPages, since a second such hand-back would never yield.
  * @param walk - The attempt's page walk.
  * @param target - The control to click.
  * @param start - The read the control was judged on.
@@ -1751,7 +1740,7 @@ function popupShows(walk: AttemptWalk, reading: LoginPageReading): boolean {
  */
 async function clickAndAwaitChange(walk: AttemptWalk, target: ClickTarget, start: PageRead): Promise<WalkStep> {
 
-  const { deps, page, progress, signIn } = walk;
+  const { deps, progress, signIn } = walk;
   const startedAt = deps.clock.now();
 
   let read = start;
@@ -1790,8 +1779,16 @@ async function clickAndAwaitChange(walk: AttemptWalk, target: ClickTarget, start
     if(ready) {
 
       // eslint-disable-next-line no-await-in-loop -- A covered control is clicked again only once the click before it has answered.
-      if(await deps.clickSelectorByCoordinate(page, LOGIN_TAG_SELECTORS[target], { clock: deps.clock, inPageFallback: false, piercing: true,
-        signal: walk.signal })) {
+      const clicked = await clickTagged(walk, target);
+
+      // A click the gate refused ends the attempt as the gate read it, before the page wait's lapse is read, so a give-way during the settle of the last retry
+      // is a yield and never a control that took no click.
+      if(typeof clicked !== "boolean") {
+
+        return clicked;
+      }
+
+      if(clicked) {
 
         // Each step's click notes its own progress, so a close or a choice over a filled login form never reads as that form's submit.
         switch(target) {

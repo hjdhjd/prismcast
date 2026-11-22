@@ -2,11 +2,11 @@
  *
  * signInState.test.ts: Unit tests for sign-in state reading. The one writer every source's verdict goes through is read on the real health store as
  * health.test.ts drives it, each row reading the entry the verdict leaves and the health events it emits. The page reading's rule runs as a live page reads
- * it: the decision table's pages and the page function's own rows are happy-dom documents at an invented address, read by the real page function with the
- * markers a row declares and decided by the real decision, with each control and each signed-out marker a row means to show laid out, since happy-dom lays
- * out nothing, and each document reading as loaded unless a row has it still loading. The watch reads a page whose every read answers what its row scripts, on
- * a TestClock, so its wait, cadence, ceiling and each read's bound run on one virtual timeline and no row arms a platform timer, and each row reads the view
- * the watch answers beside its reading.
+ * it: the decision table's pages, the provider link's words and the page function's own rows are happy-dom documents at an invented address, read by the
+ * real page function with the markers a row declares and decided by the real decision, with each control and each signed-out marker a row means to show laid
+ * out, since happy-dom lays out nothing, and each document reading as loaded unless a row has it still loading. The watch reads a page whose every read
+ * answers what its row scripts, on a TestClock, so its wait, cadence, ceiling and each read's bound run on one virtual timeline and no row arms a platform
+ * timer, and each row reads the view the watch answers beside its reading.
  */
 import type { AskPage, Nullable, ProfilePicker, SignInReading, SignInSubject } from "../types/index.ts";
 import { SIGN_IN_PAGE_RULE, decideSignInPage, readSignInOnce, readSignInPage, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
@@ -111,7 +111,7 @@ describe("recordSignInVerdict", () => {
     assert.deepEqual(recordAndCapture({ verdict: "unconfirmed" }), [], "no event over an unknown entry");
     assert.equal(getSignInState(SUBJECT), null, "an unknown entry stays unknown");
 
-    markSignInNeedsLogin(SUBJECT, "oneTimeCode");
+    markSignInNeedsLogin(SUBJECT, { ask: "oneTimeCode" });
 
     assert.deepEqual(recordAndCapture({ verdict: "unconfirmed" }), [], "no event over a flag");
     assert.deepEqual(getSignInState(SUBJECT), { ask: "oneTimeCode", status: "needsLogin", timestamp: BASE_TIME_MS }, "a flag stands with its ask");
@@ -310,6 +310,54 @@ describe("decideSignInPage - the decision table, read through the page function"
     test(name, () => {
 
       assert.deepEqual(decideSignInPage(readFixture(html, address, { markers }), { askPages, channelWebsite, domain, picker }), expected);
+    });
+  }
+});
+
+// The ways a channel website words its TV provider link, each with whether the rule reads it as one, beside controls whose words carry no link: an account's own
+// sign-in, a longer offer, another company's sign-in, the unlink, a play control, a bare provider label and a hyphenated sign-in.
+const PROVIDER_LINK_WORDS: readonly { readonly link: boolean; readonly text: string }[] = [
+
+  { link: true, text: "Sign in with TV Provider" },
+  { link: true, text: "SIGN IN TO WATCH" },
+  { link: true, text: "Sign in with your TV provider" },
+  { link: true, text: "Sign in to watch" },
+  { link: true, text: "LINK TV PROVIDER" },
+  { link: true, text: "Link to TV Provider" },
+  { link: true, text: "More Providers" },
+  { link: true, text: "View All TV Providers" },
+  { link: true, text: "Not My TV Provider" },
+  { link: false, text: "Sign In" },
+  { link: false, text: "Sign in to watch more" },
+  { link: false, text: "Sign in with Google" },
+  { link: false, text: "Unlink TV Provider" },
+  { link: false, text: "Watch Live" },
+  { link: false, text: "TV Provider" },
+  { link: false, text: "Sign-in with TV Provider" }
+];
+
+describe("the provider link's words, read on a channel website and on a site that is not one", () => {
+
+  // The sites the words are read for, on the address's own domain: a channel website, whose sign-in is its link, and a site that is not one.
+  const NETWORK_SITE: SignInPageSite = { askPages: [], channelWebsite: true, domain: "network.test" };
+  const NETWORK_ACCOUNT_SITE: SignInPageSite = { ...NETWORK_SITE, channelWebsite: false };
+
+  for(const { link, text } of PROVIDER_LINK_WORDS) {
+
+    const name = link ? ("\"" + text + "\" reads as a TV provider link on a channel website and decides nothing on a site that is not one") :
+      ("\"" + text + "\" reads as no TV provider link");
+
+    test(name, () => {
+
+      const view = readFixture("<button>" + text + "</button>", "www.network.test/live");
+
+      assert.equal(view.controls.some((kinds) => kinds.includes("providerOut")), link, "the control carries the link's kind only when its words are a link's");
+      assert.equal(decideSignInPage(view, NETWORK_SITE).verdict === "loggedOut", link, "a channel website reads logged out by a link's words alone");
+
+      if(link) {
+
+        assert.deepEqual(decideSignInPage(view, NETWORK_ACCOUNT_SITE), { verdict: "unconfirmed" }, "and a site that is not one reads nothing from them");
+      }
     });
   }
 });

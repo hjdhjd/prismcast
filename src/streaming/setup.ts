@@ -47,6 +47,7 @@ import { loadDocument } from "../browser/navigation.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
 import { startOverlayHandling } from "../browser/consent.ts";
+import { watchTuneLink } from "../browser/linkReading.ts";
 
 /* This module contains the common stream setup logic for HLS streaming. At its core are createPageWithCapture() and setupStream():
  *
@@ -295,6 +296,11 @@ export interface StreamSetupOptions {
 
   // Override the autodetected profile with a specific profile name.
   profileOverride?: string;
+
+  // Whether the establishment's failed tune reads its page for the site's TV provider link, true only for an attempt whose source is on a channel website whose
+  // sign-in subject is a site. It also runs the tune's network reading of the site's answers from before the tune navigates, which the failed tune's
+  // classification and the play read. Forwarded to every establishment the setup makes, its guide fallback's included.
+  providerLinkWall?: boolean;
 
   // The stream's settings, which its captures and its health monitor read for the stream's whole life.
   settings: StreamSettings;
@@ -656,6 +662,11 @@ export interface CreatePageWithCaptureOptions {
 
   // The resolved site profile for video handling.
   profile: ResolvedSiteProfile;
+
+  // Forwarded to initializePlayback(): whether a failed tune reads its page for the site's TV provider link. It also runs the tune's network reading of the
+  // site's answers from before the tune navigates, which the failed tune's classification and the play read. setupStream forwards the attempt's own, and a tab
+  // replacement carries none.
+  providerLinkWall?: boolean;
 
   // The stream's settings. The capture's bitrates, its frame-rate bounds, and its keyframe interval read them, so every capture a stream establishes, its tab
   // replacements included, runs at the values the stream started with.
@@ -1199,6 +1210,13 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
     resources.use(manifestInterception);
   }
 
+  /* A tune that reads a channel website's TV provider link reads the site's own network answers on its page from before the tune navigates, so the failed tune's
+   * classification and the play each read what the site answered. The watch is held for this establishment's own scope, apart from the resources the caller
+   * takes over, so every exit stops it by construction: a throw as the establishment unwinds and success as it returns, the page's entry keeping the reading it
+   * reached, which the play reads once the establishment has returned. A static capture makes no tune and so no watch.
+   */
+  using linkWatch = (options.providerLinkWall && !profile.staticCapture) ? watchTuneLink(page, systemClock) : null;
+
   /* A replacement's tune ends on its stream's termination and on its own fresh recording dying under it, which the capture session's end signal carries. Each
    * death leaves the tune nothing to finish, so the wait below ends the moment one lands, and the DisposableStack's disposal of the session and the page as that
    * failure unwinds is what ends the tune's inner steps, each of which then dies on the closed page. A first tune takes no race: its dead capture is answered
@@ -1233,7 +1251,7 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
 
           // A first tune alone earns the video wait's reload when the player's own first load fails, so a tab replacement carries no first-tune option.
           initOptions: { firstTune: firstTuneReload(options, manifestInterception) ?? undefined, persistResolution: options.persistResolution,
-            requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
+            providerLinkWall: options.providerLinkWall, requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
 
           // Navigate with retry under the step's deadline, the one the interception window above is sized from. The retry ladder is this path's own policy,
           // kept separate from channel selection so its bounds do not race the internal click retry loops in channel selection strategies (guideGrid can take
@@ -1573,9 +1591,9 @@ const defaultEstablishChannelPlaybackDeps: EstablishChannelPlaybackDeps = { init
  */
 export interface EstablishChannelPlaybackOptions {
 
-  // Options forwarded to playback initialization; each path supplies its own (the tune threads firstTune, persistResolution and skipChannelSelection, the
-  // refresh supplies requestedUrl and playableVideoOptional). A first tune's option arrives without its bound, which the composition completes, because the
-  // function that applies the bound is the one that states it.
+  // Options forwarded to playback initialization; each path supplies its own (the tune threads firstTune, persistResolution, providerLinkWall and
+  // skipChannelSelection, the refresh supplies requestedUrl and playableVideoOptional). A first tune's option arrives without its bound, which the composition
+  // completes, because the function that applies the bound is the one that states it.
   initOptions: Omit<InitializePlaybackOptions, "firstTune"> & { readonly firstTune?: Omit<FirstTuneReload, "boundMs"> };
 
   // Performs the caller's navigation policy in full - the tune wraps its retry ladder here, the refresh navigates single-attempt. The composition awaits this
@@ -1583,7 +1601,8 @@ export interface EstablishChannelPlaybackOptions {
   navigate: () => Promise<void>;
 
   // Invoked once when playback initialization settles - success, failure, or a late completion after the bounded wait lapsed. The caller closes over whatever
-  // context the hook needs; the refresh path uses it to restore its mute.
+  // context the hook needs; the refresh path uses it to restore its mute. A tune's reading of a channel website's TV provider link takes no hook: the reading
+  // stops when the tune's establishment ends, its page's entry keeping the reading it reached.
   onInitSettled?: () => void;
 }
 
@@ -1669,8 +1688,8 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
   const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, metrics, numericStreamId, onCaptureAcquired, onDeliveredSize,
-    onSourceRecovered, onSourceStruggling, onStreamLimit, onTabReplacementFactory, probeIdentity, profileOverride, replacementClosesFirst, settings, signal, sourceKey,
-    staticCapture, streamId, surface, url } = options;
+    onSourceRecovered, onSourceStruggling, onStreamLimit, onTabReplacementFactory, probeIdentity, profileOverride, providerLinkWall, replacementClosesFirst, settings,
+    signal, sourceKey, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1810,6 +1829,7 @@ export async function setupStream(options: StreamSetupOptions, onSourceFailed: M
         onCaptureAcquired,
         persistResolution,
         profile,
+        providerLinkWall,
         settings,
         signal,
         skipManifestInterception: skipInterception,

@@ -777,6 +777,6 @@ describe("subscribeToProfileWrites", () => {
 
     assert.ok("landed" in file.profiles, "the write landed");
     assert.equal(later.mock.callCount(), 1, "the listener after the throwing one ran");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "A profile write listener failed: %s.", "Listener failure" ]], "the throw is logged once");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "The %s observer failed: %s.", "profile write", "Listener failure" ]], "the throw is logged once");
   });
 });

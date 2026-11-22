@@ -5,14 +5,14 @@
 import { CHANNEL_KEY_PATTERN, TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing,
   getChannelsParseErrorMessage, getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError,
   isPredefinedChannel, isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, resolveChannelLogo, tagsMatch } from "../../../config/userChannels.ts";
+import { CHANNEL_WEBSITE_TAG, countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap, getServiceMeta,
+  getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant, resolveSourceIcon,
+  resolveSourceRead } from "../../../config/services.ts";
 import type { ChannelAvailability, ServiceMeta } from "../../../config/services.ts";
 import type { ChannelListingEntry, ChannelSortField, Nullable, ResolvedChannel } from "../../../types/index.ts";
 import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_FILTER, ICON_HEALTH, ICON_LINK, ICON_LOGIN, ICON_MANAGE,
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
 import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
-import { countOwnOrders, getAllServiceTags, getChannelAvailability, getChannelServiceLabel, getChannelSource, getPredefinedDomainMap,
-  getServiceMeta, getServiceTagForChannel, getSourceLabel, hasOwnOrder, listChannelSources, readTuneWalk, resolvePredefinedVariant,
-  resolveSourceIcon, resolveSourceRead } from "../../../config/services.ts";
 import { describeSourceLogin, generateServiceList, generateServicesLink, generateSourcePanelShell, offeredServiceOrder } from "./servicesPanel.ts";
 import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal, serviceDisplaySpan } from "../../components.ts";
@@ -792,7 +792,7 @@ function generateSetupWizardModal(): string {
 
   // getAllServiceTags is the single source of truth for service metadata (domain, iconUrl, displayName), which the login steps name each service by. Channel Website has
   // no login.
-  const tags = getAllServiceTags().filter((t) => t.tag !== "direct");
+  const tags = getAllServiceTags().filter((t) => t.tag !== CHANNEL_WEBSITE_TAG);
 
   return generateWizardModal({
 
@@ -926,8 +926,9 @@ export function channelHealthSentence({ availability, record }: { readonly avail
 /**
  * Generates a channel's Sources cell: one button opening the channel's sources, naming the source its next tune tries by icon and name, showing each source that follows
  * it as its service's icon, and carrying the badge of a channel holding an order of its own and the badge of a channel whose walk automatic ranking ordered. A source's
- * icon reads its service's, and a source no service's domain speaks for, a channel website or a URL the user entered, draws its own URL's domain. A channel with nothing
- * to walk says so in the first source's place.
+ * icon reads its service's, a source no service's domain speaks for, a channel website or a URL the user entered, draws its own URL's domain and the icon its site's
+ * row declares, and a service carrying a domain and no icon takes the site's icon, as resolveSourceIcon resolves them. A channel with nothing to walk says so in the
+ * first source's place.
  * @param options - The cell's options.
  * @param options.channel - The channel as the listing resolves it, which names a channel with no group's one source.
  * @param options.key - The channel key.
@@ -1734,7 +1735,7 @@ export function generateChannelsPanel(channelMessage?: string, channelError?: bo
 
   for(const tagInfo of addFormTags) {
 
-    if(tagInfo.tag === "direct") {
+    if(tagInfo.tag === CHANNEL_WEBSITE_TAG) {
 
       continue;
     }

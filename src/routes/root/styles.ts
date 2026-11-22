@@ -3,7 +3,7 @@
  * styles.ts: Landing page CSS generator for PrismCast.
  */
 import { CHANNELS_SUBTAB_GROUP, CONFIG_SUBTAB_GROUP } from "./tabGroups.ts";
-import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
+import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { OPTIONAL_COLUMNS } from "../config/index.ts";
 import { selectedTabSelector } from "../ui.ts";
 
@@ -84,6 +84,15 @@ export function generateLandingPageStyles(): string {
     "#login-alert-lines .login-alert-row { border: 1px solid var(--border-default); border-radius: var(--radius-md); font-size: 14px; gap: 10px; " +
       "margin-bottom: 10px; padding: 8px 12px; white-space: normal; }",
     ".login-alert-words { color: var(--text-secondary); }",
+
+    // Above phone width an Overview line keeps its service name whole and at its own width, so a long reason wraps beside the name rather than squeezing it
+    // onto several lines, and it sets the dot, the name, the reason's first line and the buttons on one baseline, so a reason that wraps flows down from the line
+    // the rest of the row reads on rather than up and down around it. The name's own box takes its text's baseline, since its icon's would sit lower, and the
+    // icon stays centered on the name as it is in every other place the name is drawn. At phone width the line stacks and the name wraps as the rules below set.
+    "@media (min-width: 769px) { #login-alert-lines .login-alert-row { align-items: baseline; } " +
+      "#login-alert-lines .login-alert-service { flex: none; white-space: nowrap; } " +
+      "#login-alert-lines .login-alert-service .provider-display { align-items: baseline; } " +
+      "#login-alert-lines .login-alert-service .provider-display > :not(.provider-icon-text-sm) { align-self: center; } }",
 
     // At phone width the login alert's menu and the health panel anchor to the status group's end rather than to their own buttons, since the stream count ends
     // the group, so each opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group
@@ -870,17 +879,31 @@ export function generateLandingPageStyles(): string {
     ".service-list-ranked .service-row.service-row-lifted, .source-row.service-row-lifted { background: var(--surface-elevated); box-shadow: var(--row-lift-shadow); " +
       "z-index: 1; }",
 
-    // The list holds this class for a hold alone, so the rows beside a held row slide aside and nothing else about a row ever animates. A reduced-motion preference takes
-    // the slide away and the rows still take their places.
+    // A row animates only in a hold's slide and in the highlight of a row the login alert's link located, below. The list holds this class for a hold alone, so the
+    // rows beside a held row slide aside while it is held. A reduced-motion preference takes the slide away and the rows still take their places.
     "@media (prefers-reduced-motion: no-preference) { .service-list-sliding > :not(.service-row-lifted) { transition: transform " + String(ROW_SLIDE_MS) + "ms " +
       ROW_SLIDE_EASING + "; } }",
+
+    // The highlight of a row the login alert's link located: one keyframe animation of ROW_LOCATED_MS whatever the motion preference, so its end fires in each form
+    // and the configuration script takes the class off the row there. With motion the row's background fades from the highlight to its own; with reduced motion an
+    // outline holds still for the same time, inside the row's box at the focus outlines' offset, so the ranked list's overflow clips it on neither its first row nor
+    // its last.
+    "@keyframes service-row-located-fade { from { background-color: var(--status-info-bg); } }",
+    "@keyframes service-row-located-hold { from, to { outline: 2px solid var(--interactive-primary); outline-offset: -2px; } }",
+    "@media (prefers-reduced-motion: no-preference) { .service-row-located { animation: service-row-located-fade " + String(ROW_LOCATED_MS) + "ms ease-out; } }",
+    "@media (prefers-reduced-motion: reduce) { .service-row-located { animation: service-row-located-hold " + String(ROW_LOCATED_MS) + "ms; } }",
     ".service-list-other { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; list-style: none; margin: 0; padding: 0; }",
     ".service-list-other .service-row { min-height: 40px; }",
     ".service-list-other .service-rank, .service-list-other .service-grip { display: none; }",
     ".service-list-other .anchor-toggle { display: none; }",
+    ".service-list-other .service-login { display: none; }",
     ".service-list-other-section h3 { margin: 0 0 8px 0; font-size: 14px; }",
     ".service-list-hint { margin: 0 0 8px 0; font-size: 13px; color: var(--text-secondary); }",
-    ".service-row { display: flex; align-items: center; gap: 8px; position: relative; }",
+
+    // A row wraps, so a service's automatic login switch, which comes last, takes a line of its own below the row's name across the row, with its note and any risk
+    // line under it, while the row's first line keeps its controls.
+    ".service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }",
+    ".service-login { flex-basis: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-bottom: 6px; }",
 
     // The reorder control's grip, on a ranked service row and on a source row. It alone takes touch-action: none, so a touch on the rest of a row still scrolls the page.
     ".service-grip { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; " +

@@ -3,7 +3,8 @@
  * ui.test.ts: Unit tests for the shared UI building blocks in ui.ts. The exports include pure CSS/HTML/JS string generators (generateBaseStyles,
  * generateTabStyles, generateTabSelectionScript, generateTabScript, generateTabButton, generateTabPanel, generatePageWrapper) and a barrel re-export of
  * components.ts. The tests verify structural guarantees (key class names, balanced braces, hash navigation hooks), the selection script's choice of each group's
- * tab, and the conditional fork inside generateTabScript that wires the optional hideElementOnTab feature.
+ * tab, the conditional fork inside generateTabScript that wires the optional hideElementOnTab feature, and the tab script's row step, read by pattern: the row
+ * the address's third part names, located once the subtab is open and written back through history.replaceState.
  */
 import { describe, test } from "node:test";
 import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabSelectionScript, generateTabStyles,
@@ -312,6 +313,45 @@ describe("generateTabScript", () => {
 
     assert.match(js, /e\.key === 'ArrowRight'/);
     assert.match(js, /e\.key === 'ArrowLeft'/);
+  });
+
+  test("reads a Services tab row from the address's third part", () => {
+
+    const js = generateTabScript({ group: MAIN_GROUP });
+
+    assert.match(js, /return \{ tab: parts\[0\] \|\| null, subtab: parts\[1\] \|\| null, row: parts\[2\] \|\| null \};/,
+      "the parse reads the row beside the tab and subtab");
+    assert.match(js, /if\(!hash\) return \{ tab: null, subtab: null, row: null \};/, "and reads none from an empty address");
+  });
+
+  test("runs the row step in the hashchange handler once the channels subtab has switched", () => {
+
+    const js = generateTabScript({ group: MAIN_GROUP });
+
+    assert.match(js, /window\.switchChannelsSubtab\(parsed\.subtab, false\);\n {6}\}\n {6}showAddressedRow\(\);/, "the step follows the channels subtab's switch");
+  });
+
+  test("writes the row address back less its row through history.replaceState, composed by the function updateHash also calls", () => {
+
+    // The write-back replaces the row address's own history entry, so Back never lands on it, and composes the address as every address the script writes is
+    // composed, so no literal repeats the composition.
+    const js = generateTabScript({ group: MAIN_GROUP });
+
+    assert.match(js, /var newHash = hashOf\(tab, subtab\);/, "updateHash composes its address through the one function");
+    assert.match(js, /history\.replaceState\(history\.state, '', hashOf\(parsed\.tab, parsed\.subtab\)\);/, "and so does the step's write-back");
+    assert.doesNotMatch(js, /function showAddressedRow\(\) \{[^}]*updateHash\(/, "which never goes through updateHash's pushed entry");
+    assert.doesNotMatch(js, /'#channels\/services'/, "and no literal address stands in the script");
+  });
+
+  test("adds the first load's row step as a DOMContentLoaded listener after the init line", () => {
+
+    const js = generateTabScript({ group: MAIN_GROUP });
+    const init = js.indexOf("switchTab(document.documentElement.getAttribute('data-active-tab'), !parseHash().tab);");
+    const listener = js.indexOf("document.addEventListener('DOMContentLoaded', showAddressedRow);");
+
+    assert.ok(init !== -1, "precondition: the init line stands");
+    assert.ok(listener > init, "the step listens for the page's DOMContentLoaded after the init line");
+    assert.doesNotMatch(js, /readyState/, "whatever the document's readyState");
   });
 });
 

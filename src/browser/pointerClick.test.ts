@@ -301,6 +301,67 @@ describe("clickSelectorByCoordinate - selector click", () => {
     }
   });
 
+  test("a click whose gate refuses after the settle sends no hit test, in-page click or dispatch and answers false", async () => {
+
+    const clock = new TestClock();
+    const selectorPage = makeSelectorPage({ onTop: true });
+    const clicking = clickSelectorByCoordinate(selectorPage.page, "#accept", { clock, mayClick: (): boolean => false });
+
+    await drainClock(clock);
+
+    assert.equal(await clicking, false, "the click answers false");
+    assert.deepEqual(clock.requested, [ 15000, 200 ], "its ledger ends at the settle, after the resolver's bound");
+    assert.deepEqual(selectorPage.evaluated, [locateSelectorCoordinate], "the target was resolved, and no hit test or in-page click ran");
+    assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
+  });
+
+  test("a gate that allows before the settle and refuses after it stops the click", async () => {
+
+    // The gate turns while the click settles, as a person's login opened in that moment turns a login's give-way, so only a read after the settle sees it.
+    const clock = new TestClock();
+    const selectorPage = makeSelectorPage({ onTop: true });
+
+    let allowed = true;
+
+    const clicking = clickSelectorByCoordinate(selectorPage.page, "#accept", { clock, mayClick: (): boolean => allowed });
+
+    await settle();
+
+    assert.deepEqual(selectorPage.evaluated, [locateSelectorCoordinate], "precondition: the click settles once its target is resolved");
+
+    allowed = false;
+
+    await drainClock(clock);
+
+    assert.equal(await clicking, false, "the click answers false");
+    assert.deepEqual(selectorPage.evaluated, [locateSelectorCoordinate], "no hit test or in-page click ran");
+    assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
+  });
+
+  test("a gate refusing after the hit test sends no click, whichever click would have followed", async () => {
+
+    // The gate is read again before each page call after the settle, so a gate that turns during the hit test stops the dispatch an uncovered target would
+    // take and the in-page click a covered one would.
+    for(const onTop of [ true, false ]) {
+
+      const clock = new TestClock();
+
+      let allowed = true;
+
+      const selectorPage = makeSelectorPage({ onHitTest: (): void => { allowed = false; }, onTop });
+      const clicking = clickSelectorByCoordinate(selectorPage.page, "#accept", { clock, mayClick: (): boolean => allowed });
+
+      // eslint-disable-next-line no-await-in-loop -- Each case drains its own clock before its click is read.
+      await drainClock(clock);
+
+      // eslint-disable-next-line no-await-in-loop -- Each case's click settles before the next case starts.
+      assert.equal(await clicking, false, "the click answers false, the target " + (onTop ? "uncovered" : "covered"));
+      assert.deepEqual(selectorPage.evaluated, [ locateSelectorCoordinate, isSelectorAtPoint ], "the hit test was the last page call, the target " +
+        (onTop ? "uncovered" : "covered"));
+      assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
+    }
+  });
+
   test("a piercing click resolves and hit-tests through the piercing twins and dispatches its pointer click at the point", async () => {
 
     const clock = new TestClock();

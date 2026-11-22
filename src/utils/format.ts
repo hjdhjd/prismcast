@@ -279,6 +279,21 @@ export function extractPathname(url: string): Nullable<string> {
 }
 
 /**
+ * Reduces a URL to its host and path: the form a blocked-page classification's evidence names a page in, and the form a provider declares a page asking a person
+ * for something besides a login in, so the evidence and the match of a landed URL against those pages read one reduction. Sign-in redirects carry per-session
+ * tokens (login challenges, device identifiers, API keys) in the query string, noise with no diagnostic value that does not belong in a log users share when
+ * asking for help. Falls back to the raw string when the URL does not parse, since evidence must always name where a read landed.
+ * @param url - The URL to reduce.
+ * @returns The URL's host and path, or the URL as given when it does not parse.
+ */
+export function displayUrlOf(url: string): string {
+
+  const parsed = URL.parse(url);
+
+  return (parsed === null) ? url : (parsed.host + parsed.pathname);
+}
+
+/**
  * Resolves a potentially relative URL against a base URL. Handles both absolute and relative URLs.
  *
  * @param url - The URL to resolve (may be relative or absolute).

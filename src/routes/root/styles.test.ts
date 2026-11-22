@@ -5,7 +5,7 @@
  * groups (header, wizard modal, channel table, toast, etc.) are present, theme variables drive colors rather than literal hex codes for most rules, and the
  * generator stays composed from the OPTIONAL_COLUMNS source of truth.
  */
-import { ROW_LIFT_SHADOW, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
+import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateLandingPageStyles } from "./styles.ts";
@@ -154,6 +154,16 @@ describe("generateLandingPageStyles", () => {
       "the health panel's rows take the stream popover's row form");
     assert.deepEqual(lines.filter((line) => line.includes(".health-popover:hover")),
       ["@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }"], "the panel opens on hover only inside the pointer query");
+  });
+
+  test("above phone width an Overview login line keeps its service name whole and sets its pieces on the reason's first line", () => {
+
+    assert.ok(generateLandingPageStyles().split("\n").includes("@media (min-width: 769px) { #login-alert-lines .login-alert-row { align-items: baseline; } " +
+      "#login-alert-lines .login-alert-service { flex: none; white-space: nowrap; } " +
+      "#login-alert-lines .login-alert-service .provider-display { align-items: baseline; } " +
+      "#login-alert-lines .login-alert-service .provider-display > :not(.provider-icon-text-sm) { align-self: center; } }"),
+    "the name neither shrinks nor wraps, the dot, the name, the reason's first line and the buttons share a baseline, so a wrapped reason flows down from it, " +
+    "and the name's icon stays centered on the name");
   });
 
   test("includes streams table styling for the overview tab", () => {
@@ -319,7 +329,7 @@ describe("generateLandingPageStyles", () => {
     assert.ok(css.includes(":root { --row-lift-shadow: " + ROW_LIFT_SHADOW.light + "; }"), "the shadow reads its one home");
     assert.ok(css.includes("@media (prefers-color-scheme: dark) { :root { --row-lift-shadow: " + ROW_LIFT_SHADOW.dark + "; } }"), "and takes the dark theme's own");
     assert.ok(css.includes(".service-row-lifted .service-grip { cursor: grabbing; }"), "its grip reads as held");
-    assert.ok(css.includes(".service-row { display: flex; align-items: center; gap: 8px; position: relative; }"), "a service row takes the z-index");
+    assert.ok(css.includes(".service-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }"), "a service row takes the z-index");
     assert.ok(css.includes(".source-row { position: relative; }"), "so does a source row");
 
     for(const retired of [ "service-row-dragging", "service-row-line-before", "service-row-line-after" ]) {
@@ -332,6 +342,22 @@ describe("generateLandingPageStyles", () => {
 
     assert.ok(generateLandingPageStyles().includes("@media (prefers-reduced-motion: no-preference) { .service-list-sliding > :not(.service-row-lifted) { transition: " +
       "transform " + String(ROW_SLIDE_MS) + "ms " + ROW_SLIDE_EASING + "; } }"));
+  });
+
+  test("a located row's highlight is one keyframe animation of the one length in each motion preference, the reduced-motion form an outline held still", () => {
+
+    // The animation's end takes the class off the row in each form, so each form is one animation of the same length, and the outline sits inside the row so the
+    // ranked list's overflow clips it on neither its first row nor its last.
+    const css = generateLandingPageStyles();
+
+    assert.ok(css.includes("@media (prefers-reduced-motion: no-preference) { .service-row-located { animation: service-row-located-fade " +
+      String(ROW_LOCATED_MS) + "ms ease-out; } }"), "with motion the row runs the fade for the length");
+    assert.ok(css.includes("@media (prefers-reduced-motion: reduce) { .service-row-located { animation: service-row-located-hold " + String(ROW_LOCATED_MS) +
+      "ms; } }"), "and with reduced motion the hold for the same length");
+    assert.match(css, /@keyframes service-row-located-fade \{ from \{ background-color: [^}]+; \} \}/, "the fade runs from a background to the row's own");
+    assert.ok(css.includes("@keyframes service-row-located-hold { from, to { outline: 2px solid var(--interactive-primary); outline-offset: -2px; } }"),
+      "the hold's keyframe holds one outline still, at a negative offset");
+    assert.equal(css.split(".service-row-located {").length - 1, 2, "and the class takes one animation in each preference and nothing else");
   });
 
   test("a focused grip or editor tab shows a ring in each theme", () => {
@@ -351,6 +377,16 @@ describe("generateLandingPageStyles", () => {
 
     assert.ok(css.includes(".wizard-buttons-right { display: flex; gap: 8px; margin-left: auto; }"));
     assert.equal(css.includes(".wizard-content-compact:empty"), false);
+  });
+
+  test("a service's automatic login switch takes a line of its own below the row's name, and a row in Other Services hides it with its note and risk line", () => {
+
+    const css = generateLandingPageStyles();
+
+    assert.match(css, /\.service-row \{[^}]*flex-wrap: wrap;/, "a service row wraps");
+    assert.match(css, /\.service-login \{ flex-basis: 100%;/, "so the switch, its note and any risk line take the row's width below its first line");
+    assert.ok(css.includes(".service-list-other .service-login { display: none; }"), "a row out of the list hides them, as it hides its anchor");
+    assert.ok(css.includes(".service-list-other .anchor-toggle { display: none; }"), "whose own rule stands");
   });
 
   test("a service's name reads 14px on each kind of row", () => {

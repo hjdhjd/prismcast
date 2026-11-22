@@ -4,7 +4,7 @@
  */
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
 import { INTRODUCED_PROFILE_NAMES, currentProfileName, getBuiltinProfile, isProviderProfile, migrateStoredProfileName } from "./sites.ts";
-import { LOG, containsNonPrintable, formatError, isPlainObject, ownEntry } from "../utils/index.ts";
+import { LOG, containsNonPrintable, isPlainObject, ownEntry, tellObserver } from "../utils/index.ts";
 import type { Migration, MigrationNote } from "./persistence.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
 import { DOMAIN_CONFIG } from "../providers/index.ts";
@@ -535,13 +535,7 @@ export async function mutateProfiles(fn: (data: ProfilesFileData) => void): Prom
 
     for(const listener of profileWriteListeners) {
 
-      try {
-
-        listener();
-      } catch(error) {
-
-        LOG.warn("A profile write listener failed: %s.", formatError(error));
-      }
+      tellObserver("profile write", listener);
     }
   }
 }

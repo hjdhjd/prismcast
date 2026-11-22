@@ -15,6 +15,9 @@ export const foxSignIn: SignIn = {
   // page, whose authentication options differ from its player page's.
   startPage: "https://www.fox.com",
 
+  // The home page's control that opens its TV provider picker, which a TV Everywhere login of Fox One clicks.
+  tvProviderLink: "TV Provider",
+
   // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at auth.fox.com, a page a signed-in visitor
   // never reaches.
   wall: { selectors: ["#email-input"] }

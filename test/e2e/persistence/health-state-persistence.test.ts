@@ -9,8 +9,9 @@
  * to health.ts on top of that framework.
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { clearLoginAttempt, endLoginAttempt, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLoginAttemptEnd, getSignInState, isHealthStateLoaded,
-  loadHealthState, markSignInVerified, markSourcePlayed, readChannelTune, recordLoginAttempt } from "../../../src/config/health.ts";
+import { clearLoginAttempt, endLoginAttempt, endTvEverywhereLogin, flushHealthStateNow, getHealthSnapshot, getLearnedSize, getLinkEntry, getLoginAttemptEnd,
+  getSignInState, isHealthStateLoaded, loadHealthState, markSignInNeedsLogin, markSignInVerified, markSourcePlayed, noteTvEverywhereLoginProvider, readChannelTune,
+  recordLoginAttempt, recordTvEverywhereLoginStart } from "../../../src/config/health.ts";
 import { createIntegrationContext, initializePersistence, pathInDataDir, waitForHealthFlush, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { LOG } from "../../../src/utils/index.ts";
 import type { SignInSubject } from "../../../src/types/index.ts";
@@ -656,6 +657,61 @@ describe("loadHealthState - the automatic login attempt record", () => {
 
     assert.equal(getLoginAttemptEnd(huluSignIn), null, "the lifted record is gone after the next reload");
     assert.deepEqual(persisted.signIns, {}, "as health.json holds it, the record left holding nothing with no entry");
+  });
+});
+
+describe("loadHealthState - a site's TV provider link kind", () => {
+
+  test("a site marked at its TV provider link reads the kind after the store reloads its file", async () => {
+
+    /* A restart is a reload of the file the shutdown's flush wrote, on the system clock. A write that left the kind out, or a load that adopted the entry
+     * without it, would read the site here as marked at its own sign-in.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await loadHealthState(null);
+
+    markSignInNeedsLogin(site("link-wall.test"), { providerLink: true });
+
+    assert.equal(await flushHealthStateNow(), true, "the shutdown's flush wrote the mark");
+
+    await loadHealthState(null);
+
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { sites?: Record<string, { state?: Record<string, unknown> }> };
+
+    assert.equal(getSignInState(site("link-wall.test"))?.providerLink, true, "the reloaded mark carries the kind");
+    assert.equal(persisted.sites?.["link-wall.test"]?.state?.["providerLink"], true, "as health.json holds it");
+  });
+});
+
+describe("loadHealthState - the TV provider link entry", () => {
+
+  test("a start survives a reload of the file it wrote at once, still refusing another, and an end and its notes survive a restart's flush", async () => {
+
+    /* A TV Everywhere login cut short by a restart leaves its start barring the next one, so the start is written at once and must load back as it stands, on the system
+     * clock, with no flush between. A write or a load that left the entry out would answer true to a second start here.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await loadHealthState(null);
+
+    assert.equal(await recordTvEverywhereLoginStart(site("tv-everywhere-login.test")), true, "precondition: the start landed");
+
+    await loadHealthState(null);
+
+    assert.equal(await recordTvEverywhereLoginStart(site("tv-everywhere-login.test")), false, "the reloaded start refuses another");
+
+    noteTvEverywhereLoginProvider(site("tv-everywhere-login.test"), "cox", "refused");
+    endTvEverywhereLogin(site("tv-everywhere-login.test"), "noService");
+
+    assert.equal(await flushHealthStateNow(), true, "the shutdown's flush wrote the end and the note");
+
+    await loadHealthState(null);
+
+    const persisted = JSON.parse(await readFile(pathInDataDir(ctx, "health.json"), "utf8")) as { sites?: Record<string, unknown> };
+
+    assert.deepEqual(getLinkEntry(site("tv-everywhere-login.test")), { end: "noService", refused: ["cox"] }, "the reloaded entry keeps its end and its note");
+    assert.deepEqual(persisted.sites?.["tv-everywhere-login.test"], { link: { end: "noService", refused: ["cox"] } }, "as health.json holds it, the site's link alone");
   });
 });
 

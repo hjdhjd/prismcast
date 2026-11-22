@@ -1,22 +1,23 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
- * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginEnabled, isChannelAvailableByService, getAllServiceTags, getSourceDomain, the
- * sign-in subject resolvers resolveSignInSubject and getSourceSignInSubject with the subject guard sameSignInSubject, resolvePredefinedVariant,
- * findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and getServiceTagForChannel,
- * getSourceSignInSubject, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
- * mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the
- * persisting mutator mutateServiceOrder against a temp data directory. Service-group construction lives in services.serviceGroups.test.ts; sort-key computation
- * lives in channelSort.test.ts.
+ * isChannelWebsite, getCanonicalKey, isServiceTagEnabled, isAutomaticLoginSwitchOn, isAutomaticLoginInEffect, offersAutomaticLogin, linksThroughTvProvider,
+ * isChannelAvailableByService, getAllServiceTags, getSourceDomain, the sign-in subject resolvers resolveSignInSubject and getSourceSignInSubject with the subject guard
+ * sameSignInSubject, resolvePredefinedVariant, findPredefinedByDomain, getChannelServiceLabel, isSameService, isServiceVariant, getServiceOrder defensive copy, and
+ * getServiceTagForChannel, getSourceSignInSubject, getChannelServiceTags and hasAlternativeService over user override groups, findServiceEntry, plus the in-memory cache
+ * mutators (setServiceOrder, setChannelSources), the restriction rule that makes a persisted service list the running list (applyServiceOrder), and the persisting
+ * mutators mutateServiceOrder, mutateServiceAnchor and mutateAutomaticLoginService against a temp data directory, with the observer the last one tells. Service-group
+ * construction lives in services.serviceGroups.test.ts; sort-key computation lives in channelSort.test.ts.
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
 import { CUSTOM_SOURCE_TOKEN, PREDEFINED_SUFFIX, applyServiceOrder, buildServiceGroups, countOwnOrders, defaultServiceOrder, findPredefinedByDomain, findServiceEntry,
   getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelServiceLabel, getChannelServiceTags, getChannelSource, getChannelSources, getDefaultSourceRows,
   getEffectiveOrder, getFirstSource, getProfilePicker, getResolvedChannel, getServiceDisplayName, getServiceGroup, getServiceOrder, getServiceTagForChannel,
   getSiteAskPages, getSourceDomain, getSourceLabel, getSourceRows, getSourceSignInSubject, getTuneWalk, getUnlistedSources, hasAlternativeService, hasOwnOrder,
-  hasPredefinedSuffix, isAutomaticLoginEnabled, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService, isServiceAnchored, isServiceTagEnabled,
-  isServiceVariant, isSourceAnchored, listChannelSources, mutateServiceAnchor, mutateServiceOrder, placeAnchored, rankListedSources, readTuneWalk,
-  resolvePredefinedVariant, resolveServiceTag, resolveSignInSubject, resolveSourceIcon, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
+  hasPredefinedSuffix, isAutomaticLoginInEffect, isAutomaticLoginSwitchOn, isAutomaticRanking, isChannelAvailableByService, isChannelWebsite, isSameService,
+  isServiceAnchored, isServiceTagEnabled, isServiceVariant, isSourceAnchored, linksThroughTvProvider, listChannelSources, mutateAutomaticLoginService,
+  mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin, placeAnchored, rankListedSources, readTuneWalk, resolvePredefinedVariant, resolveServiceTag,
+  resolveSignInSubject, resolveSourceIcon, setAutomaticLoginListObserver, setChannelSources, setServiceOrder, setServiceOrderObserver, shortestFirst,
   wouldBeCustomSource } from "./services.ts";
 import type { ChannelSourceChoice, Nullable, PixelSize, ResolvedChannelMap, SignInSubject } from "../types/index.ts";
 import { DOMAIN_CONFIG, SIGN_INS, getSignInForDomain } from "../providers/index.ts";
@@ -25,7 +26,9 @@ import type { ServiceOrderChange, SourceEntry } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { applySourceOrder, dropSourceNames, renameSourceNames } from "./userChannels.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
+import { getDataDir, initializeDataDir } from "./paths.ts";
 import { markSourceFailed, readSourceBand, recordDeliveredSize, recordSourceDelivery } from "./health.ts";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { recordSourceFailure, resetSourceDemotion, setServiceStreamReader } from "./demotion.ts";
 import type { ChannelsFileData } from "./userChannels.ts";
 import type { ConfigStore } from "./index.ts";
@@ -34,12 +37,11 @@ import type { SourceRead } from "./health.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { getDomainConfig } from "./profiles.ts";
-import { initializeDataDir } from "./paths.ts";
+import { join } from "node:path";
 import { makeChannel } from "./userChannels.helpers.ts";
 import { mutateProfiles } from "./userProfiles.ts";
 import os from "node:os";
 import { readConfig } from "./userConfig.ts";
-import { readFile } from "node:fs/promises";
 import { sameSignInSubject } from "../types/index.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
@@ -282,7 +284,7 @@ describe("isServiceTagEnabled", () => {
   });
 });
 
-describe("isAutomaticLoginEnabled", () => {
+describe("isAutomaticLoginSwitchOn", () => {
 
   afterEach(() => {
 
@@ -292,22 +294,22 @@ describe("isAutomaticLoginEnabled", () => {
   test("answers false for every tag under the default list, so automatic login is off for every service", () => {
 
     assert.deepEqual(CONFIG.channels.automaticLoginServices, [], "precondition: the default list is empty");
-    assert.equal(isAutomaticLoginEnabled("hulu"), false);
-    assert.equal(isAutomaticLoginEnabled("direct"), false, "no tag is on by default, the always-enabled list tag among them");
+    assert.equal(isAutomaticLoginSwitchOn("hulu"), false);
+    assert.equal(isAutomaticLoginSwitchOn("direct"), false, "no tag is on by default, the always-enabled list tag among them");
   });
 
   test("answers true for exactly the tags the running list names, read at each call", () => {
 
     CONFIG.channels.automaticLoginServices = [ "cox", "hulu" ];
 
-    assert.equal(isAutomaticLoginEnabled("cox"), true);
-    assert.equal(isAutomaticLoginEnabled("hulu"), true);
-    assert.equal(isAutomaticLoginEnabled("sling"), false, "a tag the list does not name stays off");
+    assert.equal(isAutomaticLoginSwitchOn("cox"), true);
+    assert.equal(isAutomaticLoginSwitchOn("hulu"), true);
+    assert.equal(isAutomaticLoginSwitchOn("sling"), false, "a tag the list does not name stays off");
 
     CONFIG.channels.automaticLoginServices = ["sling"];
 
-    assert.equal(isAutomaticLoginEnabled("hulu"), false, "a list the configuration replaced reaches the next call");
-    assert.equal(isAutomaticLoginEnabled("sling"), true);
+    assert.equal(isAutomaticLoginSwitchOn("hulu"), false, "a list the configuration replaced reaches the next call");
+    assert.equal(isAutomaticLoginSwitchOn("sling"), true);
   });
 
   test("reads its own list and never the service list", () => {
@@ -316,11 +318,89 @@ describe("isAutomaticLoginEnabled", () => {
 
     try {
 
-      assert.equal(isAutomaticLoginEnabled("hulu"), false, "a listed service is not thereby logged in automatically");
+      assert.equal(isAutomaticLoginSwitchOn("hulu"), false, "a listed service is not thereby logged in automatically");
     } finally {
 
       setServiceOrder([]);
     }
+  });
+});
+
+/* Whether automatic login acts for a service, read over the running configuration's switches and the running service list, so each row turns a switch on in
+ * CONFIG and saves a list through setServiceOrder, and the hook after it puts the switches and the list back to their defaults.
+ */
+describe("isAutomaticLoginInEffect", () => {
+
+  afterEach(() => {
+
+    CONFIG.channels.automaticLoginServices = [];
+    setServiceOrder([]);
+  });
+
+  test("answers true for a switch on with no list saved, false while a saved list leaves its service out, and true again once the list names it", () => {
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+
+    assert.equal(isAutomaticLoginInEffect("hulu"), true, "with no list saved every service counts enabled");
+
+    setServiceOrder(["yttv"]);
+
+    assert.equal(isAutomaticLoginInEffect("hulu"), false, "a saved list leaving Hulu out takes its automatic login out of effect");
+    assert.equal(isAutomaticLoginSwitchOn("hulu"), true, "while its switch stays saved on");
+
+    setServiceOrder([ "yttv", "hulu" ]);
+
+    assert.equal(isAutomaticLoginInEffect("hulu"), true, "the list naming Hulu brings it back");
+  });
+
+  test("answers false for a switch off whatever the list, and true for Channel Website's switch on whatever the list", () => {
+
+    setServiceOrder(["hulu"]);
+
+    assert.equal(isAutomaticLoginInEffect("hulu"), false, "a listed service whose switch is off");
+
+    setServiceOrder([]);
+
+    assert.equal(isAutomaticLoginInEffect("hulu"), false, "and with no list saved");
+
+    CONFIG.channels.automaticLoginServices = ["direct"];
+
+    assert.equal(isAutomaticLoginInEffect("direct"), true, "Channel Website's switch with no list saved");
+
+    setServiceOrder(["hulu"]);
+
+    assert.equal(isAutomaticLoginInEffect("direct"), true, "and under a saved list that leaves it out, since its tag is always enabled");
+  });
+});
+
+/* The answers every surface of the automatic login switch reads: whether a service has a switch, and which form its words take. Each reads the sign-in record
+ * the tag names, so a record declaring an automatic login route, one declaring the control that opens its TV provider picker and one declaring neither each
+ * answer by their own declarations.
+ */
+describe("offersAutomaticLogin and linksThroughTvProvider", () => {
+
+  // The sign-in records of each kind: those declaring an automatic login route, those declaring a TV provider link control, and those declaring neither.
+  const ROUTE_IDS = SIGN_INS.filter(({ route }) => route !== undefined).map(({ id }) => id);
+  const TV_PROVIDER_IDS = SIGN_INS.filter(({ tvProviderLink }) => tvProviderLink !== undefined).map(({ id }) => id);
+  const NEITHER_IDS = SIGN_INS.filter(({ route, tvProviderLink }) => (route === undefined) && (tvProviderLink === undefined)).map(({ id }) => id);
+
+  test("Channel Website, every record declaring a route and every record declaring a TV provider link have a switch, and no other service has one", () => {
+
+    assert.ok(ROUTE_IDS.includes("hulu") && TV_PROVIDER_IDS.includes("foxone") && NEITHER_IDS.includes("fios"), "precondition: each kind holds a record");
+    assert.equal(offersAutomaticLogin("direct"), true, "Channel Website's switch turns on every channel website's TV Everywhere login");
+    assert.deepEqual(ROUTE_IDS.filter((id) => !offersAutomaticLogin(id)), [], "every route record has a switch");
+    assert.equal(offersAutomaticLogin("foxone"), true, "Fox One, which declares its TV provider link, has a switch");
+    assert.deepEqual(NEITHER_IDS.filter((id) => offersAutomaticLogin(id)), [], "a record declaring neither has none");
+    assert.equal(offersAutomaticLogin("no-such-service"), false, "nor does a tag no record holds");
+  });
+
+  test("Channel Website's and Fox One's switches sign in through a TV provider, and a route record's and a record serving none do not", () => {
+
+    assert.equal(linksThroughTvProvider("direct"), true);
+    assert.equal(linksThroughTvProvider("foxone"), true);
+    assert.deepEqual(ROUTE_IDS.filter((id) => linksThroughTvProvider(id)), [], "a route record's switch logs back in with the password Chrome saved");
+    assert.deepEqual(NEITHER_IDS.filter((id) => linksThroughTvProvider(id)), [], "a record serving no switch takes neither form");
+    assert.equal(linksThroughTvProvider("no-such-service"), false);
   });
 });
 
@@ -1049,6 +1129,102 @@ describe("the running list and the persisted list", () => {
     });
   });
 
+  /* The automatic login list's writer and its observer port. The slot holds one observer for the process, so each row sets its own recorder and the hook after
+   * it clears the slot with a no-op, leaving no recorder for the rows that follow to feed.
+   */
+  describe("mutateAutomaticLoginService", () => {
+
+    afterEach(() => {
+
+      setAutomaticLoginListObserver(() => { /* No observer between rows. */ });
+    });
+
+    test("adds its one tag at the list's end or drops it, so the file and CONFIG hold the list and saves in quick succession each keep the others'", async () => {
+
+      await inDataDir(async () => {
+
+        await mutateAutomaticLoginService("hulu", true);
+        await Promise.all([ mutateAutomaticLoginService("direct", true), mutateAutomaticLoginService("foxone", true) ]);
+
+        assert.deepEqual((await readConfig()).config.channels?.automaticLoginServices, [ "hulu", "direct", "foxone" ], "the file holds each tag at the end it joined");
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, [ "hulu", "direct", "foxone" ], "CONFIG holds the list");
+        assert.equal(isAutomaticLoginSwitchOn("foxone"), true);
+
+        await mutateAutomaticLoginService("direct", true);
+
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, [ "hulu", "foxone", "direct" ], "a tag turned on again moves to the end, held once");
+
+        await Promise.all([ mutateAutomaticLoginService("hulu", false), mutateAutomaticLoginService("foxone", false) ]);
+
+        assert.deepEqual((await readConfig()).config.channels?.automaticLoginServices, ["direct"], "each save dropped its own tag alone");
+        assert.deepEqual(CONFIG.channels.automaticLoginServices, ["direct"]);
+      });
+    });
+
+    test("tells the list's observer once per write, after CONFIG holds the list and not before", async () => {
+
+      const heard: boolean[] = [];
+
+      setAutomaticLoginListObserver(() => { heard.push(isAutomaticLoginSwitchOn("hulu")); });
+
+      await inDataDir(async () => {
+
+        await mutateAutomaticLoginService("hulu", true);
+
+        assert.deepEqual(heard, [true], "the observer read the switch on");
+
+        await mutateAutomaticLoginService("hulu", false);
+      });
+
+      assert.deepEqual(heard, [ true, false ], "one call per write, each reading the list the write landed");
+    });
+
+    test("tells the list's observer when the file refuses the write, CONFIG holding the list all the same", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* The store's refusal warning is not under test here. */ });
+      const heard: boolean[] = [];
+
+      setAutomaticLoginListObserver(() => { heard.push(isAutomaticLoginSwitchOn("hulu")); });
+
+      await inDataDir(async () => {
+
+        // A directory standing where the configuration file belongs fails the store's read, so the write applies to the running configuration alone.
+        await rm(join(getDataDir(), "config.json"), { force: true });
+        await mkdir(join(getDataDir(), "config.json"));
+
+        const { persisted } = await mutateAutomaticLoginService("hulu", true);
+
+        assert.equal(persisted, false, "precondition: the store refused the write");
+      });
+
+      assert.ok(warn.mock.callCount() > 0, "precondition: the refusal warned");
+      assert.deepEqual(heard, [true], "the observer heard the write and read the list CONFIG holds");
+    });
+
+    test("a throwing observer is logged at warn and fails nothing, so the write stands", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+      setAutomaticLoginListObserver(() => {
+
+        throw new Error("observer fault");
+      });
+
+      await inDataDir(async () => {
+
+        const { persisted } = await mutateAutomaticLoginService("hulu", true);
+
+        assert.equal(persisted, true, "the write landed");
+      });
+
+      assert.equal(warn.mock.callCount(), 1, "one warning");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The %s observer failed: %s.");
+      assert.equal(warn.mock.calls[0].arguments[1], "automatic login list", "the warning names the observer");
+      assert.match(String(warn.mock.calls[0].arguments[2]), /observer fault/, "the warning carries the observer's error");
+      assert.deepEqual(CONFIG.channels.automaticLoginServices, ["hulu"], "CONFIG holds the list");
+    });
+  });
+
   /* The service list's observer port. The slot holds one observer for the process, so each row below sets its own recorder and the hook after it puts a no-op
    * back, leaving no recorder for the rows that follow to feed.
    */
@@ -1143,8 +1319,9 @@ describe("the running list and the persisted list", () => {
       });
 
       assert.equal(warn.mock.callCount(), 1, "one warning, and no handler refusal");
-      assert.equal(warn.mock.calls[0]?.arguments[0], "The service list observer failed: %s.");
-      assert.match(String(warn.mock.calls[0].arguments[1]), /observer fault/, "the warning carries the observer's error");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The %s observer failed: %s.");
+      assert.equal(warn.mock.calls[0].arguments[1], "service list", "the warning names the observer");
+      assert.match(String(warn.mock.calls[0].arguments[2]), /observer fault/, "the warning carries the observer's error");
       assert.deepEqual(CONFIG.channels.serviceOrder, ["hulu"], "the dispatch committed the list, so the handler answered no rejection");
       assert.deepEqual(getServiceOrder(), ["hulu"], "the running list holds the list");
     });

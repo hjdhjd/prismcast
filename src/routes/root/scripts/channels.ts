@@ -5,6 +5,7 @@
 import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../services.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CHANNELS_SUBTAB_GROUP } from "../tabGroups.ts";
+import { CHANNEL_WEBSITE_TAG } from "../../../config/services.ts";
 import { formatNewStreamsWarning } from "../loginVocabulary.ts";
 import { generateBadge } from "../../components.ts";
 import { normalizeChannelName } from "../../../utils/channelName.ts";
@@ -1212,7 +1213,7 @@ export function generateChannelsSubtabScript(): string {
     "  async function validateSetupStep(step) {",
     "    if(step === 1) {",
     "      const services = setupList.order();",
-    "      const selected = services.filter((tag) => tag !== 'direct');",
+    "      const selected = services.filter((tag) => tag !== '" + CHANNEL_WEBSITE_TAG + "');",
     "      if(selected.length === 0) return 'Select at least one service.';",
     "      setupWizard.state.selectedServices = selected;",
     "      setupWizard.state.authIndex = 0;",

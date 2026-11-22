@@ -26,6 +26,7 @@ import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { TuneFailureError } from "./tuneFailure.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
+import { readTuneLink } from "./linkReading.ts";
 import { recordSignInVerdict } from "./signInState.ts";
 import { startOverlayHandling } from "./consent.ts";
 
@@ -1604,13 +1605,21 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * A stream limit screen the provider declares is read ahead of everything else and answers a StreamLimitError, marking nothing and warning nothing: the screen
  * says the account plays as many streams as the service allows, which no sign-in or wall describes, and the setup that reads the error writes the one line the
  * failure takes.
+ * A failed tune of a channel website's site source asks the classification to read the page for the site's TV provider link, and a link wall it finds marks the
+ * site carrying the link's kind, which the classification hands on beside the ask. A tune whose own network reading of the site's answers confirmed the link
+ * asks for no link read, and a link wall the page read finds after the reading came to confirm the link answers nothing, since the site has said it is linked
+ * whatever its page still shows. The link is read only where the requested address resolves to a site, so no sign-in record is marked carrying its kind.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its sign-in subject selects the provider and receives any needs-sign-in mark, the URL itself selects a
  *   site's domain configuration and names the site, and its registrable domain names a site PrismCast does not know.
+ * @param providerLinkWall - Whether the classification reads the page for a TV provider link, true for a stream's establishment tune of a source on a channel
+ *   website whose sign-in subject is a site and false for every other tune.
  * @param deps - The injected tune collaborators that resolve the sign-in subject, the provider and the domain configuration and classify the blocked page.
- * @returns The actionable error for a stream limit screen, a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page.
+ * @returns The actionable error for a stream limit screen, a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page and for a link
+ *   wall on a site whose own answer confirmed its link.
  */
-export async function classifyBlockedTune(page: Page, requestedUrl: string, deps: VideoTuneDeps): Promise<Nullable<StreamLimitError | TuneFailureError>> {
+export async function classifyBlockedTune(page: Page, requestedUrl: string, providerLinkWall: boolean,
+  deps: VideoTuneDeps): Promise<Nullable<StreamLimitError | TuneFailureError>> {
 
   const domain = extractDomain(requestedUrl);
 
@@ -1654,13 +1663,27 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
     return new TuneFailureError({ kind: "refused", wall: wall.reason }, "Tune failed: " + provider.label + " " + wall.reason + ".");
   }
 
-  // classifyBlockedPage is never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies
-  // unknown internally, and the original failure stands.
-  const classification = await deps.classifyBlockedPage(page, { clock: deps.clock, indicators: provider?.signIn.wall, requestedUrl });
+  /* A linked page can keep its TV provider link control in view, so a tune whose own network reading of the site's answers confirmed the link reads the page for
+   * no link wall. The reading is read twice, each time as it stands at that moment, since the classification runs inside the playback initialization while the
+   * tune's watch still reads: here, so a confirmed tune reads no link at all, and again once the page read has found a link wall, because the classifier's
+   * reads can take its whole bound and a confirming answer whose body the watch finishes reading meanwhile is one the first read could not see. The link is
+   * read only where the address the tune requested resolves to a site, the one subject a mark carrying the link's kind belongs to. classifyBlockedPage is
+   * never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies unknown internally,
+   * and the original failure stands.
+   */
+  const linkWall = providerLinkWall && (subject.kind === "site") && (readTuneLink(page)?.verdict !== "confirmed");
+  const classification = await deps.classifyBlockedPage(page, { clock: deps.clock, indicators: provider?.signIn.wall, providerLinkWall: linkWall, requestedUrl });
 
   switch(classification.kind) {
 
     case "authWall": {
+
+      // A link wall on a site whose own answer has confirmed the link since the first read answers nothing, on a domain PrismCast knows and on one it does not
+      // alike, so the original failure stands with no mark, no warning and no needs-login error.
+      if(classification.providerLink && (readTuneLink(page)?.verdict === "confirmed")) {
+
+        return null;
+      }
 
       /* A wall on a domain PrismCast knows is marked before the error is answered, so the stream setup layer reads the needs-sign-in state while composing the
        * client-visible message for this very failure. A provider is named by its sign-in record's name; a site no provider owns, whose domain a domain
@@ -1670,7 +1693,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
       if(known !== null) {
 
-        recordSignInVerdict(subject, { ask: classification.ask, verdict: "loggedOut" });
+        recordSignInVerdict(subject, { ask: classification.ask, providerLink: classification.providerLink, verdict: "loggedOut" });
 
         LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
           "icon in the channel table.", known, classification.evidence);
@@ -1703,13 +1726,14 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
  * sign-in wall or a consent overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
+ * @param providerLinkWall - Whether the classification reads the page for a TV provider link, as classifyBlockedTune takes it.
  * @param originalError - The failure that triggered the diagnosis, rethrown as-is when the page classifies as unknown.
  * @param deps - The injected tune collaborators used to resolve the provider and classify the blocked page.
  * @returns Never resolves - every classification outcome throws.
  */
-async function diagnoseBlockedTune(page: Page, requestedUrl: string, originalError: unknown, deps: VideoTuneDeps): Promise<never> {
+async function diagnoseBlockedTune(page: Page, requestedUrl: string, providerLinkWall: boolean, originalError: unknown, deps: VideoTuneDeps): Promise<never> {
 
-  throw (await classifyBlockedTune(page, requestedUrl, deps)) ?? originalError;
+  throw (await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps)) ?? originalError;
 }
 
 // The time a first tune gives its player after a refused first manifest before reloading: long enough for a player's own retries to show whether it recovers,
@@ -1826,6 +1850,13 @@ export interface InitializePlaybackOptions {
   playableVideoOptional?: boolean;
 
   /**
+   * Set on a stream's establishment tune of a source on a channel website whose sign-in subject is a site, and on no other tune: a tab replacement, a recovery
+   * re-tune and the native refresh carry none. When true, a failed tune's diagnosis also reads the page for the site's TV provider link once nothing else on
+   * the page explained the failure, and a link wall it finds marks the site needing login at that link.
+   */
+  providerLinkWall?: boolean;
+
+  /**
    * The URL this tune navigated to. When present, a failed tune diagnoses the still-open blocked page: a confirmed sign-in wall or consent overlay replaces the
    * generic failure with an actionable error, and an unrecognized page rethrows the original failure unchanged. A profile selection screen its site declares is
    * watched for during the video wait and passed after a failed channel selection. When absent, every failure propagates exactly as it occurred with no
@@ -1909,7 +1940,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // The tune's stream signal, read once as the tune starts. Termination aborts the signal and then unregisters it, so a check looking it up after the stream
   // ended would find nothing registered and go on as though the stream were live; the signal held from here still reads as aborted for the rest of the tune.
   const streamSignal = getStreamSignal();
-  const { firstTune, persistResolution, playableVideoOptional = false, requestedUrl, skipChannelSelection = false } = options;
+  const { firstTune, persistResolution, playableVideoOptional = false, providerLinkWall = false, requestedUrl, skipChannelSelection = false } = options;
 
   // A first tune may reload only when it ran no channel selection, because a reload after a guide walk lands on whatever the page then shows, a different channel
   // included, while a direct URL or a single-channel page reloads onto the channel it asked for.
@@ -2015,7 +2046,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
             // Stop the tuneSetup poll before probing the page, so it cannot keep clicking mid-classification; the guard's finally remains the safety net.
             abortGuard();
 
-            await diagnoseBlockedTune(page, requestedUrl, selectionError, deps);
+            await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, selectionError, deps);
           }
 
           throw selectionError;
@@ -2043,7 +2074,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         // Stop the tuneSetup poll before probing the page, so it cannot keep clicking mid-classification; the guard's finally remains the safety net.
         abortGuard();
 
-        await diagnoseBlockedTune(page, requestedUrl, contextError, deps);
+        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, contextError, deps);
       }
 
       throw contextError;
@@ -2324,7 +2355,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
     // Classify the still-open page first - a provider's playback wall, a sign-in wall or a still-blocking consent prompt found there replaces the cryptic selector
     // timeout with an actionable error, and is never reloaded.
-    const blocked = await classifyBlockedTune(page, requestedUrl, deps);
+    const blocked = await classifyBlockedTune(page, requestedUrl, providerLinkWall, deps);
 
     if(blocked) {
 
@@ -2368,7 +2399,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
           throw reloadError;
         }
 
-        await diagnoseBlockedTune(page, requestedUrl, reloadError, deps);
+        await diagnoseBlockedTune(page, requestedUrl, providerLinkWall, reloadError, deps);
 
         throw reloadError;
       }

@@ -1,22 +1,26 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.serviceGroups.test.ts: Unit tests for service-group construction in services.ts - buildServiceGroups (passes 1, 2, 3 across canonical/variant/override
- * scenarios), the head of the rank over a fixture group, and the source facts table the groups' build keeps through the profile and channel writes. Predicates,
- * lookups, and label dispatchers live in services.test.ts; sort-key computation lives in channelSort.test.ts.
+ * scenarios), the head of the rank over a fixture group, and the source facts table the groups' build keeps through the profile and channel writes, with the
+ * icon reader's answer and the facts' address read for every key against the key's own channel lookup. Predicates, lookups, and label dispatchers live in
+ * services.test.ts; sort-key computation lives in channelSort.test.ts.
  */
 import type { ChannelSourceChoice, ResolvedChannelMap } from "../types/index.ts";
-import { PREDEFINED_SUFFIX, buildServiceGroups, getChannelSources, getFirstSource, getServiceGroup, getServiceOrder, getSourceFacts, hasPredefinedSuffix, pruneChoice,
-  setChannelSources, setServiceOrder } from "./services.ts";
+import { PREDEFINED_SUFFIX, buildServiceGroups, getChannelSources, getFirstSource, getResolvedChannel, getServiceGroup, getServiceOrder, getSourceFacts,
+  hasPredefinedSuffix, pruneChoice, resolveSourceIcon, setChannelSources, setServiceOrder } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { initializeUserChannels, mutateChannels } from "./userChannels.ts";
+import { getAllChannels, initializeUserChannels, mutateChannels } from "./userChannels.ts";
 import { initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import assert from "node:assert/strict";
+import { extractDomain } from "../utils/index.ts";
 import { initializeDataDir } from "./paths.ts";
+import { isDeepStrictEqual } from "node:util";
 import { makeChannel } from "./userChannels.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { resolveSiteIcon } from "./profiles.ts";
 
 describe("buildServiceGroups", () => {
 
@@ -516,6 +520,31 @@ describe("the source facts table", () => {
       "and the base key the override's own");
   });
 
+  test("a :predefined key a group lists reads its address facts off the channel the key resolves to, none for a catalog variant, rather than its group's",
+    async () => {
+
+      /* The catalog's nbc-hulu is a variant on Hulu, overridden here at an address on a domain no builtin row knows, and a user channel naming it as its
+       * canonical makes it a group's canonical, so the group lists its :predefined key built from the catalog variant. That key resolves to no channel, since
+       * its catalog entry is a variant, so its address facts are empty, while the group's channel would read Hulu's domain and sign-in record.
+       */
+      const key = "nbc-hulu" + PREDEFINED_SUFFIX;
+
+      assert.equal(PREDEFINED_CHANNELS["nbc-hulu"]?.canonicalKey, "nbc", "precondition: the catalog's nbc-hulu is a variant");
+
+      await mutateChannels((data) => {
+
+        data.channels["nbc-hulu"] = { url: "https://www.override-network.test/live" };
+        data.channels["nbc-hulu-companion"] = { canonicalKey: "nbc-hulu", name: "Companion", url: "https://www.companion-network.test/live" };
+      });
+
+      assert.ok(getServiceGroup("nbc-hulu")?.variants.some((entry) => entry.key === key), "precondition: a group lists the :predefined key");
+      assert.equal(getResolvedChannel(key), undefined, "precondition: the key resolves to no channel");
+
+      const facts = getSourceFacts(key);
+
+      assert.deepEqual([ facts.domain, facts.subject ], [ "", null ], "the key's address facts are those of no channel");
+    });
+
   test("each entry a group lists is the entry of its source's facts, one object the group and the table hold", async () => {
 
     await writeSoloAndDuo();
@@ -535,5 +564,61 @@ describe("the source facts table", () => {
         assert.equal(getSourceFacts(entry.key).entry, entry, canonicalKey + ": the group's entry for " + entry.key + " is its facts' entry");
       }
     }
+  });
+
+  test("every key's icon reader answers the domain and the site icon of the address its own channel lookup reads, which its facts carry", async () => {
+
+    // A catalog channel on tv.youtube.com, whose site row declares an icon other than youtube.com's, tells the channel's address apart from its registrable
+    // domain read back as an address.
+    const youtubeTv = PREDEFINED_CHANNELS["abc-yttv"]?.url ?? "";
+
+    assert.equal(URL.parse(youtubeTv)?.hostname, "tv.youtube.com", "precondition: the catalog's abc-yttv is on tv.youtube.com");
+    assert.notEqual(resolveSiteIcon(youtubeTv), resolveSiteIcon("https://" + extractDomain(youtubeTv) + "/"),
+      "precondition: tv.youtube.com's icon differs from its registrable domain's");
+
+    // User channels of every shape the table reads: a site of its own and one grouped with a variant on invented domains, a custom address over a catalog
+    // channel, a catalog channel's address edited on its own domain, an address that does not parse, and a catalog variant overridden with a companion naming it
+    // as its canonical.
+    await writeSoloAndDuo();
+    await mutateChannels((data) => {
+
+      data.channels["amcthrillers"] = { url: "https://foreign.example.test/feed" };
+      data.channels["abc"] = { url: "https://abc.com/edited-page" };
+      data.channels["unparsed"] = { name: "Unparsed", url: "not an address" };
+      data.channels["nbc-hulu"] = { url: "https://www.override-network.test/live" };
+      data.channels["nbc-hulu-companion"] = { canonicalKey: "nbc-hulu", name: "Companion", url: "https://www.companion-network.test/live" };
+    });
+
+    assert.equal(getResolvedChannel("unparsed")?.url, "not an address", "precondition: the address that does not parse is held");
+
+    const catalogKeys = Object.keys(PREDEFINED_CHANNELS);
+    const keys = new Set([ ...Object.keys(getAllChannels()), ...catalogKeys, ...catalogKeys.map((key) => key + PREDEFINED_SUFFIX), "constructor",
+      "no-channel-holds-this-key" ]);
+
+    for(const key of Array.from(keys)) {
+
+      for(const entry of getServiceGroup(key)?.variants ?? []) {
+
+        keys.add(entry.key);
+      }
+    }
+
+    // What a key's own channel lookup reads: the channel the key resolves to, or else the catalog's own entry under it, with its address's domain and site icon.
+    const lookupOf = (key: string): { address: string; icon: { domain: string; iconUrl?: string } } => {
+
+      const url = (getResolvedChannel(key) ?? (Object.hasOwn(PREDEFINED_CHANNELS, key) ? PREDEFINED_CHANNELS[key] : undefined))?.url;
+
+      return { address: url ?? "", icon: { domain: url ? extractDomain(url) : "", iconUrl: url ? resolveSiteIcon(url) : undefined } };
+    };
+
+    const differing = Array.from(keys).filter((key) => {
+
+      const { address, icon } = lookupOf(key);
+
+      return !isDeepStrictEqual(resolveSourceIcon(key), icon) || (getSourceFacts(key).url !== address);
+    });
+
+    assert.ok(keys.has("abc-yttv") && keys.has("unparsed") && keys.has("nbc-hulu" + PREDEFINED_SUFFIX), "precondition: the keys hold each shape the row wrote");
+    assert.deepEqual(differing, [], "every key's icon and facts' address match its own channel lookup");
   });
 });

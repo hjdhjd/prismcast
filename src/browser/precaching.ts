@@ -5,11 +5,11 @@
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, LoginVerdict, Nullable, ProviderModule, ResolvedChannel, ResolvedSiteProfile, SignIn, SignInReading,
   SignInSubject } from "../types/index.ts";
-import { LOG, assertNever, boundedWait, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal,
+import { LOG, assertNever, boundedWait, formatError, formatProseDuration, runOutsideStreamContext, startTimer, tellObserver, timeoutSignal,
   withEvaluateBound } from "../utils/index.ts";
 import type { SignInMarkers, SignInWatchAnswer } from "./signInState.ts";
 import { classifyBlockedPage, landedPageOf, watchForLoginPage } from "./blockedPage.ts";
-import { clearLoginAttempt, clearSignInNeedsLogin, getSignInState, getSubjectsNeedingLogin } from "../config/health.ts";
+import { clearLoginAttempt, clearSignInNeedsLogin, getSignInState, getSubjectsNeedingLogin, liftTvEverywhereLoginEnd } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import { declaredMarkers, readSignInOnce, recordSignInVerdict, watchSignInPage } from "./signInState.ts";
@@ -25,6 +25,8 @@ import type { Clock } from "homebridge-plugin-utils";
 import { DISCOVERY_WALK_TIMEOUT } from "./tuning/shared.ts";
 import type { DocumentReadiness } from "./navigation.ts";
 import type { EndedLoginSession } from "./login.ts";
+import type { LinkReading } from "./linkReading.ts";
+import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ServiceOrderChange } from "../config/services.ts";
@@ -35,6 +37,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isPageWaitError } from "./pageWait.ts";
 import { readListedSubjectChannels } from "../config/userChannels.ts";
 import { startOverlayHandling } from "./consent.ts";
+import { watchLinkAnswers } from "./linkReading.ts";
 
 /* Precaching reads the channel guides of the services in use ahead of any tune, so that even the first tune benefits from cached lineup data. Each service is
  * read sequentially - a read opens a tab in the shared browser window and navigates to a heavy SPA, so running all services concurrently would stress CPU and GPU
@@ -64,9 +67,9 @@ import { startOverlayHandling } from "./consent.ts";
  * service logged in or logged out records that verdict whatever the entry reads as it lands, as a guide read's check records its walk, and one that cannot tell
  * clears the flag for a person's check while the entry stands as the check found it. It arms no re-attempt. Its reads look for the record's declared markers, signed in
  * and signed out, and a reading that ends unconfirmed on the listed channel's loaded page with no marker and no sign-in control warns that the service may have changed
- * them. A site no record holds is read only while it needs login, held under its domain and telling no observer: a reading that finds the site logged in marks
- * the site verified, one that cannot tell clears the flag as a dismissal would, and one that finds it logged out leaves the flag standing, each only on the flag it
- * found standing. Only a record's or a site's newest reading answers.
+ * them. A site no record holds is read whatever its state, held under its domain and telling no observer: a reading that finds the site logged in marks the site
+ * verified, one that cannot tell clears any flag as a dismissal would and lifts any end, and one that finds it logged out leaves the state and any end standing,
+ * each only on the state it found standing. Only a record's or a site's newest reading answers.
  *
  * Each launch reads once more the page of every sign-in row flagged as needing login, through the startup pass the ready observer arms with
  * armFlaggedRowReading, so a flag that stood across a restart or a relaunch is read again with nothing typed and the automatic login its mark arms can run.
@@ -729,12 +732,13 @@ function startRequestedRun(deps: PrecachingDeps): boolean {
 
 /**
  * Requests a guide read of each provider service among the slugs, run as soon as no other read is running, whatever is streaming. This is the read a service a
- * list change adds earns, picked in Service Setup or turned on from the Channels tab, so its lineup is in hand before its first tune. Returns at once during a
- * graceful shutdown, and queues nothing while no browser is connected, since the next launch reads every service in use. A slug that names no provider has no
- * guide to read and is left out, and a service already queued keeps its place, taking the order of the latest request, unless a login check holds that place:
- * the check reads the guide the pick asks for, so it stays as it stands. The run starts at once when no read holds the guard and no login session is on screen;
- * behind a background read in progress it waits for that read's release, behind a requested run it is read inside that run, and during a login session it
- * waits for the login's end. A tag names its provider by slug, and the read is queued under the id of the provider's sign-in record.
+ * list change adds earns, picked in Service Setup or turned on from the Channels tab, so its lineup is in hand before its first tune. A TV Everywhere login in
+ * tvEverywhereLogin.ts asks for one too, of a TV provider whose login page its try reached, so the verdict the read records says whether the provider is logged in.
+ * Returns at once during a graceful shutdown, and queues nothing while no browser is connected, since the next launch reads every service in use. A slug that names no
+ * provider has no guide to read and is left out, and a service already queued keeps its place, taking the order of the latest request, unless a login check
+ * holds that place: the check reads the guide the pick asks for, so it stays as it stands. The run starts at once when no read holds the guard and no login
+ * session is on screen; behind a background read in progress it waits for that read's release, behind a requested run it is read inside that run, and during
+ * a login session it waits for the login's end. A tag names its provider by slug, and the read is queued under the id of the provider's sign-in record.
  * @param slugs - The service tags whose guides to read.
  * @param deps - The injected dependencies; defaults to defaultPrecachingDeps.
  */
@@ -882,13 +886,7 @@ function tellLoginCheck({ id }: SignIn, state: LoginCheck["state"]): void {
   const automatic = newestChecks.get(id)?.automatic === true;
   const observer = automatic ? automaticLoginCheckObserver : loginCheckObserver;
 
-  try {
-
-    observer?.({ service: id, state });
-  } catch(error) {
-
-    LOG.warn("The %s observer failed: %s.", automatic ? "automatic login check" : "login check", formatError(error));
-  }
+  tellObserver(automatic ? "automatic login check" : "login check", observer, { service: id, state });
 }
 
 // What answered a login check: a provider's guide, which its guide read walks, or a page's sign-in evidence, a sign-in row's page a page reading reads or the
@@ -1125,8 +1123,8 @@ interface SiteLoginCheck {
   // The domain of the site whose login window closed, which keys its needs-login flag.
   readonly domain: string;
 
-  // The site's needs-login entry as the request found it, the one entry the check answers on.
-  readonly stood: SignInStateEntry;
+  // The site's state entry as the request found it, the one entry the check answers on, none among it.
+  readonly stood: Nullable<SignInStateEntry>;
 }
 
 /**
@@ -1144,11 +1142,13 @@ function pageReadingBlocked(domain: string, deps: PrecachingDeps): boolean {
 }
 
 /**
- * Checks the login of a site no sign-in record holds after its login window closed, by reading the site's own page, while the site needs login. The check
- * takes the site's needs-login entry as the one it answers on and aborts any older reading of the site, so only the newest reading answers. Then, in
- * the request's own turn, it answers that it cannot tell, with no page opened, when pageReadingBlocked reads the domain blocked or no channel lists a source on
- * the domain under a tag the running list enables. Otherwise it reads the listed channel's page through readSitePage, held under the domain, and answers what
- * the reading found through answerSiteLoginCheck, telling no login check observer.
+ * Checks the login of a site no sign-in record holds after its login window closed, by reading the site's own page, whatever the site's state, so a person's login
+ * verifies a site no tune has verified, and a TV Everywhere login's end the site's link entry holds is lifted by that login unless the check reads the site still
+ * unlinked. The check takes the site's state entry as the one it answers on and aborts any older reading of the site, so only the newest reading answers. Then, in the
+ * request's own turn, it answers that it cannot tell, with no page opened, when pageReadingBlocked reads the domain blocked or no channel lists a source on the domain
+ * under a tag the running list enables. Otherwise it reads the listed channel's page through readSitePage, held under the domain, and answers what the reading found
+ * through answerSiteLoginCheck, telling no login check observer. A channel website's own network answer on its TV provider link answers in place of its page's reading
+ * wherever one decided, since a linked page can show its link control and an unlinked one can play a preview.
  *
  * The check takes no part in the requested reads' guard: it answers one person's act, and a background page of its kind already runs beside a walk, as a session
  * renewal's does. Its gates are read once, at the request, so a stream that starts on the domain during the reading leaves it running, as a renewal reads its
@@ -1159,12 +1159,8 @@ function pageReadingBlocked(domain: string, deps: PrecachingDeps): boolean {
  */
 function checkSiteLogin(domain: string, deps: PrecachingDeps): void {
 
-  const stood = getSignInState({ domain, kind: "site" });
-
-  if(stood?.status !== "needsLogin") {
-
-    return;
-  }
+  const site: SignInSubject = { domain, kind: "site" };
+  const stood = getSignInState(site);
 
   siteReadings.get(domain)?.abort();
 
@@ -1181,9 +1177,11 @@ function checkSiteLogin(domain: string, deps: PrecachingDeps): void {
     return;
   }
 
-  void readSitePage({ channel, deps, domain, holder: domain, markers: { signedIn: [], signedOut: [] }, signal: check.controller.signal }).then(({ reading }) => {
+  // The site's own answer on its TV provider link decides where it read one, and the page's reading otherwise. A reading the check's signal ended answers nothing,
+  // whatever the site answered before then.
+  void readSitePage({ channel, deps, domain, holder: domain, markers: { signedIn: [], signedOut: [] }, signal: check.controller.signal }).then(({ link, reading }) => {
 
-    answerSiteLoginCheck(check, reading);
+    answerSiteLoginCheck(check, ((reading === null) || (link === null)) ? reading : { verdict: link.verdict });
   });
 }
 
@@ -1213,6 +1211,16 @@ interface ReadSitePageOptions {
 }
 
 /**
+ * What readSitePage answers: the page watch's answer, and beside it the site's own network answer on its TV provider link.
+ */
+interface SitePageAnswer extends SignInWatchAnswer {
+
+  // The latest reading the site's own answers gave of its TV provider link over the page's life, or null for a site that is no channel website, whose answers
+  // are never read, and for a page none of whose answers decided.
+  readonly link: Nullable<LinkReading>;
+}
+
+/**
  * Reads the page of a login's listed channel for its login check and answers what the reading found, the one page reading a site's check and a sign-in row's
  * check share. The page is opened with no overlay poll, since the reading only reads it, and its load is sent and not awaited: the watch's wait runs from the
  * load's start and its reads follow the page as it draws, so a page whose load runs long is still read within the watch's span, and a load that fails, stalled
@@ -1221,41 +1229,51 @@ interface ReadSitePageOptions {
  * throws before its work has read the page, its browser acquisition or its page's opening among them, answers that it cannot tell, with no view read. A throw
  * from the session's cleanup after the work has answered leaves what the work read, so a reading that finds the site logged out stands whatever the cleanup
  * does. Never rejects.
+ *
+ * A channel website's reading also watches the page's network answers for the site's own answer on its TV provider link, from before the load is sent, so an
+ * answer the load brings is never missed, until the page watch answers, and answers the latest that decided beside the page's reading. Which of the two a check
+ * takes is the check's to say: a site's check takes the site's own answer, and a sign-in row's check reads its page alone.
  * @param options - The channel, the domain, the holder, the markers, the signal and the dependencies. See ReadSitePageOptions.
  * @returns The watch's answer: its reading, null when the signal ended the watch before it answered, and the view of its final read, null when that read
- *   failed or none was taken.
+ *   failed or none was taken; and the site's own answer on its link, null when none decided or the site is no channel website.
  */
-async function readSitePage({ channel, deps, domain, holder, markers, signal }: ReadSitePageOptions): Promise<SignInWatchAnswer> {
+async function readSitePage({ channel, deps, domain, holder, markers, signal }: ReadSitePageOptions): Promise<SitePageAnswer> {
 
   const { url } = channel;
+  const channelWebsite = isChannelWebsite(channel);
 
-  // What the watch answered, set as the work answers and left undefined when the session throws before then.
-  let answer: SignInWatchAnswer | undefined;
+  // What the reading answered, set as the work answers and left undefined when the session throws before then.
+  let answer: SitePageAnswer | undefined;
 
   try {
 
     await withBackgroundPage({ holder, signal, url, waitUntil: null, work: async ({ page }): Promise<void> => {
 
+      using links = channelWebsite ? watchLinkAnswers({ clock: deps.clock, page }) : null;
+
       void loadDocument(page, url, { clock: deps.clock, readiness: "domcontentloaded" }).catch(() => { /* The watch reads the page however its load ends. */ });
 
-      answer = await watchSignInPage(page, { askPages: getSiteAskPages(url), channelWebsite: isChannelWebsite(channel), clock: deps.clock, domain, markers,
+      const watched = await watchSignInPage(page, { askPages: getSiteAskPages(url), channelWebsite, clock: deps.clock, domain, markers,
         picker: getProfilePicker(url)?.picker, signal });
+
+      answer = { ...watched, link: links?.latest() ?? null };
     } }, deps);
   } catch {
 
     // The session's throw is answered below by whether the work had read the page before it.
   }
 
-  return answer ?? { last: null, reading: { verdict: "unconfirmed" } };
+  return answer ?? { last: null, link: null, reading: { verdict: "unconfirmed" } };
 }
 
 /**
  * Answers a site's login check with what its reading found. Every answer first drops the check's controller while it is still its site's, and answers nothing
  * when it is not, a newer reading or the shutdown's stop having ended it, when the reading was ended before it answered, or once a graceful shutdown has begun.
- * Then it writes only while the site's needs-login entry still stands as the check found it, so a flag raised again or dismissed during the reading takes no
- * write. A confirmed reading marks the site verified through the sign-in state writer. A reading that cannot tell clears the flag: the person's close acts as a
- * dismissal acts, and no verdict is written, so the next page of the site that shows its wall raises the flag again. A logged-out reading writes nothing, so the
- * flag stands. A sign-in row's check answers through answerRowLoginCheck instead, which records a logged-out reading and answers the login check observer.
+ * Then it writes only while the site's state entry still stands as the check found it, so a flag raised again or dismissed during the reading takes no write.
+ * A confirmed reading marks the site verified through the sign-in state writer, which lifts any TV Everywhere login's end with it. A reading that cannot tell clears any
+ * flag and lifts any TV Everywhere login's end: the person's close acts as a dismissal acts, and no verdict is written, so the next page of the site that shows its wall
+ * raises the flag again and a TV Everywhere login may follow it. A logged-out reading writes nothing, so the flag and any end stand. A sign-in row's check answers
+ * through answerRowLoginCheck instead, which records a logged-out reading and answers the login check observer.
  * @param check - The site's login check.
  * @param reading - What the reading found, or null when the reading was ended before it answered.
  */
@@ -1292,6 +1310,7 @@ function answerSiteLoginCheck({ controller, deps, domain, stood }: SiteLoginChec
     case "unconfirmed": {
 
       clearSignInNeedsLogin(site);
+      liftTvEverywhereLoginEnd(site);
 
       break;
     }
@@ -2216,26 +2235,26 @@ async function retryIncompleteWalk(options: RetryIncompleteWalkOptions): Promise
 
 /**
  * The members of PrecachingDeps the shared page helper composes on: the browser acquisition, the page creator and the page bookkeeping around it, the layout
- * declaration, the discovery-phase overlay poll, the window sync, and the clock that poll runs on. A caller outside this module hands the helper its own
- * dependency set carrying these members, so the helper's boundary is the one PrecachingDeps already draws rather than a second shape of it.
+ * declaration, the overlay poll, the window sync, and the clock that poll runs on. A caller outside this module hands the helper its own dependency set
+ * carrying these members, so the helper's boundary is the one PrecachingDeps already draws rather than a second shape of it.
  */
 export type BackgroundPageDeps = Pick<PrecachingDeps, "clock" | "createDiscoveryPage" | "emulateLayoutSurface" | "getCurrentBrowser" | "registerManagedPage" |
   "startOverlayHandling" | "syncWindowVisibility" | "unregisterManagedPage">;
 
 /**
- * What the work a background page is opened for is handed: the page, prepared and loaded, the site profile its URL resolves to, and the stop for the discovery
- * overlay poll.
+ * What the work a background page is opened for is handed: the page, prepared and loaded, the site profile its URL resolves to, and the stop for the overlay
+ * poll.
  */
 export interface BackgroundPageSession {
 
   // The prepared background page, loaded at the session's URL unless the work navigates it for itself.
   readonly page: Page;
 
-  // The site profile the session's URL resolves to: the profile whose strategy prepared the page, and whose rules the discovery overlay poll applies.
+  // The site profile the session's URL resolves to: the profile whose strategy prepared the page, and whose rules the overlay poll applies.
   readonly profile: ResolvedSiteProfile;
 
-  // Stops the discovery overlay poll, so a page the work goes on to inspect is quiet by construction. A no-op when the session runs no poll, and once the poll
-  // has stopped.
+  // Stops the overlay poll, so a page the work goes on to inspect is quiet by construction. A no-op when the session runs no poll, and once the poll has
+  // stopped.
   readonly stopOverlay: () => void;
 }
 
@@ -2243,10 +2262,6 @@ export interface BackgroundPageSession {
  * Options for withBackgroundPage().
  */
 export interface BackgroundPageOptions<T> {
-
-  // Runs the discovery-phase overlay poll from before the page's first load until the work stops it or the session ends. A guide walk runs it, because a cookie
-  // banner or a per-site modal over a guide hides the lineup the walk reads; a page whose work reads nothing the page shows leaves it off.
-  readonly discoveryOverlay?: boolean;
 
   // How long the page may hold its holder, in milliseconds from the helper's first statement, declared by work that can outlast heldPageWaitMs. A login check
   // waiting on a page of its own record waits heldPageWaitMs past the latest end its holder's open pages declared, so it waits through an automatic login's
@@ -2259,10 +2274,17 @@ export interface BackgroundPageOptions<T> {
   // record's id equals since an id carries no dot.
   readonly holder: string;
 
-  // Whether the discovery overlay poll may click, handed to the poll, which reads it before each click and clicks nothing on a false answer. An
-  // automatic login hands its give-way here, so the poll on its page clicks nothing once the attempt would give way. Absent, the poll clicks whenever its phase
-  // allows.
-  readonly mayClick?: () => boolean;
+  // Whether the overlay poll may click on the session's page, handed to the poll bound to the page the helper opened, which the poll reads before each click,
+  // clicking nothing on a false answer. An automatic login hands its give-way, which reads no page, so the poll on its page clicks nothing once the attempt would
+  // give way. A TV Everywhere login hands its give-way, its walk's end and the page's committed domain, so the poll on its page clicks nothing once the login
+  // would give way, once its walk has ended, or while the page stands off the subject's own domain and the one its link control was found on. Absent, the poll
+  // clicks whenever its phase allows.
+  readonly mayClick?: (page: Page) => boolean;
+
+  // The phase the overlay poll runs in from before the page's first load until the work stops it or the session ends, or none for no poll. A guide walk and an
+  // automatic login's attempt run the discovery phase, because a cookie banner or a per-site modal over a page hides what the work reads, and a TV Everywhere login
+  // runs its own phase, which rejects a recognized cookie banner alone; a page whose work reads nothing the page shows runs none.
+  readonly overlay?: Extract<OverlayPhase, "discovery" | "tvEverywhereLogin">;
 
   // Aborts the session. An abort that lands before the page exists, during the browser's acquisition, ends the session with no page to close; one after it closes
   // the page, which throws any in-progress Puppeteer operation through the work.
@@ -2447,8 +2469,8 @@ export async function awaitBackgroundPageNotice(id: string, { clock, signal, tim
  * Opens a prepared background page at a URL, runs the work it was opened for, and cleans the page up. This is the single owner of a background page session,
  * shared by the guide walks and by any other background work on a provider's site or on a site no provider owns: it asks the browser layer's creator for the page
  * and holds everything that happens to it afterwards - the abort mechanics (close-on-abort plus the pre-navigation early-abort), the audio-mute override,
- * managed-page registration, the layout surface, the optional discovery-phase overlay poll that dismisses cookie banners and per-site modals, the strategy's
- * preparation, the load, the record of the holder holding a page with the end the page declares, and the close.
+ * managed-page registration, the layout surface, the optional overlay poll that dismisses cookie banners and, in its discovery phase, per-site modals, the
+ * strategy's preparation, the load, the record of the holder holding a page with the end the page declares, and the close.
  *
  * The holder's hold is the first statement and the browser acquisition the first await, so the hold and the acquisition each run in the caller's turn, with
  * nothing awaited before the acquisition. A reader that checks isBackgroundPageHeld and calls this in the same turn never opens a page beside another reader's,
@@ -2461,7 +2483,7 @@ export async function awaitBackgroundPageNotice(id: string, { clock, signal, tim
  * @param deps - The injected browser and overlay-poll dependencies; defaults to defaultPrecachingDeps.
  * @returns The work's answer.
  */
-export async function withBackgroundPage<T>({ discoveryOverlay = false, holdMs, holder, mayClick, signal, url, waitUntil, work }: BackgroundPageOptions<T>,
+export async function withBackgroundPage<T>({ holdMs, holder, mayClick, overlay, signal, url, waitUntil, work }: BackgroundPageOptions<T>,
   deps: BackgroundPageDeps = defaultPrecachingDeps): Promise<T> {
 
   // The page is the holder's from here until it has closed, its acquisition and opening included, and the finally gives the record back on every path out,
@@ -2552,12 +2574,17 @@ export async function withBackgroundPage<T>({ discoveryOverlay = false, holdMs, 
     // The profile the URL resolves to decides the overlay rules and the preparation below, and the work is handed it too, since an incomplete walk's retry reads it.
     const { profile } = getProfileForUrl(url);
 
-    // Launch the discovery-phase overlay poll before navigation: a provider that navigates inside its own walk does so after this, and the tick-error taxonomy lets
-    // the poll survive that navigation. The phase's window is the backstop; the work's stop is the terminator. The page is not a tune, so the phase forbids the
-    // embed-gate accept - only cookie rejection and per-site modal dismissal run here, each click first reading the session's click gate when it has one.
-    if(discoveryOverlay) {
+    // Launch the overlay poll before navigation: a provider that navigates inside its own walk does so after this, and the tick-error taxonomy lets the poll
+    // survive that navigation. The work's stop or the session's end is the terminator, and the discovery phase's window the backstop. The page is not a tune, so
+    // each of those phases forbids the embed-gate accept - only cookie rejection runs here, with per-site modal dismissal in the discovery phase, each click first
+    // reading the session's click gate, bound to this page, when it has one.
+    if(overlay !== undefined) {
 
-      void deps.startOverlayHandling(page, profile, { clock: deps.clock, mayClick, phase: "discovery", signal: overlayController.signal });
+      // The gate's closure cannot narrow the session's page, which is a let, so the page it is bound to is held in a const.
+      const gatedPage = page;
+
+      void deps.startOverlayHandling(page, profile, { clock: deps.clock, mayClick: (mayClick === undefined) ? undefined : (): boolean => mayClick(gatedPage),
+        phase: overlay, signal: overlayController.signal });
     }
 
     // Prepare the page for its strategy before anything loads a document on it, the provider's own navigation included, so the page meets the same installs a
@@ -2625,8 +2652,8 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
 
   return withBackgroundPage({
 
-    discoveryOverlay: true,
     holder: provider.signIn.id,
+    overlay: "discovery",
     signal,
     url: provider.guideUrl,
 

@@ -34,16 +34,16 @@ import { systemClock } from "homebridge-plugin-utils";
  * The pass reports what it chose through this module's auto-dismiss logging convention. A provider's terms prompt over its sign-in is answered outside it
  * too, by an automatic login's page walk in automaticLogin.ts, because the agreement belongs to that service's automatic login and its setting, and every click
  * the walk makes first reads that setting and whether a person's login is on screen. The poll on that walk's page is handed the same reads as its mayClick
- * gate, read before each click, so the poll clicks nothing once the attempt would give way.
+ * gate, read before each click and again once a pointer click's settle has passed, so the poll clicks nothing once the attempt would give way.
  *
  * Which of the permitted actions a given poll may take, and how long it may run, is not a call-site decision: it is declared by an OverlayPhase and read from the
  * PHASE_POLICY table below. The video wait is the only phase that composes with an embed-gate accept - accepting a gate is a page-mutating, reload-triggering action
  * whose only safe home is the caller that owns the reload - so every other phase forbids the accept and never runs the acting gate probe. This keeps the
- * privacy-sensitive auto-accept structurally confined to the one place that can follow through on it, while cookie rejection and per-site modal dismissal run on every
- * navigated surface. Detection stays specific by design: the embed-gate heuristic only fires when its 2-click-embed phrasing matches AND no video is already buffered
- * enough to play (readyState >= HAVE_FUTURE_DATA), so a normal navigation (where nothing blocks the page) never triggers an accept. Where the heuristic cannot resolve
- * a blocking overlay, the caller falls back to detect-and-guide: it surfaces an actionable message telling the viewer to dismiss the prompt once in setup/login mode,
- * instead of a cryptic timeout.
+ * privacy-sensitive auto-accept structurally confined to the one place that can follow through on it, while cookie rejection runs on every navigated surface and per-site
+ * modal dismissal on every one but a TV Everywhere login's page. Detection stays specific by design: the embed-gate heuristic only fires when its 2-click-embed phrasing
+ * matches AND no video is already buffered enough to play (readyState >= HAVE_FUTURE_DATA), so a normal navigation (where nothing blocks the page) never triggers an
+ * accept. Where the heuristic cannot resolve a blocking overlay, the caller falls back to detect-and-guide: it surfaces an actionable message telling the viewer to
+ * dismiss the prompt once in setup/login mode, instead of a cryptic timeout.
  */
 
 // Interval in milliseconds between overlay-handling poll checks. This cadence is responsive enough to catch a late-rendering overlay while keeping each tick cheap.
@@ -87,9 +87,11 @@ const warnedInvalidSelectors = new Set<string>();
  *   and modal dismissal stay live, but the gate probe is off.
  * - "staticCapture": a static-page capture whose pixels are the content; a bounded load-window poll with no abort owner.
  * - "tuneSetup": a tune's channel-selection walk and click-to-play, before the video wait; the caller aborts it at the phase boundary.
+ * - "tvEverywhereLogin": the page a TV Everywhere login links a channel website, or a sign-in record declaring its TV provider link, Fox One's, on through a
+ *   TV provider; cookie rejection alone, since a site's declared dismiss can be the very TV provider prompt that linking acts on, until the page closes.
  * - "videoWait": the tune's wait for the player to become ready; the only phase that composes with an embed-gate accept and its paired reload.
  */
-export type OverlayPhase = "discovery" | "postReload" | "staticCapture" | "tuneSetup" | "videoWait";
+export type OverlayPhase = "discovery" | "postReload" | "staticCapture" | "tuneSetup" | "tvEverywhereLogin" | "videoWait";
 
 /**
  * The overlay actions a phase permits and the poll window it runs for. The single source of truth is the PHASE_POLICY table; no temporal or action decision lives
@@ -100,7 +102,8 @@ interface PhasePolicy {
   // Whether the poll may reject a known cookie-consent CMP banner. Privacy-protective and page-safe, so every phase allows it.
   readonly cmpReject: boolean;
 
-  // Whether the poll may dismiss the profile's per-site modal via a synthetic click. Page-safe and mouse-free, so every phase allows it.
+  // Whether the poll may dismiss the profile's per-site modal via a synthetic click. Page-safe and mouse-free, so every phase allows it but a TV Everywhere
+  // login's, whose page a declared dismiss could act on in that login's place.
   readonly dismissSelector: boolean;
 
   // Whether the poll may accept an embedded-player consent gate. Only the video wait can, because accepting a gate mutates the page and requires the paired reload
@@ -136,6 +139,12 @@ const PHASE_POLICY = {
   // with each provider's retry loops, so no fixed budget bounds it and no single timeout equals it. The caller's abort ends the poll at the phase boundary, which
   // is the terminator a fixed budget could only ever shadow. No embed-gate accept: the walk phase has no reload to pair with one.
   tuneSetup: { cmpReject: true, dismissSelector: true, embedGate: false, window: "untilAborted" },
+
+  // A TV Everywhere login's page, where a channel website, or a sign-in record declaring its TV provider link, Fox One's, is linked through a TV provider on the
+  // person's behalf. Only a recognized cookie banner is rejected, so a banner over the page's link control clears: a site's declared dismiss is never clicked,
+  // because CBS's is its TV provider prompt, and every other click on this page is the login's own, made by the rules tvEverywhereLogin.ts holds. The page's
+  // close aborts the poll, so the phase has no clock window. No embed-gate accept: nothing here reloads to follow one.
+  tvEverywhereLogin: { cmpReject: true, dismissSelector: false, embedGate: false, window: "untilAborted" },
 
   // The tune's wait for the player to become ready. The only phase whose reload semantics compose with an embed-gate accept, so the only phase that runs the acting
   // gate probe. The window derives from the profile's videoTimeout at poll start so a late-rendering gate is still caught; the caller's abort stops it the instant
@@ -242,9 +251,10 @@ interface OverlayHandlingBaseOptions {
   // deterministic without real timers.
   readonly clock?: Clock;
 
-  // Whether the poll may click, read before each click a tick makes: every vendor's reject, the embed gate's accept and the per-site dismiss. A false
-  // answer clicks nothing and leaves each overlay for a later tick, the dismiss still armed. An automatic login's page hands its give-way here, so no tick
-  // clicks once the attempt would give way. Absent, the poll clicks whenever its phase allows.
+  // Whether the poll may click, read before each click a tick makes: every vendor's reject, the embed gate's accept and the per-site dismiss, and handed to
+  // the reject's and the accept's pointer clicks, which read it again once their settle has passed. A false answer clicks nothing and leaves each overlay
+  // for a later tick, the dismiss still armed. An automatic login's page hands its give-way here, so no tick clicks once the attempt would give way, a give-way
+  // that comes during a click's settle among them. Absent, the poll clicks whenever its phase allows.
   readonly mayClick?: () => boolean;
 
   // Aborts the poll early. The caller signals this once its phase settles so the poll stops interacting with a page that is already done.
@@ -291,7 +301,7 @@ interface OverlayTickOptions {
   // physics, its reads and the poll around it.
   readonly clock: Clock;
 
-  // The caller's click gate, read before each click the tick makes. See OverlayHandlingBaseOptions.
+  // The caller's click gate, read before each click the tick makes and again once a pointer click's settle has passed. See OverlayHandlingBaseOptions.
   readonly mayClick: () => boolean;
 
   // The acting phase's policy - which actions this tick may take.
@@ -561,8 +571,8 @@ export async function consentOverlayPresent(page: Page, clock: Clock): Promise<b
  * Runs a single overlay-handling poll tick, taking exactly the actions the acting phase's policy permits: reject any known CMP cookie banner, accept an embedded-
  * player consent gate (terminal, videoWait only), then dismiss a per-site modal. Ordering matters - the embed gate often only becomes interactable after the cookie
  * banner above it is dismissed, so the CMP reject runs first each tick. The signal is checked between action groups so an in-flight tick cannot keep acting after the
- * caller has handed the page to the next phase, and the caller's click gate is read before each click, so a click it refuses is never made and its overlay
- * waits, still armed, for a later tick.
+ * caller has handed the page to the next phase, and the caller's click gate is read before each click and again once a pointer click's settle has passed, so
+ * a click it refuses is never made and its overlay waits, still armed, for a later tick.
  * @param page - The Puppeteer page.
  * @param profile - The resolved site profile (supplies the optional per-site dismissSelector).
  * @param options - The acting phase's policy, the click gate, the abort signal, and the mutable per-poll state. See OverlayTickOptions.
@@ -585,7 +595,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
         }
 
         // eslint-disable-next-line no-await-in-loop
-        const rejected = await clickSelectorByCoordinate(page, vendor.reject, { clock });
+        const rejected = await clickSelectorByCoordinate(page, vendor.reject, { clock, mayClick });
 
         if(rejected) {
 
@@ -610,7 +620,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
       const gate = await locateEmbedGate(page, { act: true, clock });
 
       // The accept goes out as the pointer chain alone, because the embed-gate accept drops a synthetic click: a covered accept waits for a later tick.
-      if(gate && await clickSelectorByCoordinate(page, EMBED_GATE_TARGET, { clock, inPageFallback: false })) {
+      if(gate && await clickSelectorByCoordinate(page, EMBED_GATE_TARGET, { clock, inPageFallback: false, mayClick })) {
 
         logAutoDismiss("embed-gate", { label: gate.label });
 

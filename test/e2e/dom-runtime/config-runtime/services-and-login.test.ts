@@ -1205,6 +1205,190 @@ describe("the Sources cell on the page", () => {
   });
 });
 
+/* The login alert's link to a switch, followed on the page: the tab script runs in the page's order, so a followed link's hashchange and a first load's
+ * DOMContentLoaded reach its row step, and each line is the server's render of an entry carrying the switch's tag, inserted into the Overview's lines. The DOM
+ * runtime fires no animation event, so a located row keeps its class after the flush and a row dispatches the event a browser would. Each row records the
+ * scrolls the page asks for, which the runtime does not perform, and the options of each focus a switch takes, so the rows read where and how the row was
+ * scrolled to and that the switch's focus leaves that scroll standing.
+ */
+describe("the login alert's link to a switch", () => {
+
+  // The switch a located row's focus lands on, Channel Website's, whose row the ranked list shows whether or not a list is saved.
+  const SWITCH = "document.querySelector('#channels-subtab-services .service-row[data-tag=\"direct\"] [data-service-control=\"login\"]')";
+  const ROW = "document.querySelector('#channels-subtab-services .service-row[data-tag=\"direct\"]')";
+
+  /**
+   * Boots the page with the tab script, recording each scroll an element asks for and the options of each focus a switch takes.
+   * @param hash - The address the page loads at, none by default.
+   * @returns The page.
+   */
+  async function bootPage(hash?: string): Promise<DisposableDomTestContext> {
+
+    return setupPageScripts({ beforeScripts: (ctx) => {
+
+      ctx.evaluate("window.harnessScrolls = []; Element.prototype.scrollIntoView = function(options) { window.harnessScrolls.push({ options, " +
+        "tag: this.getAttribute('data-tag') }); };");
+      ctx.evaluate("(() => { const focus = HTMLElement.prototype.focus; window.harnessSwitchFocuses = []; HTMLElement.prototype.focus = function(options) { " +
+        "if(this.matches('[data-service-control=\"login\"]')) window.harnessSwitchFocuses.push(options ?? null); return focus.call(this, options); }; })();");
+    }, hash, tabScript: true });
+  }
+
+  /**
+   * Inserts a line of the login alert into the Overview's lines, as the server renders it for a site whose line links to Channel Website's switch, or to the
+   * switch of the tag given.
+   * @param ctx - The page.
+   * @param setUpTag - The tag the line links to.
+   */
+  function insertLine(ctx: DisposableDomTestContext, setUpTag = "direct"): void {
+
+    ctx.evaluate("document.getElementById('login-alert-lines').insertAdjacentHTML('beforeend', " +
+      JSON.stringify(renderLoginAlert([{ domain: "usanetwork.com", name: "USA Network", setUpTag }]).lines) + ");");
+  }
+
+  /**
+   * Follows the line's link with a click, as a person does, and lets the page settle.
+   * @param ctx - The page.
+   */
+  async function followLink(ctx: DisposableDomTestContext): Promise<void> {
+
+    ctx.evaluate("document.querySelector('#login-alert-lines .login-alert-setup').click();");
+    await ctx.flushAsync();
+  }
+
+  // Where the page stands, as readPage reads it.
+  interface PageReading {
+
+    readonly focused: boolean;
+    readonly focuses: unknown[];
+    readonly hash: string;
+    readonly located: string[];
+    readonly scrolls: unknown[];
+    readonly subtab: string;
+    readonly tab: string;
+  }
+
+  /**
+   * Reads where the page stands: whether the focus rests on Channel Website's switch, the options of each focus a switch took, the address, the rows marked
+   * located, the scrolls asked for, and the channels subtab and the main tab its root attributes select.
+   * @param ctx - The page.
+   * @returns The reading.
+   */
+  function readPage(ctx: DisposableDomTestContext): PageReading {
+
+    return ctx.evaluateJson("({ focused: document.activeElement === " + SWITCH + ", focuses: window.harnessSwitchFocuses, hash: window.location.hash, " +
+      "located: Array.from(document.querySelectorAll('.service-row-located'), (row) => row.getAttribute('data-tag')), scrolls: window.harnessScrolls, " +
+      "subtab: document.documentElement.getAttribute('data-active-channels-subtab'), tab: document.documentElement.getAttribute('data-active-tab') })") as PageReading;
+  }
+
+  // The scroll a located row asks for: to the middle of the view, smoothly, since the runtime reads no reduced-motion preference. The focus its switch then takes
+  // leaves that scroll standing.
+  const CENTRED = { options: { behavior: "smooth", block: "center" }, tag: "direct" };
+  const KEPT_SCROLL = { preventScroll: true };
+
+  test("following a line's link opens the Services tab at the row, marks it located, focuses its switch and leaves the address without the row, " +
+    "and following it again from the Overview does the same", async () => {
+
+    await using ctx = await bootPage();
+
+    insertLine(ctx);
+
+    assert.equal(readPage(ctx).tab, "overview", "precondition: the page opens on the Overview");
+
+    await followLink(ctx);
+
+    assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTRED], subtab: "services",
+      tab: "channels" }, "the link opens the tab and subtab, locates the row once and leaves the address less its row");
+
+    // The highlight's end, which a browser fires, takes the class off, so the second link's own mark reads apart from the first's.
+    ctx.evaluate(ROW + ".dispatchEvent(new Event('animationend', { bubbles: true }));");
+    ctx.evaluate("document.querySelector('.tab-btn[data-category=\"overview\"]').click();");
+    ctx.evaluate("document.activeElement.blur();");
+    await ctx.flushAsync();
+
+    assert.equal(readPage(ctx).tab, "overview", "precondition: the page is back on the Overview");
+
+    await followLink(ctx);
+
+    assert.deepEqual(readPage(ctx), { focused: true, focuses: [ KEPT_SCROLL, KEPT_SCROLL ], hash: "#channels/services", located: ["direct"],
+      scrolls: [ CENTRED, CENTRED ], subtab: "services", tab: "channels" }, "the second link locates the row again");
+  });
+
+  test("Back from a followed link returns to the Overview it was followed from", async () => {
+
+    await using ctx = await bootPage();
+
+    insertLine(ctx);
+    await followLink(ctx);
+
+    assert.equal(readPage(ctx).hash, "#channels/services", "precondition: the link was followed");
+
+    ctx.window.history.back();
+    await ctx.flushAsync();
+
+    assert.deepEqual([ readPage(ctx).hash, readPage(ctx).tab ], [ "#overview", "overview" ], "Back lands on the Overview, never on the row address");
+  });
+
+  test("a first load at a row address opens the tab and subtab, locates the row once, focuses its switch and leaves the address without the row",
+    async () => {
+
+      await using ctx = await bootPage("#channels/services/direct");
+
+      assert.deepEqual(readPage(ctx), { focused: true, focuses: [KEPT_SCROLL], hash: "#channels/services", located: ["direct"], scrolls: [CENTRED],
+        subtab: "services", tab: "channels" }, "the selection script opened the tab and subtab, and the step at the page's load located the row");
+    });
+
+  test("a link to a tag with no row opens the tab and subtab, locates and focuses nothing, and leaves the address without the row", async () => {
+
+    await using ctx = await bootPage();
+
+    insertLine(ctx, "nosuchservice");
+    await followLink(ctx);
+
+    const page = readPage(ctx);
+
+    assert.deepEqual(page, { focused: false, focuses: [], hash: "#channels/services", located: [], scrolls: [], subtab: "services", tab: "channels" },
+      "nothing is located, scrolled to or focused");
+    assert.equal(ctx.evaluate("document.querySelector('#channels-subtab-services .section').contains(document.activeElement)"), false,
+      "and no control of the Services tab holds the focus");
+  });
+
+  for(const type of [ "animationend", "animationcancel" ]) {
+
+    test("a located row's " + type + " takes its highlight's class off", async () => {
+
+      await using ctx = await bootPage();
+
+      insertLine(ctx);
+      await followLink(ctx);
+
+      assert.deepEqual(readPage(ctx).located, ["direct"], "precondition: the row reads located after the flush");
+
+      ctx.evaluate(ROW + ".dispatchEvent(new Event('" + type + "', { bubbles: true }));");
+
+      assert.deepEqual(readPage(ctx).located, [], "the event a browser fires takes the class off");
+    });
+  }
+
+  test("a link followed while the modal stack serves the Channel Login modal locates the row and leaves the focus in the modal", async () => {
+
+    await using ctx = await bootPage();
+
+    insertLine(ctx);
+    ctx.evaluate("window.modalDialog.open(document.getElementById('login-modal'));");
+
+    assert.equal(ctx.evaluate("window.modalDialog.isServing() && document.getElementById('login-modal').contains(document.activeElement)"), true,
+      "precondition: the modal is served and holds the focus");
+
+    await followLink(ctx);
+
+    const page = readPage(ctx);
+
+    assert.deepEqual([ page.located, page.scrolls, page.focused, page.focuses ], [ ["direct"], [CENTRED], false, [] ],
+      "the row is located and scrolled to, its switch never focused");
+    assert.equal(ctx.evaluate("document.getElementById('login-modal').contains(document.activeElement)"), true, "and the focus stays in the modal");
+  });
+});
+
 describe("setupConfigRuntime and setupPageScripts: a script that throws during setup", () => {
 
   for(const { name, setup } of [ { name: "setupConfigRuntime", setup: setupConfigRuntime }, { name: "setupPageScripts", setup: setupPageScripts } ]) {

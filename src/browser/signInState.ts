@@ -2,19 +2,18 @@
  *
  * signInState.ts: Sign-in state reading for PrismCast, and the one writer every source's verdict goes through.
  */
-import type { AskPage, LoginVerdict, Nullable, ProfilePicker, SignIn, SignInReading, SignInSubject } from "../types/index.ts";
-import { LOG, assertNever, evaluateWithAbort, extractDomain, formatProseDuration, pollUntil } from "../utils/index.ts";
+import type { AskPage, LoginVerdict, Nullable, ProfilePicker, ServiceAsk, SignIn, SignInReading, SignInSubject } from "../types/index.ts";
+import { LOG, assertNever, displayUrlOf, evaluateWithAbort, extractDomain, formatProseDuration, pollUntil } from "../utils/index.ts";
 import { markSignInNeedsLogin, markSignInVerified } from "../config/health.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
-import { askOf } from "./blockedPage.ts";
 import { underAny } from "./profilePicker.ts";
 
 /* Reading a sign-in's state is one job with several sources, the ones LoginVerdict names, each reading a page at a moment of its own. Every source hands what it
  * read to recordSignInVerdict, the one writer that marks a sign-in's entry in the health store from a verdict, so what a verdict writes is decided in one place and
  * no source marks the entry around it. A confirmed verdict marks the entry verified, a logged-out one marks it needing login with the ask of the page that raised
- * it, and an unconfirmed one writes nothing, so whatever stands stays. The entry is the sign-in subject's: a sign-in record's, kept under its id, or that of a
- * site no record holds, kept under its registrable domain.
+ * it and whether a channel website's TV provider link raised it, and an unconfirmed one writes nothing, so whatever stands stays. The entry is the sign-in
+ * subject's: a sign-in record's, kept under its id, or that of a site no record holds, kept under its registrable domain.
  *
  * What reaches the entry otherwise is no verdict. A person's own acts clear a flag as acts: the dismissal of a login alert row, and the close of the login window
  * of a site no record holds. A play keeps its verified mark through the store's play verb, which records the played result beside it in one event.
@@ -22,13 +21,15 @@ import { underAny } from "./profilePicker.ts";
  * A site's own page is read here too, by the rule SIGN_IN_PAGE_RULE holds, in blockedPage.ts's split: readSignInPage is the self-contained page function that
  * walks the page and answers its address and the kinds of sign-in word each control it shows carries, never a control's text, decideSignInPage is the pure
  * decision over that answer, watchSignInPage reads the page on a cadence until one verdict holds at one address, and readSignInOnce reads a page its caller
- * has already let settle, once. The address decides first: a page the site declares as asking for something besides a login answers logged out with its
- * ask, a login host or path answers logged out, and a landing on the site's own registrable domain under its declared route picker's path or one of that
- * picker's lock paths answers confirmed, since only a signed-in account is asked to pick a profile or to unlock a locked one. An overlay picker leaves the
- * address as it was and is never read here. The shown controls decide next, read by one side's words alone. A channel website's sign-in is its link to a TV
- * provider, so it reads by its provider words and its own account controls decide nothing, while any other site reads by its account words, so its offer to
- * connect a provider decides nothing. Signed-in words alone answer confirmed and signed-out words alone answer logged out, while a page showing signed-in and
- * signed-out words together, or neither, answers unconfirmed.
+ * has already let settle, once. The blocked-page classifier reads a failed channel website tune's page through the same page function and rule for its TV
+ * provider link, and askOf, the match of a landed address against a site's declared ask pages, lives here for this reading, that classifier and the automatic
+ * login alike, so the classifier imports this module and this module imports nothing from the classifier. The address decides first: a page the site
+ * declares as asking for something besides a login answers logged out with its ask, a login host or path answers logged out, and a landing on the site's own
+ * registrable domain under its declared route picker's path or one of that picker's lock paths answers confirmed, since only a signed-in account is asked to
+ * pick a profile or to unlock a locked one. An overlay picker leaves the address as it was and is never read here. The shown controls decide next, read by one
+ * side's words alone. A channel website's sign-in is its link to a TV provider, so it reads by its provider words and its own account controls decide nothing,
+ * while any other site reads by its account words, so its offer to connect a provider decides nothing. Signed-in words alone answer confirmed and signed-out
+ * words alone answer logged out, while a page showing signed-in and signed-out words together, or neither, answers unconfirmed.
  *
  * Only shown controls count as words, because a page keeps hidden copies of its signed-in and signed-out controls alike. A sign-in record can declare markers
  * beside that rule: elements its pages carry only while signed in, which count shown or not, since the record declares only an element its signed-out pages
@@ -59,9 +60,11 @@ const SIGN_IN_READ_TIMEOUT_MS = 2000;
 const SIGN_IN_AGREEING_READS = 3;
 
 // The words that read as a sign-in's controls: an account's own sign-in and sign-out, and a channel website's link to a TV provider and its unlink. A link to a
-// provider is offered under several phrasings, read by one pattern for a control's text and its aria-label alike.
+// provider is offered under several phrasings, read by one pattern for a control's text and its aria-label alike. The provider words also take a channel
+// website's way to its provider picker past a provider it remembers, which the site shows while it is signed out.
 const ACCOUNT_OUT_WORDS = "^(sign in|sign-in|log in|login|signin)$";
-const PROVIDER_OUT_WORDS = "^(link (to )?(your )?tv provider|connect (with )?(your |a )?(tv )?provider|more providers|view all tv providers)$";
+const PROVIDER_OUT_WORDS = "^(link (to )?(your )?tv provider|connect (with )?(your |a )?(tv )?provider|more providers|view all tv providers|" +
+  "sign in (with (your )?tv provider|to watch)|not my tv provider)$";
 
 /**
  * A kind of sign-in evidence a shown control can carry: an account's or a TV provider link's, signed in or signed out.
@@ -231,10 +234,10 @@ export const SIGN_IN_PAGE_RULE: SignInPageRule = {
 
 /**
  * Records what a source read of a sign-in subject's state. A confirmed verdict marks the subject's entry verified, a logged-out one marks it needing login,
- * carrying the ask of the page that raised it when that page asked for something besides a login, and an unconfirmed one writes nothing. Each mark replaces the
- * entry whole and emits its one health event, as the store's marks do.
+ * carrying the ask of the page that raised it when that page asked for something besides a login and the TV provider link kind when a channel website's link
+ * raised it, and an unconfirmed one writes nothing. Each mark replaces the entry whole and emits its one health event, as the store's marks do.
  * @param subject - The subject the reading's state belongs to: a sign-in record by its id, or a site no record holds by its registrable domain.
- * @param reading - What the source read: its verdict, and for a logged-out verdict the ask of the page that raised it.
+ * @param reading - What the source read: its verdict, and for a logged-out verdict the ask of the page that raised it and whether a TV provider link raised it.
  */
 export function recordSignInVerdict(subject: SignInSubject, reading: SignInReading): void {
 
@@ -249,7 +252,7 @@ export function recordSignInVerdict(subject: SignInSubject, reading: SignInReadi
 
     case "loggedOut": {
 
-      markSignInNeedsLogin(subject, reading.ask);
+      markSignInNeedsLogin(subject, { ask: reading.ask, providerLink: reading.providerLink });
 
       break;
     }
@@ -369,6 +372,22 @@ export function readSignInPage(rule: SignInPageRule, markers: SignInMarkers): Si
 
   return { controls, host: window.location.host, loaded: document.readyState === "complete", marked: carries(markers.signedIn, () => true),
     markedOut: carries(markers.signedOut, shown), path: window.location.pathname };
+}
+
+/**
+ * Answers what a provider-declared ask page requests when a landed URL is that page, or null when it is none of them. The landed URL is read in the form the pages
+ * are declared in, its host and path with no query, and one trailing slash on its path is ignored, so the page matches its declaration with or without the
+ * slash while any other path on the same host matches nothing. The sign-in page reading, the blocked-page classifier and the automatic login each read a landed
+ * page's ask through this one match.
+ * @param landedUrl - The URL the page landed on.
+ * @param askPages - The provider's declared ask pages.
+ * @returns What the page asks for, or null when the landed URL is none of them.
+ */
+export function askOf(landedUrl: string, askPages: readonly AskPage[]): Nullable<ServiceAsk> {
+
+  const landed = displayUrlOf(landedUrl).replace(/\/$/, "");
+
+  return askPages.find(({ page }) => page === landed)?.ask ?? null;
 }
 
 /**

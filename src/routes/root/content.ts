@@ -16,6 +16,9 @@ import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 // A sentence naming several services lists them as English does, "A and B" or "A, B, and C", so every such note joins its names through this one formatter.
 const SERVICE_LIST_FORMAT = new Intl.ListFormat("en", { type: "conjunction" });
 
+// The link to the Services tab, which every sentence pointing a person there reads, so each points at one address under one name.
+const SERVICES_TAB_LINK = "<a href=\"#channels/services\">Services tab</a>";
+
 /**
  * Generates the active streams table for the Overview tab.
  * @returns HTML content for the active streams section.
@@ -154,7 +157,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<li>Enter the playlist URL: <code id=\"overview-playlist-url\">" + baseUrl + "/playlist</code> ",
     "<button class=\"btn-copy-inline\" data-click-action=\"" + ACTIONS.copyOverviewPlaylistUrl + "\" title=\"Copy URL\">Copy</button></li>",
     "<li>Set <strong>Stream Format</strong> to <strong>HLS</strong>.</li>",
-    "<li>Optionally, go to the <a href=\"#channels/services\">Services tab</a> of the <a href=\"#channels\">Channels tab</a> and rank the streaming services you ",
+    "<li>Optionally, go to the " + SERVICES_TAB_LINK + " of the <a href=\"#channels\">Channels tab</a> and rank the streaming services you ",
     "subscribe to. This controls which channels Channels DVR sees in the playlist.</li>",
     "<li>Your configured channels will be imported automatically.</li>",
     "</ol>",
@@ -210,12 +213,10 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<h3>Channel Login</h3>",
     "<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the Overview's streams. ",
     "Click its Log in button to open that service in PrismCast's Chrome window.</p>",
-    "<p>PrismCast can also log a service back in on its own, with the password Chrome saved for it. This automatic login is off for every service, and ",
-    "it is offered for HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. No setting on the Configuration tab turns it on. ",
-    "To turn it on for a service, list the service's tag (<code>hbomax</code>, <code>cox</code>, <code>directv</code>, <code>disneyplus</code>, ",
-    "<code>hulu</code>, <code>paramountplus</code>, <code>sling</code> or <code>xfinity</code>) in <code>channels.automaticLoginServices</code> in ",
-    "<code>config.json</code> while PrismCast is stopped, or download your settings from <a href=\"#config/backup\">Configuration &rarr; Backup</a>, ",
-    "add the list to that file, and import it there. When the login of a service whose automatic login is on lapses, ",
+    "<p>PrismCast can also log a service back in on its own, with the password Chrome saved for it. This automatic login is off for every service until you ",
+    "turn on the service's <strong>Automatic login</strong> switch on the " + SERVICES_TAB_LINK + ", and it is offered for ",
+    "HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity. The note beside each switch sums up what PrismCast does for that service. ",
+    "When the login of a service whose automatic login is on lapses, ",
     "PrismCast makes one attempt in the background, tries again later when the service's login page was too slow to load, and otherwise makes no other ",
     "until a login is confirmed, and an attempt it cannot finish leaves the alert asking you to log in. ",
     "When a service's login form has a box for agreeing to its terms, automatic login ticks that box the way you do when you sign in, ",
@@ -237,6 +238,21 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "still asks for the password after the saved one goes in. Sling TV's login page may show a human check, which stops automatic login. ",
     "To clear a stop, click the alert's <strong>Log in</strong> button, finish logging in, accepting Chrome's offer to save or update the password, ",
     "and click <strong>Done</strong>. Once PrismCast's check confirms the login, automatic login runs again the next time the login lapses.</p>",
+    "<p>PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network, whenever the site asks ",
+    "you to sign in with your TV provider, whether for the first time or after its link lapses. This is off until you turn on the ",
+    "<strong>Automatic TV Everywhere login</strong> switch on Channel Website's row of the " + SERVICES_TAB_LINK + ", and one switch ",
+    "covers every channel website. PrismCast notices that a site is asking you to sign in only when a tune finds it asking, so that tune falls back to ",
+    "another of the channel's sources, or fails when it has none to try, and PrismCast then tries to sign you in to the site for the next tune. ",
+    "To sign you in, PrismCast makes one attempt in the background: it clicks the site's TV provider button and chooses one of your services from the site's ",
+    "list, trying the services you are logged in to in the order of Your Services. It sends no password, and the only thing it ever types is your TV provider's name ",
+    "into a site's provider search box. When a site shows a terms prompt over its TV provider button or over your service in its list, PrismCast agrees to it the ",
+    "way you do when you link the site yourself. PrismCast declines a cookie banner it recognizes, as it does when it tunes, and stops at anything else that is in ",
+    "the way. If the site sends PrismCast to a service's own login page, PrismCast checks that service's login and tries your next service, and it stops wherever the ",
+    "site's own page asks for a password or email. On Google's pages, when you link through YouTube TV, PrismCast chooses your Google account when Google shows only ",
+    "one, and continues past Google's request to share it with the site, the way you do when you link the site yourself. PrismCast remembers which service ",
+    "linked each site whose link it can confirm, and tries it first the next time. It makes no other attempt on that site until it confirms the site is ",
+    "linked or you log in to the site yourself, and an attempt it cannot finish leaves the alert asking you to log in, where the site's row keeps its ",
+    "<strong>Dismiss</strong>. PrismCast signs you in to Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on.</p>",
     "<p>Many streaming channels require a TV provider login before content can be accessed. To log in:</p>",
     "<ol>",
     "<li>Go to the <a href=\"#channels\">Channels tab</a>.</li>",
@@ -247,8 +263,9 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "</ol>",
     "<p>While the login box is open, PrismCast starts no new streams, recordings included, until you click <strong>Done</strong>, and the login closes ",
     "on its own after 15 minutes. After you click Done, PrismCast checks the service's login with a fresh read of its guide or its page and shows the result. ",
-    "If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops for a service at a step ",
-    "it cannot complete, the alert says why, and the service's row offers <strong>Log in</strong> alone until a login is confirmed.</p>",
+    "If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops at a step it cannot complete, ",
+    "the alert says why, and a service's row offers <strong>Log in</strong> alone until a login is confirmed, while a channel website's row keeps its ",
+    "<strong>Dismiss</strong>. A line that automatic login could handle while its switch is off links to that switch on the Services tab.</p>",
     "<p>You can also log in by service: open <strong>Manage Channels &rarr; Service Setup</strong> on the <a href=\"#channels\">Channels tab</a>, ",
     "pick your services, and click <strong>Log in</strong> for each.</p>",
     "<p>Your login credentials are saved in the browser profile and persist across restarts. You only need to log in once per TV provider. ",
@@ -274,7 +291,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "of its own, switch a source off, or add a custom source. Otherwise it follows <strong>Your Services</strong>.</p>",
 
     "<h4>Your Services</h4>",
-    "<p>Rank the services you subscribe to on the <a href=\"#channels/services\">Services tab</a>. A channel appears in the playlist that Channels DVR imports when one ",
+    "<p>Rank the services you subscribe to on the " + SERVICES_TAB_LINK + ". A channel appears in the playlist that Channels DVR imports when one ",
     "of its sources is on your list, so set this before adding the playlist source in the <a href=\"#overview\">Quick Start</a>. With no list saved, each channel tunes ",
     "from its usual source and does not fall back. You can also narrow a playlist with the <code>?service=</code> query parameter on its URL.</p>",
 
@@ -536,6 +553,8 @@ export function generateApiReferenceContent(): string {
     "<a href=\"#api-services\"><code>POST /config/service-order</code></a>",
     "<a href=\"#api-services\"><code>POST /config/automatic-ranking</code></a>",
     "<a href=\"#api-services\"><code>POST /config/service-anchors</code></a>",
+    "<a href=\"#api-services\"><code>POST /config/automatic-login</code></a>",
+    "<a href=\"#api-services\"><code>GET /config/services-panel</code></a>",
     "<a href=\"#api-services\"><code>PUT /config/channels/:key/sources</code></a>",
     "<a href=\"#api-services\"><code>GET /config/channels/:key/login-panel</code></a>",
     "<a href=\"#api-services\"><code>POST /config/channels/reset-sources</code></a>",
@@ -756,6 +775,16 @@ export function generateApiReferenceContent(): string {
     "is saved. Returns a channel table patch of every row whose order moved.</td>",
     "</tr>",
     "<tr>",
+    "<td class=\"endpoint\"><code>POST /config/automatic-login</code></td>",
+    "<td>Turn one service's automatic login on or off. Body: <code>{ \"enabled\": true, \"service\": \"hulu\" }</code>. The service is one whose row on the " +
+    "Services tab shows an Automatic login or Automatic TV Everywhere login switch: a service PrismCast can log back in with the password Chrome saved, Channel " +
+    "Website or Fox One. Off by default for every service. Returns the Services panel.</td>",
+    "</tr>",
+    "<tr>",
+    "<td class=\"endpoint\"><code>GET /config/services-panel</code></td>",
+    "<td>Returns the Services panel.</td>",
+    "</tr>",
+    "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key/sources</code></td>",
     "<td>Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. Body: <code>{ \"anchors\": { \"nbc\": true }, " +
     "\"automaticRanking\": true, \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>anchors</code> maps a source to <code>true</code> to " +
@@ -839,7 +868,8 @@ export function generateApiReferenceContent(): string {
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/dismiss</code></td>",
     "<td>Dismiss a service's login alert. Body: <code>{ \"service\": \"tag\" }</code>, or <code>{ \"domain\": \"domain\" }</code> for a site no provider owns, such " +
-      "as a channel website. A row showing that automatic login stopped stays until a login is confirmed, because a dismissal leaves the stop in place.</td>",
+      "as a channel website. A service's row showing that automatic login stopped stays until a login is confirmed, because a dismissal leaves the stop in " +
+      "place, while a channel website's row leaves at a dismissal and shows its stop again the next time the site needs a login.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/auth/status\"><code>GET /auth/status</code></a></td>",

@@ -3,44 +3,49 @@
  * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services and the listed sites whose login lapsed, and where each check
  * of a login stands, rendered on the server for the status stream and the page.
  */
+import { CHANNEL_WEBSITE_TAG, getAllServiceTags, getServiceDisplayName, isAutomaticLoginInEffect, isChannelWebsite, isServiceTagEnabled, linksThroughTvProvider,
+  offersAutomaticLogin } from "../../config/services.ts";
+import type { LoginAttemptStop, TvEverywhereLoginStop } from "../../config/health.ts";
 import type { Nullable, ServiceAsk, SignInSubject } from "../../types/index.ts";
+import { TV_PROVIDERS, getSignIn, getSignInName } from "../../providers/index.ts";
 import { assertNever, escapeHtml, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
-import { getAllServiceTags, getServiceDisplayName, isAutomaticLoginEnabled, isServiceTagEnabled } from "../../config/services.ts";
-import { getLoginAttemptEnd, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, isLoginAttemptStop,
-  subscribeToHealth } from "../../config/health.ts";
+import { getLinkEntry, getLoginAttemptEnd, getSignInState, getSignInsWithStoppedLoginAttempts, getSubjectsNeedingLogin, getSubjectsWithTvEverywhereLoginStops,
+  isLoginAttemptStop, subscribeToHealth } from "../../config/health.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { ListedSubjectChannels } from "../../config/userChannels.ts";
-import type { LoginAttemptStop } from "../../config/health.ts";
 import type { LoginCheck } from "../../browser/precaching.ts";
-import { getSignIn } from "../../providers/index.ts";
 import { isAutomaticLoginTooSlow } from "../../browser/automaticLogin.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
+import { needsLink } from "../../browser/tvEverywhereLogin.ts";
 import { readListedSubjectChannels } from "../../config/userChannels.ts";
 import { resolveSiteIcon } from "../../config/profiles.ts";
 import { serviceDisplaySpan } from "../components.ts";
 
 /* The login alert names each service the user needs to log in to again: a sign-in record, a provider's or a row's, whose state the health store reads as
  * needing login, among the services the running service list enables, since a service the user has turned off serves no channels, a record among them whose
- * automatic login stopped while it holds no state, while its automatic login is on, and a site no record holds whose state reads as needing login, a channel
- * website among them, while a channel lists a source of that site under a tag the running list enables. One renderer builds the alert's view, the
+ * automatic login or TV Everywhere login stopped while it holds no state, while its automatic login is on, and a site no record holds whose state reads as needing login,
+ * a channel website among them, while a channel lists a source of that site under a tag the running list enables. One renderer builds the alert's view, the
  * header badge's text, the badge menu's rows and the Overview's lines, and the status stream carries the view whole, in the snapshot a connecting page receives
  * and in the loginAlert event that keeps an open page current, so a client writes the strings in place and composes nothing, as the channel rows take the
  * rows generateChannelRowHtml renders.
  *
  * The view changes when the sign-in records and sites needing login change, which the health store announces with an event for every such change, when the running
- * service list changes, which the service list's observer announces, and when an automatic login writes a stop or its too-slow line starts or ends, which the automatic
- * login's stop observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to the others. A change to the automatic login
- * setting is announced by none, so it shows at the next refresh. Nothing announces a record's lift, and nothing needs to, because the confirmed login check that lifts it
- * marks the record verified first, and a verified entry already hides the stop. Every health event refreshes, a tune's success among them, so the refresh sends only a
- * view that differs from the last one it sent.
+ * service list changes, which the service list's observer announces, when an automatic login writes a stop or its too-slow line starts or ends, which the automatic
+ * login's stop observer announces, and when a TV Everywhere login writes a stop, which its stop observer announces. The bridge refreshes on the first, and the
+ * composition root wires refreshLoginAlert to the others. A switch's change to a service's automatic login is announced by the automatic login list's observer, which the
+ * composition root wires as well; a settings import that changes the list reloads the page that made it, whose snapshot renders the alert afresh, and any other
+ * open page shows it at the next refresh. Nothing announces a record's lift, and nothing needs to, because the confirmed login check that lifts it marks the record
+ * verified first, and a verified entry already hides the stop. Nor does a TV Everywhere login's stop need an announcement at its lift: the verified mark lifts it inside
+ * the event that mark emits, and a site's login check lifts it only once it has cleared the flag the site's row stands on, or where no flag stands. Every health event
+ * refreshes, a tune's success among them, so the refresh sends only a view that differs from the last one it sent.
  *
  * A service's line and its logged-out pop-up say one thing for a needs-login entry with no ask and another for one carrying an ask. For the first they say the
  * service needs you to log in, and for the second, raised by a page asking a person for something besides a login, they say the login is unfinished and its page
  * asks for something PrismCast can't complete on its own. The line reads the ask from the state of the subject collectLoginAlerts walks, which the alert's
  * entry carries, and the pop-up reads it from the state of the service's sign-in record, because the check's own answer carries none; the menu
- * row and the badge read as a login's whatever the entry carries, and the buttons offer Log in alone for an entry carrying a stop.
+ * row and the badge read as a login's whatever the entry carries, and the buttons offer Log in alone for a sign-in record's entry carrying a stop.
  *
  * A line says a third thing for a service whose automatic login could not finish, while that service's automatic login is on: it needs you to log in, PrismCast couldn't
  * finish logging in to it automatically, and the reason the attempt stopped. collectLoginAlerts reads the stop from the record of the attempt on the sign-in record it
@@ -50,6 +55,24 @@ import { serviceDisplaySpan } from "../components.ts";
  * stands on the record, or at the next render after the setting is turned off. An ask's words take the line's place first, and no pop-up carries the stop, since no
  * person's login check reported it. A row whose entry carries a stop, an ask's among them, offers Log in alone in its line and its menu row, because a dismissal never
  * lifts the stop, which only a confirmed login check does.
+ *
+ * A line has words of its own for a subject whose linking through a TV provider could not finish, while the switch the TV Everywhere login reads is on, Channel Website's
+ * for a site and the record's own for a sign-in record: it needs you to log in, PrismCast couldn't finish linking it to your TV provider automatically, and the reason
+ * the linking stopped. collectLoginAlerts reads the stop from the subject's link entry, which stands until a verified mark of the subject lifts it, or for a site the
+ * check the person's own login of it runs, and bars the next TV Everywhere login meanwhile. A sign-in record's row follows its automatic login's pattern: the alert walks
+ * every record whose link entry ends in a stop, the row offers Log in alone while the stop shows, and the record's automatic login stop shows ahead of its TV Everywhere
+ * login's. A site's row shows only while the site needs login, as every site's row does, and keeps its Dismiss: a dismissal clears the flag and leaves the stop, so the
+ * site's next mark at its TV provider link shows the stop's words again and no TV Everywhere login runs until the stop lifts. A site's line carries the stop only while
+ * its mark records a TV provider link, as the TV Everywhere login reads the mark, so a site marked at its own account's sign-in over an old stop reads a login's words.
+ * An ask's words take the line's place first, as they do ahead of an automatic login's stop.
+ *
+ * A line whose subject could use an automatic login switch that is off links to that switch's row on the Services tab, after its words and ahead of its buttons: a
+ * sign-in record's line where the record has a switch, and a site's line where its mark was raised at a TV provider link, as the TV Everywhere login's own reading of a
+ * mark has it, its listed channel is a channel website and a TV provider is among the services the running list enables. The link turns nothing on, because an
+ * automatic login or a TV Everywhere login arms only at the subject's next needs-login mark and the note the opt-in needs stands beside the switch, so the person turns
+ * it on there. A line carrying an ask carries no link, since nothing arms on such a mark, and neither does a line showing a stop, which shows only while its switch is
+ * on. The badge menu's rows never carry it, the line's caller alone handing it to the row they share, and the list's observer re-renders the alert at a switch's
+ * change, so a line loses its link the moment its switch turns on and regains it when the switch turns off.
  *
  * A line says the too-slow words for a service whose automatic login has met a login page too slow to load on enough tries in a row that
  * isAutomaticLoginTooSlow reads true, while its sign-in needs login with no ask and no stop and its automatic login is on: it needs you to log in, PrismCast
@@ -93,6 +116,15 @@ export type LoginAlertEntry = ServiceDisplay & {
 
   // What the page that flagged the entry's sign-in or site asks a person for besides a login, present only when its needs-login state carries one.
   readonly ask?: ServiceAsk;
+
+  // The tag of the Services tab row whose automatic login switch the subject could use, present only while that switch is off: direct, Channel Website's, for a
+  // site whose mark a TV Everywhere login answers, and the record's own id for a sign-in record that has a switch. An entry carrying an ask never carries it.
+  readonly setUpTag?: string;
+
+  // Why the subject's linking through a TV provider could not finish, present only when its link entry ends in a stop and the switch its TV Everywhere login
+  // reads is on, Channel Website's for a site and the record's own for a sign-in record, and for a site only while its mark records a TV provider link, as that
+  // login reads the mark.
+  readonly tvEverywhereLoginStop?: TvEverywhereLoginStop;
 } & ({
 
   // Why the service's automatic login could not finish, present only when the record of the service's attempt ends in a stop and the service's automatic
@@ -120,7 +152,7 @@ export interface LoginAlertView {
   // The header badge's text: the count of services that need login, in words. The stylesheet draws the badge's dot, so the text carries no sign of its own.
   readonly badge: string;
 
-  // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless the service's entry carries a stop.
+  // The Overview's lines, one warning per service with its buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop.
   readonly lines: string;
 
   // The badge menu's rows, one per service with the same buttons as its line.
@@ -162,9 +194,28 @@ const STOP_REASONS: Readonly<Record<LoginAttemptStop, string>> = {
   unrecognized: "Its login page showed something PrismCast didn't recognize."
 };
 
+// The reason a line gives for each stop of a TV Everywhere login, after the words saying PrismCast couldn't finish linking the subject to your TV provider automatically.
+const TV_EVERYWHERE_LOGIN_STOP_REASONS: Readonly<Record<TvEverywhereLoginStop, string>> = {
+
+  needsPerson: "Its page asked for something PrismCast can't complete on its own.",
+  noAnswer: "It ran out of time before the link was confirmed.",
+  noService: "None of the services you are logged in to could link it.",
+  unrecognized: "Its page showed something PrismCast didn't recognize."
+};
+
 // The reason a line gives for a service whose automatic login has met a login page too slow to load on enough tries in a row, after the same words a stop's
 // line opens with, saying the automatic login goes on trying.
 const TOO_SLOW_REASON = "Its login page is too slow to load right now, and PrismCast will try again later.";
+
+// What a line says PrismCast couldn't finish, around the subject's name, which stopLineWords escapes: an automatic login's login, stopped or too slow, and the
+// linking of the subject through its TV provider.
+const loginStopSentence = (name: string): string => "PrismCast couldn't finish logging in to " + name + " automatically.";
+const linkStopSentence = (name: string): string => "PrismCast couldn't finish linking " + name + " to your TV provider automatically.";
+
+// The words of a line's link to the switch its subject could use, in the form linksThroughTvProvider places for the switch: a service's, and Channel Website's
+// and a record's that links through a TV provider.
+const SET_UP_LABEL = "Set up automatic login";
+const SET_UP_TV_EVERYWHERE_LABEL = "Set up automatic TV Everywhere login";
 
 /* The view the open pages hold, which a refresh compares against. Installing the bridge seeds it with the current render, the view a page that connects receives
  * in its snapshot, so the first refresh after boot sends nothing those pages already hold, and each view a refresh emits replaces it. A connecting page's
@@ -193,7 +244,23 @@ function readServiceDisplays(): (tag: string) => ServiceDisplay {
 
   const byTag = new Map(getAllServiceTags().map(({ displayName, domain, iconUrl, tag }): [ string, ServiceDisplay ] => [ tag, { domain, iconUrl, name: displayName } ]));
 
-  return (tag) => byTag.get(tag) ?? { name: getSignIn(tag)?.name ?? tag };
+  return (tag) => byTag.get(tag) ?? { name: getSignInName(tag) };
+}
+
+/**
+ * Reads the stop a subject's TV Everywhere login ended in, for its entry to carry while the switch that login reads is on, so turning the switch off takes the
+ * words about its last linking off the line. An unfinished end is no stop: the TV Everywhere login it records is still running, ended where the shutdown, a failed
+ * page or a give-way ended it, or waits on the guide read that answers whether a sign-in record's link took. A site's entry carries it only while the site's mark
+ * records a TV provider link, as the TV Everywhere login reads the mark, which collectLoginAlerts reads for it.
+ * @param subject - The subject, a site or a sign-in record.
+ * @param tag - The tag of the switch the subject's TV Everywhere login reads: direct, Channel Website's, for a site, and the record's own id for a sign-in record.
+ * @returns The stop to spread into the entry, or null when none shows.
+ */
+function tvEverywhereLoginStopOf(subject: SignInSubject, tag: string): Nullable<{ tvEverywhereLoginStop: TvEverywhereLoginStop }> {
+
+  const end = getLinkEntry(subject)?.end;
+
+  return ((end !== undefined) && (end !== "unfinished") && isAutomaticLoginInEffect(tag)) ? { tvEverywhereLoginStop: end } : null;
 }
 
 /**
@@ -202,15 +269,23 @@ function readServiceDisplays(): (tag: string) => ServiceDisplay {
  * automatic login attempt's record ends in while the service's automatic login is on, or with neither, the too-slow mark while that login is on and
  * isAutomaticLoginTooSlow reads true; every such record holding no state whose attempt's record ends in a stop, while its automatic login is on, with that
  * stop; and every site needing login that a channel lists a source of under an enabled tag, a site named by the name the service list gives its domain,
- * drawn by the domain and carrying its state's ask. A record's row shows while the list enables its tag, so with no list saved a flagged record shows whether
- * or not a channel lists its service. A verified entry hides a stop, and a site never carries a stop or the mark, since automatic login runs for a sign-in
- * record's service alone.
+ * drawn by its domain and the icon its site's row declares, and carrying its state's ask. A record's row shows while the list enables its tag, so with no list
+ * saved a flagged record shows whether or not a channel lists its service. A verified entry hides a stop, and a site never carries an automatic login's stop or
+ * the mark, since automatic login runs for a sign-in record's service alone. Each record's entry and each site's also carries the stop its TV Everywhere login ended
+ * in while the switch that login reads is on, a site's only while its mark records a TV provider link, as that login reads the mark, and a record holding no state is
+ * walked for that stop as it is for its automatic login's, each record once, while a site holding no state is never named. An entry carrying no ask names the
+ * switch its subject could use while that switch is off: a record's own where offersAutomaticLogin answers for it, and Channel Website's for a site whose mark
+ * needsLink reads as one a TV Everywhere login answers and whose listed channel is a channel website. A switch that signs in through a TV provider, Channel
+ * Website's or a record's such as Fox One's, is named only while a TV provider among the services the running list enables could link the subject, logged in at
+ * the moment or not, which the collect reads once.
  * @returns The services, sorted by name, and empty when no subject needs login and no stop stands on a record holding no state.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
 
   const flagged = getSubjectsNeedingLogin();
-  const stopped = getSignInsWithStoppedLoginAttempts().map((id): SignInSubject => ({ id, kind: "signIn" })).filter((subject) => getSignInState(subject) === null);
+  const stoppedIds = new Set([ ...getSignInsWithStoppedLoginAttempts(), ...getSubjectsWithTvEverywhereLoginStops().flatMap((subject) => (subject.kind === "signIn") ?
+    [subject.id] : []) ]);
+  const stopped = Array.from(stoppedIds, (id): SignInSubject => ({ id, kind: "signIn" })).filter((subject) => getSignInState(subject) === null);
 
   // Every health event reaches here, and almost always no subject needs login and no stop stands on a record holding no state, so the service list is read only
   // when a subject needs login or such a stop stands, and then once for the collect.
@@ -221,6 +296,11 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
   const serviceOf = readServiceDisplays();
   const entries: LoginAlertEntry[] = [];
+
+  // Whether a TV provider is among the services the running list enables, which every line linking to a switch that signs in through a TV provider reads: such a
+  // switch's TV Everywhere login finds a candidate once one is logged in, rather than dropping with no stop and leaving the line with neither a link nor a reason.
+  const hasEnabledTvProvider = TV_PROVIDERS.some(({ id }) => isServiceTagEnabled(id));
+
   let listed: Nullable<ListedSubjectChannels> = null;
 
   for(const subject of [ ...flagged, ...stopped ]) {
@@ -237,11 +317,25 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
       listed ??= readListedSubjectChannels();
 
-      if(listed.sites.has(subject.domain)) {
+      const channel = listed.sites.get(subject.domain);
+
+      // A site's TV Everywhere login reads Channel Website's switch, whose tag is direct.
+      if(channel !== undefined) {
 
         const page = "https://" + subject.domain + "/";
 
-        entries.push({ ...asked, domain: subject.domain, iconUrl: resolveSiteIcon(page), name: getServiceDisplayName(page) });
+        // The site's mark, read once through the TV Everywhere login's own rule: whether it is a mark that login answers, raised at the site's TV provider link.
+        // The line shows the stop of the site's last TV Everywhere login only for such a mark, so a site marked since at its own account's sign-in reads a login's
+        // words over an old stop.
+        const linkMark = needsLink(subject);
+
+        // The line links to Channel Website's switch only where turning it on lets a TV Everywhere login run for this site: its mark is the kind that login
+        // answers, its listed channel is a channel website, as the login's fire reads them, and a TV provider is among the enabled services.
+        const setUp = (linkMark && (channel !== null) && isChannelWebsite(channel) && hasEnabledTvProvider && !isAutomaticLoginInEffect(CHANNEL_WEBSITE_TAG)) ?
+          { setUpTag: CHANNEL_WEBSITE_TAG } : null;
+
+        entries.push({ ...asked, ...(linkMark ? tvEverywhereLoginStopOf(subject, CHANNEL_WEBSITE_TAG) : null), ...setUp, domain: subject.domain,
+          iconUrl: resolveSiteIcon(page), name: getServiceDisplayName(page) });
       }
 
       continue;
@@ -258,30 +352,39 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
     // login is on, so turning the setting off takes the words about its last attempt off the line, and takes a row the stop alone holds off the alert.
     const end = getLoginAttemptEnd(signIn);
     const stop = isLoginAttemptStop(end) ? end : undefined;
-    const shownStop = ((stop !== undefined) && isAutomaticLoginEnabled(signIn.id)) ? { stop } : null;
+    const shownStop = ((stop !== undefined) && isAutomaticLoginInEffect(signIn.id)) ? { stop } : null;
 
-    if(!isServiceTagEnabled(signIn.id) || ((entry === null) && (shownStop === null))) {
+    // A record's TV Everywhere login reads the record's own switch, so its stop shows and leaves with the same setting.
+    const shownTvEverywhereLoginStop = tvEverywhereLoginStopOf(subject, signIn.id);
+
+    if(!isServiceTagEnabled(signIn.id) || ((entry === null) && (shownStop === null) && (shownTvEverywhereLoginStop === null))) {
 
       continue;
     }
 
     // A flag with no ask and no stop shown carries the too-slow mark while the service's automatic login is on and has met a login page too slow to load on
     // enough tries in a row. A record holding no state is walked for its stop alone, so a dismissal takes the too-slow row with its flag.
-    const tooSlow = ((ask === undefined) && (shownStop === null) && isAutomaticLoginEnabled(signIn.id) &&
+    const tooSlow = ((ask === undefined) && (shownStop === null) && isAutomaticLoginInEffect(signIn.id) &&
       isAutomaticLoginTooSlow(signIn)) ? { tooSlow: true } as const : null;
+
+    // The line links to the record's own switch while it is off, a record declaring a route and Fox One's alike, a switch that signs in through a TV provider
+    // only while a TV provider is among the enabled services, as a site's link reads it. A mark carrying an ask arms neither an automatic login nor a TV
+    // Everywhere login, and a stop shows only while the switch is on, so no such line carries the link.
+    const setUp = ((ask === undefined) && offersAutomaticLogin(signIn.id) && !isAutomaticLoginInEffect(signIn.id) &&
+      (hasEnabledTvProvider || !linksThroughTvProvider(signIn.id))) ? { setUpTag: signIn.id } : null;
 
     // The entry takes the service's own domain and icon from the lookup by its tag, the record's id, rather than any login domain of its sign-in, so the alert
     // draws the icon the Services link draws for the service, a row's the one its site row declares.
-    entries.push({ ...serviceOf(signIn.id), ...asked, ...shownStop, ...tooSlow, tag: signIn.id });
+    entries.push({ ...serviceOf(signIn.id), ...asked, ...shownStop, ...shownTvEverywhereLoginStop, ...tooSlow, ...setUp, tag: signIn.id });
   }
 
   return entries.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 /**
- * Renders a service's buttons: a Log in, and a Dismiss unless the entry carries a stop, which a dismissal never lifts. A sign-in record's carry its service tag, whose
- * page the server chooses for the login and whose state the dismissal clears by the record's id; a site's Log in opens the site's home page through the source login
- * action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain.
+ * Renders a service's buttons: a Log in, and a Dismiss unless a sign-in record's entry carries a stop, which a dismissal never lifts. A sign-in record's carry
+ * its service tag, whose page the server chooses for the login and whose state the dismissal clears by the record's id; a site's Log in opens the site's home
+ * page through the source login action, as a login panel's row for a site's source does, and its Dismiss carries the site's domain.
  * @param options - The buttons' options.
  * @param options.closesDropdown - Whether the Log in closes the dropdown it sits in, as the badge menu's does, so the login box it opens is not left beneath an
  *   open menu. Dismiss never closes it, so the menu stays open for the next service.
@@ -294,10 +397,11 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
     "data-click-close-dropdown": closesDropdown, ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-url": "https://" + entry.domain + "/" }),
     type: "button" });
 
-  // A dismissal never lifts a stop, which only a confirmed login check does, so a row showing a stopped automatic login offers Log in alone. The row reads
-  // the stop its entry carries, which collectLoginAlerts sets only while the service's automatic login is on, so a stopped record with the setting off keeps
-  // its Dismiss.
-  const offersDismiss = !("tag" in entry) || (entry.stop === undefined);
+  // A dismissal never lifts a stop, which only a confirmed login check or a verified mark does, so a record's row showing a stopped automatic login or TV
+  // Everywhere login offers Log in alone. The row reads the stops its entry carries, which collectLoginAlerts sets only while the record's automatic login is on, so a
+  // stopped record with the setting off keeps its Dismiss. A site's row keeps its Dismiss whatever stop it shows: it stands only while the site needs login, and the
+  // dismissal clears that flag and leaves the stop.
+  const offersDismiss = !("tag" in entry) || ((entry.stop === undefined) && (entry.tvEverywhereLoginStop === undefined));
   const dismiss = offersDismiss ? "<button" + serializeAttrs({ "class": "btn btn-secondary btn-sm", "data-click-action": ACTIONS.dismissServiceLogin,
     ...(("tag" in entry) ? { "data-service": entry.tag } : { "data-domain": entry.domain }), type: "button" }) + ">Dismiss</button>" : "";
 
@@ -310,36 +414,57 @@ function renderServiceButtons({ closesDropdown, entry }: { closesDropdown: boole
  * @param options - The row's options.
  * @param options.closesDropdown - Whether the row's Log in closes the dropdown it sits in.
  * @param options.entry - The service.
+ * @param options.link - The markup between the words and the buttons: an Overview line's link to the switch its subject could use, and empty for a menu row.
  * @param options.words - The markup that follows the service's name.
  * @returns The row's HTML.
  */
-function renderServiceRow({ closesDropdown, entry, words }: { closesDropdown: boolean; entry: LoginAlertEntry; words: string }): string {
+function renderServiceRow({ closesDropdown, entry, link, words }: { closesDropdown: boolean; entry: LoginAlertEntry; link: string; words: string }): string {
 
   const { domain, iconUrl, name } = entry;
 
-  return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + words +
+  return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + words + link +
     renderServiceButtons({ closesDropdown, entry }) + "</div>";
 }
 
 /**
- * Renders the words an Overview line says for a service whose automatic login could not finish: the service needs you to log in, PrismCast couldn't finish
- * logging in to it automatically, and the reason, a stop's or the too-slow one. They open with the same space and span as a login's, and name the service again
- * inside the sentence, escaped here, since the span that names it ahead of the words escapes only its own copy.
- * @param name - The service's name.
- * @param reason - Why the automatic login could not finish: a stop's reason, or TOO_SLOW_REASON.
- * @returns The line's words.
+ * Renders an Overview line's link to the automatic login switch its subject could use: an anchor to the switch's row on the Services tab, its words in the form
+ * linksThroughTvProvider places for the switch. The tag is escaped for the attribute and never URI-encoded, because every tag a switch serves, direct or a sign-in
+ * record's id, is lowercase letters an address carries as written, so the tab script reads the row as the tag reads.
+ * @param entry - The subject.
+ * @returns The link's HTML, or an empty string when the entry names no switch.
  */
-function stopLineWords(name: string, reason: string): string {
+function setUpLinkOf({ setUpTag }: LoginAlertEntry): string {
 
-  return " <span class=\"login-alert-words\">needs you to log in. PrismCast couldn't finish logging in to " + escapeHtml(name) + " automatically. " + reason +
-    "</span>";
+  if(setUpTag === undefined) {
+
+    return "";
+  }
+
+  return "<a class=\"login-alert-setup\" href=\"#channels/services/" + escapeHtml(setUpTag) + "\">" +
+    (linksThroughTvProvider(setUpTag) ? SET_UP_TV_EVERYWHERE_LABEL : SET_UP_LABEL) + "</a>";
 }
 
 /**
- * Reads the words an Overview line says after a service's name: the unfinished login's for an entry with an ask, the stop's for an entry with a stop, the
- * too-slow line's for an entry with the too-slow mark, and a login's otherwise. Only a sign-in record's row can carry a stop or the mark, because automatic
- * login runs for a sign-in record's service alone.
- * @param entry - The service.
+ * Renders the words an Overview line says for a subject whose automatic login or TV Everywhere login could not finish: the subject needs you to log in, what PrismCast
+ * couldn't finish, and the reason, a stop's or the too-slow one. They open with the same space and span as a login's, and name the subject again inside the
+ * sentence, escaped here, since the span that names it ahead of the words escapes only its own copy.
+ * @param options - The words' options.
+ * @param options.name - The subject's name.
+ * @param options.reason - Why the automatic login or the TV Everywhere login could not finish: a stop's reason, or TOO_SLOW_REASON.
+ * @param options.sentence - What PrismCast couldn't finish, around the name it is handed: loginStopSentence or linkStopSentence.
+ * @returns The line's words.
+ */
+function stopLineWords({ name, reason, sentence }: { name: string; reason: string; sentence: (name: string) => string }): string {
+
+  return " <span class=\"login-alert-words\">needs you to log in. " + sentence(escapeHtml(name)) + " " + reason + "</span>";
+}
+
+/**
+ * Reads the words an Overview line says after a subject's name: the unfinished login's for an entry with an ask, an automatic login stop's for an entry with
+ * one, a TV Everywhere login stop's for an entry with one, the too-slow line's for an entry with the too-slow mark, and a login's otherwise. Only a sign-in record's row
+ * can carry an automatic login's stop or the mark, because automatic login runs for a sign-in record's service alone, and a record's automatic login stop shows
+ * ahead of its TV Everywhere login's.
+ * @param entry - The subject.
  * @returns The line's words.
  */
 function lineWordsOf(entry: LoginAlertEntry): string {
@@ -349,17 +474,17 @@ function lineWordsOf(entry: LoginAlertEntry): string {
     return ASK_LINE_WORDS;
   }
 
-  if(!("tag" in entry)) {
+  if(("tag" in entry) && (entry.stop !== undefined)) {
 
-    return LINE_WORDS;
+    return stopLineWords({ name: entry.name, reason: STOP_REASONS[entry.stop], sentence: loginStopSentence });
   }
 
-  if(entry.stop !== undefined) {
+  if(entry.tvEverywhereLoginStop !== undefined) {
 
-    return stopLineWords(entry.name, STOP_REASONS[entry.stop]);
+    return stopLineWords({ name: entry.name, reason: TV_EVERYWHERE_LOGIN_STOP_REASONS[entry.tvEverywhereLoginStop], sentence: linkStopSentence });
   }
 
-  return (entry.tooSlow === true) ? stopLineWords(entry.name, TOO_SLOW_REASON) : LINE_WORDS;
+  return (("tag" in entry) && (entry.tooSlow === true)) ? stopLineWords({ name: entry.name, reason: TOO_SLOW_REASON, sentence: loginStopSentence }) : LINE_WORDS;
 }
 
 /**
@@ -379,9 +504,9 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
 
   // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it, and a
   // service whose page asks for something besides a login says its login is unfinished, and one whose automatic login stopped or met a login page too slow to
-  // load says why.
-  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, words: lineWordsOf(entry) })).join("");
-  const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, words: "" })).join("");
+  // load says why. Only the line carries the link to a switch, which the Services tab opens beside the switch's note.
+  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, link: setUpLinkOf(entry), words: lineWordsOf(entry) })).join("");
+  const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, link: "", words: "" })).join("");
 
   return { badge, lines, menu };
 }

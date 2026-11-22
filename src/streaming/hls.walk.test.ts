@@ -19,7 +19,7 @@
  * end run the real setupStream under scripted browser-boundary collaborators, as its own suites do, so the real navigation and the real status composition run
  * beneath the walk. Every row unwinds what its registration registered.
  */
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { BrowserUnavailableError, CaptureLaunchError, setGracefulShutdown } from "../browser/index.ts";
 import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { CreatePageWithCaptureDeps, CreatePageWithCaptureResult, StreamSetupOptions, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
@@ -34,7 +34,7 @@ import { PageClosedRetriesExhaustedError, StreamSetupError, labelTuneSource, set
 import { PassThrough, Readable } from "node:stream";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makeFakePage, makePlayedSetupResult } from "../testing.helpers.ts";
+import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makeFakePage, makePageResponse, makePlayedSetupResult } from "../testing.helpers.ts";
 import { cleanupIdleStreams, completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, joinChannelStream, registerPendingStream,
   serviceStreamReader, validateChannel } from "./hls.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
@@ -81,6 +81,7 @@ import path from "node:path";
 import { readChannelRecord } from "../routes/config/channels/table.ts";
 import { resolveProfile } from "../config/profiles.ts";
 import { setupStreamsEndpoint } from "../routes/streams.ts";
+import { watchTuneLink } from "../browser/linkReading.ts";
 
 // Every row starts with an empty demotion memory and leaves one, because a source a row's walk fails is tried last by every later tune in the process, which would
 // move the next row's walk. A describe whose rows read the memory's window puts it on the walk's clock as well.
@@ -355,6 +356,87 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       unsubscribe();
     }
   });
+
+  test("a channel website's play verifies its site on a confirmed reading of the site's own answers, and on a logged-out reading or none verifies nothing",
+    async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      // ABC's website, the walk's first source, a channel website whose subject is the site.
+      const site: SignInSubject = { domain: "abc.com", kind: "site" };
+
+      /**
+       * Tunes the channel through a setup that plays at once, standing in for the establishment's watch: the played page carries the tune's reading, handed the
+       * site's answer, if any, before the setup answers. The stream ends once its play is recorded, so the next tune starts its own.
+       * @param answer - The site's answer the tune read, or null for none.
+       * @returns The subject the play's health event verified, or null when it verified none.
+       */
+      const playWith = async (answer: Nullable<HTTPResponse>): Promise<Nullable<SignInSubject> | undefined> => {
+
+        const deps: InitializeStreamDeps = {
+
+          ...makeDeps([], clock),
+          setupStream: async (options: StreamSetupOptions): Promise<StreamSetupResult> => {
+
+            const fake = makeFakePage({ clock });
+            const result = playedResult(options);
+
+            handed.push(options);
+            Object.assign(result.page, { off: fake.page.off.bind(fake.page), on: fake.page.on.bind(fake.page) });
+
+            const watch = watchTuneLink(result.page, clock);
+
+            if(answer !== null) {
+
+              fake.emit("response", answer);
+              await flushMicrotasks();
+            }
+
+            watch.stop();
+
+            return result;
+          }
+        };
+        const validation = validateChannel(CHANNEL);
+        const plays: HealthEvent[] = [];
+        const unsubscribe = subscribeToHealth((event) => {
+
+          if(event.status === "success") {
+
+            plays.push(event);
+          }
+        });
+
+        assert.ok(validation.valid, "precondition: the channel validates");
+
+        try {
+
+          const streamId = await initializeStream({ channelName: CHANNEL, clientAddress: null, sources: validation.sources }, deps);
+
+          assert.equal(handed.at(-1)?.sourceKey, "abc", "precondition: the website's own source played");
+          terminateStream(streamId ?? 0, CHANNEL, "the row is done with it");
+        } finally {
+
+          unsubscribe();
+        }
+
+        assert.equal(plays.length, 1, "precondition: the play is recorded once");
+
+        return plays[0]?.subject;
+      };
+
+      const regular = makePageResponse({ body: JSON.stringify({ profiles: { CaseProvider: { notAfter: clock.now() + 86400000, notBefore: clock.now(),
+        type: "regular" } } }), url: "https://sp.auth.adobe.com/api/v2/CASEREQ/profiles" });
+      const authorized = makePageResponse({ body: JSON.stringify({ decisions: [{ authorized: true, mvpd: "CaseProvider" }] }), method: "POST",
+        url: "https://sp.auth.adobe.com/api/v2/CASEREQ/decisions/authorize/CaseProvider" });
+      const empty = makePageResponse({ body: JSON.stringify({ profiles: {} }), url: "https://sp.auth.adobe.com/api/v2/CASEREQ/profiles" });
+
+      assert.deepEqual(await playWith(regular), site, "a confirmed profile answer verifies the site at its play");
+      assert.deepEqual(await playWith(authorized), site, "and so does an authorized decision on Adobe's REST authorize path, the family ABC's own answers come in");
+      assert.equal(await playWith(empty), null, "a logged-out reading verifies nothing");
+      assert.equal(await playWith(null), null, "and a tune that read no answer verifies nothing");
+      assert.equal(getSignInState(site)?.status, "verified", "the confirmed plays left the site verified");
+    });
 
   test("a walk whose second source plays builds its tab replacement on that source's URL", async (t) => {
 

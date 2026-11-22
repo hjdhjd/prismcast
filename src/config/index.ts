@@ -302,6 +302,10 @@ export interface ProcessWriteResult {
   readonly persisted: boolean;
 }
 
+// The process writes in progress. Each is held from its call until it settles, its commit to the running configuration included, whether the file took the
+// write or refused it, so a reader can wait for the writes begun before it.
+const processWrites = new Set<Promise<ProcessWriteResult>>();
+
 /**
  * The operation for every field the process owns, the leaves the settings form never writes: the setup flag, the disabled predefined channels, the display
  * preferences, the service list, and the discovered DVR host. Inside the store's own mutation it answers the leaves from the file the store just read and sets
@@ -319,7 +323,8 @@ export interface ProcessWriteResult {
  *
  * A caller's fields answers from its argument alone and changes nothing it reaches, because it may run twice, once on the file the store read and once on the
  * clone of CONFIG the refused path hands it, and Readonly holds only its argument's top level. A handler for a process field never writes the configuration,
- * because the commit it runs inside holds the store's queue; a handler that refuses a process leaf leaves it committed regardless.
+ * because the commit it runs inside holds the store's queue; a handler that refuses a process leaf leaves it committed regardless. The write counts as in
+ * progress from its call until it settles, which settleProcessWrites reads.
  * @param fields - Answers the leaves to write, keyed by path, from the stored configuration it is handed.
  * @param io - The config store the write goes through.
  * @returns Whether the file took the write: persisted is true once the write has landed and false when the store refused it.
@@ -330,6 +335,27 @@ export async function writeProcessFields(
   fields: (stored: Readonly<UserConfig>) => ProcessFieldValues,
   io: ConfigStore = defaultConfigStore
 ): Promise<ProcessWriteResult> {
+
+  const write = runProcessWrite(fields, io);
+
+  processWrites.add(write);
+
+  try {
+
+    return await write;
+  } finally {
+
+    processWrites.delete(write);
+  }
+}
+
+/**
+ * The process write writeProcessFields states.
+ * @param fields - Answers the leaves to write, keyed by path, from the stored configuration it is handed.
+ * @param io - The config store the write goes through.
+ * @returns Whether the file took the write.
+ */
+async function runProcessWrite(fields: (stored: Readonly<UserConfig>) => ProcessFieldValues, io: ConfigStore): Promise<ProcessWriteResult> {
 
   // Set by the follow-up's first statement and local to this call, so the catch below tells a write the store refused, which committed nothing, from a landed
   // write whose commit rejected. The flag is a field rather than a bare local because a closure sets it, which the compiler's narrowing of a local cannot see.
@@ -381,6 +407,18 @@ export async function writeProcessFields(
   }
 
   return { persisted: true };
+}
+
+/**
+ * Waits for every process write begun before the call to settle, its commit to the running configuration included, whether the file took the write or refused
+ * it, so a reader of the running configuration reads what those writes leave. It never rejects, because a write that fails settles as a write that lands
+ * does. A write begun after the call is not waited for, so a run of writes cannot hold a caller forever. Nothing a process write's commit awaits may call it, a
+ * config-change handler above all, because it would wait on the write whose commit it runs inside.
+ * @returns A promise that resolves once every process write begun before the call has settled.
+ */
+export async function settleProcessWrites(): Promise<void> {
+
+  await Promise.allSettled(processWrites);
 }
 
 /**

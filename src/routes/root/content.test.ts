@@ -133,6 +133,8 @@ describe("generateOverviewContent", () => {
     assert.ok(paragraph.startsWith("<p>PrismCast can also log a service back in on its own"), "the paragraph after it is the automatic login's");
 
     for(const words of [ "Chrome's basic protection", "a backup or copy of that folder, a Docker volume", "off for every service",
+      "until you turn on the service's <strong>Automatic login</strong> switch on the <a href=\"#channels/services\">Services tab</a>",
+      "The note beside each switch sums up what PrismCast does for that service",
       "HBO Max, Cox, DirecTV, Disney+, Hulu, Paramount+, Sling TV and Xfinity", "tries again later when the service's login page was too slow to load",
       "makes no other until a login is confirmed", "automatic login ticks that box the way you do when you sign in", "leaves every other box on the form alone",
       "When HBO Max asks you to agree to its terms before you sign in", "automatic login agrees the way you do",
@@ -145,16 +147,46 @@ describe("generateOverviewContent", () => {
     }
 
     assert.ok(!paragraph.includes("depends on PrismCast asking Chrome"), "the paragraph says what the prompt-free answers mean for the reader");
+
+    for(const route of [ "config.json", "automaticLoginServices", "No setting on the Configuration tab turns it on", "import it there" ]) {
+
+      assert.ok(!paragraph.includes(route), "the paragraph sends no one to " + JSON.stringify(route) + " to turn automatic login on");
+    }
   });
 
-  test("follows the Channel Login section's Dismiss sentence with the one on the row of a service automatic login stopped trying", () => {
+  test("follows the Channel Login section's Dismiss sentence with the ones on a stopped row, a channel website's row and the link to a switch", () => {
 
     // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
     const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
 
-    assert.ok(html.includes("If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops for a service " +
-      "at a step it cannot complete, the alert says why, and the service's row offers <strong>Log in</strong> alone until a login is confirmed.</p>"),
-    "the paragraph says a stopped row offers Log in alone");
+    assert.ok(html.includes("If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>. When automatic login stops at a step " +
+      "it cannot complete, the alert says why, and a service's row offers <strong>Log in</strong> alone until a login is confirmed, while a channel website's " +
+      "row keeps its <strong>Dismiss</strong>. A line that automatic login could handle while its switch is off links to that switch on the Services tab.</p>"),
+    "the paragraph says a stopped service's row offers Log in alone, a channel website's row keeps its Dismiss, and a line links to a switch that is off");
+  });
+
+  test("follows the paragraph on a stopped automatic login with the one on signing in to a channel website through a TV provider", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).replace(/\s+/g, " ");
+    const after = html.indexOf("automatic login runs again the next time the login lapses.</p>");
+    const next = html.indexOf("<p>", after);
+    const paragraph = html.slice(next, html.indexOf("</p>", next) + "</p>".length);
+
+    assert.ok(after > 0, "precondition: the paragraph on a stopped automatic login stands");
+    assert.ok(paragraph.startsWith("<p>PrismCast can also sign you in to a channel website you watch through your TV provider, such as CNN.com or Food Network"),
+      "the paragraph after it is the channel website's");
+
+    for(const words of [ "whether for the first time or after its link lapses",
+      "turn on the <strong>Automatic TV Everywhere login</strong> switch on Channel Website's row of the <a href=\"#channels/services\">Services tab</a>",
+      "one switch covers every channel website", "only when a tune finds it asking", "or fails when it has none to try",
+      "tries to sign you in to the site for the next tune", "the only thing it ever types is your TV provider's name",
+      "over your service in its list", "declines a cookie banner it recognizes", "stops at anything else that is in the way",
+      "stops wherever the site's own page asks for a password or email", "chooses your Google account when Google shows only one",
+      "where the site's row keeps its <strong>Dismiss</strong>", "Fox One the same way once its own <strong>Automatic TV Everywhere login</strong> switch is on" ]) {
+
+      assert.ok(paragraph.includes(words), "the paragraph says " + JSON.stringify(words));
+    }
   });
 
   test("says that after Done the service's login is checked with a fresh read of its guide or its page", () => {
@@ -366,6 +398,9 @@ describe("generateApiReferenceContent", () => {
     assert.ok(html.includes("<code>pending</code> lists every saved setting the running server has not taken.</td>"), "the POST /config row says what pending lists");
     assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/dismiss</code></td> <td>Dismiss a service's login alert."),
       "the Login section documents the dismissal");
+    assert.ok(html.includes("A service's row showing that automatic login stopped stays until a login is confirmed, because a dismissal leaves the stop in place, " +
+      "while a channel website's row leaves at a dismissal and shows its stop again the next time the site needs a login.</td>"),
+    "and what a dismissal does to a stopped service's row and to a channel website's");
   });
 
   test("documents the check after POST /auth/done as a fresh read of the service's guide or its page", () => {
@@ -449,9 +484,9 @@ describe("the page's words for the service list and channel sources", () => {
 
     const api = generateApiReferenceContent();
 
-    for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "POST /config/service-anchors", "PUT /config/channels/:key/sources",
-      "GET /config/channels/:key/login-panel", "POST /config/channels/reset-sources", "POST /config/channels/restore-sources",
-      "POST /config/channels/services-prompt-closed" ]) {
+    for(const route of [ "POST /config/service-order", "POST /config/automatic-ranking", "POST /config/service-anchors", "POST /config/automatic-login",
+      "GET /config/services-panel", "PUT /config/channels/:key/sources", "GET /config/channels/:key/login-panel", "POST /config/channels/reset-sources",
+      "POST /config/channels/restore-sources", "POST /config/channels/services-prompt-closed" ]) {
 
       assert.ok(api.includes("<td class=\"endpoint\"><code>" + route + "</code></td>"), "a row names " + route);
       assert.ok(api.includes("<a href=\"#api-services\"><code>" + route + "</code></a>"), "and the index links to it");
@@ -474,6 +509,19 @@ describe("the page's words for the service list and channel sources", () => {
       "saved. Returns a channel table patch of every row whose order moved."), "the anchor's row says what it does and when it is refused");
     assert.ok(api.indexOf("<code>POST /config/service-anchors</code></td>") > api.indexOf("<code>POST /config/automatic-ranking</code></td>"),
       "the anchor's row follows the switch's");
+    assert.ok(api.includes("<td>Turn one service's automatic login on or off. Body: <code>{ \"enabled\": true, \"service\": \"hulu\" }</code>. The service is one " +
+      "whose row on the Services tab shows an Automatic login or Automatic TV Everywhere login switch: a service PrismCast can log back in with the password Chrome " +
+      "saved, Channel Website or Fox One. Off by default for every service. Returns the Services panel.</td>"), "the automatic login switch's row says what it does");
+
+    // The automatic login switch's row and index link each sit between the anchor's and the channel sources route's.
+    for(const [ form, place ] of [ [ (route: string): string => "<code>" + route + "</code></td>", "row" ],
+      [ (route: string): string => "<a href=\"#api-services\"><code>" + route + "</code></a>", "index link" ] ] as const) {
+
+      const at = api.indexOf(form("POST /config/automatic-login"));
+
+      assert.ok((at > api.indexOf(form("POST /config/service-anchors"))) && (at < api.indexOf(form("PUT /config/channels/:key/sources"))),
+        "the automatic login switch's " + place + " follows the anchor's");
+    }
 
     const sourcesRow = "<td>Save a channel's whole source order, its switches, its anchors and its automatic-ranking choice. Body: <code>{ \"anchors\": " +
       "{ \"nbc\": true }, \"automaticRanking\": true, \"off\": [\"nbc-hulu\"], \"order\": [\"nbc-yttv\", \"nbc\"] }</code>. <code>anchors</code> maps a source " +

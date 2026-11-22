@@ -6,8 +6,8 @@ import type { AskPage, BuiltinDomainConfig, Channel, ChannelMap, ChannelSourceCh
   SignInSubject } from "../types/index.ts";
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
-import { DOMAIN_CONFIG, getSignInSubject, getSignInSubjectForDomain } from "../providers/index.ts";
-import { LOG, domainOfHostname, extractDomain, formatError, ownEntry } from "../utils/index.ts";
+import { DOMAIN_CONFIG, getSignIn, getSignInSubject, getSignInSubjectForDomain } from "../providers/index.ts";
+import { LOG, domainOfHostname, extractDomain, ownEntry, tellObserver } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS, hasSiteEntry } from "../channels/index.ts";
 import type { SourceBand, SourceDelivery, SourceRead } from "./health.ts";
 import { anySignInNeedsLogin, getSignInState, readSourceBand, readSourceDelivery } from "./health.ts";
@@ -41,12 +41,16 @@ import { registerConfigChangeHandler } from "./reactivity.ts";
 // strip, and the constant is exported for building a synthetic key.
 export const PREDEFINED_SUFFIX = ":predefined";
 
+// Channel Website's service tag: the tag of a source on a channel's own website, which every service list holds, and the one its switch is kept under in the
+// automatic login list.
+export const CHANNEL_WEBSITE_TAG = "direct";
+
 /* The row a save carries for a custom source being added. Its key sits outside the channel-key pattern, so it can never name a channel, and it lasts only as far as the
  * write, which maps it to the channel's own key. It ranks as a custom source does, and its service is unknown until the write reads its URL, so it sits under the one tag
  * every list holds.
  */
 export const CUSTOM_SOURCE_TOKEN = "+custom";
-export const NEW_CUSTOM_SOURCE: SourceEntry = { custom: true, key: CUSTOM_SOURCE_TOKEN, label: "Your URL", listTag: "direct", tag: "direct" };
+export const NEW_CUSTOM_SOURCE: SourceEntry = { custom: true, key: CUSTOM_SOURCE_TOKEN, label: "Your URL", listTag: CHANNEL_WEBSITE_TAG, tag: CHANNEL_WEBSITE_TAG };
 
 /**
  * Reports whether a channel key carries the :predefined suffix, the synthetic key of the entry that points back to the original predefined channel in a user
@@ -90,8 +94,8 @@ let channelSources = new Map<string, ChannelSourceChoice>();
 export type SourceEntry = ServiceGroup["variants"][number];
 
 /**
- * What the channel list knows of one source: the entry its channel's list carries, and the registrable domain, the hostname and the sign-in subject of the address
- * the source's channel tunes.
+ * What the channel list knows of one source: the entry its channel's list carries, and the address the source's channel tunes with that address's registrable
+ * domain, hostname and sign-in subject.
  */
 export interface SourceFacts {
 
@@ -107,6 +111,9 @@ export interface SourceFacts {
   // The sign-in subject the channel's address belongs to, as resolveSignInSubject resolves it, or null for a key that resolves to no channel or a channel with
   // no address.
   readonly subject: Nullable<SignInSubject>;
+
+  // The address of the channel the key resolves to, as the channel holds it, or "" for a key that resolves to no channel or a channel with no address.
+  readonly url: string;
 }
 
 // A source as a channel's own order shows it: in rank, its switch read.
@@ -146,7 +153,7 @@ export function resolveServiceTag(channel: Pick<Channel, "profile" | "url">): st
 
   const config = getDomainConfig(channel.url);
 
-  return config?.serviceTag ?? "direct";
+  return config?.serviceTag ?? CHANNEL_WEBSITE_TAG;
 }
 
 /**
@@ -196,7 +203,7 @@ export function getSourceSignInSubject(key: string): Nullable<SignInSubject> {
  */
 export function isChannelWebsite(channel: Pick<Channel, "profile" | "url">): boolean {
 
-  return (resolveServiceTag(channel) === "direct") || (readBuiltinDomainField(channel.url, "channelWebsite") === true);
+  return (resolveServiceTag(channel) === CHANNEL_WEBSITE_TAG) || (readBuiltinDomainField(channel.url, "channelWebsite") === true);
 }
 
 /**
@@ -251,18 +258,18 @@ export function getSourceDomain(key: string): string {
 }
 
 /**
- * Resolves the domain and icon a source's service display draws from. A service that carries its own domain and icon keeps them, and a source whose service
- * carries none, a channel's own website above all, takes its channel's domain and the icon its site entry declares, so the page tries that icon before the
- * ones the domain derives.
+ * Resolves the domain and icon a source's service display draws from, reading the source's facts as every reader of a source's domain does. A service that
+ * carries its own domain and icon keeps them, and a source whose service carries none, a channel's own website above all, takes the domain its facts hold and
+ * the icon the site entry of its facts' address declares, so the page tries that icon before the ones the domain derives.
  * @param key - The source's channel key.
  * @param service - The domain and icon the service list carries for the source's service, absent when it lists none.
  * @returns The domain, empty when the channel or its URL cannot be resolved, and the icon URL, absent when neither the service nor the site declares one.
  */
 export function resolveSourceIcon(key: string, service?: { readonly domain?: string; readonly iconUrl?: string }): { domain: string; iconUrl?: string } {
 
-  const url = resolveLookupChannel(key)?.url;
+  const { domain, url } = getSourceFacts(key);
 
-  return { domain: service?.domain ?? (url ? extractDomain(url) : ""), iconUrl: service?.iconUrl ?? (url ? resolveSiteIcon(url) : undefined) };
+  return { domain: service?.domain ?? domain, iconUrl: service?.iconUrl ?? ((url === "") ? undefined : resolveSiteIcon(url)) };
 }
 
 /**
@@ -275,7 +282,7 @@ export function getChannelServiceTags(canonicalKey: string): string[] {
 
   const off = new Set(channelSources.get(canonicalKey)?.off);
 
-  return [...new Set(listSources(canonicalKey).filter((source) => !off.has(source.key)).map((source) => source.listTag))];
+  return [...new Set(listChannelSources(canonicalKey).filter((source) => !off.has(source.key)).map((source) => source.listTag))];
 }
 
 /**
@@ -286,7 +293,7 @@ export function getChannelServiceTags(canonicalKey: string): string[] {
  */
 export function findServiceEntries(canonicalKey: string, serviceTag: string): string[] {
 
-  return listSources(canonicalKey).filter((source) => source.tag === serviceTag).map((source) => source.key);
+  return listChannelSources(canonicalKey).filter((source) => source.tag === serviceTag).map((source) => source.key);
 }
 
 /**
@@ -335,7 +342,7 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
     }
 
     // Every entry's own tag counts, the original included, so a list can name the service of any source a channel holds.
-    for(const source of listSources(key)) {
+    for(const source of listChannelSources(key)) {
 
       tags.add(source.tag);
     }
@@ -355,7 +362,7 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
   // Build tag metadata maps from DOMAIN_CONFIG entries. Collects display name, domain, and icon URL for each service tag. First match wins for each tag.
   const tagMeta = new Map<string, { displayName: string; domain?: string; iconUrl?: string }>();
 
-  tagMeta.set("direct", { displayName: "Channel Website" });
+  tagMeta.set(CHANNEL_WEBSITE_TAG, { displayName: "Channel Website" });
 
   for(const [ domain, config ] of Object.entries(DOMAIN_CONFIG)) {
 
@@ -387,12 +394,12 @@ export function getAllServiceTags(): { displayName: string; domain?: string; ico
   // Sort alphabetically by display name, but keep "direct" first.
   result.sort((a, b) => {
 
-    if(a.tag === "direct") {
+    if(a.tag === CHANNEL_WEBSITE_TAG) {
 
       return -1;
     }
 
-    if(b.tag === "direct") {
+    if(b.tag === CHANNEL_WEBSITE_TAG) {
 
       return 1;
     }
@@ -479,7 +486,7 @@ export function defaultServiceOrder(tags: readonly string[]): string[] {
   const held = new Set(tags);
   const known = getAllServiceTags().map((tag) => tag.tag);
 
-  return [ ...known.filter((tag) => (tag === "direct") || held.has(tag)), ...[...held].filter((tag) => !known.includes(tag)) ];
+  return [ ...known.filter((tag) => (tag === CHANNEL_WEBSITE_TAG) || held.has(tag)), ...[...held].filter((tag) => !known.includes(tag)) ];
 }
 
 /**
@@ -517,6 +524,16 @@ export async function mutateAutomaticRanking(enabled: boolean): Promise<ProcessW
   return writeProcessFields(() => ({ "channels.automaticRanking": enabled }));
 }
 
+// A per-service list as the stored configuration holds it, with one tag added at its end or dropped and every other tag left in its place. A process write reads the
+// list from the stored configuration it is handed, so saves in quick succession each add or drop their own tag rather than one writing over the other, and a value
+// the file holds that is no list reads as an empty one.
+const withListedTag = (listed: string[] | undefined, tag: string, isListed: boolean): string[] => {
+
+  const others = (Array.isArray(listed) ? listed : []).filter((listedTag) => listedTag !== tag);
+
+  return isListed ? [ ...others, tag ] : others;
+};
+
 /**
  * Anchors or releases one service on the Services tab through one process write, so every channel's source on the service that holds no anchor of its own keeps or
  * leaves the place the channel's order gives it at its next read of a walk. The list is read from the stored configuration the write is handed, so saves in quick
@@ -528,13 +545,42 @@ export async function mutateAutomaticRanking(enabled: boolean): Promise<ProcessW
  */
 export async function mutateServiceAnchor(tag: string, anchored: boolean): Promise<ProcessWriteResult> {
 
-  return writeProcessFields((stored) => {
+  return writeProcessFields((stored) => ({ "channels.anchoredServices": withListedTag(stored.channels?.anchoredServices, tag, anchored) }));
+}
 
-    const listed = stored.channels?.anchoredServices;
-    const others = (Array.isArray(listed) ? listed : []).filter((anchoredTag) => anchoredTag !== tag);
+// The automatic login list's observer, injected by the composition root (app.ts) through setAutomaticLoginListObserver(), as the service list's is, so this module
+// stays free of what its consumers do with a change. Null until wired.
+let automaticLoginListObserver: Nullable<() => void> = null;
 
-    return { "channels.anchoredServices": anchored ? [ ...others, tag ] : others };
-  });
+/**
+ * Registers the observer invoked once a switch's write of the automatic login list has landed: mutateAutomaticLoginService calls it once per write, after CONFIG
+ * holds the list whether or not the file took it, so a consumer reads the running list through isAutomaticLoginInEffect when it acts on the switch, or through
+ * isAutomaticLoginSwitchOn when it shows the switch as saved. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot fail
+ * the write.
+ * @param observer - Function to call after each write.
+ */
+export function setAutomaticLoginListObserver(observer: () => void): void {
+
+  automaticLoginListObserver = observer;
+}
+
+/**
+ * Turns one service's automatic login on or off through one process write, from its switch on the Services tab, so CONFIG holds the list before this resolves and
+ * each reader reads it at its next call: through isAutomaticLoginInEffect the automatic login, the TV Everywhere login, the login alert and Chrome's saved-login
+ * approval, and through isAutomaticLoginSwitchOn the Services panel. The list is read from the stored configuration the write is handed, so saves in quick
+ * succession each add or drop their own tag, a tag turned on joining the list's end, and the file holds the list unless the store refuses the write, which the
+ * answer reports. Once the write resolves, the list's observer hears it once.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @param enabled - Whether the service's automatic login is on.
+ * @returns Whether the file took the write.
+ */
+export async function mutateAutomaticLoginService(tag: string, enabled: boolean): Promise<ProcessWriteResult> {
+
+  const result = await writeProcessFields((stored) => ({ "channels.automaticLoginServices": withListedTag(stored.channels?.automaticLoginServices, tag, enabled) }));
+
+  tellObserver("automatic login list", automaticLoginListObserver);
+
+  return result;
 }
 
 /**
@@ -586,15 +632,9 @@ async function applyServiceOrderChange(_changes: readonly ConfigChange[], next: 
   const change: ServiceOrderChange = { added: current.difference(previous), removed: previous.difference(current) };
 
   // A write that leaves the running list as it was, a repeat of the persisted list among them, changes nothing a consumer reads, so it notifies no one.
-  if(serviceOrderObserver && ((change.added.size > 0) || (change.removed.size > 0))) {
+  if((change.added.size > 0) || (change.removed.size > 0)) {
 
-    try {
-
-      serviceOrderObserver(change);
-    } catch(error) {
-
-      LOG.warn("The service list observer failed: %s.", formatError(error));
-    }
+    tellObserver("service list", serviceOrderObserver, change);
   }
 
   return [];
@@ -618,7 +658,7 @@ export function isServiceTagEnabled(tag: string): boolean {
   }
 
   // "direct" is always enabled.
-  if(tag === "direct") {
+  if(tag === CHANNEL_WEBSITE_TAG) {
 
     return true;
   }
@@ -627,14 +667,60 @@ export function isServiceTagEnabled(tag: string): boolean {
 }
 
 /**
- * Checks whether a service tag has its automatic login on. Automatic login is off for every service by default, and the list is read from the running
- * configuration at each call, so a change the configuration takes reaches the next caller.
+ * Checks whether a service's automatic login switch is saved on, the stored setting alone, whatever the service list holds. The Services panel reads it, so it
+ * draws each switch as saved and a service enabled again shows its switch as it was; every reader that acts on the switch reads isAutomaticLoginInEffect
+ * instead. The switch is off for every service by default, and the saved switches are read from the running configuration at each call, so a change the
+ * configuration takes reaches the next caller.
  * @param tag - The service tag to check.
- * @returns True when the service is one whose automatic login is on.
+ * @returns True when the service's switch is saved on.
  */
-export function isAutomaticLoginEnabled(tag: string): boolean {
+export function isAutomaticLoginSwitchOn(tag: string): boolean {
 
   return CONFIG.channels.automaticLoginServices.includes(tag);
+}
+
+/**
+ * Checks whether automatic login is in effect for a service, the one rule of whether it acts for the service: its switch is on and the running service list
+ * enables the service, so every service counts enabled while no list is saved and Channel Website's tag always does. A service off a saved list keeps its
+ * saved switch, which acts again once the service is enabled. The automatic login, the TV Everywhere login, Chrome's saved-login approval and the login alert
+ * read it.
+ * @param tag - The service tag to check.
+ * @returns True when automatic login acts for the service.
+ */
+export function isAutomaticLoginInEffect(tag: string): boolean {
+
+  return isAutomaticLoginSwitchOn(tag) && isServiceTagEnabled(tag);
+}
+
+/**
+ * Checks whether a service has an automatic login switch to offer, the one rule the Services tab's rows, the switch's route and the login alert's link read: Channel
+ * Website, whose switch turns on the TV Everywhere login of every channel website, a sign-in record declaring an automatic login route, and a sign-in record
+ * declaring the control that opens its TV provider picker. Every other service, a sign-in record declaring neither among them, has none.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @returns True when the service has a switch.
+ */
+export function offersAutomaticLogin(tag: string): boolean {
+
+  if(tag === CHANNEL_WEBSITE_TAG) {
+
+    return true;
+  }
+
+  const signIn = getSignIn(tag);
+
+  return (signIn?.route !== undefined) || (signIn?.tvProviderLink !== undefined);
+}
+
+/**
+ * Checks which form a service's automatic login switch takes, the one rule the switch's label, its accessible name, its note, the route's log line and the login
+ * alert's link read: a switch that signs in through a TV provider, Channel Website's and that of a sign-in record declaring the control that opens its TV provider
+ * picker, reads as an Automatic TV Everywhere login, and every other, a sign-in record's declaring an automatic login route, as an Automatic login.
+ * @param tag - The service tag: direct for Channel Website, or a sign-in record's id.
+ * @returns True when the service's switch signs in through a TV provider.
+ */
+export function linksThroughTvProvider(tag: string): boolean {
+
+  return (tag === CHANNEL_WEBSITE_TAG) || (getSignIn(tag)?.tvProviderLink !== undefined);
 }
 
 /**
@@ -697,7 +783,7 @@ function listTagOf(key: string, channel: Pick<Channel, "profile" | "url">, tag: 
   const baseKey = stripPredefinedSuffix(key);
   const onOwnDomain = hasSiteEntry(baseKey) && (extractDomain(channel.url) === extractDomain(PREDEFINED_CHANNELS[baseKey]?.url ?? ""));
 
-  return (onOwnDomain && isChannelWebsite(channel)) ? "direct" : tag;
+  return (onOwnDomain && isChannelWebsite(channel)) ? CHANNEL_WEBSITE_TAG : tag;
 }
 
 /**
@@ -717,11 +803,11 @@ export function sourceEntry(key: string, label: string, channel: Pick<Channel, "
 
 /**
  * Derives a source's facts from its key and the channel the key resolves to: its entry, the one the caller's group built for the key or else the one sourceEntry
- * builds under the label getChannelServiceLabel gives the channel, and the domain through extractDomain, the hostname from the parsed address and the subject
- * through resolveSignInSubject of that channel's address. A channel with no address holds no domain, hostname or subject, and an address that does not parse
- * holds no hostname, while its domain and subject read as extractDomain and resolveSignInSubject read such an address. A key that resolves to no channel holds
- * the unlabeled Channel Website entry a list holds for it, unless its group built one, and none of an address's facts. buildServiceGroups fills the table
- * through here, and getSourceFacts derives a key the table lacks through here as well.
+ * builds under the label getChannelServiceLabel gives the channel, and that channel's address itself, with the domain through extractDomain, the hostname from
+ * the parsed address and the subject through resolveSignInSubject of that address. A channel with no address holds an empty address and no domain, hostname or
+ * subject, and an address that does not parse holds no hostname, while its domain and subject read as extractDomain and resolveSignInSubject read such an
+ * address. A key that resolves to no channel holds the unlabeled Channel Website entry a list holds for it, unless its group built one, and none of an address's
+ * facts. buildServiceGroups fills the table through here, and getSourceFacts derives a key the table lacks through here as well.
  * @param key - The source's key.
  * @param channel - The channel the key resolves to, or undefined for a key that resolves to none.
  * @param entry - The entry the key's group built, by default the channel's own entry under its service label.
@@ -729,22 +815,22 @@ export function sourceEntry(key: string, label: string, channel: Pick<Channel, "
  */
 function deriveSourceFacts(key: string, channel: Pick<ResolvedChannel, "profile" | "service" | "url"> | undefined,
   entry: SourceEntry = channel ? sourceEntry(key, getChannelServiceLabel(channel), channel, false) :
-    { custom: false, key, label: "", listTag: "direct", tag: "direct" }): SourceFacts {
+    { custom: false, key, label: "", listTag: CHANNEL_WEBSITE_TAG, tag: CHANNEL_WEBSITE_TAG }): SourceFacts {
 
   const url = channel?.url;
 
   if(!url) {
 
-    return { domain: "", entry, hostname: "", subject: null };
+    return { domain: "", entry, hostname: "", subject: null, url: "" };
   }
 
-  return { domain: extractDomain(url), entry, hostname: URL.parse(url)?.hostname ?? "", subject: resolveSignInSubject(url) };
+  return { domain: extractDomain(url), entry, hostname: URL.parse(url)?.hostname ?? "", subject: resolveSignInSubject(url), url };
 }
 
 /**
  * Builds the entry a group lists for a source and files the source's facts under its key, so the group and the table hold the one entry object. The entry is
- * built from the channel the group lists, and the address's facts are read off the channel the key resolves to, as for a key no group lists, because a group
- * can list a :predefined key whose catalog entry is a variant, which the key resolves to no channel for.
+ * built from the channel the group lists, and the address and its facts are read off the channel the key resolves to, as for a key no group lists, because a
+ * group can list a :predefined key whose catalog entry is a variant, which the key resolves to no channel for.
  * @param key - The entry's key.
  * @param label - The entry's display label.
  * @param channel - The channel the group builds the entry from.
@@ -761,11 +847,12 @@ function fileSourceEntry(key: string, label: string, channel: Pick<Channel, "pro
 }
 
 /**
- * Gets what the channel list knows of a source: the facts the last build of the service groups filed under its key, or, for a key the table lacks, the facts
- * derived for the channel the key resolves to, which nothing keeps, so a key a request names adds no state. The table holds every entry a group lists and every
- * other key of the resolved map, so the keys it lacks are those read before the first build, a :predefined key no group lists and a key that resolves to no
- * channel. A tune's attempt reads its facts off the channel it took as its stream was set up rather than here, because it tunes that channel's address whatever
- * an edit since has written.
+ * Gets what the channel list knows of a source, its address among it: the facts the last build of the service groups filed under its key, or, for a key the
+ * table lacks, the facts derived for the channel the key resolves to, which nothing keeps, so a key a request names adds no state. The table holds every entry a
+ * group lists and every other key of the resolved map, so the keys it lacks are those read before the first build, a :predefined key no group lists and a key
+ * that resolves to no channel. A tune's attempt files its results under the facts it reads off the channel it took as its stream was set up rather than here,
+ * because it tunes that channel's address whatever an edit since has written, while its record's icon, a display, reads the facts by key here as every display
+ * does.
  * @param key - The source's key: a canonical key, a variant key or a :predefined key.
  * @returns The source's facts.
  */
@@ -814,8 +901,8 @@ export function wouldBeCustomSource(canonicalKey: string, binding: Pick<Channel,
  * channel.
  *
  * The source facts table is built here with the groups: each entry a group lists is the entry of the facts filed under its key, and every other key of the map gets
- * facts of its own under its channel's service label, so every source the channel list holds reads its tag, list tag, label, domain, hostname and subject from
- * the table between one build and the next.
+ * facts of its own under its channel's service label, so every source the channel list holds reads its tag, list tag, label, address, domain, hostname and
+ * subject from the table between one build and the next.
  *
  * After grouping, every stored source choice is read against the rebuilt variant structure: a name the channel's group no longer holds is pruned, and an entry whose
  * channel is gone or that holds nothing is dropped. This is the single resolution boundary for stale names; read-side resolvers stay pure.
@@ -1020,7 +1107,7 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
   for(const [ canonicalKey, choice ] of channelSources) {
 
     // A choice whose channel is gone drops whatever it holds, because no channel is left for any of it to apply to.
-    const pruned = ownEntry(channels, canonicalKey) ? pruneChoice(choice, new Set(listSources(canonicalKey).map((source) => source.key))) : null;
+    const pruned = ownEntry(channels, canonicalKey) ? pruneChoice(choice, new Set(listChannelSources(canonicalKey).map((source) => source.key))) : null;
 
     if(!pruned) {
 
@@ -1425,23 +1512,14 @@ export function countOwnOrders(): number {
 }
 
 /**
- * Lists a channel's sources: its group's entries in group order, or the one entry a channel with no group is, its facts' entry, which carries its service label.
- * @param canonicalKey - The canonical channel key.
- * @returns The sources.
- */
-function listSources(canonicalKey: string): ServiceGroup["variants"] {
-
-  return serviceGroups.get(canonicalKey)?.variants ?? [getSourceFacts(canonicalKey).entry];
-}
-
-/**
- * Lists a channel's sources for a surface that names them: its group's entries in group order, or the one labeled entry a channel with no group is.
+ * Lists a channel's sources, the one reading every caller takes, a surface naming them and this module's own readers alike: its group's entries in group order,
+ * or the one entry a channel with no group is, its facts' entry, which carries its service label.
  * @param canonicalKey - The canonical channel key.
  * @returns The sources.
  */
 export function listChannelSources(canonicalKey: string): readonly SourceEntry[] {
 
-  return listSources(canonicalKey);
+  return serviceGroups.get(canonicalKey)?.variants ?? [getSourceFacts(canonicalKey).entry];
 }
 
 /**
@@ -1492,7 +1570,7 @@ export function rankListedSources(sources: readonly SourceEntry[], first: readon
 // The sources the list holds for a channel, ranked, the ones switched off held in the place they would take.
 function orderSources(canonicalKey: string, choice: Readonly<ChannelSourceChoice> | undefined = channelSources.get(canonicalKey)): SourceEntry[] {
 
-  return rankListedSources(listSources(canonicalKey), choice?.first);
+  return rankListedSources(listChannelSources(canonicalKey), choice?.first);
 }
 
 // Eligible is what a tune may try: a listed source not switched off.
@@ -1550,14 +1628,14 @@ export type DemotionReason = "atLimit" | "failedRecently" | "needsLogin";
 export function isUntrackedSource(sourceKey: string): boolean {
 
   const canonicalKey = getCanonicalKey(sourceKey);
-  const source = listSources(canonicalKey).find(({ key }) => (key === sourceKey));
+  const source = listChannelSources(canonicalKey).find(({ key }) => (key === sourceKey));
 
   if(source?.custom) {
 
     return true;
   }
 
-  return (sourceKey === canonicalKey) && !Object.hasOwn(PREDEFINED_CHANNELS, canonicalKey) && (source?.tag === "direct");
+  return (sourceKey === canonicalKey) && !Object.hasOwn(PREDEFINED_CHANNELS, canonicalKey) && (source?.tag === CHANNEL_WEBSITE_TAG);
 }
 
 /**
@@ -1805,7 +1883,7 @@ function readRankInputs({ index, listTag, sourceKey }: RankSource): RankInputs {
     oneStream: readDeclaredStreamLimit(read?.domain ?? getSourceDomain(sourceKey)) === 1,
     read,
     sourceKey,
-    website: listTag === "direct"
+    website: listTag === CHANNEL_WEBSITE_TAG
   };
 }
 
@@ -1941,7 +2019,7 @@ export function getChannelAvailability(canonicalKey: string): ChannelAvailabilit
     return "available";
   }
 
-  return listSources(canonicalKey).some((source) => isServiceTagEnabled(source.listTag)) ? "sourcesOff" : "unlisted";
+  return listChannelSources(canonicalKey).some((source) => isServiceTagEnabled(source.listTag)) ? "sourcesOff" : "unlisted";
 }
 
 /**
@@ -2015,7 +2093,7 @@ export function getSourceListTag(sourceKey: string): string {
 
   const baseKey = stripPredefinedSuffix(sourceKey);
 
-  return listSources(baseKey).find((source) => source.key === sourceKey)?.listTag ?? getServiceTagForChannel(sourceKey);
+  return listChannelSources(baseKey).find((source) => source.key === sourceKey)?.listTag ?? getServiceTagForChannel(sourceKey);
 }
 
 /**
@@ -2027,7 +2105,7 @@ export function getSourceListTag(sourceKey: string): string {
  */
 export function hasAlternativeService(canonicalKey: string, serviceTag: string): boolean {
 
-  return listSources(canonicalKey).some((source) => source.tag !== serviceTag);
+  return listChannelSources(canonicalKey).some((source) => source.tag !== serviceTag);
 }
 
 /**

@@ -13,6 +13,7 @@ import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
+import { createSlotScheduler } from "./slotScheduler.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { recordSignInVerdict } from "./signInState.ts";
@@ -22,7 +23,7 @@ import { systemClock } from "homebridge-plugin-utils";
 
 /* Some providers keep their sign-in in a short-lived token that their site renews only while one of its own pages is open, inside a window before the stored
  * expiry. With no stream on such a provider, nothing opens its site, and the session lapses within the token's life. A provider says so by naming a sign-in
- * record that declares a renewal, and this scheduler then opens that provider's renewal page shortly before the stored expiry, holds it until the expiry moves
+ * record that declares a renewal, and session renewal then opens that provider's renewal page shortly before the stored expiry, holds it until the expiry moves
  * forward, and closes it. The page comes from the shared page helper in precaching.ts, so it is prepared, muted and held against the stale-page sweep the way
  * every background page of a provider is.
  *
@@ -33,10 +34,10 @@ import { systemClock } from "homebridge-plugin-utils";
  * the login live, so the cycle records a confirmed login under the provider's sign-in record, as a tune or a guide read does. That record
  * keeps a provider whose session only the renewal holds in use when nothing is picked in Service Setup, and it clears a flag that the sign-in needs login.
  *
- * Each declaring provider has one slot, held under its sign-in record's id and written only through writeSlot. Its state is armed with the timer of its next
- * cycle, running with whether a launch or a sign-in asked for a fresh arm meanwhile, or stopped with the reason its session was found signed out; a provider
- * with no slot waits for the next launch. Beside the state the slot keeps the run of transient failures and the stored expiry last read. How each lifecycle
- * event moves a slot:
+ * Each declaring provider has one slot, held under its sign-in record's id and written only through the module's slot scheduler. Its state is armed with the
+ * timer of its next cycle, running with whether a launch or a sign-in asked for a fresh arm meanwhile, or stopped with the reason its session was found signed
+ * out; a provider with no slot waits for the next launch. Beside the state the slot keeps the run of transient failures and the stored expiry last read. How
+ * each lifecycle event moves a slot:
  *
  * - A browser launch, relaunch or restart is about to publish a browser and arms every declaring provider after the re-arm delay, unless its slot is stopped. A running
  *   slot is told to re-arm when its run ends instead, because one cycle per provider runs at a time.
@@ -109,16 +110,12 @@ interface RenewalSlot {
 type CycleOutcome = { readonly expiry: number; readonly kind: "current" } | { readonly expiry: number; readonly kind: "renewed" } |
   { readonly cause: StopCause; readonly kind: "signedOut" } | { readonly kind: "transient"; readonly reason: string };
 
-// Every declaring provider's slot, by its sign-in record's id. writeSlot is its only writer.
-const slots = new Map<string, RenewalSlot>();
+// Every declaring provider's slot, by its sign-in record's id, and the stop controller every cycle carries as the helper's abort signal and the hold's poll
+// signal, each held by the module's slot scheduler, the slots' only writer.
+const scheduler = createSlotScheduler<RenewalSlot>((slot: RenewalSlot): Disposable | undefined => (slot.state.kind === "armed") ? slot.state.timer : undefined);
 
-/* The stop controller every cycle carries, as the helper's abort signal and the hold's poll signal. The exit sequence's stop aborts it, which closes a held page and
- * ends its poll, and puts a fresh one in its place, so the stop leaves the module as a new process finds it.
- */
-let stopController = new AbortController();
-
-/* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, every gate a cycle reads before it
- * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the in-use rule
+/* SessionRenewalDeps is the surface session renewal composes on: the shared page helper's own members, the clock among them, every gate a cycle reads before it
+ * opens a page - the shutdown flag, the browser-connected check that keeps session renewal from ever launching a browser, the capture impairment, the in-use rule
  * over a sign-in record, the login session, the stream registry, the helper's record of held pages, and the registry of declaring providers - the provider
  * registry's domain match a login's end resumes renewal through, and the cookie carry a cycle asks for once it has read the login live. It is injected as a
  * default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock with stub gates and a stub browser - no
@@ -161,32 +158,6 @@ export const defaultSessionRenewalDeps: SessionRenewalDeps = {
 };
 
 /**
- * Writes a provider's slot, and is the only code that does. It disposes the timer the current slot holds when the next slot does not hold that same timer,
- * compared by identity, and then stores the next slot, or drops the slot when there is none. So no path can replace an armed slot and leave its timer armed, and a
- * write that keeps the timer keeps it armed. Disposing a timer that already fired does nothing, so a fire moves its own slot through here as well.
- * @param id - The provider's sign-in record's id.
- * @param next - The slot to store, or null to leave the provider waiting for the next launch.
- */
-function writeSlot(id: string, next: Nullable<RenewalSlot>): void {
-
-  const timerOf = (slot: Nullable<RenewalSlot> | undefined): Disposable | undefined => (slot?.state.kind === "armed") ? slot.state.timer : undefined;
-  const current = timerOf(slots.get(id));
-
-  if(current && (current !== timerOf(next))) {
-
-    current[Symbol.dispose]();
-  }
-
-  if(next) {
-
-    slots.set(id, next);
-  } else {
-
-    slots.delete(id);
-  }
-}
-
-/**
  * Arms a provider's next cycle, replacing whatever timer its slot held.
  * @param provider - The declaring provider.
  * @param delayMs - How far out the cycle fires, in milliseconds.
@@ -195,20 +166,15 @@ function writeSlot(id: string, next: Nullable<RenewalSlot>): void {
  */
 function armSlot(provider: SessionRenewalProvider, delayMs: number, kept: Pick<RenewalSlot, "failures" | "lastExpiry">, deps: SessionRenewalDeps): void {
 
-  // The callback runs outside any stream context, whatever context the arm ran in, so nothing the cycle does or logs is attributed to a stream.
-  const timer = deps.clock.schedule(() => runOutsideStreamContext(() => {
-
-    void runRenewalCycle(provider, deps);
-  }), delayMs);
-
-  writeSlot(provider.signIn.id, { failures: kept.failures, lastExpiry: kept.lastExpiry, state: { kind: "armed", timer } });
+  scheduler.arm(provider.signIn.id, { armed: (timer: Disposable): RenewalSlot => ({ failures: kept.failures, lastExpiry: kept.lastExpiry,
+    state: { kind: "armed", timer } }), clock: deps.clock, delayMs, fire: async (): Promise<void> => runRenewalCycle(provider, deps) });
 }
 
 /**
  * Computes how far out a cycle is armed for a stored expiry: the expiry less the provider's lead, clamped between the renewal delay bounds.
  * @param expiry - The stored expiry, in epoch milliseconds.
  * @param leadMs - How long before the expiry the renewal page opens.
- * @param now - The current time on the scheduler's clock.
+ * @param now - The current time on session renewal's clock.
  * @returns The delay, in milliseconds.
  */
 function delayForExpiry(expiry: number, leadMs: number, now: number): number {
@@ -236,13 +202,13 @@ export function armSessionRenewal(deps: SessionRenewalDeps = defaultSessionRenew
     for(const provider of deps.getSessionRenewalProviders()) {
 
       const { id, name } = provider.signIn;
-      const slot = slots.get(id);
+      const slot = scheduler.get(id);
 
       switch(slot?.state.kind) {
 
         case "running": {
 
-          writeSlot(id, { ...slot, state: { kind: "running", rearm: slot.state.rearm ?? "launch" } });
+          scheduler.write(id, { ...slot, state: { kind: "running", rearm: slot.state.rearm ?? "launch" } });
 
           break;
         }
@@ -295,11 +261,11 @@ export function resumeSessionRenewal(url: string, deps: SessionRenewalDeps = def
     for(const provider of deps.getSessionRenewalProviders().filter((candidate) => candidate.signIn.id === signInId)) {
 
       const { id, name } = provider.signIn;
-      const slot = slots.get(id);
+      const slot = scheduler.get(id);
 
       if(slot?.state.kind === "running") {
 
-        writeSlot(id, { ...slot, state: { kind: "running", rearm: "signIn" } });
+        scheduler.write(id, { ...slot, state: { kind: "running", rearm: "signIn" } });
 
         continue;
       }
@@ -317,13 +283,7 @@ export function resumeSessionRenewal(url: string, deps: SessionRenewalDeps = def
  */
 export function stopSessionRenewal(): void {
 
-  stopController.abort();
-  stopController = new AbortController();
-
-  for(const id of Array.from(slots.keys())) {
-
-    writeSlot(id, null);
-  }
+  scheduler.stop();
 }
 
 /**
@@ -336,7 +296,7 @@ export function stopSessionRenewal(): void {
 async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRenewalDeps): Promise<void> {
 
   const { id, name, renewal } = provider.signIn;
-  const slot = slots.get(id);
+  const slot = scheduler.get(id);
 
   // A fire finds its own record in the slot, because every write that replaces an armed record disposes that record's timer first.
   if(slot?.state.kind !== "armed") {
@@ -347,7 +307,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   const kept = { failures: slot.failures, lastExpiry: slot.lastExpiry };
 
   /* The gates, in their fixed order. Each is read synchronously, and no await lies between the last of them and the browser acquisition the helper reaches with
-   * nothing awaited, so a cycle never acquires a browser the connected check found gone and the scheduler never launches one; an await inserted here breaks that.
+   * nothing awaited, so a cycle never acquires a browser the connected check found gone and session renewal never launches one; an await inserted here breaks that.
    * A shutdown and a missing browser leave the slot for the next launch. Every other gate skips the cycle and re-arms it after the re-arm delay with the run of
    * transient failures and the stored expiry kept, so the gate is read again within the delay. A standing capture impairment is one of them, because a renewal
    * page would hold the impaired browser's repair relaunch off: an impairment cleared in place on the same browser resumes the renewal within the delay, and a
@@ -355,7 +315,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
    */
   if(deps.isGracefulShutdown()) {
 
-    writeSlot(id, null);
+    scheduler.write(id, null);
 
     return;
   }
@@ -363,7 +323,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
   if(!deps.isBrowserConnected()) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: no browser is running, so the next launch arms it.", name);
-    writeSlot(id, null);
+    scheduler.write(id, null);
 
     return;
   }
@@ -419,9 +379,9 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
     return;
   }
 
-  const { signal } = stopController;
+  const signal = scheduler.signal();
 
-  writeSlot(id, { ...kept, state: { kind: "running", rearm: null } });
+  scheduler.write(id, { ...kept, state: { kind: "running", rearm: null } });
 
   LOG.debug("browser:session", "Opening %s to renew the %s session.", renewal.url, name);
 
@@ -553,7 +513,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
 function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, signal: AbortSignal, deps: SessionRenewalDeps): void {
 
   const { id, name, renewal } = provider.signIn;
-  const slot = slots.get(id);
+  const slot = scheduler.get(id);
 
   if(signal.aborted || (slot?.state.kind !== "running")) {
 
@@ -562,7 +522,7 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
 
   if(deps.isGracefulShutdown()) {
 
-    writeSlot(id, null);
+    scheduler.write(id, null);
 
     return;
   }
@@ -580,7 +540,7 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
       return;
     }
 
-    writeSlot(id, { failures: 0, lastExpiry: null, state: { cause: outcome.cause, kind: "stopped" } });
+    scheduler.write(id, { failures: 0, lastExpiry: null, state: { cause: outcome.cause, kind: "stopped" } });
 
     return;
   }
@@ -638,7 +598,7 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
       if(failures > MAX_TRANSIENT_REARMS) {
 
         LOG.warn("The %s session renewal failed %d times in a row (%s), so PrismCast resumes it at the next browser launch.", name, failures, outcome.reason);
-        writeSlot(id, null);
+        scheduler.write(id, null);
 
         return;
       }

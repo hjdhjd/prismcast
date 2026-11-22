@@ -18,7 +18,9 @@ import { systemClock } from "homebridge-plugin-utils";
  * renders inside web components, and is otherwise the same click. A click at a point takes coordinates its caller already resolved and scrolled into view, and
  * settles before it dispatches. Every page call the module makes, each read and each dispatch, waits under the evaluate bound, so a click ends with its stream
  * and gives up on a page that stops answering. A caller can also hand a click a signal that ends it before its dispatch: a click whose signal ends during its
- * settle, or before any page call after it, sends nothing and rejects, so a click a wait made is never sent once that wait has answered. The suites' page doubles
+ * settle, or before any page call after it, sends nothing and rejects, so a click a wait made is never sent once that wait has answered. A click by selector
+ * also takes a gate, read where the signal is read once the settle has passed: a gate that refuses sends nothing more and the click answers false, so a
+ * caller's rule, giving way to a person's login among them, is read at the moment the click lands rather than before its settle. The suites' page doubles
  * recognize the in-page functions by their names and their source, so renaming one or rewording its body is a change to every double that answers it.
  */
 
@@ -46,6 +48,11 @@ export interface ClickSelectorOptions extends ClickOptions {
 
   // Whether a covered target is clicked in the page instead. False leaves a covered target unclicked, for a control that drops a synthetic click. Defaults to true.
   readonly inPageFallback?: boolean;
+
+  // Whether the click may still go out, read after the settle and before each page call after it, where the signal is read, so a caller's rule, such as giving
+  // way to a person's login, is read at the moment the click lands rather than before its settle. A false answer sends nothing more, and the click answers
+  // false as a covered target does. Defaults to a click that always may.
+  readonly mayClick?: () => boolean;
 
   // Whether the target is located and hit-tested through every open shadow root as well as the document, for a control a site renders inside web components.
   // The in-page fallback matches in the document alone. Defaults to false.
@@ -134,18 +141,20 @@ export function locateSelectorCoordinate(sel: string): { x: number; y: number } 
  * embed-gate accept button). A hit test after the settle decides which click dispatches: the pointer chain when the element is what paints at the resolved
  * coordinates, and the in-page synthetic click when another element covers it, so a control beneath a lifted page element is still reached. A caller whose control
  * drops a synthetic click turns that fallback off, and a covered target then answers false before any in-page click, left for a later attempt once nothing covers
- * it. Returns false when the element is absent, has zero layout size, or is covered and not clicked in the page, so callers can keep polling. A piercing click
- * resolves and hit-tests through the piercing twins, so a control inside open shadow roots takes the same hit-tested pointer chain.
+ * it. Returns false when the element is absent, has zero layout size, is covered and not clicked in the page, or its gate refuses once the settle has passed,
+ * so callers can keep polling. A piercing click resolves and hit-tests through the piercing twins, so a control inside open shadow roots takes the same
+ * hit-tested pointer chain.
  * @param page - The Puppeteer page.
  * @param selector - The CSS selector for the element to click.
  * @param options - The clock the settle and each page call's bound run on, a poll's clock where a poll clicks and the system clock by default, so a caller
- *   outside a poll, such as a provider route clicking its own guide, passes nothing; whether a covered target is clicked in the page; whether the target is
- *   matched through open shadow roots; and the signal that ends the click before its dispatch. See ClickSelectorOptions.
+ *   outside a poll, such as a provider route clicking its own guide, passes nothing; whether a covered target is clicked in the page; whether the click may
+ *   still go out once the settle has passed; whether the target is matched through open shadow roots; and the signal that ends the click before its dispatch.
+ *   See ClickSelectorOptions.
  * @returns True if the element was found and clicked.
  */
 export async function clickSelectorByCoordinate(page: Page, selector: string, options: ClickSelectorOptions = {}): Promise<boolean> {
 
-  const { clock = systemClock, inPageFallback = true, piercing = false, signal } = options;
+  const { clock = systemClock, inPageFallback = true, mayClick, piercing = false, signal } = options;
   const target = await evaluateWithAbort(page, piercing ? locatePiercingSelectorCoordinate : locateSelectorCoordinate, [selector], { clock });
 
   if(!target) {
@@ -153,12 +162,24 @@ export async function clickSelectorByCoordinate(page: Page, selector: string, op
     return false;
   }
 
+  // Whether the click may still go out, read after the settle and before each page call after it: a click whose signal has ended rejects, and one whose gate
+  // refuses answers false with nothing more sent.
+  const mayGoOut = (): boolean => {
+
+    signal?.throwIfAborted();
+
+    return mayClick?.() ?? true;
+  };
+
   // The settle after the resolver's scroll, before the hit test and the dispatch. It paces real page physics and runs only once the element is located, on the
-  // clock the options carry, so a poll's test drives it with the poll's cadence. It sleeps under the click's signal, which is checked again before each page
-  // call below, so a click whose signal ends meanwhile sends nothing.
+  // clock the options carry, so a poll's test drives it with the poll's cadence. It sleeps under the click's signal, which is checked again with the click's
+  // gate before each page call below, so a click whose signal ends or whose gate refuses meanwhile sends nothing.
   await clock.delay(CLICK_SETTLE_MS, { signal });
 
-  signal?.throwIfAborted();
+  if(!mayGoOut()) {
+
+    return false;
+  }
 
   /* The hit test sits between the settle and the dispatch because it has to read the layout the click will land on: once capture is established the video and its
    * ancestors are lifted above the rest of the page, so a banner that appears afterwards sits beneath them at the resolved coordinates and the pointer click lands
@@ -170,19 +191,20 @@ export async function clickSelectorByCoordinate(page: Page, selector: string, op
 
   if(!onTop) {
 
-    if(!inPageFallback) {
+    if(!inPageFallback || !mayGoOut()) {
 
       return false;
     }
-
-    signal?.throwIfAborted();
 
     const result = await evaluateWithAbort(page, clickSelectorInPage, [selector], { clock });
 
     return result === "clicked";
   }
 
-  signal?.throwIfAborted();
+  if(!mayGoOut()) {
+
+    return false;
+  }
 
   await dispatchPointerClick(page, target, clock);
 

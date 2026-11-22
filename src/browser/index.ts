@@ -10,8 +10,8 @@ import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupport
 import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import { EvaluateAbortError, LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isPlainObject,
-  isProcessRunning, listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound,
-  withEvaluateBound } from "../utils/index.ts";
+  isProcessRunning, listProcesses, runOutsideStreamContext, setChromeUserAgent, startTimer, stripTrailingPunctuation, tellObserver, timeoutSignal,
+  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
@@ -202,9 +202,10 @@ interface StalePageSweep {
 let stalePageSweep: Nullable<StalePageSweep> = null;
 
 /* Opportunistic browser restart state. Chrome accumulates memory pressure, GPU process issues, and general flakiness over multi-hour sessions with continuous
- * media playback. We proactively restart Chrome after it has been running for BROWSER_MAX_AGE, and once the automatic login setting moves Chrome's saved-login
- * approval away from what the running Chrome was launched with, waiting in each case for a quiet period with zero active streams before executing the
- * restart. After the restart, a fresh browser is launched immediately so it is ready for the next stream request.
+ * media playback. We proactively restart Chrome after it has been running for BROWSER_MAX_AGE, and once Chrome's saved-login approval moves away from what the
+ * running Chrome was launched with, waiting in each case for a quiet period with zero active streams before executing the restart. The approval follows
+ * automatic login being in effect for a service whose automatic login asks Chrome for its saved login, so a change to an automatic login switch or to the
+ * service list can move it. After the restart, a fresh browser is launched immediately so it is ready for the next stream request.
  */
 
 // Maximum browser uptime before considering a restart (6 hours).
@@ -1471,11 +1472,11 @@ function replacePreferencesFile(preferencesPath: string, contents: string): void
  * Seeds the Chrome profile's preferences before Chrome reads them: extension developer mode, which the capture extension needs, and Chrome's one-time approval of
  * saved-login requests, on or off as asked. Chrome loads an unpacked extension only when the profile has extension developer mode enabled, and PrismCast's capture
  * extension is loaded unpacked...without the flag the extension never registers and the capture probe fails the launch gate, so every seed sets it whatever it
- * is asked about the approval. The approval is set while a service whose automatic login asks Chrome for its saved login has automatic login on, and removed
- * otherwise, an approval a person gave through Chrome's own prompt included, so no page can ask Chrome for a saved login without a prompt while nothing needs
- * it. We write the preferences into the profile ourselves rather than asking the user to find these settings in Chrome, and we merge them into whatever the file
- * already holds so every other profile setting survives. Chrome merges a Preferences file it finds on startup, so a file carrying only these preferences is a
- * valid starting point for a profile that has never been launched.
+ * is asked about the approval. The approval is set while automatic login is in effect for a service whose automatic login asks Chrome for its saved login, so a
+ * change to an automatic login switch or to the service list can move it. Otherwise it is removed, an approval a person gave through Chrome's own prompt included,
+ * so no page can ask Chrome for a saved login without a prompt while nothing needs it. We write the preferences into the profile ourselves rather than asking the
+ * user to find these settings in Chrome, and we merge them into whatever the file already holds so every other profile setting survives. Chrome merges a
+ * Preferences file it finds on startup, so a file carrying only these preferences is a valid starting point for a profile that has never been launched.
  *
  * A file that already holds each preference as asked is left alone, so the steady state writes nothing and the file stays byte for byte as Chrome wrote it.
  * Any other seed writes through replacePreferencesFile, whose rename never leaves Chrome a torn file that would cost the next launch its capture extension.
@@ -2721,13 +2722,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       return false;
     }
 
-    try {
-
-      ports.captureRestoredObserver();
-    } catch(error) {
-
-      LOG.warn("The capture-restored observer failed: %s.", formatError(error));
-    }
+    tellObserver("capture-restored", ports.captureRestoredObserver);
 
     return true;
   }
@@ -2900,13 +2895,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       // Notify the browser-ready observer before the supervisor publishes this browser. The observer returns at once and defers its own work, so the launch never
       // waits on it, and a fault in it never fails the launch: a throw is contained at WARN.
-      try {
-
-        ports.readyObserver();
-      } catch(error) {
-
-        LOG.warn("The browser-ready observer failed: %s.", formatError(error));
-      }
+      tellObserver("browser-ready", ports.readyObserver);
 
       /* The reaper belongs to the browser instance the supervisor is about to publish: puppeteer drops a closed browser's listeners along with the instance, and
        * a relaunch comes back through this same path and installs its own. It goes in ahead of the disconnect handler so that handler stays the last step before
@@ -3167,7 +3156,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       case "approval": {
 
-        LOG.info("Restarting the browser so the automatic login setting takes effect (uptime: %sh %sm).", hours, minutes);
+        LOG.info("Restarting the browser so the automatic login change takes effect (uptime: %sh %sm).", hours, minutes);
 
         break;
       }

@@ -86,6 +86,7 @@ export const ACTIONS = {
   resetTabToDefaults: "reset-tab-to-defaults",
   restoreTag: "restore-tag",
   revertChannel: "revert-channel",
+  saveAutomaticLogin: "save-automatic-login",
   saveAutomaticRanking: "save-automatic-ranking",
   saveProfile: "save-profile",
   saveServiceAnchor: "save-service-anchor",

@@ -31,7 +31,10 @@
  *      whatever CONFIG held before, validates nothing, and leaves every other difference between CONFIG and the file to the next settings save; a write the
  *      store refuses commits its leaves to CONFIG alone with one warning and resolves, and a rejection raised once its write has landed rejects the call.
  *
- *  10. The runtime debug filter follows a saved filter through its registered handler: a save whose gap does not hold the filter leaves a filter the debug page
+ *  10. The wait for the process writes in progress settles once every write begun before it has settled, its commit to CONFIG included, whether the store
+ *      took the write or refused it; it waits for no write begun after it, and it resolves where a write it waits for rejects.
+ *
+ *  11. The runtime debug filter follows a saved filter through its registered handler: a save whose gap does not hold the filter leaves a filter the debug page
  *      applied ahead of its save in place, a save that changes the filter applies it, and a filter an environment source owns stays applied.
  *
  * config/index.ts composes its disk persistence behind the injectable ConfigStore port. Every row runs against the in-memory store double of index.helpers.ts,
@@ -49,6 +52,7 @@ import type { MemoryConfigStore } from "./index.helpers.ts";
 import type { Nullable } from "../types/index.ts";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
+import { setImmediate as macrotaskTurn } from "node:timers/promises";
 
 // The outcome line a reconcile logs when its save reported something.
 const OUTCOME_LINE = "Configuration saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.";
@@ -1057,6 +1061,153 @@ describe("writeProcessFields - the process write", () => {
     assert.equal(countOf(warn.mock.calls, REFUSED_WRITE), 1, "the second write's refusal is logged once");
     assert.equal(indexModule.CONFIG.channels.channelSortDirection, "desc", "the second write's leaf is committed to CONFIG");
   });
+});
+
+/* A reader of the running configuration waits for the process writes in progress through settleProcessWrites. A row holds a write's commit through a handler
+ * on the written leaf, which runs inside the commit whether the store took the write or refused it, and opens its gate in a finally. The double runs each
+ * callback when it is called and every step after it in microtasks, so a row reads how the wait stands once a macrotask turn has passed, by which point
+ * anything not held has run.
+ */
+describe("settleProcessWrites - the wait for the process writes in progress", () => {
+
+  /**
+   * Holds every commit that dispatches one leaf until the row opens the gate, through a handler registered on the leaf's path.
+   * @param path - The leaf's path.
+   * @returns entered, which resolves once a commit has reached the handler, and open, which opens the gate.
+   */
+  function holdCommit(path: string): { readonly entered: Promise<null>; readonly open: () => void } {
+
+    const entered = Promise.withResolvers<null>();
+    const gate = Promise.withResolvers<null>();
+
+    registerConfigChangeHandler(path, async (): Promise<readonly ChangeRejection[]> => {
+
+      entered.resolve(null);
+      await gate.promise;
+
+      return [];
+    });
+
+    return { entered: entered.promise, open: (): void => gate.resolve(null) };
+  }
+
+  /**
+   * Reads how a promise stands once a macrotask turn has passed. The reading is attached when this is called, so a rejection it reads is never unhandled.
+   * @param promise - The promise.
+   * @returns Whether the promise is still pending, fulfilled or rejected.
+   */
+  async function standingAfterTurn(promise: Promise<unknown>): Promise<"fulfilled" | "pending" | "rejected"> {
+
+    let standing: "fulfilled" | "pending" | "rejected" = "pending";
+
+    void promise.then(() => { standing = "fulfilled"; }, () => { standing = "rejected"; });
+
+    await macrotaskTurn();
+
+    return standing;
+  }
+
+  test("a wait called while the commit of a write the store took is held settles only once that commit has run, CONFIG then holding the leaf", async () => {
+
+    const held = holdCommit("channels.channelSortField");
+
+    try {
+
+      const written = indexModule.writeProcessFields(() => ({ "channels.channelSortField": "channelNumber" }), store);
+
+      await held.entered;
+
+      const waited = indexModule.settleProcessWrites();
+
+      assert.equal(await standingAfterTurn(waited), "pending", "the wait holds while the commit does");
+
+      held.open();
+
+      assert.equal(await standingAfterTurn(waited), "fulfilled", "the wait settles once the commit has run");
+      assert.equal(indexModule.CONFIG.channels.channelSortField, "channelNumber", "CONFIG holds the leaf when the wait settles");
+      assert.deepEqual(await written, { persisted: true }, "precondition: the store took the write");
+    } finally {
+
+      held.open();
+    }
+  });
+
+  test("a wait called while the commit of a write the store refused at the read is held settles only once that commit has run, CONFIG then holding the leaf",
+    async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      const held = holdCommit("channels.channelSortField");
+
+      store.armedFailure = "read";
+
+      try {
+
+        const written = indexModule.writeProcessFields(() => ({ "channels.channelSortField": "channelNumber" }), store);
+
+        await held.entered;
+
+        const waited = indexModule.settleProcessWrites();
+
+        assert.equal(await standingAfterTurn(waited), "pending", "the wait holds while the refused write's commit does");
+
+        held.open();
+
+        assert.equal(await standingAfterTurn(waited), "fulfilled", "the wait settles once the commit has run");
+        assert.equal(indexModule.CONFIG.channels.channelSortField, "channelNumber", "CONFIG holds the leaf when the wait settles");
+        assert.deepEqual(await written, { persisted: false }, "the write answers that the file refused it");
+      } finally {
+
+        held.open();
+      }
+    });
+
+  test("a wait settles once the write begun before it has, while a write begun after it stays held with its leaf not yet in CONFIG", async () => {
+
+    const earlier = holdCommit("channels.channelSortField");
+    const later = holdCommit("channels.channelSortDirection");
+
+    try {
+
+      const before = indexModule.writeProcessFields(() => ({ "channels.channelSortField": "channelNumber" }), store);
+
+      await earlier.entered;
+
+      const waited = indexModule.settleProcessWrites();
+      const after = indexModule.writeProcessFields(() => ({ "channels.channelSortDirection": "desc" }), store);
+
+      await later.entered;
+      earlier.open();
+
+      assert.equal(await standingAfterTurn(waited), "fulfilled", "the wait settles once the write begun before it has");
+      assert.equal(await standingAfterTurn(after), "pending", "precondition: the write begun after it is still held");
+      assert.notEqual(indexModule.CONFIG.channels.channelSortDirection, "desc", "the later write's leaf is not yet in CONFIG");
+
+      later.open();
+
+      assert.deepEqual(await Promise.all([ before, after ]), [ { persisted: true }, { persisted: true } ], "precondition: the store took each write");
+    } finally {
+
+      earlier.open();
+      later.open();
+    }
+  });
+
+  test("a wait called while a write the store refused at the read commits a path no entry classifies resolves while that write rejects, CONFIG holding nothing of it",
+    async (t) => {
+
+      t.mock.method(LOG, "warn", () => undefined);
+
+      store.armedFailure = "read";
+
+      const written = indexModule.writeProcessFields(() => ({ "channels.unclassified": 1 }) as unknown as indexModule.ProcessFieldValues, store);
+      const waited = standingAfterTurn(indexModule.settleProcessWrites());
+
+      await assert.rejects(written, { message: "The configuration path channels.unclassified carries no reactivity class." });
+
+      assert.equal(await waited, "fulfilled", "the wait resolves though the write it waited for rejected");
+      assert.equal(Object.hasOwn(indexModule.CONFIG.channels, "unclassified"), false, "CONFIG holds nothing of the write");
+    });
 });
 
 /* The debug page applies its filter to the runtime before its save is queued, so the runtime pattern can run ahead of CONFIG. Each row sets it ahead the same

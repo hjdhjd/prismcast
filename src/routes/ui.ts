@@ -306,7 +306,9 @@ export function generateTabStyles(group: TabGroup): string {
 /**
  * Generates the JavaScript for tab switching functionality. This script handles click events on tab buttons, keyboard navigation, hash-based URL navigation,
  * and localStorage persistence of the selected tab. It dispatches a "tabactivated" CustomEvent (detail: { category }) on every tab switch, including the
- * initial load; subtab controllers (config, channels) listen for this event to initialize their content when their parent tab becomes active.
+ * initial load; subtab controllers (config, channels) listen for this event to initialize their content when their parent tab becomes active. It also owns the
+ * row step: an address naming a Services tab row, from a followed link or on a first load, has its row located through the configuration script's
+ * showServiceRow and is written back less its row.
  * @param options - Configuration options for the tab script.
  * @returns JavaScript code as a string wrapped in script tags.
  */
@@ -326,19 +328,25 @@ export function generateTabScript(options: TabScriptOptions): string {
     "<script>",
     "(function() {",
 
-    // Parse hash to extract main tab and optional subtab.
+    // Parse hash to extract main tab, optional subtab and the third part, a Services tab row, which only #channels/services/<tag> carries. This script alone reads
+    // the row; the selection script reads the tab and the subtab alone.
     "  function parseHash() {",
     "    var hash = window.location.hash.slice(1);",
-    "    if(!hash) return { tab: null, subtab: null };",
+    "    if(!hash) return { tab: null, subtab: null, row: null };",
     "    var parts = hash.split('/');",
-    "    return { tab: parts[0] || null, subtab: parts[1] || null };",
+    "    return { tab: parts[0] || null, subtab: parts[1] || null, row: parts[2] || null };",
+    "  }",
+
+    // The address of a tab and an optional subtab, the one composition of an address this script writes.
+    "  function hashOf(tab, subtab) {",
+    "    return '#' + tab + (subtab ? '/' + subtab : '');",
     "  }",
 
     // Update URL hash without triggering hashchange handler.
     "  var updatingHash = false;",
     "  function updateHash(tab, subtab) {",
     "    updatingHash = true;",
-    "    var newHash = '#' + tab + (subtab ? '/' + subtab : '');",
+    "    var newHash = hashOf(tab, subtab);",
     "    if(window.location.hash !== newHash) {",
     "      window.location.hash = newHash;",
     "    }",
@@ -404,7 +412,21 @@ export function generateTabScript(options: TabScriptOptions): string {
     "    });",
     "  }",
 
-    // Handle browser back/forward navigation.
+    /* Locate the Services tab row an address names, the login alert's link to a service's automatic login switch, once the tab and its subtab are open: the
+     * configuration script's showServiceRow, when the page defines it, scrolls to the row, highlights it and focuses its switch. The address is then written back
+     * less its row through history.replaceState, which replaces the row address's own history entry and in a browser fires no hashchange, so the row address never
+     * stays in the history or the address bar, Back from the Services tab returns to the page the link was followed from, and a reload locates no row again. A
+     * write through updateHash would push an entry instead, and Back would land on the row address, locate the row once more and push again, so Back could never
+     * leave the tab.
+     */
+    "  function showAddressedRow() {",
+    "    var parsed = parseHash();",
+    "    if((parsed.tab !== 'channels') || (parsed.subtab !== 'services') || !parsed.row) return;",
+    "    if(window.showServiceRow) window.showServiceRow(parsed.row);",
+    "    history.replaceState(history.state, '', hashOf(parsed.tab, parsed.subtab));",
+    "  }",
+
+    // Handle browser back/forward navigation, and a followed link to a row once its subtab is open.
     "  window.addEventListener('hashchange', function() {",
     "    if(updatingHash) return;",
     "    var parsed = parseHash();",
@@ -416,12 +438,17 @@ export function generateTabScript(options: TabScriptOptions): string {
     "      if(parsed.tab === 'channels' && parsed.subtab && window.switchChannelsSubtab) {",
     "        window.switchChannelsSubtab(parsed.subtab, false);",
     "      }",
+    "      showAddressedRow();",
     "    }",
     "  });",
 
     // The selection script chose the tab before the page drew. Switching to it here marks its button, writes the address when the address named no tab, and
     // signals the tab's activation, as a click on it would.
     "  switchTab(document.documentElement.getAttribute('" + group.attribute + "'), !parseHash().tab);",
+
+    // A first load at a row address locates the row once the page has parsed, when every inline script of the body has run: the configuration script, emitted after
+    // this one, has defined showServiceRow by then, and the Services panel's rows, which the server renders into the page, stand in the document.
+    "  document.addEventListener('DOMContentLoaded', showAddressedRow);",
 
     "})();",
     "</script>"

@@ -14,7 +14,7 @@
  * LOG object.
  */
 import { EMBED_GATE_TARGET, consentOverlayPresent, logAutoDismiss, startOverlayHandling } from "./consent.ts";
-import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { TestClock, drainClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { clickSelectorInPage, isSelectorAtPoint } from "./pointerClick.ts";
 import { describe, test } from "node:test";
 import { LOG } from "../utils/index.ts";
@@ -502,6 +502,95 @@ describe("startOverlayHandling", () => {
     assert.equal(gateSignals, 1, "the gate is signaled once");
   });
 
+  test("a tick whose click gate allows at its read and refuses during the reject's settle clicks no reject, and the tick the gate allows clicks it",
+    async (t) => {
+
+      t.mock.method(LOG, "info", () => { /* Silenced. */ });
+      t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+      const controller = new AbortController();
+
+      // The Didomi banner shows on every tick, in the discovery phase an automatic login's page polls in. The reject's hit test, which a refused click never
+      // reaches, ends the poll on the tick the gate allows through.
+      const { page, stub } = makePageStub((arg) => (arg === DIDOMI_REJECT) ? { x: 5, y: 6 } : null, { onTop: (): boolean => {
+
+        controller.abort();
+
+        return true;
+      } });
+
+      const clock = new TestClock();
+
+      let allowed = true;
+
+      const running = startOverlayHandling(page, makeProfile(), { clock, mayClick: () => allowed, phase: "discovery", signal: controller.signal });
+
+      await settleUntil(() => stub.evaluateArgs.includes(DIDOMI_REJECT), { description: "the tick to resolve the reject" });
+      await settle();
+
+      assert.equal(clock.requested.at(-1), 200, "precondition: the gate allowed the reject, whose click settles");
+
+      // A person's login turns the gate while the reject settles.
+      allowed = false;
+      clock.advance(200);
+      await settle();
+
+      assert.deepEqual(stub.clicks, [], "no reject went out once the gate refused during its settle");
+      assert.deepEqual(stub.evaluateArgs, [DIDOMI_REJECT], "and no hit test ran");
+
+      allowed = true;
+
+      await drainClock(clock);
+      await running;
+
+      assert.deepEqual(stub.clicks, [{ x: 5, y: 6 }], "the reject, left unhandled, is clicked on the tick the gate allows");
+    });
+
+  test("a tick whose click gate allows at its read and refuses during the embed gate accept's settle clicks no accept and signals no gate, and the tick " +
+    "the gate allows accepts it", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Silenced. */ });
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    const { page, stub } = makePageStub((arg) => {
+
+      if(isGateProbe(arg)) {
+
+        return { label: "Accept" };
+      }
+
+      return (arg === EMBED_GATE_TARGET) ? { x: 10, y: 20 } : null;
+    });
+
+    const clock = new TestClock();
+
+    let allowed = true;
+    let gateSignals = 0;
+
+    const running = startOverlayHandling(page, makeProfile(), { clock, mayClick: () => allowed, onEmbedGateAccepted: () => { gateSignals++; }, phase: "videoWait" });
+
+    await settleUntil(() => stub.evaluateArgs.includes(EMBED_GATE_TARGET), { description: "the tick to resolve the accept" });
+    await settle();
+
+    assert.equal(clock.requested.at(-1), 200, "precondition: the gate allowed the accept, whose click settles");
+
+    // A person's login turns the gate while the accept settles.
+    allowed = false;
+    clock.advance(200);
+    await settle();
+
+    assert.deepEqual(stub.clicks, [], "no accept went out once the gate refused during its settle");
+    assert.equal(gateSignals, 0, "and no gate was signaled");
+
+    allowed = true;
+
+    await drainClock(clock);
+    await running;
+
+    assert.deepEqual(stub.clicks, [{ x: 10, y: 20 }], "the accept is clicked on the tick the gate allows");
+    assert.equal(gateSignals, 1, "the gate is signaled once");
+  });
+
   test("rejects a cookie banner once and does not re-probe that vendor on later ticks", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* Silenced. */ });
@@ -790,6 +879,47 @@ describe("startOverlayHandling", () => {
       assert.ok(stub.evaluateArgs.includes(DISMISS_SELECTOR), "the per-site modal is still dismissed");
     });
   }
+
+  test("the TV Everywhere login phase rejects a CMP banner, never clicks the site's declared dismiss, and clicks nothing while its click gate says no", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Silenced. */ });
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    // The banner and the declared dismiss stand on the page for every tick; a dismiss the phase permitted would be clicked on the first tick, beside the
+    // reject. Each poll runs a few ticks and its caller then aborts it, as a TV Everywhere login's page closing does.
+    const run = async (mayClick: () => boolean): Promise<PageStub> => {
+
+      const controller = new AbortController();
+      const { page, stub } = makePageStub((arg) => (arg === DIDOMI_REJECT) ? { x: 5, y: 6 } : ((arg === DISMISS_SELECTOR) ? "clicked" : null));
+      const clock = new TestClock();
+      const running = startOverlayHandling(page, makeProfile({ dismissSelector: DISMISS_SELECTOR }), { clock, mayClick, phase: "tvEverywhereLogin",
+        signal: controller.signal });
+
+      for(let tick = 0; tick < 4; tick++) {
+
+        // eslint-disable-next-line no-await-in-loop -- Each tick settles before the clock releases the next.
+        await settle(10);
+        clock.advance(500);
+      }
+
+      controller.abort();
+      await drainClock(clock);
+      await running;
+
+      return stub;
+    };
+
+    const open = await run(() => true);
+
+    assert.equal(open.clicks.filter((click) => (click.x === 5) && (click.y === 6)).length, 1, "the CMP banner is rejected once");
+    assert.equal(open.evaluateArgs.includes(DISMISS_SELECTOR), false, "the declared dismiss is never probed, so never clicked");
+    assert.equal(open.evaluateArgs.filter(isGateProbe).length, 0, "the phase never runs the embed-gate probe");
+
+    const held = await run(() => false);
+
+    assert.deepEqual(held.clicks, [], "a click gate that says no clicks no reject");
+    assert.equal(held.evaluateArgs.includes(DISMISS_SELECTOR), false, "and no dismiss");
+  });
 
   test("consentOverlayPresent probes the embed gate read-only while the videoWait tick scrolls and clicks it", async (t) => {
 

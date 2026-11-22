@@ -21,6 +21,9 @@
  * :autofill false, so its rows stub each shown element's rectangle and each Chrome-filled field's match of :autofill. happy-dom loads no frame's page, so a
  * row holding a frame reads the frame element alone and sends no request.
  */
+import { ARM_DELAY_MS, ATTEMPT_CAP_MS, ATTEMPT_DEADLINE_MS, LOGIN_TAG_SELECTORS, PAGE_WAIT_MS, REARM_DELAY_MS, defaultAutomaticLoginDeps, installAutomaticLoginTrigger,
+  isAutomaticLoginTooSlow, noteAutomaticLoginCheck, readLoginPage, requestAutomaticLogin, setAutomaticLoginStopObserver, stopAutomaticLogin,
+  tracksLoginPageRequest } from "./automaticLogin.ts";
 import type { AutomaticLoginDeps, LoginPageReading } from "./automaticLogin.ts";
 import type { AutomaticLoginRoute, Nullable, ServiceAsk, SignIn, SignInSteps, SignInSubject } from "../types/index.ts";
 import type { Browser, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
@@ -28,8 +31,6 @@ import { LOG, formatError, getStreamId, runWithStreamContext } from "../utils/in
 import { LOGIN_ATTEMPT_STOPS, clearLoginAttempt, clearSignInNeedsLogin, endLoginAttempt, endLoginAttemptTooSlow, flushHealthStateNow, getLoginAttemptEnd,
   getLoginAttemptSlowTries, getSignInState, isHealthStateLoaded, isLoginAttemptStanding, loadHealthState, markSignInNeedsLogin, markSignInVerified,
   recordLoginAttempt } from "../config/health.ts";
-import { LOGIN_TAG_SELECTORS, defaultAutomaticLoginDeps, installAutomaticLoginTrigger, isAutomaticLoginTooSlow, noteAutomaticLoginCheck, readLoginPage,
-  requestAutomaticLogin, setAutomaticLoginStopObserver, stopAutomaticLogin, tracksLoginPageRequest } from "./automaticLogin.ts";
 import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
 import type { PageRequestOptions, PendingPageCall } from "../testing.helpers.ts";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
@@ -40,7 +41,9 @@ import { defaultPrecachingDeps, heldPageWaitMs, isBackgroundPageHeld, requestAut
   stopPrecaching } from "./precaching.ts";
 import { firstOf, makeFakePage, makePageRequest, requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import { getProviderForSignIn, isSignInInUse } from "./channelSelection.ts";
+import { isAutomaticLoginInEffect, setServiceOrder } from "../config/services.ts";
 import { makeRegistryEntry, makeSourceAttempt } from "../streaming/registry.helpers.ts";
+import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
 import type { ListedSubjectChannels } from "../config/userChannels.ts";
 import { PageWaitError } from "./pageWait.ts";
@@ -56,7 +59,6 @@ import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { getHealthFilePath } from "../config/paths.ts";
 import { getSignIn } from "../providers/index.ts";
-import { isAutomaticLoginEnabled } from "../config/services.ts";
 import { loadDocument } from "./navigation.ts";
 import { mutateProfiles } from "../config/userProfiles.ts";
 import { readFileSync } from "node:fs";
@@ -70,17 +72,11 @@ import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 // The instant every row's clock starts at.
 const START = 1700000000000;
 
-/* The driver's own timings, mirroring the module-private constants in automaticLogin.ts: the arm after a mark, the re-arm of a busy fire, the attempt's limit
- * and its cap, the wait for Chrome's fill, the page wait, the read cadence, the slow tries in a row that move a too-slow end's retry out, the delays that
- * retry is armed at, and the slow tries in a row at which a slow series ends in a stop. The module keeps them to itself, so the rows name the same values and
- * go red against a driver whose timings move without them.
+/* The driver's timings the module keeps to itself, mirrored here: the wait for Chrome's fill, the read cadence, the slow tries in a row that move a too-slow
+ * end's retry out, the delays that retry is armed at, and the slow tries in a row at which a slow series ends in a stop. The rows name the same values, so
+ * they go red against a driver whose timings move without them. The timings the module exports are imported from it rather than mirrored.
  */
-const ARM_DELAY_MS = 5000;
-const REARM_DELAY_MS = 60000;
-const ATTEMPT_DEADLINE_MS = 60000;
-const ATTEMPT_CAP_MS = 180000;
 const FILL_WAIT_MS = 5000;
-const PAGE_WAIT_MS = 20000;
 const READ_CADENCE_MS = 500;
 const SLOW_TRIES_IN_A_ROW = 3;
 const SLOW_RETRY_DELAY_MS = 600000;
@@ -213,6 +209,7 @@ interface AskCall {
 // The mutable state the stubs read, so a row shapes each gate, each page and each answer by assignment. Every row starts from the state beforeEach writes.
 let acquisitions = 0;
 let afterClick: (target: string) => void = () => { /* The page stays as it is. */ };
+let afterLocate: (selector: string) => void = () => { /* Nothing comes on while a click settles. */ };
 let approvalOn = true;
 let askAnswer: () => Promise<SavedLoginAnswer> = fillEveryField;
 let askCalls: AskCall[] = [];
@@ -253,7 +250,8 @@ let uninstallTrigger: () => void;
  * point of a control the view shows, its hit test with whether the view covers that control or a terms prompt covers its sign-in marker, and the in-page click, which the
  * attempt never allows, with a click it counts. A closed page rejects every evaluate, as Puppeteer's does, and a page whose browser reads gone rejects each as
  * a detached frame, as Puppeteer's does once its connection drops and takes the page's frames with it.
- * A read answered with the view then calls readAnswered, the hook a row sets to act in the moment the read resolves.
+ * A read answered with the view then calls readAnswered, the hook a row sets to act in the moment the read resolves, and a resolver's answer calls afterLocate
+ * with the selector it resolved, the hook a row sets to act while that click settles.
  * @param call - The evaluate call.
  * @param record - The page's record.
  */
@@ -306,6 +304,7 @@ function answerEvaluate(call: PendingPageCall<unknown>, record: AttemptPage): vo
         [ LOGIN_TAG_SELECTORS.choice, current.reading.choice ? CHOICE_POINT : null ], [ LOGIN_TAG_SELECTORS.close, current.reading.close ? CLOSE_POINT : null ] ]);
 
       call.resolve(points.get(call.args[1] as string) ?? null);
+      afterLocate(call.args[1] as string);
 
       break;
     }
@@ -424,7 +423,7 @@ function makeDeps(rowClock: TestClock): AutomaticLoginDeps {
       return (id === RECORD_ID) ? signIn : undefined;
     },
     getSignInState,
-    isAutomaticLoginEnabled: (tag: string): boolean => enabled.has(tag),
+    isAutomaticLoginInEffect: (tag: string): boolean => enabled.has(tag),
     isBackgroundPageHeld: (id: string): boolean => heldIds.has(id),
     isBrowserConnected: (): boolean => browserConnected,
     isGracefulShutdown: (): boolean => shuttingDown,
@@ -546,6 +545,7 @@ beforeEach(async () => {
 
   acquisitions = 0;
   afterClick = (): void => { /* The page stays as it is. */ };
+  afterLocate = (): void => { /* Nothing comes on while a click settles. */ };
   approvalOn = true;
   askAnswer = fillEveryField;
   askCalls = [];
@@ -632,7 +632,7 @@ describe("automatic login - the trigger", () => {
 
     assert.equal(clock.pending, 0, "a dismissal arms nothing");
 
-    markSignInNeedsLogin(RECORD, "zipCode");
+    markSignInNeedsLogin(RECORD, { ask: "zipCode" });
 
     assert.equal(clock.pending, 0, "a mark from a page asking a person for something besides a login arms nothing");
   });
@@ -762,7 +762,7 @@ describe("automatic login - the fire's gates", () => {
     { fail: async (): Promise<void> => { notInUse = true; }, name: "a service not in use", reason: "PrismCast does not count it as in use" },
     { fail: async (): Promise<void> => { healthLoaded = false; }, name: "a health store whose load could not read health.json",
       reason: "the health store could not read health.json, so no record of the attempt could land" },
-    { fail: async (): Promise<void> => { markSignInNeedsLogin(RECORD, "zipCode"); }, name: "a mark asking for something besides a login",
+    { fail: async (): Promise<void> => { markSignInNeedsLogin(RECORD, { ask: "zipCode" }); }, name: "a mark asking for something besides a login",
       reason: "its sign-in does not read as needing a login a password can finish" },
     { fail: async (): Promise<void> => { assert.equal(await recordLoginAttempt(signIn), true, "the earlier record landed"); }, name: "a standing record",
       reason: "the record of an earlier attempt stands until a login check confirms a login" },
@@ -972,6 +972,111 @@ describe("automatic login - the fire's gates", () => {
 
     assert.equal(acquisitions, 0, "the fire opened no page");
     assert.ok(linesOf(debug).some((line) => line[3] === "the record of an earlier attempt stands until a login check confirms a login"), "the record dropped it");
+  });
+});
+
+/* Automatic login acts for a service only while it is in effect, its switch on and the service list enabling the service, so these rows hand the driver the
+ * real reader, turn Hulu's switch on in CONFIG and save each list through setServiceOrder. They run on Hulu's own sign-in record through the registry's
+ * lookup, a service a saved list can leave out, and keep the suite's in-use gate, which reads true, so a fire's drop names the switch's gate alone.
+ */
+describe("automatic login - the service list", () => {
+
+  const HULU: SignInSubject = { id: "hulu", kind: "signIn" };
+
+  /**
+   * Answers Hulu's sign-in record from the registry.
+   * @returns The record.
+   */
+  function huluRecord(): SignIn {
+
+    const record = getSignIn("hulu");
+
+    assert.ok(record, "precondition: the registry holds Hulu's sign-in record");
+
+    return record;
+  }
+
+  beforeEach(() => {
+
+    CONFIG.channels.automaticLoginServices = ["hulu"];
+    deps = { ...deps, getSignIn, isAutomaticLoginInEffect };
+    uninstallTrigger();
+    uninstallTrigger = installAutomaticLoginTrigger(deps);
+  });
+
+  afterEach(() => {
+
+    CONFIG.channels.automaticLoginServices = [];
+    setServiceOrder([]);
+  });
+
+  test("with Hulu's switch on, a mark arms nothing while a saved list leaves Hulu out, and once the list names Hulu the next mark arms and its fire opens the page",
+    async () => {
+
+      current = view(huluRecord().startPage);
+      setServiceOrder(["yttv"]);
+      markSignInNeedsLogin(HULU);
+
+      assert.equal(clock.pending, 0, "a mark on a service the saved list leaves out arms nothing");
+
+      setServiceOrder([ "yttv", "hulu" ]);
+      markSignInNeedsLogin(HULU);
+
+      assert.equal(clock.pending, 1, "the next mark arms once the list names Hulu");
+
+      await step(ARM_DELAY_MS);
+      await waitUntil(() => loads.length === 1, { description: "the attempt's load" });
+
+      assert.equal(pages.length, 1, "the fire opened the attempt's page");
+    });
+
+  test("an attempt armed while the list names Hulu drops at the fire's switch gate once the list leaves Hulu out, and opens no page", async (t) => {
+
+    const { debug } = mockLog(t);
+
+    setServiceOrder([ "yttv", "hulu" ]);
+    markSignInNeedsLogin(HULU);
+
+    assert.equal(clock.pending, 1, "precondition: the mark armed an attempt");
+
+    setServiceOrder(["yttv"]);
+
+    await step(ARM_DELAY_MS);
+
+    assert.equal(acquisitions, 0, "the fire reached for no browser");
+    assert.equal(pages.length, 0, "no page opened");
+    assert.deepEqual(linesOf(debug).filter((line) => String(line[1]).startsWith("Skipping")),
+      [[ "browser:automaticLogin", "Skipping the automatic login of %s: %s.", "Hulu", "its automatic login is off" ]], "the drop names the switch's gate");
+  });
+
+  test("an attempt running when the list leaves Hulu out yields at its next turn, with no click, its record standing and no stop written", async (t) => {
+
+    const { debug, warn } = mockLog(t);
+    const record = huluRecord();
+
+    current = view(record.startPage);
+    setServiceOrder([ "yttv", "hulu" ]);
+    markSignInNeedsLogin(HULU);
+
+    await step(ARM_DELAY_MS);
+    await waitUntil(() => loads.length === 1, { description: "the attempt's load" });
+    await runFor(1000);
+
+    assert.equal(attemptPage().closedAt, null, "precondition: the attempt waits on its page");
+
+    const leftAt = clock.now();
+
+    setServiceOrder(["yttv"]);
+
+    await runFor(1000);
+
+    assert.ok((attemptPage().closedAt ?? Infinity) <= (leftAt + READ_CADENCE_MS), "the page closed within a read cadence");
+    assert.deepEqual(attemptPage().clicks, [], "no click went out");
+    assert.equal(getLoginAttemptEnd(record), "unfinished", "the record stands with no end");
+    assert.deepEqual(linesOf(debug).filter((line) => String(line[1]).startsWith("The automatic login of %s gave way")),
+      [[ "browser:automaticLogin", "The automatic login of %s gave way: %s.", "Hulu", "its automatic login was turned off" ]], "it yielded at the switch's read");
+    assert.equal(stopCalls, 0, "no stop was told");
+    assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
   });
 });
 
@@ -4143,6 +4248,73 @@ describe("automatic login - giving way and the stop", () => {
     });
   }
 
+  test("a login put on screen during the terms box's settle yields with no click dispatched and no stop written", async (t) => {
+
+    const { debug, warn } = mockLog(t);
+
+    current = LOGIN_TERMS;
+    afterClick = (target): void => { current = (target === "terms") ? LOGIN_TERMS_TICKED : SIGNED_IN; };
+
+    // The person opens a login as the tick's point resolves, after the read before the click found no reason to give way.
+    afterLocate = (selector): void => {
+
+      if(selector === LOGIN_TAG_SELECTORS.terms) {
+
+        loginOnScreen = true;
+      }
+    };
+
+    await markAndLoad();
+    await runFor(2000);
+
+    assert.deepEqual(attemptPage().clicks, [], "no click went out");
+    assert.equal(attemptPage().inPageClicks, 0, "and none went in through the page");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "the record stands with no end");
+    assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))),
+      [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", "a login is on screen" ]], "the attempt yielded");
+    assert.equal(stopCalls, 0, "no stop was told");
+    assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
+  });
+
+  test("a login put on screen during the settle of a covered control's last retry at the page wait's lapse yields with no click dispatched and no stop " +
+    "written", async (t) => {
+
+    const { debug, warn } = mockLog(t);
+
+    current = view(LOGIN_URL, LOGIN_FILLED.reading, true);
+
+    // The submit's retries run from its first resolve, and the retry resolved at or past the page wait's lapse is the last, since the lapse is read once its
+    // settle has passed. The person opens a login as that retry's point resolves.
+    let firstResolveAt: Nullable<number> = null;
+
+    afterLocate = (selector): void => {
+
+      if(selector !== LOGIN_TAG_SELECTORS.submit) {
+
+        return;
+      }
+
+      firstResolveAt ??= clock.now();
+
+      if(clock.now() >= (firstResolveAt + PAGE_WAIT_MS)) {
+
+        loginOnScreen = true;
+      }
+    };
+
+    await markAndLoad();
+    await runFor(PAGE_WAIT_MS + 2000);
+
+    assert.equal(loginOnScreen, true, "precondition: a retry resolved at the page wait's lapse");
+    assert.deepEqual(attemptPage().clicks, [], "no click went out");
+    assert.equal(attemptPage().inPageClicks, 0, "and none went in through the page");
+    assert.equal(getLoginAttemptEnd(signIn), "unfinished", "no stop was written, the record standing with no end");
+    assert.deepEqual(linesOf(debug).filter((line) => [ GAVE_WAY_SUBMITTED_LINE, YIELD_LINE ].includes(String(line[1]))),
+      [[ "browser:automaticLogin", YIELD_LINE, "Stub Login", "a login is on screen" ]], "the attempt yielded");
+    assert.equal(stopCalls, 0, "no stop was told");
+    assert.deepEqual(linesOf(warn), [], "nothing was logged at warn");
+  });
+
   test("a give-way before the terms tick of a filled username-only form the password submit leaves at a new address ends the attempt submitted, with no tick",
     async (t) => {
 
@@ -4967,7 +5139,7 @@ describe("defaultAutomaticLoginDeps", () => {
       getLoginAttemptSlowTries,
       getSignIn,
       getSignInState,
-      isAutomaticLoginEnabled,
+      isAutomaticLoginInEffect,
       isBackgroundPageHeld,
       isBrowserConnected,
       isGracefulShutdown,

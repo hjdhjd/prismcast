@@ -51,6 +51,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "makeFakePage",
   "makeFrameChain",
   "makePageRequest",
+  "makePageResponse",
   "makePlayedSetupResult",
   "makeTargetWait",
   "mockPagePauses",

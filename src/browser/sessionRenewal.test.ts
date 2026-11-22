@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sessionRenewal.test.ts: Unit tests for the provider session renewal scheduler in sessionRenewal.ts. A cycle opens a page through the shared page helper, which
- * would launch a real Chrome; the scheduler takes the helper's members and every gate it reads as an injected SessionRenewalDeps parameter, so the rows substitute
+ * sessionRenewal.test.ts: Unit tests for the provider session renewal in sessionRenewal.ts. A cycle opens a page through the shared page helper, which would
+ * launch a real Chrome; session renewal takes the helper's members and every gate it reads as an injected SessionRenewalDeps parameter, so the rows substitute
  * stubs at that boundary and never drive a browser. The helper itself is real, so a cycle's page is muted, registered, loaded and closed exactly as production
  * does it, and the page double records each of those steps. The health store is real and established on a clock of its own, so the rows read each mark a cycle
  * records through getSignInState and age it on that clock, and the blocked-page classifier is real, answering from the stub page's landed URL and its probes.
  *
- * Every timer the scheduler arms, the poll's cadence and each read's bound among them, runs on one TestClock, so a row drives a cycle by advancing it: the armed
+ * Every timer session renewal arms, the poll's cadence and each read's bound among them, runs on one TestClock, so a row drives a cycle by advancing it: the armed
  * cycle fires inside the advance, the page loads, and the hold's poll waits on the clock's cadence between reads. The page double answers each expiry read from a
  * queue the row writes, falling back to one standing answer, so a row states exactly what the renewal page reported at each read.
  *
@@ -40,6 +40,7 @@ import { isBackgroundPageHeld } from "./precaching.ts";
 import { isLoginModeActive } from "./login.ts";
 import { makeSignIn } from "../providers/index.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
+import { readSignInPage } from "./signInState.ts";
 import { requestCookieCarry } from "./cookieCarry.ts";
 import { sameSignInSubject } from "../types/index.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -99,12 +100,13 @@ const SUBJECT: SignInSubject = { id: PROVIDER.signIn.id, kind: "signIn" };
 // What one expiry read answers: a stored expiry, no session, or a read that throws.
 type ExpiryAnswer = Error | Nullable<number>;
 
-// What a renewal page double recorded: its operations in order, the events a listener was registered for, how many expiry reads it answered, and whether it
-// has closed.
+// What a renewal page double recorded: its operations in order, the events a listener was registered for, how many expiry reads it answered, how many times it
+// was read for a TV provider link, and whether it has closed.
 interface PageRecord {
 
   closed: boolean;
   events: string[];
+  linkReads: number;
   listenedFor: string[];
   reads: number;
 }
@@ -134,13 +136,14 @@ let disposeHealthStore: () => Promise<void>;
 
 /* Builds a renewal page double. An evaluate handed no argument is an expiry read, answered from the row's queue and then from its standing answer; an evaluate
  * handed one is a probe of the blocked-page classifier, routed on its shape the way the precaching rows route it - a string array is the consent banner probe,
- * an object carrying maxDepth is the sign-in container collector, and anything else is the embed-gate probe - each answering that nothing is there. The page
- * reports the landed URL the row set, so a row decides which host the renewal page ended up on. The shared load's listeners are answered, and the events they
- * listen for are recorded apart from the operations.
+ * an object carrying maxDepth is the sign-in container collector, and anything else is the embed-gate probe - each answering that nothing is there. The sign-in
+ * reading's page function, which only a classification asked for a TV provider link runs, answers a page showing that link, and each such read is counted. The
+ * page reports the landed URL the row set, so a row decides which host the renewal page ended up on. The shared load's listeners are answered, and the events
+ * they listen for are recorded apart from the operations.
  */
 function makeRenewalPage(): Page {
 
-  const record: PageRecord = { closed: false, events: [], listenedFor: [], reads: 0 };
+  const record: PageRecord = { closed: false, events: [], linkReads: 0, listenedFor: [], reads: 0 };
 
   pageRecords.push(record);
 
@@ -152,7 +155,16 @@ function makeRenewalPage(): Page {
       record.closed = true;
       record.events.push("close");
     },
-    evaluate: async (_fn: unknown, arg?: unknown): Promise<unknown> => {
+    evaluate: async (fn: unknown, arg?: unknown): Promise<unknown> => {
+
+      if(fn === readSignInPage) {
+
+        const { host, pathname } = new URL(landedUrl);
+
+        record.linkReads++;
+
+        return { controls: [["providerOut"]], host, loaded: true, marked: false, markedOut: false, path: pathname };
+      }
 
       if(arg !== undefined) {
 
@@ -630,6 +642,25 @@ describe("session renewal - the lifecycle table", () => {
     assert.equal(getSignInState(SUBJECT)?.status, "needsLogin", "a landing on the authentication wall marks the sign-in");
     assert.equal(warn.mock.calls.length, 1, "warns once");
     assert.equal(clock.pending, 0, "and stops the slot");
+  });
+
+  test("a landing on an unrelated host showing a TV provider link is a transient failure as before, its page never read for the link", async (t) => {
+
+    /* A renewal never asks the classification for a channel website's link, so its page, which answers any link read with a link, classifies as it would with
+     * no link arm: the landing explains nothing, so it is a transient failure that marks nothing.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    t.mock.method(LOG, "debug", () => { /* The failure's debug line is not under test here. */ });
+
+    landedUrl = "https://www.elsewhere.test/live";
+
+    const page = await launchAndOpen([null]);
+
+    assert.equal(getSignInState(SUBJECT), null, "the landing marks nothing");
+    assert.equal(warn.mock.calls.length, 0, "and warns nothing");
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "it re-arms the re-arm delay out, as a transient failure does");
+    assert.equal(page.linkReads, 0, "and the page is never read for the link");
   });
 
   test("a login session ending on the provider's domain lifts the stop and arms it a minute out, and one on another domain does not", async (t) => {

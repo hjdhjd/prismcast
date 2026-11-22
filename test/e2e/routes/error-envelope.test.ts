@@ -151,6 +151,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     registeredPath: "/config/automatic-ranking", requestPath: "/config/automatic-ranking" },
   { body: { anchored: "on", service: "hulu" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/service-anchors", requestPath: "/config/service-anchors" },
+  { body: { enabled: "on", service: "hulu" }, expectedField: "error", expectedStatus: 400, method: "POST",
+    registeredPath: "/config/automatic-login", requestPath: "/config/automatic-login" },
 
   // Tags - tags.ts.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
@@ -297,6 +299,7 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
     reason: "500 catch only (no validation rejection). Envelope shape asserted by sendErrorResponse caught-exception unit tests; success path returns export JSON.",
     registeredPath: "/config/export" },
   { method: "GET", reason: "Read-only export response (channels JSON download). No validation rejection path.", registeredPath: "/config/channels/export" },
+  { method: "GET", reason: "Read-only data response (the Services panel). No validation rejection path.", registeredPath: "/config/services-panel" },
   { method: "GET", reason: "Read-only data response (tag vocabulary). No validation rejection path.", registeredPath: "/config/tags" },
   { method: "GET", reason: "Read-only data response (changelog markdown). No validation rejection path.", registeredPath: "/version/changelog" },
   { method: "GET", reason: "Server-rendered HTML page (landing page). No JSON envelope.", registeredPath: "/" },
@@ -669,6 +672,7 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/service-order", requestPath: "/config/service-order" },
   { method: "POST", registeredPath: "/config/automatic-ranking", requestPath: "/config/automatic-ranking" },
   { method: "POST", registeredPath: "/config/service-anchors", requestPath: "/config/service-anchors" },
+  { method: "POST", registeredPath: "/config/automatic-login", requestPath: "/config/automatic-login" },
 
   // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
   { method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },

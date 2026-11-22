@@ -4,19 +4,23 @@
  *
  * A channel's sources control which variant of a multi-service channel is used at stream time (e.g., Hulu vs ESPN.com for ESPN). The service order ranks the services a
  * user has, and restricts which service tags participate in the playlist and table. A channel's login panel answers here too, since it lists the same sources, and so
- * do the Services tab's automatic-ranking switch, which orders the sources the list cuts, and its service anchors, which hold a service's sources in place under it.
+ * do the Services tab's automatic-ranking switch, which orders the sources the list cuts, its service anchors, which hold a service's sources in place under it,
+ * each service's automatic login switch, which turns the service's automatic login on or off, and the Services panel itself, which the tab reads afresh after a
+ * save whose request failed, once the saves the server had begun have settled.
  */
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
+import { CHANNEL_WEBSITE_TAG, choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel,
+  getServiceMeta, getServiceOrder, hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder,
+  offersAutomaticLogin, readTuneWalk } from "../../../../config/services.ts";
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services.ts";
+import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, isPlainObject, ownEntry, readTextField } from "../../../../utils/index.ts";
-import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
+  sendValidationError } from "../../http/envelope.ts";
 import { applySourceOrder, getChannelListing, getUserChannels, isHeldChannel, mutateChannels, parseChannelSources } from "../../../../config/userChannels.ts";
-import { choiceNames, choiceSources, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceOrder,
-  hasOwnOrder, listChannelSources, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, readTuneWalk } from "../../../../config/services.ts";
-import { generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
+import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
-import { ConfigurationRejectedError } from "../../../../config/index.ts";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -28,8 +32,8 @@ export const UNKNOWN_SERVICE_MESSAGE = "Each service on the list must be one Pri
 // The sentence the service order endpoint refuses a service the list names twice with. The running list takes each tag once, so the file holds what it runs.
 export const REPEATED_SERVICE_MESSAGE = "A service can be on the list only once.";
 
-// The sentence the automatic-ranking endpoint refuses a body with when its switch is not a boolean.
-export const RANKING_NOT_BOOLEAN_MESSAGE = "enabled must be true or false.";
+// The sentence the automatic-ranking and automatic login endpoints refuse a body with when its switch is not a boolean.
+export const ENABLED_NOT_BOOLEAN_MESSAGE = "enabled must be true or false.";
 
 // The sentence the automatic-ranking endpoint refuses every write with while no list is saved, since no channel then has more than one source to rank and the
 // Services tab saves nothing.
@@ -40,6 +44,9 @@ export const ANCHORED_NOT_BOOLEAN_MESSAGE = "anchored must be true or false.";
 
 // The sentence the service anchor endpoint refuses every write with while no list is saved, since the Services tab offers no anchor until then.
 export const ANCHOR_NEEDS_LIST_MESSAGE = "Save your order to anchor a service.";
+
+// The sentence the automatic login endpoint refuses a service with when the Services tab offers it no automatic login switch.
+export const AUTOMATIC_LOGIN_UNOFFERED_MESSAGE = "PrismCast offers no automatic login for that service.";
 
 // Reports whether a whole-table write moved a channel into or out of the playlist Channels DVR holds, the availability read before the write against the one after it.
 const availabilityMoved = (before: ReadonlyMap<string, ChannelAvailability>): boolean => Array.from(before).some(([ key, was ]) => getChannelAvailability(key) !== was);
@@ -295,7 +302,7 @@ export function registerServiceRoutes(app: Express): void {
     }
 
     // Channel Website is always on a chosen list, and an empty body is the list a user has not chosen.
-    const tags = ((given.length === 0) || given.includes("direct")) ? given : [ "direct", ...given ];
+    const tags = ((given.length === 0) || given.includes(CHANNEL_WEBSITE_TAG)) ? given : [ CHANNEL_WEBSITE_TAG, ...given ];
     const before = readRowWalks();
     const { persisted } = await mutateServiceOrder(tags);
 
@@ -321,7 +328,7 @@ export function registerServiceRoutes(app: Express): void {
 
     if(typeof enabled !== "boolean") {
 
-      sendValidationError(res, RANKING_NOT_BOOLEAN_MESSAGE);
+      sendValidationError(res, ENABLED_NOT_BOOLEAN_MESSAGE);
 
       return;
     }
@@ -386,5 +393,67 @@ export function registerServiceRoutes(app: Express): void {
     // Every row whose walk or Own order badge the anchor moved re-renders from the server, as a switch save's do, and the Services panel and link take the anchor.
     sendSuccess(res, { data: { anchored, linkHtml: generateServicesLink(), panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+  }));
+
+  // POST /config/automatic-login - Turn one service's automatic login on or off from its switch on the Services tab. The switch saves whether or not a service
+  // list is saved, and a service off the list keeps its saved switch, which acts again once the service is enabled.
+  app.post("/config/automatic-login", route("save the automatic login switch", async (req: Request, res: Response) => {
+
+    const body = readRequestBody<{ enabled?: unknown; service?: unknown }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
+    const { enabled } = body;
+    const service = readTextField(body.service);
+
+    if(typeof enabled !== "boolean") {
+
+      sendValidationError(res, ENABLED_NOT_BOOLEAN_MESSAGE);
+
+      return;
+    }
+
+    if(!offersAutomaticLogin(service)) {
+
+      sendValidationError(res, AUTOMATIC_LOGIN_UNOFFERED_MESSAGE);
+
+      return;
+    }
+
+    // A throw once the service is read names the switch in its row's form, so the failure reads as the Services tab's own words for it do.
+    try {
+
+      const { persisted } = await mutateAutomaticLoginService(service, enabled);
+
+      // The line names the service as its row on the Services tab does, so Channel Website's names it as no sign-in record could.
+      LOG.info("%s was turned %s for %s.", automaticLoginLabel(service), enabled ? "on" : "off", getServiceMeta().get(service)?.displayName ?? service);
+
+      // The answer carries the builder's patch however many rows moved, none here since no channel's walk reads the switch, as every answer carrying the
+      // Services panel does, so the page's counts are never older than the panel beside them.
+      sendSuccess(res, { data: { enabled, panelHtml: generateServicesPanel(), service }, patch: buildChannelTablePatch([]),
+        persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+    } catch(error) {
+
+      sendErrorResponse(res, error, "save the " + automaticLoginLabel(service) + " switch");
+    }
+  }));
+
+  // GET /config/services-panel - The Services panel, which the Services tab reads afresh after a save whose request failed, since the server may have taken that
+  // save. It holds each switch as the writes the server had begun before this request leave it, so the answer is never stored: a cache answering a later read
+  // would show a switch as it stood before a later save.
+  app.get("/config/services-panel", route("load the Services panel", async (_req: Request, res: Response) => {
+
+    res.setHeader("Cache-Control", "no-store");
+
+    // The read waits for the writes the server had begun before it arrived, a save whose request the page saw fail among them, and for none begun after, so a
+    // run of saves never holds it.
+    await settleProcessWrites();
+
+    // The read cannot know which rows the failed save moved, so the answer's patch renders every listed row, and the page's rows and counts are never older than
+    // the panel beside them.
+    sendSuccess(res, { data: { panelHtml: generateServicesPanel() }, patch: buildChannelTablePatch(getChannelListing().map((entry) => entry.key)) });
   }));
 }
