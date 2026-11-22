@@ -178,7 +178,8 @@ describe("empty-state rendering across tabs", () => {
       const html = generateChannelsPanel();
 
       assert.ok(html.length > 0, "panel renders to a non-empty string under a list that excludes most channels");
-      assert.match(html, /<a class="services-link" href="#channels\/services"/, "the Services link stays, so the user can change the list");
+      assert.match(html, /<a class="btn btn-secondary btn-sm toolbar-icon-btn" href="#channels\/services"/,
+        "the Services link stays, so the user can change the list");
       assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
       assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
     } finally {

@@ -106,6 +106,15 @@ describe("generateBaseStyles", () => {
     }
   });
 
+  test("a link styled as a button never underlines on hover, while any other link does", () => {
+
+    // The button rule's selector outranks the link hover rule on specificity, so their order in the sheet does not matter and the row reads each one alone.
+    const lines = generateBaseStyles().split("\n");
+
+    assert.ok(lines.includes("a.btn:hover { text-decoration: none; }"), "a link styled as a button keeps no underline on hover");
+    assert.ok(lines.includes("a:hover { text-decoration: underline; }"), "any other link underlines on hover");
+  });
+
   test("declares form input/select/checkbox classes", () => {
 
     const css = generateBaseStyles();

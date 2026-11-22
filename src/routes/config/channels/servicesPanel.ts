@@ -477,9 +477,9 @@ export function generateServicesLink(): string {
   });
   const ownOrders = countOwnOrders();
 
-  return "<a class=\"services-link\" href=\"#channels/services\" title=\"Rank your streaming services\"><span>Services</span><span class=\"services-link-icons\">" +
-    icons.join("") + "</span></a><span class=\"services-link-note\" id=\"own-order-note\"" + ((ownOrders === 0) ? " hidden" : "") + ">" + ownOrderLabel(ownOrders).note +
-    "</span>";
+  return "<a class=\"btn btn-secondary btn-sm toolbar-icon-btn\" href=\"#channels/services\" title=\"Rank your streaming services\"><span>Services</span>" +
+    "<span class=\"services-link-icons\">" + icons.join("") + "</span></a><span class=\"services-link-note\" id=\"own-order-note\"" +
+    ((ownOrders === 0) ? " hidden" : "") + ">" + ownOrderLabel(ownOrders).note + "</span>";
 }
 
 /**

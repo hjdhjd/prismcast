@@ -661,7 +661,8 @@ describe("generateChannelsPanel - the Services link", () => {
 
     const html = generateChannelsPanel();
 
-    assert.match(html, /<div class="services-link-row" id="services-link-row"><a class="services-link" href="#channels\/services" title="Rank your streaming services">/);
+    assert.match(html, new RegExp("<div class=\"services-link-row\" id=\"services-link-row\"><a class=\"btn btn-secondary btn-sm toolbar-icon-btn\" " +
+      "href=\"#channels/services\" title=\"Rank your streaming services\">"));
     assert.doesNotMatch(html, /provider-toolbar|provider-filter-btn|provider-chips/, "the filter toolbar is gone");
   });
 });

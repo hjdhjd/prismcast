@@ -121,6 +121,9 @@ export function generateBaseStyles(): string {
     ".btn-sm { padding: 6px 12px; font-size: 12px; white-space: nowrap; }",
     ".btn:disabled { opacity: 0.6; cursor: not-allowed; }",
 
+    // A link styled as a button reads as a button, so it never underlines on hover. The selector outranks the link hover rule above on specificity.
+    "a.btn:hover { text-decoration: none; }",
+
     // Badge styles. Each variant's colors come from one rule mapped over BADGE_VARIANTS, so a variant added to the tuple gets its rule here and owes its
     // background and text tokens in both theme blocks.
     ".badge { display: inline-block; padding: 3px 8px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; }",

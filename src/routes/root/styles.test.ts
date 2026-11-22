@@ -5,6 +5,7 @@
  * groups (header, wizard modal, channel table, toast, etc.) are present, theme variables drive colors rather than literal hex codes for most rules, and the
  * generator stays composed from the OPTIONAL_COLUMNS source of truth.
  */
+import { ICON_BOLT, ICON_MANAGE, ICON_TRANSFER } from "../icons.ts";
 import { ROW_LIFT_SHADOW, ROW_LOCATED_MS, ROW_SLIDE_EASING, ROW_SLIDE_MS } from "./scripts/rowLanding.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -307,6 +308,25 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /@keyframes\s+spin/);
   });
 
+  test("the version link never underlines on hover, with an update available or not, and its hover keeps each state's color change", () => {
+
+    // The hover rule carries a class and a pseudo-class, which outranks the page's link hover rule, an element and a pseudo-class, with an update available or not.
+    const hovers = generateLandingPageStyles().split("\n").filter((line) => /^\.version(?:\.[\w-]+)*:hover \{/u.test(line));
+
+    assert.deepEqual(hovers, [ ".version:hover { color: var(--text-primary); text-decoration: none; }",
+      ".version.version-update:hover { color: var(--interactive-primary-hover, var(--interactive-primary)); }" ], "each state's hover changes its color alone");
+    assert.deepEqual(hovers.filter((line) => line.includes("underline")), [], "and no hover rule of it underlines");
+  });
+
+  test("an available update shows the version link bold in its color", () => {
+
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.ok(lines.includes(".version { font-size: 13px; color: var(--text-muted); font-weight: 400; text-decoration: none; transition: color 0.2s; }"),
+      "precondition: the link reads at its normal weight");
+    assert.ok(lines.includes(".version.version-update { color: var(--interactive-primary); font-weight: 700; }"), "an update shows bold in its color");
+  });
+
   test("includes responsive media queries for narrow viewports", () => {
 
     // The source defines at least two @media (max-width: 768px) blocks (among them column hiding, toolbar stacking and the toast-container layout), so the
@@ -352,12 +372,13 @@ describe("generateLandingPageStyles", () => {
     assert.ok(hideRules.length >= 1, "expected paired hide- rules from OPTIONAL_COLUMNS; got " + String(hideRules.length));
   });
 
-  test("includes the Services link's rules and none of the filter toolbar's", () => {
+  test("includes the Services link's row and note rules, no rule under the link's retired class, and none of the filter toolbar's", () => {
 
     const css = generateLandingPageStyles();
 
     assert.match(css, /\.services-link-row\s*\{/);
-    assert.match(css, /\.services-link\s*\{/);
+    assert.match(css, /\.services-link-note\s*\{/);
+    assert.doesNotMatch(css, /\.services-link(?::hover)?\s*\{/, "the link's look comes from the toolbar buttons' rules and the rules scoped to its row");
     assert.doesNotMatch(css, /\.provider-toolbar|\.provider-chip\b|\.provider-dropdown-menu|\.chip-close/);
   });
 
@@ -530,13 +551,40 @@ describe("generateLandingPageStyles", () => {
 
   test("a Sources cell's icon run shares the Services link's rule, and the icon tile fills the standard icon's box on theme tokens alone", () => {
 
+    // The tile's own rule is read as the line that opens with its selector, so a rule that sizes the tile inside another control is never read in its place.
     const css = generateLandingPageStyles();
-    const tile = /\.provider-icon-tile \{[^}]*\}/.exec(css)?.[0] ?? "";
+    const tile = css.split("\n").find((line) => line.startsWith(".provider-icon-tile {")) ?? "";
 
     assert.match(css, /\.services-link-icons, \.sources-cell-icons \{ display: inline-flex; align-items: center; gap: 4px; \}/, "one rule draws each run");
     assert.match(tile, /box-sizing: border-box; height: 20px; width: 20px;/, "the tile takes the standard icon's box, its border inside it");
     assert.match(tile, /border: 1px solid var\(--border-default\); background: var\(--surface-elevated\); color: var\(--text-secondary\);/, "its colors are tokens");
     assert.doesNotMatch(tile.replace(/var\([^)]*\)/g, ""), /#[0-9a-fA-F]{3,8}\b|\b(?:hsl|hsla|oklch|rgb|rgba)\(|:\s*(?:black|white)\b/, "and no color literal");
+  });
+
+  test("the Services link's icons draw at the toolbar icons' size and the link takes a button's line height, its icon run's rule shared with a Sources cell's", () => {
+
+    // The toolbar buttons' icons carry their size as attributes, so the link's rule is read against the size each of them draws at.
+    const lines = generateLandingPageStyles().split("\n");
+    const sizes = new Set([ ICON_BOLT, ICON_MANAGE, ICON_TRANSFER ].map((icon) => /^<svg width="(\d+)" height="\1"/u.exec(icon)?.[1] ?? "unsized"));
+    const [size = ""] = sizes;
+
+    assert.ok((sizes.size === 1) && !sizes.has("unsized"), "precondition: the toolbar icons draw square at one size");
+    assert.ok(lines.includes(".services-link-icons .provider-icon-tile, .services-link-icons .provider-icon { height: " + size + "px; width: " + size + "px; }"),
+      "the link's icons, and the tile standing in for one, draw at the toolbar icons' size");
+    assert.ok(lines.includes(".services-link-row .btn { line-height: normal; }"), "the link takes a button's line height");
+    assert.ok(lines.includes(".services-link-icons, .sources-cell-icons { display: inline-flex; align-items: center; gap: 4px; }"),
+      "the run's shared rule stands as it is");
+    assert.ok(lines.some((line) => line.startsWith(".provider-icon { height: 20px; width: 20px; ")), "the standard icon keeps its size");
+    assert.deepEqual(lines.filter((line) => line.includes(".sources-cell-icons .")), [], "and no rule sizes a Sources cell's icons apart from it");
+  });
+
+  test("a generic service icon inside a button takes the button's text color, and keeps its own everywhere else", () => {
+
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.ok(lines.includes(".provider-generic-icon { display: inline-flex; flex-shrink: 0; color: var(--text-secondary); }"),
+      "the icon draws in the secondary text color by itself");
+    assert.ok(lines.includes(".btn .provider-generic-icon { color: inherit; }"), "and in a button's own text color inside one");
   });
 
   test("includes browse-channel-list styling for the channel browse modal", () => {

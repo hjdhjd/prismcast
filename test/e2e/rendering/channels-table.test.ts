@@ -649,7 +649,7 @@ describe("generateServicesLink", () => {
 
     const html = generateServicesLink();
 
-    assert.match(html, /<a class="services-link" href="#channels\/services" title="Rank your streaming services"><span>Services<\/span>/);
+    assert.match(html, /<a class="btn btn-secondary btn-sm toolbar-icon-btn" href="#channels\/services" title="Rank your streaming services"><span>Services<\/span>/);
     assert.equal(iconStrip(html), "", "a list not chosen lists nothing");
     assert.match(html, /<span class="services-link-note" id="own-order-note" hidden>/);
   });

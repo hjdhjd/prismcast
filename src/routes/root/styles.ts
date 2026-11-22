@@ -482,13 +482,15 @@ export function generateLandingPageStyles(): string {
 
     // The Services link above the channel table, which wraps its note beneath it on a narrow screen.
     ".services-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }",
-    ".services-link { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px; border: 1px solid var(--border-default); " +
-      "border-radius: var(--radius-md); color: var(--text-primary); font-size: 14px; text-decoration: none; }",
-    ".services-link:hover { background: var(--surface-hover); }",
     ".services-link-note { color: var(--text-secondary); font-size: 13px; }",
 
     // A run of service icons, the Services link's and a Sources cell's after its first source, its gap smaller than its container's so the run reads as one group.
     ".services-link-icons, .sources-cell-icons { display: inline-flex; align-items: center; gap: 4px; }",
+
+    // The Services link is drawn as a toolbar button, so inside it alone the service icons draw at the toolbar icons' size and the link takes a button's line height
+    // in place of the one it inherits from the page, which together give it a toolbar button's box. A Sources cell's icons keep the standard icon's size.
+    ".services-link-row .btn { line-height: normal; }",
+    ".services-link-icons .provider-icon-tile, .services-link-icons .provider-icon { height: 14px; width: 14px; }",
 
     // A checkbox row in a dropdown.
     ".provider-option { display: flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer; color: var(--text-primary); }",
@@ -767,12 +769,13 @@ export function generateLandingPageStyles(): string {
     "border-radius: var(--radius-sm); cursor: pointer; color: var(--text-secondary); margin-left: 6px; vertical-align: middle; }",
     ".btn-copy-inline:hover { background: var(--surface-hover); color: var(--text-primary); }",
 
-    // Version display styles.
+    // Version display styles. The version link never underlines on hover, with an update available or not, because its hover rule, a class and a pseudo-class,
+    // outranks the page's link hover rule, an element and a pseudo-class. An available update shows by its color and a bold weight alone.
     ".version-container { display: inline-flex; align-items: center; gap: 6px; }",
     ".version { font-size: 13px; color: var(--text-muted); font-weight: 400; text-decoration: none; transition: color 0.2s; }",
-    ".version:hover { color: var(--text-primary); }",
-    ".version.version-update { color: var(--interactive-primary); }",
-    ".version.version-update:hover { color: var(--interactive-primary-hover, var(--interactive-primary)); text-decoration: underline; }",
+    ".version:hover { color: var(--text-primary); text-decoration: none; }",
+    ".version.version-update { color: var(--interactive-primary); font-weight: 700; }",
+    ".version.version-update:hover { color: var(--interactive-primary-hover, var(--interactive-primary)); }",
     ".version-check { background: none; border: none; padding: 0; margin: 0; cursor: pointer; font-size: 14px; color: var(--text-muted); ",
     "line-height: 1; transition: color 0.2s, transform 0.3s; opacity: 0.7; }",
     ".version-check:hover { color: var(--text-primary); opacity: 1; }",
@@ -807,7 +810,8 @@ export function generateLandingPageStyles(): string {
     ".provider-pill.active .provider-display { color: #fff; }",
     ".provider-pill.active .provider-icon, .provider-pill.active .provider-icon-sm { filter: brightness(0) invert(1); }",
 
-    // Provider icon styles. Two sizes: standard (20px, used in provider cards, the service list and the Services link) and small (14px, used in a login row).
+    // Provider icon styles: standard (20px, used in provider cards, the service list and a Sources cell) and small (14px, used in a login row). The Services link
+    // draws its icons at the toolbar icons' size in a rule of its own.
     ".provider-icon { height: 20px; width: 20px; border-radius: var(--radius-sm); flex-shrink: 0; object-fit: contain; }",
     ".provider-icon-sm { height: 14px; width: 14px; border-radius: 2px; flex-shrink: 0; object-fit: contain; vertical-align: middle; margin-right: 4px; }",
 
@@ -962,6 +966,9 @@ export function generateLandingPageStyles(): string {
     ".service-name { display: inline-flex; align-items: center; gap: 6px; }",
     ".service-note { font-size: 12px; font-weight: 400; color: var(--text-secondary); }",
     ".provider-generic-icon { display: inline-flex; flex-shrink: 0; color: var(--text-secondary); }",
+
+    // Inside a button the generic icon takes the button's own text color, because the secondary text color it draws in elsewhere fades into a button's fill.
+    ".btn .provider-generic-icon { color: inherit; }",
 
     // The live region a screen reader hears a move through, out of sight but not out of the accessibility tree.
     ".service-list-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }",

@@ -608,7 +608,7 @@ describe("the Services link above the channel table", () => {
 
     await using ctx = await setupPageScripts();
 
-    ctx.evaluate("window.applySavedServiceOrder({ linkHtml: '<a class=\"services-link\">Placed</a>' });");
+    ctx.evaluate("window.applySavedServiceOrder({ linkHtml: '<a class=\"btn btn-secondary btn-sm toolbar-icon-btn\">Placed</a>' });");
 
     assert.equal(ctx.evaluate("document.getElementById('services-link-row').textContent"), "Placed", "the one function places an answer's link");
 
@@ -678,7 +678,7 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
       await using ctx = await setupPageScripts();
 
       routeFetch(ctx, { "/auth/done": { body: { success: true } }, "/config/channels/setup-completed": { body: { success: true } },
-        "/config/service-order": { body: { linkHtml: "<a class=\"services-link\">Landed</a>", success: true } } });
+        "/config/service-order": { body: { linkHtml: "<a class=\"btn btn-secondary btn-sm toolbar-icon-btn\">Landed</a>", success: true } } });
       answerListSaves(ctx);
 
       const tag = await saveFirstService(ctx);
