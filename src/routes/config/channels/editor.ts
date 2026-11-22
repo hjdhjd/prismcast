@@ -716,6 +716,7 @@ export function generateChannelEditor(key: string, profiles: readonly ProfileInf
     // reads as the form renders.
     ...(hasList ? [generateSelect("Automatic Ranking", {
 
+      hint: "Anchored sources keep their place.",
       id: "edit-ranking-" + key,
       name: "automaticRanking",
       options: [

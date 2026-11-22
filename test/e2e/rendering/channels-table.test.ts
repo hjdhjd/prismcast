@@ -1482,6 +1482,7 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
 
     assert.equal(noList.includes("name=\"automaticRanking\""), false, "with no list saved no source is ranked, so the select is not drawn");
     assert.equal(noList.includes("data-ranked-tier"), false, "and no row carries a tier");
+    assert.equal(noList.includes("Anchored sources keep their place."), false, "and no ranking hint is drawn");
 
     const switched = CONFIG.channels.automaticRanking;
 
@@ -1498,6 +1499,11 @@ describe("generateChannelEditor - automatic ranking in the Sources tab", () => {
       assert.match(following, /data-global-ranking="false"/, "the form carries the switch");
       assert.ok(following.indexOf("class=\"source-mode\"") < following.indexOf("name=\"automaticRanking\""), "the select sits under the mode line");
       assert.ok(following.indexOf("name=\"automaticRanking\"") < following.indexOf("class=\"source-rows\""), "and above the rows");
+
+      const rankingEnd = following.indexOf("</select>", following.indexOf("id=\"edit-ranking-abc\""));
+
+      assert.ok(following.startsWith("</select>\n<div class=\"hint\">Anchored sources keep their place.</div>\n</div>", rankingEnd),
+        "the hint stands right after the select inside its row");
       assert.deepEqual(tiersOf(following), [ [ "abc", "0" ], [ "abc-hulu", "1" ], [ "abc-yttv", "1" ] ],
         "the website ranks above the services, which tie on every other key and share a tier");
       assert.match(following.slice(following.indexOf("<template")), /data-ranked-tier="0"/,
