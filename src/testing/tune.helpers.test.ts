@@ -3,21 +3,22 @@
  * tune.helpers.test.ts: Tests for the tune suites' doubles. makeAfterSetupDeps answers no viable manifest, rejects every replacement's establishment, releases
  * nothing and carries the clock it is handed. makePlayedSetupResult answers a played attempt's result over a real capture session: the sources list setup
  * composes, the page that closes and the monitor that answers metrics a stream's termination reads, the unwinding that releases the session and the stream's
- * registrations whenever it runs, the counter a row reads the setup's release through, and the capture stream a row hands it.
+ * registrations whenever it runs, the counter a row reads the setup's release through, the capture stream a row hands it, and the clock its capture's sound
+ * arrives on.
  */
 import { LOG, getAbortController, registerAbortController } from "../utils/index.ts";
 import { describe, test } from "node:test";
 import { getStream, makePendingCaptureIdentity, registerStream } from "../streaming/registry.ts";
 import { makeAfterSetupDeps, makePlayedSetupResult } from "./tune.helpers.ts";
-import type { CaptureStream } from "../capture/index.ts";
 import type { InitializeStreamDeps } from "../streaming/hls.ts";
-import { PassThrough } from "node:stream";
 import type { StreamSetupOptions } from "../streaming/setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { capturingLog } from "./loggers.helpers.ts";
 import { createRecoveryMetrics } from "../streaming/recovery.ts";
+import { makeCaptureStreamDouble } from "./capture.helpers.ts";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
+import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "../streaming/lifecycle.ts";
 
 /**
@@ -140,13 +141,34 @@ describe("makePlayedSetupResult", () => {
 
   test("its session wraps the capture stream it is handed", () => {
 
-    const stream = new PassThrough();
+    const stream = makeCaptureStreamDouble();
     const { result, unwind } = makePlayedSetupResult(optionsOf(), { stream });
 
-    assert.equal(result.captureSession.encoder, (stream as unknown as CaptureStream).encoder, "the session reads the encoder the handed stream carries");
+    assert.equal(result.captureSession.encoder, stream.encoder, "the session reads the encoder the handed stream carries");
 
     unwind();
 
     assert.equal(stream.destroyed, true, "and disposing the session ends the handed stream");
+  });
+
+  test("its capture's sound arrives at every read on the clock it is handed, and on the system clock when it is handed none", () => {
+
+    const clock = new TestClock(1700000000000);
+    const handed = makePlayedSetupResult(optionsOf(), { clock });
+
+    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: 1700000000000, video: null }, "the sound's last frame reads the handed clock");
+
+    clock.advance(5000);
+
+    assert.deepEqual(handed.result.captureSession.lastSampleArrivals(), { audio: 1700000005000, video: null }, "at every read, with no picture frame read");
+
+    const before = systemClock.now();
+    const unhanded = makePlayedSetupResult(optionsOf());
+    const { audio } = unhanded.result.captureSession.lastSampleArrivals();
+
+    assert.ok((audio !== null) && (audio >= before) && (audio <= systemClock.now()), "and a result handed no clock reads the system clock");
+
+    handed.unwind();
+    unhanded.unwind();
   });
 });

@@ -96,7 +96,8 @@ export interface ResolutionRecoveryMetrics {
 export interface MonitorHandle extends Disposable {
 
   // Whether a delivery window that clears the stream's stuck-round tally is open: a replacement's capture, or the stream's own capture resuming after a stuck
-  // round, has delivered and its window has not yet held. The stream's owner reads it to tell a source that is bringing video back from one that is not.
+  // round, has delivered and its window has not yet held, which it does only once the capture has kept delivering its picture with its sound arriving. The
+  // stream's owner reads it to tell a source that is bringing video back from one that is not.
   readonly deliveryWindowOpen: () => boolean;
 
   // Stops the health-monitor interval. Safe to call more than once: a second call disposes a clock handle that is already disposed, which does nothing, and the
@@ -107,12 +108,13 @@ export interface MonitorHandle extends Disposable {
   // for the stream-end summary log.
   readonly getMetrics: () => RecoveryMetrics;
 
-  /* Arms the held tab's freeze check while the stream's owner holds a ready tab of the channel's next source beside the stream: an open delivery window whose
-   * latest segment stands past the monitor's freeze bound, counted in the stream's own segment durations and never later than the staleness timeout, reads as the
-   * source's freeze, which the check answers once through onFreeze, and the staleness check starts no replacement meanwhile. Disposing the returned hold disarms
-   * the check, and so does the monitor's own disposal.
+  /* Arms the hold while the stream's owner holds a ready tab of the channel's next source beside the stream, which the monitor answers once through onStall when
+   * the source stops with a delivery window open: an open window whose latest segment stands past the monitor's freeze bound, counted in the stream's own segment
+   * durations and never later than the staleness timeout, reads as the source's freeze, and a capture whose sound has gone the monitor's sound limit without a
+   * frame while its picture keeps arriving reads as its sound's stall. Meanwhile the staleness check and the audio stall check start no replacement. Disposing
+   * the returned hold disarms it, and so does the monitor's own disposal.
    */
-  readonly holdReadyTab: (onFreeze: () => void) => Disposable;
+  readonly holdReadyTab: (onStall: () => void) => Disposable;
 
   // TC39 explicit resource management hook. Aliases dispose() so the monitor can be consumed with "using" or composed alongside the other self-disposing nodes.
   readonly [Symbol.dispose]: () => void;
@@ -517,8 +519,8 @@ export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): Nullable
 
 /**
  * State for failure accrual within a sliding time window. This is the single failure-counting primitive in PrismCast: the per-stream circuit breaker below and the
- * browser relaunch governor (browser/launchGovernor.ts) both judge "have there been too many failures recently?" through it, differing only in the policy bounds they
- * pass and what they do when the window trips. The state is a plain record the caller owns and persists across calls; the bounds are supplied per call so one primitive
+ * browser relaunch governor (browser/launchGovernor.ts) both judge "have there been too many failures recently?" through it, differing only in the policy they
+ * pass and what they do when the window trips. The state is a plain record the caller owns and persists across calls; the policy is supplied per call so one primitive
  * serves consumers with different tolerances without hard-coding any single config value.
  */
 export interface FailureWindowState {
@@ -531,9 +533,13 @@ export interface FailureWindowState {
 }
 
 /**
- * Policy bounds for a failure window: how long the window lasts and how many failures within it constitute a trip.
+ * Policy for a failure window: how long the window lasts, how many failures within it constitute a trip, and what a failure at or past its end does.
  */
 export interface FailureWindowOptions {
+
+  // What a failure at or past the window's end does: "restart" begins a fresh window from it, forgiving the failures before it as isolated transients, and "trip"
+  // trips the window, so failures that keep recurring are given up on however slowly they recur. Defaults to "restart".
+  readonly onLapse?: "restart" | "trip";
 
   // Number of failures within windowMs that constitutes a trip.
   readonly threshold: number;
@@ -550,40 +556,46 @@ export interface FailureWindowResult {
   // Total failures now recorded in the current window.
   readonly totalCount: number;
 
-  // Whether the window tripped - the threshold was reached within the window. What a consumer does on a trip is its own concern: the stream breaker terminates the
-  // stream; the browser supervisor opens its breaker.
+  // Whether the window tripped - the threshold was reached within the window, or the window lapsed under the trip policy. What a consumer does on a trip is its
+  // own concern: the stream breaker terminates the stream; the browser supervisor opens its breaker.
   readonly tripped: boolean;
 
-  // Whether this failure fell within the window anchored by the first failure. False means the window had lapsed and was restarted from this failure.
+  // Whether this failure fell within the window anchored by the first failure. False means the window had lapsed, and the options' lapse policy decided what
+  // this failure did to it.
   readonly withinWindow: boolean;
 }
 
 /**
  * Records a failure against a sliding window and reports whether the window has tripped. Deterministic over (state, now, options): given the same inputs it always
- * mutates the supplied state the same way and returns the same decision plus diagnostics, with no reliance on the wall clock or any module-level state. When a
- * failure arrives after the window has lapsed, the window restarts from it (count resets to 1) so accrual reflects only the recent window. This is the single
- * source of truth for failure accrual; consumers differ only in the bounds they pass and what a trip means to them.
+ * mutates the supplied state the same way and returns the same decision plus diagnostics, with no reliance on the wall clock or any module-level state. A failure
+ * at or past the window's end does what the lapse policy says: under "restart" the window restarts from it (count resets to 1), so accrual reflects only the
+ * recent window, and under "trip" the window trips on it and keeps its count and anchor, so the trip reads every failure since the window opened. This is the
+ * single source of truth for failure accrual; consumers differ only in the options they pass and what a trip means to them.
  * @param state - The failure-window state to update.
  * @param now - The current timestamp in milliseconds.
- * @param options - The window duration and trip threshold.
+ * @param options - The window duration, the trip threshold and the lapse policy.
  * @returns The trip decision and diagnostics.
  */
-export function recordFailure(state: FailureWindowState, now: number, options: FailureWindowOptions): FailureWindowResult {
+export function recordFailure(state: FailureWindowState, now: number, { onLapse = "restart", threshold, windowMs }: FailureWindowOptions): FailureWindowResult {
 
   state.totalFailureCount++;
   state.firstFailureTime ??= now;
 
-  const withinWindow = (now - state.firstFailureTime) < options.windowMs;
-  const tripped = withinWindow && (state.totalFailureCount >= options.threshold);
+  const withinWindow = (now - state.firstFailureTime) < windowMs;
 
-  // When the window has lapsed, restart it from this failure so accrual reflects only the recent window.
-  if(!withinWindow) {
+  if(withinWindow) {
+
+    return { totalCount: state.totalFailureCount, tripped: (state.totalFailureCount >= threshold), withinWindow };
+  }
+
+  // The window has lapsed. Under the restart policy it begins again from this failure so accrual reflects only the recent window.
+  if(onLapse === "restart") {
 
     state.totalFailureCount = 1;
     state.firstFailureTime = now;
   }
 
-  return { totalCount: state.totalFailureCount, tripped, withinWindow };
+  return { totalCount: state.totalFailureCount, tripped: (onLapse === "trip"), withinWindow };
 }
 
 /**
@@ -620,14 +632,16 @@ export interface CircuitBreakerResult {
 /**
  * Records a failure and checks whether the per-stream circuit breaker should trip. This is the single entry point for circuit breaker decisions across every
  * recovery path - any code that wants to count a stream failure goes through this function. It is the stream-scoped policy binding of recordFailure: the window and
- * threshold come from CONFIG.recovery, and a trip means "terminate the stream."
+ * threshold come from CONFIG.recovery, and a trip means "terminate the stream." A failure at or past the window's end trips the breaker rather than restarting
+ * its count: sustained healthy playback is what clears the window (resetCircuitBreaker), so a source whose failures recur too slowly to reach the threshold
+ * inside one window has gone that whole window without recovering, and a restart would let it run recoveries forever.
  * @param state - The circuit breaker state to update.
  * @param now - The current timestamp.
  * @returns Result indicating whether the circuit breaker should trip and diagnostic info.
  */
 export function checkCircuitBreaker(state: CircuitBreakerState, now: number): CircuitBreakerResult {
 
-  const result = recordFailure(state, now, { threshold: CONFIG.recovery.circuitBreakerThreshold, windowMs: CONFIG.recovery.circuitBreakerWindow });
+  const result = recordFailure(state, now, { onLapse: "trip", threshold: CONFIG.recovery.circuitBreakerThreshold, windowMs: CONFIG.recovery.circuitBreakerWindow });
 
   return { shouldTrip: result.tripped, totalCount: result.totalCount, withinWindow: result.withinWindow };
 }
@@ -868,7 +882,8 @@ export function shouldTriggerRecovery(inputs: {
  * Computes the recovery escalation level to enter for a fresh recovery episode. This is the single source of truth for the issue-aware escalation ladder: a
  * paused stream from a clean slate tries L1 (play/unmute) first, since it resolves paused playback roughly half the time; a first attempt for a buffering or
  * other issue - or a pause that L1 did not fix - escalates to L2 (source reload); and once a source reload has already been attempted, it escalates to L3 (page
- * navigation). The distinct L3-to-L2 fallback under a navigation rate limit is a separate concern owned by the recovery executor, not this ladder.
+ * navigation). The recovery executor's fallbacks from L3 to L2, after two consecutive failed page navigations or at the page navigation rate limit, are its own
+ * concern rather than this ladder's, because the rate limit's check records the navigation it allows.
  * @param inputs - The current escalation level, the classified issue category, and whether a source reload has already been attempted this episode.
  * @returns The escalation level (1, 2, or 3) to enter.
  */

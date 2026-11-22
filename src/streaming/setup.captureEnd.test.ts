@@ -8,7 +8,7 @@
  * retained and no failure is handed to the capture verdict. And a first tune takes no race at all: its recording dying mid-tune leaves the tune to run to its
  * navigation's own failure.
  *
- * The rig is setup.directUrlFallback.test.ts's: the CreatePageWithCaptureDeps collaborators over a stub page and a plain Readable capture, the HBO strategy for a
+ * The rig is setup.directUrlFallback.test.ts's: the CreatePageWithCaptureDeps collaborators over a stub page and the capture stream double, the HBO strategy for a
  * live direct-URL decision path, and the persisted lineup store pointed at a temp data directory. The stub page's navigation holds until the page is closed,
  * when it rejects as Puppeteer's does on a closed target, or until a row rejects it, and the capture's recording completes when a row settles it, so a row ends
  * the tune at the instant it chooses and reads what the establishment did with that end. Every row asserts that no rejection went unhandled, because a tune the
@@ -20,14 +20,13 @@
 import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { assertNoUnhandledRejections, registeredScript } from "../testing.helpers.ts";
+import { assertNoUnhandledRejections, makeCaptureStreamDouble, registeredScript } from "../testing.helpers.ts";
 import { getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
+import type { CaptureStreamDouble } from "../testing.helpers.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import { Readable } from "node:stream";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -61,7 +60,7 @@ interface StubPage {
 
 // The page and the capture the current case's establishment acquired, the hook the stub navigation runs once it has recorded its target, the navigation targets,
 // the text of each script registered on a new document and of the one the stub page refuses, and the count of failures handed to the capture verdict.
-let capture: Nullable<Readable> = null;
+let capture: Nullable<CaptureStreamDouble> = null;
 let gotoUrls: string[] = [];
 let newDocumentScripts: string[] = [];
 let onNavigate: () => void = (): void => { /* Most rows act from the hook; this default records only. */ };
@@ -125,17 +124,15 @@ function makeStubPage(): StubPage {
   };
 }
 
-// The injected browser-boundary collaborators. The acquisition hands back a plain Readable whose recording completes when the case settles it, and the page is the
+// The injected browser-boundary collaborators. The acquisition hands back a capture stream double whose recording completes when the case settles it, and the page is the
 // case's stub, each kept where the rows can read it.
 const deps: CreatePageWithCaptureDeps = {
 
   acquireCaptureStream: async (): Promise<CaptureStream> => {
 
-    capture = Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: recording.promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+    capture = makeCaptureStreamDouble({ stopped: recording.promise });
 
-    return capture as unknown as CaptureStream;
+    return capture;
   },
 
   // A failure handed on past acquisition is started and never waited on, so the stub answers with no verdict and counts each hand-off.

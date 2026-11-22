@@ -5,6 +5,10 @@
  *
  *   - browser.helpers.ts      PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeTargetWait (a Puppeteer target-wait double, shaped as Browser.waitForTarget),
  *                             CaptureBrowserDouble, makeCaptureBrowserDouble (a browser launched with the capture extension, as doubles a row drives)
+ *   - capture.helpers.ts      CaptureStreamDouble, CaptureStreamDoubleOptions, makeCaptureStreamDouble (the capture stream double a real capture session owns,
+ *                             a real stream answering as a healthy capture unless a row states otherwise), CaptureSessionDouble, CaptureSessionDoubleOptions,
+ *                             makeCaptureSessionDouble (the capture session double every suite stands in for a real session, a healthy capture unless a row
+ *                             states otherwise, recording what was wired to it and each disposal)
  *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp (puppeteer CDP stubs),
  *                             driveProtocolTimeout (Puppeteer's own protocol timeout, driven with no Chrome)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
@@ -41,6 +45,7 @@
  * because the barrel re-exports verbatim.
  */
 export type { CaptureBrowserDouble } from "./testing/browser.helpers.ts";
+export type { CaptureSessionDouble, CaptureSessionDoubleOptions, CaptureStreamDouble, CaptureStreamDoubleOptions } from "./testing/capture.helpers.ts";
 export type { CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp } from "./testing/cdp.helpers.ts";
 export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
 export type { ChildProcessDouble, ChildProcessDoubleOptions } from "./testing/process.helpers.ts";
@@ -67,6 +72,7 @@ export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePa
 export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";
+export { makeCaptureSessionDouble, makeCaptureStreamDouble } from "./testing/capture.helpers.ts";
 export { makeFrameChain } from "./testing/frameChain.helpers.ts";
 export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts";
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";

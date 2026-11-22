@@ -10,13 +10,13 @@ import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllSt
   unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
-import type { CaptureSession } from "./captureSession.ts";
 import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { VideoRate } from "../capture/index.ts";
 import assert from "node:assert/strict";
+import { makeCaptureSessionDouble } from "../testing.helpers.ts";
 
 // The bits-per-second the native quality-refresh rows hand the registry and then read back off the entry's identity.
 const REFRESHED_BANDWIDTH = 6000000;
@@ -644,20 +644,7 @@ describe("getCaptureVideoRate", () => {
 
     // The session double is typed whole rather than cast, so the member the accessor reads is the one the session's own interface declares.
     const videoRate: VideoRate = Object.freeze({ configuredFps: 30, deliveredFps: 29 });
-    const captureSession: CaptureSession = {
-
-      attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
-      dispose: (): void => { /* Nothing to tear down. */ },
-      disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      end: new AbortController().signal,
-      ended: false,
-      fault: (): void => { /* Nothing to fault on a double. */ },
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      segmenter: null,
-      videoRate,
-      [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
-    };
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: null, videoRate });
 
     assert.equal(getCaptureVideoRate(makeRegistryEntry({ identity: makeNativeIdentity() })), null, "a native stream encodes nothing locally");
     assert.equal(getCaptureVideoRate(makeRegistryEntry()), null, "and a pending capture has no encoder to retune");

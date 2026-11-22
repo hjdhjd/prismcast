@@ -41,7 +41,7 @@ import { commitPrerollBoundary, computePrerollWindow, computeProgressiveReveal, 
   getPrerollTotalDurationSec, prerollKeyFor, prerollRevealLimit, setupPrerollRoutes } from "./preroll.ts";
 import { completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, registerPendingStream, validateChannel } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId } from "./lifecycle.ts";
-import { flushMicrotasks, makeAfterSetupDeps, makePlayedSetupResult, settleOnMockTimers } from "../testing.helpers.ts";
+import { flushMicrotasks, makeAfterSetupDeps, makeCaptureStreamDouble, makePlayedSetupResult, settleOnMockTimers } from "../testing.helpers.ts";
 import { getSegment, updatePlaylist, waitForPlaylist } from "./hlsSegments.ts";
 import { getSourceDomain, setServiceOrder } from "../config/services.ts";
 import { loadResumeState, saveResumeState } from "./hlsResume.ts";
@@ -49,6 +49,7 @@ import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureStreamDouble } from "../testing.helpers.ts";
 import type { Express } from "express";
 import type { InitializeStreamDeps } from "./hls.ts";
 import type { ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
@@ -56,7 +57,6 @@ import type { MockTimers } from "node:test";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { NativeStreamResult } from "../native/index.ts";
 import type { Nullable } from "../types/index.ts";
-import { PassThrough } from "node:stream";
 import type { RouteCapture } from "../routes/express.helpers.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { StreamSetupError } from "./setup.ts";
@@ -235,7 +235,7 @@ describe("the looping preroll placeholder", () => {
    *   upgrades to. Absent, the setup hands back no manifest interception and the stream goes straight to its capture.
    * @returns The substituted collaborators.
    */
-  function makeTuneDeps({ capture, gate, nativeAttempt }: { readonly capture: PassThrough; readonly gate: Promise<undefined>;
+  function makeTuneDeps({ capture, gate, nativeAttempt }: { readonly capture: CaptureStreamDouble; readonly gate: Promise<undefined>;
     readonly nativeAttempt?: Promise<Nullable<NativeStreamResult>>; }): InitializeStreamDeps {
 
     return {
@@ -262,7 +262,7 @@ describe("the looping preroll placeholder", () => {
    * @param nativeAttempt - The answer a native attempt waits on, as makeTuneDeps reads it.
    * @returns The registered entry, the capture stream the setup hands back, and the release, which lets setup return and resolves with the tune's answer.
    */
-  async function startPretune(nativeAttempt?: Promise<Nullable<NativeStreamResult>>): Promise<{ capture: PassThrough; entry: StreamRegistryEntry;
+  async function startPretune(nativeAttempt?: Promise<Nullable<NativeStreamResult>>): Promise<{ capture: CaptureStreamDouble; entry: StreamRegistryEntry;
     release: () => Promise<Nullable<number>>; }> {
 
     const validation = validateChannel(CHANNEL_KEY);
@@ -270,7 +270,7 @@ describe("the looping preroll placeholder", () => {
     assert.ok(validation.valid, "precondition: the channel validates");
 
     const gate = Promise.withResolvers<undefined>();
-    const capture = new PassThrough();
+    const capture = makeCaptureStreamDouble();
     const deps = makeTuneDeps({ capture, gate: gate.promise, ...(nativeAttempt ? { nativeAttempt } : {}) });
 
     const tuned = initializeStream({ channelName: CHANNEL_KEY, clientAddress: null, preTuned: true, sources: validation.sources },
@@ -686,7 +686,7 @@ describe("the looping preroll placeholder", () => {
     const parked = waitForPlaylist(entry.id, 30000);
     const relay = { start: (): void => { /* The relay stores nothing a row reads. */ }, stop: (): void => { /* Nothing to stop. */ } } as unknown as NativeProxy;
     const upgraded = Promise.resolve({ bandwidth: 0, codec: "H264", container, frameRate: null, hasAudio, proxy: relay, resolution: null });
-    const deps = makeTuneDeps({ capture: new PassThrough(), gate: Promise.resolve(undefined), nativeAttempt: upgraded });
+    const deps = makeTuneDeps({ capture: makeCaptureStreamDouble(), gate: Promise.resolve(undefined), nativeAttempt: upgraded });
 
     assert.notEqual(entry.hls.prerollTimer, null, "precondition: the registration armed the deferred seed");
     assert.notEqual(await completeStreamSetup({ channelName: CHANNEL_KEY, clientAddress: null, entry,

@@ -6,7 +6,8 @@
  * monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that finishes after the stream is already gone, the status it
  * emits, the page navigation a video that never becomes ready to play reaches and the ticks and resets that end its wait, the resolution ladder's decisions and
  * the counts it keeps for the stream's end line, the first-minute observation and every recovery that disqualifies it, the tab-replacement and breaker decisions
- * on a browser that is or is not marked as unable to start captures, and the fullscreen reinforcement's pass and warnings.
+ * on a browser that is or is not marked as unable to start captures, the breaker's window and the sustained-health reset that clears it on a video capture, a
+ * static capture and a native stream alike, the stalled-production flag a capture delivering again lowers, and the fullscreen reinforcement's pass and warnings.
  * The assertions run the real module against a Page double and a virtual clock, so what they exercise is the shipped code path, not a re-implementation of it.
  *
  * Two mechanics make that possible and are baked into every assertion below. The clock advances in steps no larger than one monitor interval, because a single large
@@ -25,7 +26,8 @@
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { EvaluateAbortError, EvaluateTimeoutError, LOG, formatError, formatProseDuration, initDebugFilter, registerAbortController,
   unregisterAbortController } from "../utils/index.ts";
-import { FakeCdpSession, assertNoUnhandledRejections, collectStreamStatuses, flushMicrotasks, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, collectStreamStatuses, flushMicrotasks, makeCaptureSessionDouble, makeDocumentResponse,
+  makeFakePage } from "../testing.helpers.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { MonitorDeps, StreamEndKind } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
@@ -36,7 +38,6 @@ import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/index.ts";
-import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { NativeProxy } from "../native/proxy.ts";
@@ -438,20 +439,7 @@ describe("monitorPlaybackHealth", () => {
     const clock = new TestClock();
 
     const numericStreamId = 9008;
-    const captureSession: CaptureSession = {
-
-      attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
-      dispose: (): void => { /* Nothing to tear down. */ },
-      disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      end: new AbortController().signal,
-      ended: false,
-      fault: (): void => { /* Nothing to fault on a double. */ },
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      segmenter: null,
-      videoRate: Object.freeze({ configuredFps: 30, deliveredFps: 29 }),
-      [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
-    };
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: null, videoRate: Object.freeze({ configuredFps: 30, deliveredFps: 29 }) });
 
     // The emitter drops updates for streams it has never seen, and the rate is the registry's, so the stream is registered with the emitter and the registry
     // before the monitor starts.
@@ -1174,28 +1162,12 @@ describe("monitorPlaybackHealth: the circuit breaker across a tab replacement", 
 
     let ended = true;
     let playhead = 0;
-    let segmentIndex = 0;
     let breaks = 0;
     let replacements = 0;
 
-    // The session reads ended through a getter over the row's flag, so the drive can end the recording on its schedule, and its segmenter's index advances on every
-    // read, so the staleness trigger stays quiet across the healthy stretch.
-    const segmenter = { getSegmentIndex: (): number => ++segmentIndex } as unknown as FMP4SegmenterResult;
-    const session = {
-
-      attachSegmenter: (): void => undefined,
-      dispose: (): void => undefined,
-      disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-
-      get ended(): boolean {
-
-        return ended;
-      },
-
-      segmenter,
-      [Symbol.dispose]: (): void => undefined
-    } as unknown as CaptureSession;
+    // The session reads ended through the row's flag, so the drive can end the recording on its schedule, and is otherwise a healthy capture's: its segmenter's
+    // index advances on every read, so the staleness trigger stays quiet across the healthy stretch, and its sound arrives at every read.
+    const session = makeCaptureSessionDouble({ clock, ended: (): boolean => ended });
 
     registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
 
@@ -2823,7 +2795,7 @@ describe("monitorPlaybackHealth: a source reload whose styling rejects", () => {
     const lines = captureRenderedLogs(t);
     const { fake } = makeObservedPage({ clock, reading: (index) => (((index === 1) || (index === 2)) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "timedOut" });
-    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fake.page, page: fake.page });
 
     try {
 
@@ -2856,7 +2828,7 @@ describe("monitorPlaybackHealth: a source reload whose styling rejects", () => {
     const lines = captureRenderedLogs(t);
     const { fake } = makeObservedPage({ clock, heldStyling: true, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered", reloadedReadyState: 4 });
-    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fake.page, page: fake.page });
 
     try {
 
@@ -2891,7 +2863,7 @@ describe("monitorPlaybackHealth: a source reload whose styling rejects", () => {
     const lines = captureRenderedLogs(t);
     const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 4)) ? { ...playing({ size: SIZE_720, time: 1 }), paused: true,
       readyState: 4 } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "timedOut" });
-    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fake.page, page: fake.page });
 
     try {
 
@@ -2939,6 +2911,605 @@ describe("monitorPlaybackHealth: a source reload whose styling rejects", () => {
   });
 });
 
+// A line a timeline row captured, beside the instant of the step it was read at.
+interface TimedLine {
+
+  readonly at: number;
+  readonly line: string;
+}
+
+/**
+ * Advances the row's clock in two-second observation steps until the given instant, or until the row's stop condition holds after a step, recording each line
+ * the row captured with the instant its step ended at. A row whose interval is a whole number of steps reads each line a tick writes before its first await at
+ * that tick's instant.
+ * @param options - The row's clock, its captured lines, its stop condition and the instant it runs to.
+ * @param options.clock - The clock the row's monitor runs on.
+ * @param options.lines - The lines the row captures.
+ * @param options.stop - Ends the recording early once it holds. Defaults to never.
+ * @param options.untilMs - The instant the recording runs to.
+ * @returns The lines with their instants, in order.
+ */
+async function recordTimeline({ clock, lines, stop = (): boolean => false, untilMs }: { clock: TestClock; lines: readonly string[]; stop?: () => boolean;
+  untilMs: number; }): Promise<TimedLine[]> {
+
+  const timeline: TimedLine[] = [];
+
+  while((clock.now() < untilMs) && !stop()) {
+
+    const seen = lines.length;
+
+    // Sequential by definition: each step's lines are read at the instant it ends, before the next step fires.
+    // eslint-disable-next-line no-await-in-loop
+    await advanceSettled({ clock, totalMs: 2000 });
+
+    timeline.push(...lines.slice(seen).map((line) => ({ at: clock.now(), line })));
+  }
+
+  return timeline;
+}
+
+describe("monitorPlaybackHealth: the circuit breaker's window", () => {
+
+  test("gives up on a source whose recoveries are too slow for the threshold at the first recovery at or past the window's end", async (t) => {
+
+    /* Every reading is errored and the page-reload budget is zero, as a full window, so every page navigation the ladder reaches meets the rate limit. The
+     * Source Reload Delay and the monitor interval sit at their ceilings, and the reloaded video never reads ready, so each reload holds its tick for the
+     * whole delay and the recoveries come too slowly to reach the breaker's threshold inside its window. The breaker gives up on the source at the first
+     * recovery at or past the window's end from the first recovery, and its line counts every recovery since the first and the seconds between them, read
+     * here from the row's own timeline. The row runs to three windows, so a breaker whose lapsed window restarted its count would never give up inside it.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const breaks: { at: number; ending: StreamEndKind }[] = [];
+    const { maxPageReloads, sourceReloadDelay } = CONFIG.playback;
+    const windowMs = CONFIG.recovery.circuitBreakerWindow;
+
+    CONFIG.playback.maxPageReloads = 0;
+    CONFIG.playback.sourceReloadDelay = 30000;
+    t.after(() => { Object.assign(CONFIG.playback, { maxPageReloads, sourceReloadDelay }); });
+
+    const { fake } = makeObservedPage({ clock, reading: () => ({ ...playing({ size: SIZE_720, time: clock.now() / 1000 }), error: true }),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "breaker-window-9131", 9131, clock, { onSourceFailed: (ending): void => { breaks.push({ at: clock.now(), ending }); },
+      settings: makeStreamSettings({ monitorInterval: 30000 }) });
+
+    const timeline = await recordTimeline({ clock, lines, stop: (): boolean => (breaks.length > 0), untilMs: 3 * windowMs });
+
+    handle.dispose();
+
+    // The instants of the recoveries the ladder ran, each of which writes the line naming its rung before its first await.
+    const rungPhrases = [ " - recovering via ", " did not resolve the issue - escalating to " ];
+    const recoveries = [...new Set(timeline.filter(({ line }) => rungPhrases.some((phrase) => line.includes(phrase))).map(({ at }) => at))];
+    const first = recoveries[0];
+    const trip = breaks[0];
+
+    assert.ok(first !== undefined, "precondition: the ladder ran a recovery");
+    assert.ok(trip !== undefined, "the breaker gave up on the source inside three windows");
+    assert.deepEqual(breaks, [{ at: trip.at, ending: "breakerTripped" }], "once, through the breaker");
+    assert.ok(recoveries.every((at) => at < (first + windowMs)), "every recovery before it fell inside the window from the first");
+    assert.ok(trip.at >= (first + windowMs), "and it gave up at the first recovery at or past the window's end");
+    assert.ok((recoveries.length + 1) < CONFIG.recovery.circuitBreakerThreshold, "below the breaker's threshold, so the window's end is what tripped it");
+
+    const tripLine = "Recovery failed after " + String(recoveries.length + 1) + " attempts in " + String(Math.round((trip.at - first) / 1000)) +
+      "s - giving up on this source.";
+
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Recovery failed after")), [{ at: trip.at, line: tripLine }],
+      "its line counting every recovery since the first and the seconds since it");
+  });
+
+  // How far apart the recurring rows' failures come: inside the sustained interval, so no reset clears the breaker between them, and long enough after a
+  // replacement for its capture's delivery window to hold, so a static capture's death counts through the breaker rather than as an undelivered round.
+  const RECUR_MS = 40000;
+
+  // An ending the stream's owner was handed, beside the instant it was handed at.
+  interface TimedEnding {
+
+    readonly at: number;
+    readonly ending: StreamEndKind;
+  }
+
+  // What a drive met: the instants of the replacements or fallback attempts the handler answered, the endings the stream's owner was handed, and the lines
+  // the drive captured, each with its instant.
+  interface Drive {
+
+    readonly answered: number[];
+    readonly endings: TimedEnding[];
+    readonly timeline: TimedLine[];
+  }
+
+  /**
+   * Drives a capture stream whose recordings each end at the instant the row's program gives, every death answered by a replacement onto a fresh recording,
+   * until the given instant or until the stream's owner is handed an ending. Every read answers a progressing video, and the session double's segment index
+   * advances on every read with its sound arriving at each, so a replacement's delivery window holds a staleness window after its swap and recovers the stream.
+   * @param t - The test context the drive's log capture is restored through.
+   * @param options - The row's clock, its death program, the stream's kind, the id the monitor and the registry agree on, and the instant the drive runs to.
+   * @param options.clock - The clock the monitor runs on.
+   * @param options.deathAt - The instant the current recording ends, given the instants of the replacements so far.
+   * @param options.numericStreamId - The id the monitor and the registry agree on.
+   * @param options.staticCapture - Whether the stream is a static capture, whose ticks read no video.
+   * @param options.untilMs - The instant the drive runs to.
+   * @returns The replacements' instants, the endings and the captured lines.
+   */
+  async function driveDeaths(t: TestContext, { clock, deathAt, numericStreamId, staticCapture, untilMs }: { clock: TestClock;
+    deathAt: (swaps: readonly number[]) => number; numericStreamId: number; staticCapture: boolean; untilMs: number; }): Promise<Drive> {
+
+    const lines = captureRenderedLogs(t);
+    const endings: TimedEnding[] = [];
+    const swaps: number[] = [];
+    const session = makeCaptureSessionDouble({ clock, ended: (): boolean => (clock.now() >= deathAt(swaps)) });
+
+    let playhead = 0;
+
+    registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(readableState(++playhead)); } });
+    const handle = startMonitor(fake.page, "breaker-deaths-" + String(numericStreamId), numericStreamId, clock, {
+
+      onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        swaps.push(clock.now());
+
+        return { context: fake.page, page: fake.page };
+      },
+      profile: makeProfile({ staticCapture })
+    });
+
+    try {
+
+      const timeline = await recordTimeline({ clock, lines, stop: (): boolean => (endings.length > 0), untilMs });
+
+      return { answered: swaps, endings, timeline };
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+  }
+
+  /**
+   * Drives a native stream whose relay reads errored at the instants the row's program gives and delivers a segment every second otherwise, every capture
+   * fallback its errors draw failing on its attempt and on its retry, until the given instant or until the stream's owner is handed an ending.
+   * @param t - The test context the drive's log capture is restored through.
+   * @param options - The row's clock, its error program, the id the monitor and the registry agree on, and the instant the drive runs to.
+   * @param options.clock - The clock the monitor runs on.
+   * @param options.erroredAt - Whether the relay reads errored at the given instant.
+   * @param options.numericStreamId - The id the monitor and the registry agree on.
+   * @param options.untilMs - The instant the drive runs to.
+   * @returns The fallback attempts' instants, the endings and the captured lines.
+   */
+  async function driveFailedFallbacks(t: TestContext, { clock, erroredAt, numericStreamId, untilMs }: { clock: TestClock; erroredAt: (now: number) => boolean;
+    numericStreamId: number; untilMs: number; }): Promise<Drive> {
+
+    const lines = captureRenderedLogs(t);
+    const attempts: number[] = [];
+    const endings: TimedEnding[] = [];
+
+    registerStream(makeRegistryEntry({ id: numericStreamId, identity: makeNativeIdentity({ nativeProxy: makeRelay(clock, erroredAt) }) }));
+
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "breaker-fallbacks-" + String(numericStreamId), numericStreamId, clock, {
+
+      onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        attempts.push(clock.now());
+
+        return null;
+      }
+    });
+
+    try {
+
+      const timeline = await recordTimeline({ clock, lines, stop: (): boolean => (endings.length > 0), untilMs });
+
+      return { answered: attempts, endings, timeline };
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+  }
+
+  /**
+   * Builds a relay double that reads errored at the instants the row's program gives and otherwise delivers a segment every second, its last segment always
+   * current, so the monitor's classification reads it healthy whenever it has not errored.
+   * @param clock - The clock the relay's readings run on.
+   * @param erroredAt - Whether the relay reads errored at the given instant.
+   * @returns The relay double.
+   */
+  function makeRelay(clock: TestClock, erroredAt: (now: number) => boolean): NativeProxy {
+
+    return {
+
+      getConsecutiveErrors: (): number => 0,
+      getLastSegmentTime: (): number => clock.now(),
+      getSegmentIndex: (): number => Math.floor(clock.now() / 1000),
+      getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
+      getTargetDuration: (): number => 2,
+      hasErrored: (): boolean => erroredAt(clock.now()),
+      isStopped: (): boolean => false,
+      stop: (): void => { /* The relay double holds nothing to release. */ }
+    } as unknown as NativeProxy;
+  }
+
+  for(const staticCapture of [ true, false ]) {
+
+    test("keeps a " + (staticCapture ? "static capture" : "video capture, the control,") + " whose replacement played the sustained interval through a death " +
+      "past the window's end", async (t) => {
+
+      /* The recording dies at four seconds and again a sustained interval past the breaker's window, and each death is answered by a replacement whose
+       * capture delivers. The stream played that whole stretch, so the sustained-health reset cleared the breaker's count of the first death, and the second
+       * death is answered by a replacement rather than giving up on the source. A static capture reads no video, so its reset reads the replacement's delivery
+       * instead of a playing video. The video capture is the control: its tick's reset reads the playing video, so its second death is answered as well.
+       */
+      const clock = new TestClock();
+      const secondDeath = CONFIG.recovery.circuitBreakerWindow + CONFIG.playback.sustainedPlaybackRequired;
+      const { answered: swaps, endings, timeline } = await driveDeaths(t, { clock, deathAt: (made) => ([ 4000, secondDeath ][made.length] ?? Infinity),
+        numericStreamId: staticCapture ? 9132 : 9133, staticCapture, untilMs: secondDeath + CONFIG.playback.sustainedPlaybackRequired });
+      const recoveries = timeline.filter(({ line }) => line.startsWith("Recovered in")).map(({ at }) => at);
+
+      assert.ok((recoveries[0] ?? Infinity) < secondDeath, "precondition: the first replacement's capture delivered and recovered the stream");
+      assert.deepEqual(endings, [], "the death past the window's end did not give up on the source");
+      assert.deepEqual(swaps, [ 4000, secondDeath ], "each death was answered by a replacement on the tick that read it");
+      assert.equal(recoveries.filter((at) => at > secondDeath).length, 1, "and the second replacement's capture delivered too");
+    });
+  }
+
+  test("keeps a static capture whose deaths recur inside the sustained interval giving up on the source at the first death at or past the window's " +
+    "end", async (t) => {
+
+    /* Each recording dies forty seconds after the replacement that started it, long enough for the replacement's capture to deliver and recover the stream,
+     * and too soon for the sustained-health reset, so the breaker keeps counting every death and gives up on the source at the first one at or past its
+     * window's end, below its threshold. Its line counts every death since the first and the seconds between them.
+     */
+    const clock = new TestClock();
+    const windowMs = CONFIG.recovery.circuitBreakerWindow;
+    const { answered: swaps, endings, timeline } = await driveDeaths(t, { clock,
+      deathAt: (made) => ((made.length === 0) ? 4000 : ((made.at(-1) ?? 0) + RECUR_MS)),
+      numericStreamId: 9134, staticCapture: true, untilMs: 2 * windowMs });
+    const trip = endings[0];
+    const deaths = [ ...swaps, trip?.at ?? Infinity ];
+
+    assert.ok(RECUR_MS < CONFIG.playback.sustainedPlaybackRequired, "precondition: the deaths recur inside the sustained interval");
+    assert.equal(timeline.filter(({ line }) => line.startsWith("Recovered in")).length, swaps.length,
+      "precondition: every replacement's capture delivered and recovered the stream before the next death");
+    assert.ok(trip !== undefined, "the breaker gave up on the source");
+    assert.deepEqual(endings, [{ at: trip.at, ending: "breakerTripped" }], "once, through the breaker");
+    assert.ok(swaps.every((at) => at < (4000 + windowMs)), "every death before it fell inside the window from the first");
+    assert.ok(trip.at >= (4000 + windowMs), "and it gave up at the first death at or past the window's end");
+    assert.ok(deaths.length < CONFIG.recovery.circuitBreakerThreshold, "below the breaker's threshold, so the window's end is what tripped it");
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Recovery failed after")), [{ at: trip.at, line: "Recovery failed after " +
+      String(deaths.length) + " attempts in " + String(Math.round((trip.at - 4000) / 1000)) + "s - giving up on this source." }],
+    "its line counting every death since the first and the seconds since it");
+  });
+
+  test("keeps a native stream whose relay outlived a failed capture fallback past the sustained interval on its relay through a failed fallback past the " +
+    "window's end", async (t) => {
+
+    /* The relay reads errored from two to four seconds and again for two seconds a sustained interval past the breaker's window, and each error draws a
+     * capture fallback whose attempt and retry fail, so the stream continues on its relay, which delivers between the errors. The relay read healthy that
+     * whole stretch, so the sustained-health reset cleared the breaker's count of the first failed fallback, and the second leaves the stream on its relay
+     * rather than giving up on the source.
+     */
+    const clock = new TestClock();
+    const secondError = CONFIG.recovery.circuitBreakerWindow + CONFIG.playback.sustainedPlaybackRequired;
+    const { answered: attempts, endings, timeline } = await driveFailedFallbacks(t, { clock,
+      erroredAt: (now) => (((now >= 2000) && (now < 4000)) || ((now >= secondError) && (now < (secondError + 2000)))), numericStreamId: 9138,
+      untilMs: secondError + CONFIG.playback.sustainedPlaybackRequired });
+
+    assert.deepEqual(attempts, [ 2000, 2000, secondError, secondError ], "each error drew a fallback whose attempt and retry failed");
+    assert.deepEqual(endings, [], "the failed fallback past the window's end did not give up on the source");
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Capture fallback failed for")).map(({ at }) => at), [ 2000, secondError ],
+      "and each failed fallback left the stream on its relay");
+  });
+
+  test("keeps a native stream whose capture fallbacks fail inside the sustained interval giving up on the source at the first one at or past the " +
+    "window's end", async (t) => {
+
+    /* The relay reads errored for two seconds every forty seconds from two seconds on, and each error draws a capture fallback whose attempt and retry fail.
+     * The relay delivers between the errors, but each failed fallback comes too soon after the last for the sustained-health reset, so the breaker keeps
+     * counting them and gives up on the source at the first one at or past its window's end, below its threshold.
+     */
+    const clock = new TestClock();
+    const windowMs = CONFIG.recovery.circuitBreakerWindow;
+    const { answered: attempts, endings, timeline } = await driveFailedFallbacks(t, { clock,
+      erroredAt: (now) => ((now >= 2000) && (((now - 2000) % RECUR_MS) < 2000)),
+      numericStreamId: 9139, untilMs: 2 * windowMs });
+    const trip = endings[0];
+    const fallbacks = [...new Set(attempts)];
+
+    assert.ok(trip !== undefined, "the breaker gave up on the source");
+    assert.deepEqual(endings, [{ at: trip.at, ending: "breakerTripped" }], "once, through the breaker");
+    assert.equal(fallbacks.at(-1), trip.at, "at a failed fallback");
+    assert.ok(fallbacks.slice(0, -1).every((at) => at < (2000 + windowMs)), "every failed fallback before it fell inside the window from the first");
+    assert.ok(trip.at >= (2000 + windowMs), "and it gave up at the first one at or past the window's end");
+    assert.ok(fallbacks.length < CONFIG.recovery.circuitBreakerThreshold, "below the breaker's threshold, so the window's end is what tripped it");
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Recovery exhausted")),
+      [{ at: trip.at, line: "Recovery exhausted (tab replacement unsuccessful) - giving up on this source." }], "with the exhausted round's line");
+  });
+
+  test("keeps a failed capture fallback a native stream's relay outlived past the sustained interval out of the capture it later falls back to", async (t) => {
+
+    /* The relay reads errored from two to four seconds, drawing a capture fallback whose attempt and retry fail, and delivers until a sustained interval past
+     * the breaker's window, when it errors for good and the fallback it draws swaps in a capture. That capture's recording dies thirty seconds later, after
+     * its delivery window held and before its own sustained interval. The relay's healthy stretch cleared the breaker's count of the first fallback, so the
+     * death is the capture's first counted failure and is answered by a replacement rather than giving up on the source.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const switchAt = CONFIG.recovery.circuitBreakerWindow + CONFIG.playback.sustainedPlaybackRequired;
+    const deathAt = switchAt + 30000;
+    const attempts: number[] = [];
+    const endings: TimedEnding[] = [];
+    const session = makeCaptureSessionDouble({ clock, ended: (): boolean => ((attempts.length === 3) && (clock.now() >= deathAt)) });
+    const entry = makeRegistryEntry({ id: 9137,
+      identity: makeNativeIdentity({ nativeProxy: makeRelay(clock, (now) => (((now >= 2000) && (now < 4000)) || (now >= switchAt))) }) });
+
+    let playhead = 0;
+
+    registerStream(entry);
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(readableState(++playhead)); } });
+    const handle = startMonitor(fake.page, "breaker-native-capture-9137", 9137, clock, {
+
+      onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        attempts.push(clock.now());
+
+        if(attempts.length <= 2) {
+
+          return null;
+        }
+
+        // Stands in for the real handler's swap: it installs the capture pipeline on the entry and hands back the new page.
+        entry.identity = { ...makePendingCaptureIdentity(), captureSession: session };
+
+        return { context: fake.page, page: fake.page };
+      }
+    });
+
+    try {
+
+      const timeline = await recordTimeline({ clock, lines, stop: (): boolean => (endings.length > 0), untilMs: deathAt + CONFIG.playback.sustainedPlaybackRequired });
+
+      assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Capture fallback failed for")).map(({ at }) => at), [2000],
+        "precondition: the first fallback failed and left the stream on its relay");
+      assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Switched to capture mode")).map(({ at }) => at), [switchAt],
+        "precondition: the fallback at the relay's second error swapped in a capture");
+      assert.deepEqual(endings, [], "the capture's death did not give up on the source");
+      assert.deepEqual(attempts, [ 2000, 2000, switchAt, deathAt ], "and was answered by a replacement on the tick that read it");
+    } finally {
+
+      handle.dispose();
+      unregisterStream(9137);
+    }
+  });
+
+  for(const refreshSucceeds of [ true, false ]) {
+
+    test("gives up on a native stream whose relay freezes forty seconds after each failed capture fallback, its page refresh " +
+      (refreshSucceeds ? "succeeding" : "failing"), async (t) => {
+
+      /* The relay delivers a segment a second for forty seconds after each capture fallback and then freezes. The freeze draws a page refresh, which revives
+       * nothing, and then a capture fallback whose attempt and retry fail, so the relay never plays the sustained interval through. A refresh that succeeds
+       * restarts the relay's staleness clock, and the reset times from the refresh as a recovery, so the healthy reading that window gives clears nothing. The
+       * breaker keeps counting the failed fallbacks and gives up on the source at the first one at or past its window's end.
+       */
+      const clock = new TestClock();
+      const lines = captureRenderedLogs(t);
+      const numericStreamId = refreshSucceeds ? 9140 : 9141;
+      const attempts: number[] = [];
+      const endings: TimedEnding[] = [];
+      const runLength = 40000;
+
+      let base = 0;
+      let runStart = 0;
+
+      const deliveredUntil = (): number => Math.min(clock.now(), runStart + runLength);
+      const index = (): number => base + Math.floor((deliveredUntil() - runStart) / 1000);
+      const relay = {
+
+        clearRefreshFailures: (): void => { /* The relay double keeps no refresh failures to clear. */ },
+        getConsecutiveErrors: (): number => 0,
+        getLastSegmentTime: (): number => Math.max(1, deliveredUntil()),
+        getPendingRefresh: (): Promise<boolean> => Promise.resolve(refreshSucceeds),
+        getSegmentIndex: (): number => index(),
+        getStats: (): { fetchErrors: number; segmentsFetched: number; tokenRefreshes: number } => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
+        getTargetDuration: (): number => 6,
+        hasErrored: (): boolean => false,
+        isStopped: (): boolean => false,
+        setPendingRefresh: (): void => { /* The relay double answers every refresh from the row's setting. */ },
+        stop: (): void => { /* The relay double holds nothing to release. */ }
+      } as unknown as NativeProxy;
+
+      // The refresh runs only for an entry holding the identity its tune established, so the entry carries one.
+      registerStream(makeRegistryEntry({ id: numericStreamId, identity: makeNativeIdentity({ nativeProxy: relay }),
+        probeIdentity: { key: "breaker-native-freeze", stamp: "breaker-native-freeze-stamp" } }));
+
+      const fake = makeFakePage({ clock });
+      const handle = startMonitor(fake.page, "breaker-native-freeze-" + String(numericStreamId), numericStreamId, clock, {
+
+        onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          attempts.push(clock.now());
+          base = index();
+          runStart = clock.now();
+
+          return null;
+        }
+      });
+
+      try {
+
+        await recordTimeline({ clock, lines, stop: (): boolean => (endings.length > 0), untilMs: 3 * CONFIG.recovery.circuitBreakerWindow });
+
+        const fallbacks = [...new Set(attempts)];
+        const trip = endings[0];
+
+        assert.ok(fallbacks.length > 1, "precondition: the relay's freezes drew more than one failed capture fallback");
+        assert.ok(trip !== undefined, "the breaker gave up on the source");
+        assert.deepEqual(endings, [{ at: trip.at, ending: "breakerTripped" }], "once, through the breaker");
+        assert.equal(fallbacks.at(-1), trip.at, "at a failed fallback");
+        assert.ok(trip.at >= ((fallbacks[0] ?? 0) + CONFIG.recovery.circuitBreakerWindow), "at or past the window's end from the first");
+      } finally {
+
+        handle.dispose();
+        unregisterStream(numericStreamId);
+      }
+    });
+  }
+
+  test("gives up on a static capture whose slow failed rounds alternate with replacements whose recordings die inside the sustained interval", async (t) => {
+
+    /* Each recording dies forty seconds after the replacement that started it. The death draws a round whose attempt and retry each take twenty-eight seconds
+     * and fail, and the next death's round delivers, so a delivering round always comes between failed ones and the stuck-round tally never ends the stream.
+     * A failed round opens a recovery grace while the recording is still dead, past the sustained interval since the attempt that began it, and the reset stands
+     * aside inside that grace, so the breaker keeps counting and gives up on the source at the first failure at or past its window's end.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const endings: TimedEnding[] = [];
+
+    let deathAt = 4000;
+    let failNext = true;
+    let failedAttempts = 0;
+    let playhead = 0;
+
+    const session = makeCaptureSessionDouble({ clock, ended: (): boolean => (clock.now() >= deathAt) });
+
+    registerStream(makeRegistryEntry({ id: 9142, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(readableState(++playhead)); } });
+    const handle = startMonitor(fake.page, "breaker-slow-rounds-9142", 9142, clock, {
+
+      onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        if(failNext) {
+
+          await clock.delay(28000);
+          failedAttempts++;
+
+          if(failedAttempts === 2) {
+
+            failedAttempts = 0;
+            failNext = false;
+          }
+
+          return null;
+        }
+
+        deathAt = clock.now() + RECUR_MS;
+        failNext = true;
+
+        return { context: fake.page, page: fake.page };
+      },
+      profile: makeProfile({ staticCapture: true })
+    });
+
+    try {
+
+      const timeline = await recordTimeline({ clock, lines, stop: (): boolean => (endings.length > 0), untilMs: 3 * CONFIG.recovery.circuitBreakerWindow });
+      const trip = endings[0];
+
+      assert.ok(timeline.some(({ line }) => line.startsWith("Recovered in")), "precondition: a delivering round recovered the stream between failed ones");
+      assert.ok(trip !== undefined, "the breaker gave up on the source");
+      assert.deepEqual(endings, [{ at: trip.at, ending: "breakerTripped" }], "once, through the breaker");
+      assert.ok(trip.at >= (4000 + CONFIG.recovery.circuitBreakerWindow), "at or past the window's end from the first death");
+    } finally {
+
+      handle.dispose();
+      unregisterStream(9142);
+    }
+  });
+});
+
+describe("monitorPlaybackHealth: a page navigation's fallback to a source reload", () => {
+
+  /* Each row ticks every two seconds, and its reloaded video reads ready at once, so a source reload opens its ten-second grace on the tick that runs it. The
+   * reading errors from four seconds, whose source reload is the episode's first recovery, through the fallback's tick and the tick after it, and plays from two
+   * ticks after the fallback. The fallback's own source reload therefore opens a grace that holds off any recovery at the tick after it, and playback comes
+   * back on that reload, which is confirmed at the first tick at or past its grace's close. Each page navigation the double is asked for is rejected.
+   */
+  const INTERVAL_MS = 2000;
+
+  // How long a source reload's grace lasts, the entry of the monitor's grace table for level 2, which is local to monitorPlaybackHealth's closure.
+  const SOURCE_RELOAD_GRACE_MS = 10000;
+
+  /**
+   * Runs a monitor through a fallback at the given tick and records its timeline, with the instants of the reloaded video's ready-state reads, the read only a
+   * source reload's wait makes.
+   * @param t - The row's test context, whose mocks capture the rendered lines.
+   * @param options - The row's stream id and the instant of its fallback's tick.
+   * @param options.fallbackAt - The tick the fallback is reached on, from which the reading's program runs.
+   * @param options.id - The numeric stream id.
+   * @returns The timeline, the ready-state reads' instants and the instants of the page navigations made.
+   */
+  async function runFallback(t: TestContext, { fallbackAt, id }: { fallbackAt: number; id: number }): Promise<{ navigatedAt: number[]; readyStateReadsAt: number[];
+    timeline: TimedLine[]; }> {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const playsFrom = fallbackAt + (2 * INTERVAL_MS);
+    const { fake } = makeObservedPage({ clock, reading: () => ({ ...playing({ size: SIZE_720, time: clock.now() / 1000 }), error: (clock.now() >= 4000) &&
+      (clock.now() < playsFrom) }), recoveryReads: "answered", reloadedReadyState: 4 });
+    const handle = startMonitor(fake.page, "fallback-" + String(id), id, clock, { settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
+
+    const timeline = await recordTimeline({ clock, lines, untilMs: fallbackAt + (2 * SOURCE_RELOAD_GRACE_MS) });
+
+    handle.dispose();
+
+    return {
+
+      navigatedAt: fake.navigations.map(({ at }) => at),
+      readyStateReadsAt: fake.evaluations.filter(({ args }) => String(args[0]).includes("?.readyState ?? -1")).map(({ at }) => at),
+      timeline
+    };
+  }
+
+  // The lines a timeline holds at the given instant, in order.
+  const linesAt = (timeline: readonly TimedLine[], at: number): string[] => timeline.filter((entry) => entry.at === at).map(({ line }) => line);
+
+  test("runs the source reload on the tick the page navigation rate limit turns the navigation back", async (t) => {
+
+    // A page-reload budget of zero, as a full window, so the errored reading at fourteen seconds escalates past the source reload at four to a page navigation
+    // the rate limit turns back.
+    const fallbackAt = 14000;
+    const maxPageReloads = CONFIG.playback.maxPageReloads;
+
+    CONFIG.playback.maxPageReloads = 0;
+    t.after(() => { CONFIG.playback.maxPageReloads = maxPageReloads; });
+
+    const { readyStateReadsAt, timeline } = await runFallback(t, { fallbackAt, id: 9135 });
+
+    assert.deepEqual(linesAt(timeline, fallbackAt), [ "Page navigation rate limit reached (0 in 15 minutes) - falling back to source reload.",
+      "Source reload did not resolve the issue - escalating to source reload." ], "the fallback's line, then the recovery's naming the source reload it runs");
+    assert.deepEqual(readyStateReadsAt, [ 4000, fallbackAt ], "which reloads the source on that tick");
+    assert.deepEqual(linesAt(timeline, fallbackAt + INTERVAL_MS), [], "and opens its grace, so the errored tick after it runs no recovery");
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Recovered in ")), [{ at: fallbackAt + SOURCE_RELOAD_GRACE_MS,
+      line: "Recovered in 14.0s via source reload." }], "the reload is confirmed at its grace's close, timed from the episode's start to the progress at eighteen");
+  });
+
+  test("runs the source reload on the tick two consecutive failed page navigations turn the next one back", async (t) => {
+
+    // The default configuration. The errored readings at fourteen and twenty-four seconds each navigate the page, and each navigation fails, so the reading at
+    // thirty-four turns the next navigation back.
+    const fallbackAt = 34000;
+    const { navigatedAt, readyStateReadsAt, timeline } = await runFallback(t, { fallbackAt, id: 9136 });
+
+    assert.deepEqual(navigatedAt, [ 14000, 24000 ], "precondition: two page navigations ran ahead of the fallback");
+    assert.deepEqual(linesAt(timeline, fallbackAt), [ "Page navigation has failed 2 consecutive times - falling back to source reload.",
+      "Page navigation did not resolve the issue - escalating to source reload." ], "the fallback's line, then the recovery's naming the source reload it runs");
+    assert.deepEqual(readyStateReadsAt, [ 4000, fallbackAt ], "which reloads the source on that tick");
+    assert.deepEqual(linesAt(timeline, fallbackAt + INTERVAL_MS), [], "and opens its grace, so the errored tick after it runs no recovery");
+    assert.deepEqual(timeline.filter(({ line }) => line.startsWith("Recovered in ")), [{ at: fallbackAt + SOURCE_RELOAD_GRACE_MS,
+      line: "Recovered in 34.0s via source reload." }], "the reload is confirmed at its grace's close, timed from the episode's start to the progress at thirty-eight");
+  });
+});
+
 describe("monitorPlaybackHealth: a recovery's time runs from the start of its failure", () => {
 
   /* Each row ticks every two seconds and reads by index, the read of index zero landing at two seconds, and a firing a recovery holds takes no index, so a read after
@@ -2967,7 +3538,7 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const replacement = makeSteadyPage(clock);
-    const stream = registerReplaceableStream(id, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(id, clock, { context: replacement.fake.page, page: replacement.fake.page });
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
 
     let attempts = 0;
@@ -3109,7 +3680,7 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     const lines = captureRenderedLogs(t);
     const replacement = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: ((index >= 11) && (index <= 18)) ? 11 : index + 1 }),
       recoveryReads: "answered" });
-    const stream = registerReplaceableStream(9718, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(9718, clock, { context: replacement.fake.page, page: replacement.fake.page });
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? playing({ size: SIZE_720, time: 1 }) : HANG), recoveryReads: "answered" });
     const handle = startMonitor(fake.page, "failure-start-9718", 9718, clock, { onTabReplacement: stream.onTabReplacement,
       settings: makeStreamSettings({ monitorInterval: INTERVAL_MS }) });
@@ -3127,9 +3698,10 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
   test("times a stalled capture pipeline from the segment index's last advance, past the source reload it followed", async (t) => {
 
-    /* An errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The post-recovery check then finds no
-     * segment past it, and the replacement it escalates to runs from the last advance the monitor holds, which is the first tick that read the capture's
-     * segmenter at two seconds, to the replacement's capture cutting its first segment. That capture cuts one on every read after the swap.
+    /* An errored reading at four seconds runs a source reload, which playback confirms, while the segment index never moves. The staleness check, timed from the
+     * last advance the monitor holds, which is the first tick that read the capture's segmenter at two seconds, reaches its timeout at twenty-four, and the
+     * replacement swaps there. Its time runs from that last advance to the replacement's capture cutting its first segment at twenty-six, so the swap's instant
+     * and the line's time together hold the start at two seconds, past the reload. That capture cuts one on every read after the swap.
      */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
@@ -3138,11 +3710,7 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
     let delivered = 0;
     let swappedAt: Nullable<number> = null;
 
-    const captureSession = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), end: new AbortController().signal, ended: false, fault: (): void => undefined,
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      segmenter: { getSegmentIndex: (): number => (((swappedAt !== null) && (clock.now() > swappedAt)) ? ++delivered : 0) } as unknown as FMP4SegmenterResult,
-      videoRate: null, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+    const captureSession = makeCaptureSessionDouble({ clock, segmentIndex: (): number => (((swappedAt !== null) && (clock.now() > swappedAt)) ? ++delivered : 0) });
 
     registerStream(makeRegistryEntry({ id: 9719, identity: { ...makePendingCaptureIdentity(), captureSession } }));
     t.after(() => { unregisterStream(9719); });
@@ -3162,8 +3730,9 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
 
     await advanceSettled({ clock, totalMs: 60000 });
 
-    assert.ok(lines.includes("Capture pipeline still stalled - escalating to tab replacement."), "precondition: the stalled pipeline reached the replacement");
-    assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 20.0s via tab replacement." ],
+    assert.ok(lines.includes("No new segments produced for 20s - capture pipeline may have stalled."), "precondition: the stalled pipeline reached the replacement");
+    assert.equal(swappedAt, 24000, "the staleness check timed the stall from the first tick that read the segmenter, past the source reload");
+    assert.deepEqual(recoveredLines(lines), [ "Recovered in 4.0s via source reload.", "Recovered in 24.0s via tab replacement." ],
       "the replacement's line runs from the first tick that read the segmenter");
 
     handle.dispose();
@@ -3217,31 +3786,19 @@ describe("monitorPlaybackHealth: a recovery's time runs from the start of its fa
   });
 });
 
-describe("monitorPlaybackHealth: the capture tracks at a post-recovery stall", () => {
+describe("monitorPlaybackHealth: the capture tracks at a stalled capture", () => {
 
-  test("logs how long each capture track has gone without a frame right after the post-recovery stall warning", async (t) => {
+  test("logs how long each capture track has gone without a frame right after the staleness warning on a capture a source reload left stalled", async (t) => {
 
-    /* An errored reading at four seconds runs the source reload, and playback holds after it. The registered capture's segmenter reports index zero throughout,
-     * so the reload records zero as its pre-recovery index and the post-recovery check finds nothing past it once the reload's grace and the stall timeout have
-     * run, which ends the stream before the continuous staleness check, timed from the first tick that read the segmenter, reaches its own timeout.
+    /* An errored reading at four seconds runs the source reload, whose video reads ready at once, and playback holds after it. The registered capture cuts its
+     * last segment on that tick, so the staleness check times the stall from it, and its timeout runs out at twenty-six seconds, past the reload's grace, which
+     * closes at fourteen.
      */
     const clock = new TestClock();
     const lines = captureRenderedLogs(t);
     const numericStreamId = 9450;
-    const captureSession: CaptureSession = {
-
-      attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
-      dispose: (): void => { /* Nothing to tear down. */ },
-      disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      end: new AbortController().signal,
-      ended: false,
-      fault: (): void => { /* Nothing to fault on a double. */ },
-      lastSampleArrivals: (): { audio: number; video: number } => ({ audio: clock.now() - 500, video: clock.now() - 9000 }),
-      segmenter: { getSegmentIndex: (): number => 0 } as unknown as FMP4SegmenterResult,
-      videoRate: null,
-      [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
-    };
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: number; video: number } => ({ audio: clock.now() - 500,
+      video: clock.now() - 9000 }), segmentIndex: (): number => ((clock.now() >= 4000) ? 1 : 0) });
 
     initDebugFilter("streaming:capture");
     t.after(() => { initDebugFilter(""); });
@@ -3256,22 +3813,218 @@ describe("monitorPlaybackHealth: the capture tracks at a post-recovery stall", (
     registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
 
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
-      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
-    const handle = startMonitor(fake.page, "post-recovery-tracks-1", numericStreamId, clock, { settings: makeStreamSettings({ monitorInterval: 2000 }) });
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered", reloadedReadyState: 4 });
+    const handle = startMonitor(fake.page, "stalled-capture-tracks-1", numericStreamId, clock, { settings: makeStreamSettings({ monitorInterval: 2000 }) });
 
     try {
 
       await advanceSettled({ clock, totalMs: 36000 });
 
-      const at = lines.indexOf("No segments produced for 10s after recovery - capture pipeline may have stalled.");
+      const at = lines.indexOf("No new segments produced for 20s - capture pipeline may have stalled.");
 
-      assert.ok(at >= 0, "precondition: the post-recovery stall warning fired");
+      assert.ok(at >= 0, "precondition: the staleness warning fired");
       assert.equal(lines[at + 1], "Capture tracks at the stall: video its last frame 9 seconds ago, audio its last frame 500ms ago.", "the track line follows it");
     } finally {
 
       handle.dispose();
       unregisterStream(numericStreamId);
     }
+  });
+});
+
+describe("monitorPlaybackHealth: a stalled capture that delivers again", () => {
+
+  test("lowers the stalled-production flag once the capture delivers again, so a failed replacement leaves the delivering stream playing", async (t) => {
+
+    /* The reading at four seconds is errored, which runs a source reload, and the capture cuts no segment from four seconds on. The browser reads marked from
+     * ten seconds through the staleness warning at twenty-four, so the staleness check raises the stalled-production flag rather than replacing the tab, and
+     * the mark clears before the recovery action reads the flag, which then takes the replacement it can start. Its attempt and its retry fail, the stream
+     * continues on its capture, and the capture delivers again from the first attempt on, which lowers the flag at the first tick that reads its index risen.
+     * The grace's close at thirty-four then finds nothing stalled, and the stream plays on. A flag left standing would replace the delivering capture's tab
+     * again there, and that second failed round would end the stream as a stuck tab.
+     */
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const endings: { at: number; ending: StreamEndKind }[] = [];
+    const attempts: number[] = [];
+
+    let resumed = false;
+    let cut = 0;
+    let readsAfterWarning = 0;
+
+    const captureSession = makeCaptureSessionDouble({ clock, segmentIndex: (): number => (((clock.now() < 4000) || resumed) ? ++cut : cut) });
+    const warned = (): boolean => lines.some((line) => line.startsWith("No new segments produced"));
+
+    registerStream(makeRegistryEntry({ id: 9990, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+    t.after(() => { unregisterStream(9990); });
+
+    // The mark stands from ten seconds through the staleness check's own reads of it on the warning's tick, and clears at the recovery action's read.
+    const deps: MonitorDeps = {
+
+      clock,
+      getCaptureImpairment: (): Nullable<CaptureImpairment> => {
+
+        if(clock.now() < 10000) {
+
+          return null;
+        }
+
+        if(!warned()) {
+
+          return IMPAIRED;
+        }
+
+        readsAfterWarning++;
+
+        return (readsAfterWarning <= 2) ? IMPAIRED : null;
+      },
+      syncWindowVisibility: async (): Promise<void> => undefined
+    };
+
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered", reloadedReadyState: 4 });
+    const handle = startMonitor(fake.page, "stalled-flag-9990", 9990, clock, { deps,
+      onSourceFailed: (ending): void => { endings.push({ at: clock.now(), ending }); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        attempts.push(clock.now());
+        resumed = true;
+
+        return null;
+      },
+      settings: makeStreamSettings({ monitorInterval: 2000 }) });
+
+    const timeline = await recordTimeline({ clock, lines, untilMs: 70000 });
+
+    handle.dispose();
+
+    const at = (prefix: string): number[] => timeline.filter(({ line }) => line.startsWith(prefix)).map((entry) => entry.at);
+
+    assert.deepEqual(at("No new segments produced for 20s"), [24000], "precondition: the staleness warning fired at twenty-four seconds");
+    assert.deepEqual(at("Capture pipeline still stalled - escalating to tab replacement."), [24000],
+      "the recovery action took the replacement the cleared mark let it start, once");
+    assert.deepEqual(attempts, [ 24000, 24000 ], "whose attempt and retry failed, and no replacement followed");
+    assert.deepEqual(at("Tab replacement was unsuccessful."), [24000], "the stream continued on its capture");
+    assert.deepEqual(endings, [], "and played on once the capture delivered again");
+  });
+});
+
+describe("monitorPlaybackHealth: a capture whose sound stops arriving", () => {
+
+  // The rows tick every two seconds, and a capture's sound reads as stopped once it has gone six seconds without a frame, whatever the stream's segment duration.
+  const INTERVAL_MS = 2000;
+  const STALL_MS = 6000;
+
+  /**
+   * Runs a monitor over a playing page and a capture whose picture arrives at every tick and whose segment index advances at every read, so only the sound
+   * track's arrivals the row programs can decide anything, and answers what the run replaced and logged.
+   * @param t - The row's test context.
+   * @param options - The run's options.
+   * @param options.audioAt - When the capture's sound last delivered a frame at the given instant, or null for a sound track that has delivered none.
+   * @param options.segmentDuration - The stream's own segment duration, in seconds. Defaults to two.
+   * @param options.totalMs - How long the run lasts.
+   * @param options.videoAt - When the capture's picture last delivered a frame at the given instant, the instant itself when absent.
+   * @returns The instants the tab was replaced at and the rendered log lines.
+   */
+  async function runCapture(t: TestContext, { audioAt, segmentDuration = 2, totalMs, videoAt = (now): number => now }: { audioAt: (now: number) => Nullable<number>;
+    segmentDuration?: number; totalMs: number; videoAt?: (now: number) => number; }): Promise<{ lines: string[]; replacedAt: number[] }> {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const numericStreamId = 9480;
+    const replacedAt: number[] = [];
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: number } => ({ audio: audioAt(clock.now()),
+      video: videoAt(clock.now()) }) });
+
+    registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "audio-stall-" + String(numericStreamId), numericStreamId, clock, {
+
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacedAt.push(clock.now());
+
+        return { context: fake.page, page: fake.page };
+      },
+      settings: makeStreamSettings({ monitorInterval: INTERVAL_MS, segmentDuration })
+    });
+
+    try {
+
+      await advanceSettled({ clock, totalMs });
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+
+    return { lines, replacedAt };
+  }
+
+  test("replaces the tab once the capture's sound has delivered nothing for six seconds while its picture keeps arriving", async (t) => {
+
+    // The sound delivers until four seconds and never again, so the first tick at or past ten seconds reads it six seconds silent and replaces the tab.
+    const { lines, replacedAt } = await runCapture(t, { audioAt: (now) => Math.min(now, 4000), totalMs: 16000 });
+
+    assert.equal(replacedAt.length, 1, "the stopped sound was answered by one replacement");
+    assert.ok((replacedAt[0] ?? 0) >= (4000 + STALL_MS), "no sooner than six seconds after the sound's last frame");
+    assert.ok((replacedAt[0] ?? Infinity) < (4000 + STALL_MS + INTERVAL_MS), "on the first tick past them");
+    assert.ok(lines.some((line) => line.startsWith("This stream's capture has delivered no sound for 6 seconds while its picture kept arriving")),
+      "the warning says how long the sound has been missing");
+  });
+
+  test("reads a stopped sound at six seconds on one-second and ten-second segments alike", async (t) => {
+
+    // The sound delivers until four seconds and never again, and the limit is one span whatever the segment duration, so the first tick at or past ten seconds
+    // replaces the tab on one-second and ten-second segments alike.
+    for(const segmentDuration of [ 1, 10 ]) {
+
+      // Sequential by definition: each segment duration's run owns the stream id and the log mocks until it ends.
+      // eslint-disable-next-line no-await-in-loop
+      const { replacedAt } = await runCapture(t, { audioAt: (now) => Math.min(now, 4000), segmentDuration, totalMs: 16000 });
+
+      assert.equal(replacedAt.length, 1, "the stopped sound on " + String(segmentDuration) + "-second segments was answered by one replacement");
+      assert.ok((replacedAt[0] ?? 0) >= (4000 + STALL_MS), "no sooner than six seconds after the sound's last frame on " + String(segmentDuration) +
+        "-second segments");
+      assert.ok((replacedAt[0] ?? Infinity) < (4000 + STALL_MS + INTERVAL_MS), "and on the first tick past them on " + String(segmentDuration) + "-second segments");
+    }
+  });
+
+  test("replaces the tab when the capture's sound has delivered no frame six seconds after the check first read it", async (t) => {
+
+    const { replacedAt } = await runCapture(t, { audioAt: () => null, totalMs: 16000 });
+
+    assert.equal(replacedAt.length, 1, "a capture that never started its sound is answered too");
+    assert.ok((replacedAt[0] ?? 0) >= STALL_MS, "no sooner than six seconds after the check first read the capture");
+    assert.ok((replacedAt[0] ?? Infinity) < (STALL_MS + (2 * INTERVAL_MS)), "and on the first tick past them");
+  });
+
+  test("leaves a capture whose sound keeps arriving alone, however quiet the sound is", async (t) => {
+
+    // Chrome hands a capture its tab's silence as frames, so a quiet page's sound track reads as arriving.
+    const { lines, replacedAt } = await runCapture(t, { audioAt: (now) => now - 20, totalMs: 30000 });
+
+    assert.equal(replacedAt.length, 0, "nothing was replaced");
+    assert.ok(!lines.some((line) => line.startsWith("This stream's capture has delivered no sound")), "and nothing was warned");
+  });
+
+  test("leaves a capture whose sound stops for less than six seconds and returns", async (t) => {
+
+    // The sound misses from four seconds until ten, so the tick at eight reads it four seconds old, short of the six that read as stopped, and it arrives again
+    // at ten.
+    const { replacedAt } = await runCapture(t, { audioAt: (now) => (((now >= 4000) && (now < 10000)) ? 4000 : now), totalMs: 30000 });
+
+    assert.equal(replacedAt.length, 0, "a short gap that ends is left alone");
+  });
+
+  test("leaves a capture whose picture stopped with its sound to the checks that read the picture", async (t) => {
+
+    // Both tracks stop at four seconds, which is no sound stall: the sound reads as stopped only while the picture keeps arriving.
+    const { lines, replacedAt } = await runCapture(t, { audioAt: (now) => Math.min(now, 4000), totalMs: 16000, videoAt: (now) => Math.min(now, 4000) });
+
+    assert.equal(replacedAt.length, 0, "nothing was replaced for the sound");
+    assert.ok(!lines.some((line) => line.startsWith("This stream's capture has delivered no sound")), "and nothing was warned");
   });
 });
 
@@ -3418,7 +4171,7 @@ describe("monitorPlaybackHealth: a video that never becomes ready to play", () =
     const clock = new TestClock();
     const numericStreamId = 9465;
     const fresh = makeObservedPage({ clock, presence: (): Record<string, unknown> => NOT_READY, reading: (): null => null, recoveryReads: "answered" }).fake;
-    const stream = registerReplaceableStream(numericStreamId, { context: fresh.page, page: fresh.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fresh.page, page: fresh.page });
 
     try {
 
@@ -3457,7 +4210,7 @@ describe("monitorPlaybackHealth: a video that never becomes ready to play", () =
 
       return null;
     } });
-    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fake.page, page: fake.page });
 
     try {
 
@@ -3525,7 +4278,7 @@ describe("monitorPlaybackHealth: a video that never becomes ready to play", () =
     const replacedAt: number[] = [];
     const { fake } = makeObservedPage({ clock, navigations: "loaded", reading: (index) => (((index >= 1) && (index <= 3)) ? null :
       playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
-    const stream = registerReplaceableStream(numericStreamId, { context: fake.page, page: fake.page });
+    const stream = registerReplaceableStream(numericStreamId, clock, { context: fake.page, page: fake.page });
 
     try {
 
@@ -3582,6 +4335,8 @@ describe("monitorPlaybackHealth: a video that never becomes ready to play", () =
         ["Page navigation rate limit reached (0 in 15 minutes) - cannot recover without a video ready to play."], "the episode met the page-reload limit");
       assert.deepEqual(breaks, ["video never became ready"], "and ended the stream naming a video that never became ready");
       assert.deepEqual(navigatedAt(fake), [], "with no navigation made");
+      assert.equal(handle.getMetrics().pageNavigationAttempts, 0, "and no navigation attempt counted");
+      assert.equal(formatRecoveryMetricsSummary(handle.getMetrics()), null, "so the stream's end summary reads no recovery");
     } finally {
 
       CONFIG.playback.maxPageReloads = maxPageReloads;
@@ -3718,18 +4473,16 @@ describe("monitorPlaybackHealth: a recovery begun inside the first minute disqua
 
   test("a recovery begun later in the tick that opened the window", async () => {
 
-    /* A source reload at twelve seconds, before the window opens, leaves the post-recovery check watching for segments, and the registered capture's segmenter
-     * never advances. The reloaded video reads ready at once, so the reload's grace ends at twenty-two seconds, or a fifth of a second later when the fullscreen
-     * check after its play recovery pauses, between ticks either way, and the check's wait starts at twenty-four. The readings carry no intrinsic size until
-     * thirty-six seconds, so the window opens on that tick's reading, and the same tick finds the pipeline stalled and replaces the tab - the one disruption
-     * inside the window. On a clock that has not moved since the window opened, the replacement stamps the opening instant itself, so the observation must
+    /* A source reload at twelve seconds, before the window opens, and the registered capture's segmenter never advances, so the staleness check, timed from
+     * the first tick that read the segmenter at twelve, runs out at thirty-six, past the reload's grace. The readings carry no intrinsic size until thirty-six
+     * seconds, so the window opens on that tick's reading, and the same tick finds the pipeline stalled and replaces the tab - the one disruption inside the
+     * window. On a clock that has not moved since the window opened, the replacement stamps the opening instant itself, so the observation must
      * count a disruption that began at its opening instant, not only one after it.
      */
     const clock = new TestClock();
 
     const numericStreamId = 9419;
-    const segmenter = { getSegmentIndex: (): number => 0, markDiscontinuity: (): void => undefined } as unknown as FMP4SegmenterResult;
-    const captureSession = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), segmenter } as unknown as CaptureSession;
+    const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: null, segmentIndex: (): number => 0 });
     const events: DeliveredSizeEvent[] = [];
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? { ...playing({ size: SIZE_720, time: 1 }), error: true } :
       playing({ size: (index < 2) ? { height: 0, width: 0 } : SIZE_720, time: index + 1 })), recoveryReads: "answered", reloadedReadyState: 4 });
@@ -3988,12 +4741,13 @@ interface ReplaceableStream {
 }
 
 /**
- * Registers a capture stream a row can replace.
+ * Registers a capture stream a row can replace, its sound arriving at every read as a healthy capture's does.
  * @param numericStreamId - The id the monitor and registry agree on.
+ * @param clock - The row's clock, on which the capture's sound arrives.
  * @param fresh - The fresh page and context each replacement swaps onto.
  * @returns The stream's controls.
  */
-function registerReplaceableStream(numericStreamId: number, fresh: TabReplacementResult): ReplaceableStream {
+function registerReplaceableStream(numericStreamId: number, clock: TestClock, fresh: TabReplacementResult): ReplaceableStream {
 
   let discontinuities = 0;
   let ended = false;
@@ -4001,21 +4755,7 @@ function registerReplaceableStream(numericStreamId: number, fresh: TabReplacemen
   let segmentIndex = 0;
 
   const segmenter = { getSegmentIndex: (): number => ++segmentIndex, markDiscontinuity: (): void => { discontinuities++; } } as unknown as FMP4SegmenterResult;
-  const session = {
-
-    attachSegmenter: (): void => undefined,
-    dispose: (): void => undefined,
-    disposed: false,
-    encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-
-    get ended(): boolean {
-
-      return ended;
-    },
-
-    segmenter,
-    [Symbol.dispose]: (): void => undefined
-  } as unknown as CaptureSession;
+  const session = makeCaptureSessionDouble({ clock, ended: (): boolean => ended, segmenter });
 
   registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
 
@@ -4126,7 +4866,7 @@ describe("monitorPlaybackHealth: the reinforcement's warnings", () => {
     const intervalMs = 30000;
     const { fake } = makeSteadyPage(clock, { fills: (): boolean => false });
     const replacement = makeSteadyPage(clock, { fills: (): boolean => false });
-    const stream = registerReplaceableStream(9552, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(9552, clock, { context: replacement.fake.page, page: replacement.fake.page });
 
     try {
 
@@ -4314,7 +5054,7 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
     const lines = captureTabLines(t);
     const { fake } = makeSteadyPage(clock);
     const replacement = makeSteadyPage(clock);
-    const stream = registerReplaceableStream(9604, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(9604, clock, { context: replacement.fake.page, page: replacement.fake.page });
     const intervalMs = 1000;
 
     try {
@@ -4393,7 +5133,7 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
     const lines = captureRenderedLogs(t);
     const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT })) });
     const replacement = makeSteadyPage(clock, { cdpSession: heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT })) });
-    const stream = registerReplaceableStream(9612, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(9612, clock, { context: replacement.fake.page, page: replacement.fake.page });
 
     try {
 
@@ -4586,7 +5326,7 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
     const held = Promise.withResolvers<unknown>();
     const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => held.promise) });
     const replacement = makeSteadyPage(clock);
-    const stream = registerReplaceableStream(9622, { context: replacement.fake.page, page: replacement.fake.page });
+    const stream = registerReplaceableStream(9622, clock, { context: replacement.fake.page, page: replacement.fake.page });
     const intervalMs = 1000;
 
     try {

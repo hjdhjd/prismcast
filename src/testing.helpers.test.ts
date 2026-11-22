@@ -44,6 +44,8 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "makeAfterSetupDeps",
   "makeBox",
   "makeCaptureBrowserDouble",
+  "makeCaptureSessionDouble",
+  "makeCaptureStreamDouble",
   "makeChildProcessDouble",
   "makeDocumentResponse",
   "makeExecFileError",

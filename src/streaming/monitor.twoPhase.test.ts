@@ -19,16 +19,14 @@ import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import type { SourceAttempt, StreamRegistryEntry } from "./registry.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
+import { collectStreamStatuses, flushMicrotasks, makeCaptureSessionDouble, makeFakePage, withDocument } from "../testing.helpers.ts";
 import { getStream, getStreamSegmenter, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { makeNativeIdentity, makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/browserSupervisor.ts";
-import type { CaptureSession } from "./captureSession.ts";
-import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
+import type { CaptureSessionDoubleOptions } from "../testing.helpers.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
-import type { ResolvedEncoder } from "../capture/index.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { StreamStatus } from "./statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -189,31 +187,6 @@ function makeProxyDouble(options: { errored: boolean; lastSegmentTime?: number }
   } as unknown as NativeProxy;
 
   return { healthReads: (): number => healthReads, proxy, stops: (): number => stops };
-}
-
-/**
- * Builds a capture session double for a replacement handler stub to install, standing in for what the real hls.ts handler writes at its swap. Its capture
- * resolved the encoder the row hands it, by default a hardware encoder at the variable mode, which diverges from the pending identity's false, and it has
- * reported no frame rate, as a fresh capture whose measurement has not settled has not.
- * @param encoder - The encoder the double's capture resolved.
- * @returns The session double.
- */
-function makeSwappedSession(encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true })): CaptureSession {
-
-  return {
-
-    attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
-    dispose: (): void => { /* Nothing to tear down. */ },
-    disposed: false,
-    encoder,
-    end: new AbortController().signal,
-    ended: false,
-    fault: (): void => { /* Nothing to fault on a double. */ },
-    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-    segmenter: null,
-    videoRate: null,
-    [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
-  };
 }
 
 /**
@@ -380,7 +353,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
      * holds its replacement, and its warning, until the attach.
      */
     const clock = new TestClock();
-    const session = makeSwappedSession();
+    const session = makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: null });
 
     entry = { ...makeEntry(9308), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
     registerStream(entry);
@@ -414,10 +387,8 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     assert.equal(handle.getMetrics().tabReplacementAttempts, 0, "with no attempt counted");
 
     // The setup attaches its first segmenter, a fresh one at index 0, and the tab still does not answer.
-    const segmenter = { getSegmentIndex: (): number => 0, pipe: (): void => { /* Nothing consumes this double. */ },
-      stop: (): void => { /* Nothing to stop. */ } } as unknown as FMP4SegmenterResult;
-
-    entry.identity = { ...makePendingCaptureIdentity(), captureSession: { ...session, segmenter } };
+    entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ lastSampleArrivals: null,
+      segmentIndex: (): number => 0 }) };
     await driveTimeoutStrike(clock, false);
 
     assert.equal(episodes(), 1, "the first timeout after the attach replaces the tab, once");
@@ -506,7 +477,8 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
      */
     const clock = new TestClock();
 
-    entry = { ...makeEntry(9309), identity: { ...makePendingCaptureIdentity(), captureSession: makeSwappedSession() } };
+    entry = { ...makeEntry(9309), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: null }) } };
     registerStream(entry);
 
     const messages = captureLogs(t);
@@ -771,108 +743,61 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   // The line the circuit breaker's trip emits.
   const BREAKER_LINE = "Recovery failed after";
 
-  /**
-   * Builds a segmenter double that reports one segment and then never advances again, a capture past its first segment whose index has not moved since, which
-   * the staleness trigger reads as stalled once its timeout passes.
-   * @returns The segmenter double.
-   */
-  function makeStalledSegmenter(): FMP4SegmenterResult {
-
-    return {
-
-      getSegmentIndex: (): number => 1,
-      pipe: (): void => { /* Nothing consumes this double. */ },
-      stop: (): void => { /* Nothing to stop. */ }
-    } as unknown as FMP4SegmenterResult;
-  }
+  // The index a stalled capture's segmenter reads throughout: past its first segment and not moved since, which the staleness trigger reads as stalled once its
+  // timeout passes.
+  const stalledIndex = (): number => 1;
 
   /**
-   * Builds a segmenter double that stands at one until the row's first swap and cuts a segment every monitor interval from the first instant after it, so every
-   * capture a swap brings in has delivered a segment by the next tick and keeps delivering through its window.
+   * Builds the index reader of a capture that stands at one until the row's first swap and cuts a segment every monitor interval from the first instant after it,
+   * so every capture a swap brings in has delivered a segment by the next tick and keeps delivering through its window.
    * @param clock - The clock the row's monitor runs on.
    * @param swaps - The instants of the row's swaps, which its handler appends to.
-   * @returns The segmenter double.
+   * @returns The index reader.
    */
-  function makeDeliveringSegmenter(clock: TestClock, swaps: readonly number[]): FMP4SegmenterResult {
+  function makeDeliveringIndex(clock: TestClock, swaps: readonly number[]): () => number {
 
-    return {
+    return (): number => {
 
-      getSegmentIndex: (): number => {
+      const firstSwap = swaps[0];
 
-        const firstSwap = swaps[0];
-
-        return ((firstSwap === undefined) || (clock.now() <= firstSwap)) ? 1 : (2 + Math.floor((clock.now() - firstSwap) / MONITOR_INTERVAL));
-      },
-      pipe: (): void => { /* Nothing consumes this double. */ },
-      stop: (): void => { /* Nothing to stop. */ }
-    } as unknown as FMP4SegmenterResult;
+      return ((firstSwap === undefined) || (clock.now() <= firstSwap)) ? 1 : (2 + Math.floor((clock.now() - firstSwap) / MONITOR_INTERVAL));
+    };
   }
 
   /**
-   * Builds the frozen segmenter a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor read its segment index, so a row
-   * can tell the tick a trigger fired on from the ticks the segment check ran on.
+   * Builds the index reader of the frozen capture a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor read its
+   * segment index, so a row can tell the tick a trigger fired on from the ticks the segment check ran on.
    * @param currentTick - Reads the tick the row is driving.
-   * @param index - The index the segmenter reads throughout. Defaults to one, a capture past its first segment.
-   * @returns The segmenter double and the ticks its segment was read on, in order.
+   * @param index - The index the capture reads throughout. Defaults to one, a capture past its first segment.
+   * @returns The index reader and the ticks it was read on, in order.
    */
-  function makeCheckedSegmenter(currentTick: () => number, index = 1): { checkTicks: () => number[]; segmenter: FMP4SegmenterResult } {
+  function makeCheckedIndex(currentTick: () => number, index = 1): { checkTicks: () => number[]; segmentIndex: () => number } {
 
     const checkTicks: number[] = [];
 
-    const segmenter = {
+    const segmentIndex = (): number => {
 
-      ...makeStalledSegmenter(),
-      getSegmentIndex: (): number => {
+      if(checkTicks.at(-1) !== currentTick()) {
 
-        if(checkTicks.at(-1) !== currentTick()) {
-
-          checkTicks.push(currentTick());
-        }
-
-        return index;
+        checkTicks.push(currentTick());
       }
+
+      return index;
     };
 
-    return { checkTicks: (): number[] => checkTicks, segmenter };
+    return { checkTicks: (): number[] => checkTicks, segmentIndex };
   }
 
   /**
-   * Registers the row's entry carrying a capture session built around the supplied segmenter, which is what the monitor reads every segment fact through.
+   * Registers the row's entry carrying the capture session double the row states, which is what the monitor reads every segment fact, the recording's end
+   * and each track's last arrival through.
    * @param numericStreamId - The id the monitor and registry agree on.
-   * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
-   * @param ended - Whether the session reports that its recording ended under it, or a reader the session asks on every read. Defaults to a recording still
-   *                running.
-   * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
+   * @param session - What the row states of the session: the clock its sound arrives on, its segmenter, its recording's end and its track arrivals.
    */
-  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended: boolean | (() => boolean) = false,
-    lastSampleArrivals?: CaptureSession["lastSampleArrivals"]): void {
+  function registerCapturing(numericStreamId: number, session: CaptureSessionDoubleOptions): void {
 
-    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(segmenter, ended, lastSampleArrivals) } };
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble(session) } };
     registerStream(entry);
-  }
-
-  /**
-   * Builds a capture session double around the supplied segmenter, the shape the monitor reads every segment fact, the recording's end and each track's last
-   * arrival through.
-   * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
-   * @param ended - Whether the session reports that its recording ended under it, or a reader the session asks on every read. Defaults to a recording still
-   *                running.
-   * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
-   * @returns The session double.
-   */
-  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended: boolean | (() => boolean) = false,
-    lastSampleArrivals: CaptureSession["lastSampleArrivals"] = (): { audio: null; video: null } => ({ audio: null, video: null })): CaptureSession {
-
-    return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-
-      get ended(): boolean {
-
-        return (typeof ended === "function") ? ended() : ended;
-      },
-
-      lastSampleArrivals, segmenter, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
   }
 
   test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
@@ -886,7 +811,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
      */
     const clock = new TestClock();
 
-    registerCapturing(9321, makeStalledSegmenter());
+    registerCapturing(9321, { clock, segmentIndex: stalledIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -936,7 +861,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
      */
     const clock = new TestClock();
 
-    registerCapturing(9322, makeStalledSegmenter());
+    registerCapturing(9322, { clock, segmentIndex: stalledIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -982,9 +907,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     let tick = 0;
 
-    const stalled = makeCheckedSegmenter(() => tick);
+    const stalled = makeCheckedIndex(() => tick);
 
-    registerCapturing(9328, stalled.segmenter);
+    registerCapturing(9328, { clock, segmentIndex: stalled.segmentIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -1060,9 +985,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let tick = 0;
     let firedAt = 0;
 
-    const ended = makeCheckedSegmenter(() => tick);
+    const ended = makeCheckedIndex(() => tick);
 
-    registerCapturing(9325, ended.segmenter, true);
+    registerCapturing(9325, { clock, ended: true, segmentIndex: ended.segmentIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -1114,9 +1039,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     let tick = 0;
 
-    const ended = makeCheckedSegmenter(() => tick);
+    const ended = makeCheckedIndex(() => tick);
 
-    registerCapturing(9326, ended.segmenter, true);
+    registerCapturing(9326, { clock, ended: true, segmentIndex: ended.segmentIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -1168,9 +1093,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     let tick = 0;
 
-    const ended = makeCheckedSegmenter(() => tick);
+    const ended = makeCheckedIndex(() => tick);
 
-    registerCapturing(9327, ended.segmenter, true);
+    registerCapturing(9327, { clock, ended: true, segmentIndex: ended.segmentIndex });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
@@ -1248,7 +1173,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     const messages = captureLogs(t);
 
     // The control, run only to learn which tick the trigger fires on. Same double, same deps, same one-tick-at-a-time drive as the rows above.
-    registerCapturing(9323, makeStalledSegmenter());
+    registerCapturing(9323, { clock, segmentIndex: stalledIndex });
 
     const controlEntryId = entry.id;
     const controlPage = makeFakePage({ clock });
@@ -1276,7 +1201,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(terminations(), 1, "the control reached the termination, so the count it recorded is the trigger's own");
 
     // The subject: the same drive stopped one tick short, so the trigger fires on a tick whose health read is still outstanding when the monitor is disposed.
-    registerCapturing(9324, makeStalledSegmenter());
+    registerCapturing(9324, { clock, segmentIndex: stalledIndex });
 
     const fake = makeFakePage({ clock });
 
@@ -1340,7 +1265,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9341, null, true);
+      registerCapturing(9341, { clock, ended: true, segmenter: null });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -1375,7 +1300,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9342, makeStalledSegmenter(), true);
+      registerCapturing(9342, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1411,7 +1336,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9343, makeStalledSegmenter());
+      registerCapturing(9343, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1448,7 +1373,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9351, makeStalledSegmenter());
+      registerCapturing(9351, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1485,7 +1410,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9365, makeStalledSegmenter());
+      registerCapturing(9365, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const collector = collectStreamStatuses(9365, createInitialStreamStatus({ channelName: null, numericStreamId: 9365, serviceName: "two-phase-test",
@@ -1524,7 +1449,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       let tick = 0;
 
-      registerCapturing(9344, makeStalledSegmenter(), true);
+      registerCapturing(9344, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1540,7 +1465,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
           replacements++;
 
           // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
-          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: stalledIndex }) };
 
           return { context: fresh.page, page: fresh.page };
         }
@@ -1633,7 +1558,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9346, makeStalledSegmenter());
+      registerCapturing(9346, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1685,7 +1610,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9349, makeStalledSegmenter(), true);
+      registerCapturing(9349, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -1726,7 +1651,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       const startedAt = clock.now();
       const swaps: number[] = [];
 
-      registerCapturing(9350, makeDeliveringSegmenter(clock, swaps), (): boolean => (handle?.getMetrics().tabReplacementSuccesses ?? 0) === swaps.length);
+      registerCapturing(9350, { clock, ended: (): boolean => (handle?.getMetrics().tabReplacementSuccesses ?? 0) === swaps.length,
+        segmentIndex: makeDeliveringIndex(clock, swaps) });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -1772,7 +1698,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       const clock = new TestClock();
       const before = countMessages(messages, ENDED_LINE);
 
-      registerCapturing(numericStreamId, makeStalledSegmenter(), true);
+      registerCapturing(numericStreamId, { clock, ended: true, segmentIndex: stalledIndex });
 
       const fake = makeAnsweringPage(clock);
       const reasons: string[] = [];
@@ -1940,7 +1866,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9371, makeStalledSegmenter());
+      registerCapturing(9371, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const fake = makeFakePage({ clock });
@@ -1966,7 +1892,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       const clock = new TestClock();
       const metrics = createRecoveryMetrics();
 
-      registerCapturing(9390, makeStalledSegmenter());
+      registerCapturing(9390, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       // The stream plays another page, and this monitor, handed the stream's figures as a held candidate's is, watches the tab held beside it.
@@ -1996,7 +1922,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9372, makeStalledSegmenter(), true);
+      registerCapturing(9372, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const retired = makeFakePage({ clock });
@@ -2010,7 +1936,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
-          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: stalledIndex }) };
 
           return { context: current.page, page: current.page };
         }
@@ -2035,7 +1961,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       // A stopped monitor's stream has been terminated, and its termination owns the page.
       const clock = new TestClock();
 
-      registerCapturing(9373, makeStalledSegmenter());
+      registerCapturing(9373, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const fake = makeFakePage({ clock });
@@ -2061,7 +1987,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9374, null);
+      registerCapturing(9374, { clock, segmenter: null });
       captureLogs(t);
 
       const fake = makeFakePage({ clock });
@@ -2110,7 +2036,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9376, makeStalledSegmenter());
+      registerCapturing(9376, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const debugLines = captureDebugLines(t);
@@ -2155,7 +2081,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9377, makeStalledSegmenter());
+      registerCapturing(9377, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const debugLines = captureDebugLines(t);
@@ -2182,7 +2108,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       // The state read's exit for a read the crash's close rejected reads the crash value beside the error, so a page no crash touched keeps its search for the video.
       const clock = new TestClock();
 
-      registerCapturing(9378, makeStalledSegmenter());
+      registerCapturing(9378, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const debugLines = captureDebugLines(t);
@@ -2207,7 +2133,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9379, makeStalledSegmenter(), true);
+      registerCapturing(9379, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const collector = collectStreamStatuses(9379, createInitialStreamStatus({ channelName: null, numericStreamId: 9379, serviceName: "two-phase-test",
@@ -2256,7 +2182,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9387, makeStalledSegmenter(), true);
+      registerCapturing(9387, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const collector = collectStreamStatuses(9387, createInitialStreamStatus({ channelName: null, numericStreamId: 9387, serviceName: "two-phase-test",
@@ -2305,7 +2231,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9388, makeStalledSegmenter());
+      registerCapturing(9388, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const debugLines = captureDebugLines(t);
@@ -2337,7 +2263,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9389, makeStalledSegmenter());
+      registerCapturing(9389, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const debugLines = captureDebugLines(t);
@@ -2369,7 +2295,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9380, makeStalledSegmenter());
+      registerCapturing(9380, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const debugLines = captureDebugLines(t);
@@ -2419,7 +2345,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9381, makeStalledSegmenter(), true);
+      registerCapturing(9381, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -2436,7 +2362,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
           await gate.promise;
 
           // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
-          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: stalledIndex }) };
 
           return { context: fresh.page, page: fresh.page };
         }
@@ -2466,7 +2392,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9382, makeStalledSegmenter(), true);
+      registerCapturing(9382, { clock, ended: true, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -2508,7 +2434,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       // The swap clears the value with the page it described, so what later happens to the fresh page is named for itself.
       const clock = new TestClock();
 
-      registerCapturing(9383, makeStalledSegmenter());
+      registerCapturing(9383, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -2547,7 +2473,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       // The answer follows the stream onto each page it holds, so the swap arms it on the fresh one.
       const clock = new TestClock();
 
-      registerCapturing(9384, makeStalledSegmenter());
+      registerCapturing(9384, { clock, segmentIndex: stalledIndex });
       captureLogs(t);
 
       const fake = makeFakePage({ clock });
@@ -2581,7 +2507,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        */
       const clock = new TestClock();
 
-      registerCapturing(9385, makeStalledSegmenter());
+      registerCapturing(9385, { clock, segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeFakePage({ clock });
@@ -2623,7 +2549,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       const startedAt = clock.now();
       const swaps: number[] = [];
 
-      registerCapturing(9386, makeDeliveringSegmenter(clock, swaps));
+      registerCapturing(9386, { clock, segmentIndex: makeDeliveringIndex(clock, swaps) });
 
       const messages = captureLogs(t);
       const reasons: string[] = [];
@@ -2684,7 +2610,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       let tick = 0;
 
-      registerCapturing(9347, { ...makeStalledSegmenter(), getSegmentIndex: (): number => tick });
+      registerCapturing(9347, { clock, segmentIndex: (): number => tick });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -2767,9 +2693,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       let tick = 0;
 
-      const frozen = makeCheckedSegmenter(() => tick);
+      const frozen = makeCheckedIndex(() => tick);
 
-      registerCapturing(9348, frozen.segmenter);
+      registerCapturing(9348, { clock, segmentIndex: frozen.segmentIndex });
 
       const messages = captureLogs(t);
 
@@ -2792,9 +2718,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       let tick = 0;
 
-      const frozen = makeCheckedSegmenter(() => tick, 0);
+      const frozen = makeCheckedIndex(() => tick, 0);
 
-      registerCapturing(9396, frozen.segmenter);
+      registerCapturing(9396, { clock, segmentIndex: frozen.segmentIndex });
 
       const messages = captureLogs(t);
 
@@ -2819,9 +2745,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         let tick = 0;
 
-        const frozen = makeCheckedSegmenter(() => tick, 0);
+        const frozen = makeCheckedIndex(() => tick, 0);
 
-        registerCapturing(9397, null);
+        registerCapturing(9397, { clock, segmenter: null });
 
         const messages = captureLogs(t);
 
@@ -2831,7 +2757,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           if(tick === attachTick) {
 
-            entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(frozen.segmenter) };
+            entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: frozen.segmentIndex }) };
           }
         }, ticks: 80 });
 
@@ -2850,7 +2776,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       const clock = new TestClock();
       const ticks = (2 * SEGMENT_STALENESS_TIMEOUT_MS) / MONITOR_INTERVAL;
 
-      registerCapturing(9398, null);
+      registerCapturing(9398, { clock, segmenter: null });
 
       const messages = captureLogs(t);
       const tick = await driveUntilStale({ clock, messages, numericStreamId: 9398, step: (): void => undefined, ticks });
@@ -2891,7 +2817,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       initDebugFilter("streaming:capture");
       t.after(() => { initDebugFilter(""); });
 
-      registerCapturing(9349, makeStalledSegmenter(), false, (): { audio: null; video: number } => ({ audio: null, video: clock.now() - 12000 }));
+      registerCapturing(9349, { lastSampleArrivals: (): { audio: null; video: number } => ({ audio: null, video: clock.now() - 12000 }),
+        segmentIndex: stalledIndex });
 
       const sequence = captureSequence(t);
       const fake = makeAnsweringPage(clock);
@@ -2921,18 +2848,11 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       assert.ok(sequence.indexOf("replacement") > (at + 1), "and the replacement came after the track line");
     });
 
-    test("reads no track arrival while streaming:capture is off, and the stall still reaches the replacement", async (t) => {
+    test("reaches the replacement for a stall while streaming:capture is off", async (t) => {
 
       const clock = new TestClock();
 
-      let reads = 0;
-
-      registerCapturing(9350, makeStalledSegmenter(), false, (): { audio: null; video: null } => {
-
-        reads++;
-
-        return { audio: null, video: null };
-      });
+      registerCapturing(9350, { lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), segmentIndex: stalledIndex });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -2959,7 +2879,6 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       assert.equal(countMessages(messages, "No new segments produced"), 1, "precondition: the staleness warning fired");
       assert.ok(replacements > 0, "the stall reached the replacement");
-      assert.equal(reads, 0, "with the track arrivals never read");
     });
   });
 });
@@ -3111,7 +3030,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const clock = new TestClock();
 
     const relay = makeProxyDouble({ errored: true });
-    const swapped = makeSwappedSession();
+    const swapped = makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: null });
 
     entry = { ...makeEntry(9310), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
       identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
@@ -3153,7 +3072,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const clock = new TestClock();
 
     const relay = makeProxyDouble({ errored: true });
-    const swapped = makeSwappedSession(Object.freeze({ bitrateMode: "constant", hardware: false }));
+    const swapped = makeCaptureSessionDouble({ encoder: Object.freeze({ bitrateMode: "constant", hardware: false }), lastSampleArrivals: null, segmenter: null });
 
     entry = { ...makeEntry(9317), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
       identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
@@ -3468,6 +3387,22 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
     return makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(answer()); } });
   }
 
+  /**
+   * Builds a page double for a page that never shows a video player, answering every read the moment it is issued with what the read's own page function returns
+   * against a document holding no video, so the state read, the presence check and the re-search's validation each answer as they do on such a page.
+   * @param clock - The clock the double stamps its issue times from.
+   * @returns The page double.
+   */
+  function makeNoPlayerPage(clock: TestClock): ReturnType<typeof makeFakePage> {
+
+    return makeFakePage({ clock, onEvaluate: (call): void => {
+
+      const [ pageFunction, ...args ] = call.args as [ (...args: unknown[]) => unknown, ...unknown[] ];
+
+      call.resolve(withDocument("", () => pageFunction(...args)));
+    } });
+  }
+
   test("a native stream whose relay died on a browser that can start no capture ends naming the unavailable fallback", async (t) => {
 
     // The fallback's arm ahead of any replacement. One tick, because the owner's termination is what stops the monitor, and the double terminates nothing.
@@ -3537,7 +3472,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
     registerStream(entry);
 
     const messages = captureLogs(t);
-    const fake = makeAnswering(clock, () => null);
+    const fake = makeNoPlayerPage(clock);
     const reasons: string[] = [];
 
     CONFIG.recovery.circuitBreakerThreshold = 1;
@@ -3571,7 +3506,7 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
     registerStream(entry);
 
     const messages = captureLogs(t);
-    const fake = makeAnswering(clock, () => null);
+    const fake = makeNoPlayerPage(clock);
     const reasons: string[] = [];
 
     CONFIG.playback.maxPageReloads = 0;
@@ -3677,41 +3612,14 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
   /**
    * Registers a capture stream whose segmenter reports one segment from the first tick on and never moves again, and whose recording ends when the row says.
    * @param numericStreamId - The id the monitor and registry agree on.
+   * @param clock - The row's clock, on which the capture's sound arrives.
    * @param ended - Reads whether the recording has ended.
    */
-  function registerRecording(numericStreamId: number, ended: () => boolean): void {
+  function registerRecording(numericStreamId: number, clock: TestClock, ended: () => boolean): void {
 
-    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeRecordingSession((): number => 1, ended) } };
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, ended,
+      segmentIndex: (): number => 1 }) } };
     registerStream(entry);
-  }
-
-  /**
-   * Builds a capture session double over a segment index and a recording's end, which are every capture fact these rows read.
-   * @param index - Reads the segmenter's index.
-   * @param ended - Reads whether the recording has ended.
-   * @returns The session double.
-   */
-  function makeRecordingSession(index: () => number, ended: () => boolean): CaptureSession {
-
-    const segmenter = { getSegmentIndex: index, markDiscontinuity: (): void => undefined, pipe: (): void => undefined,
-      stop: (): void => undefined } as unknown as FMP4SegmenterResult;
-
-    return {
-
-      attachSegmenter: (): void => undefined,
-      dispose: (): void => undefined,
-      disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-
-      get ended(): boolean {
-
-        return ended();
-      },
-
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      segmenter,
-      [Symbol.dispose]: (): void => undefined
-    } as unknown as CaptureSession;
   }
 
   /**
@@ -3733,8 +3641,8 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     const swappedAt = clock.now();
     const startIndex = getStreamSegmenter(stream)?.getSegmentIndex() ?? 0;
 
-    stream.identity = { ...makePendingCaptureIdentity(), captureSession: makeRecordingSession((): number => startIndex +
-      ((clock.now() > swappedAt) ? (1 + Math.floor((clock.now() - swappedAt) / MONITOR_INTERVAL)) : 0), (): boolean => false) };
+    stream.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: (): number => startIndex +
+      ((clock.now() > swappedAt) ? (1 + Math.floor((clock.now() - swappedAt) / MONITOR_INTERVAL)) : 0) }) };
   }
 
   /**
@@ -3804,7 +3712,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     // The index moves on the first tick, at two seconds, and never again, so the staleness trigger's swap lands well past its own timeout.
     const clock = new TestClock();
 
-    registerRecording(9731, () => false);
+    registerRecording(9731, clock, () => false);
 
     const lines = captureRecoveredLines(t);
     const fake = makeFakePage({ clock });
@@ -3826,7 +3734,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9732, () => ended);
+    registerRecording(9732, clock, () => ended);
 
     const lines = captureRecoveredLines(t);
 
@@ -3852,7 +3760,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9733, () => ended);
+    registerRecording(9733, clock, () => ended);
 
     const lines = captureRecoveredLines(t);
     const fake = makeFakePage({ clock });
@@ -3879,7 +3787,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9734, () => ended);
+    registerRecording(9734, clock, () => ended);
 
     const lines = captureRecoveredLines(t);
     const fake = makeAnsweringPage(clock);
@@ -3909,7 +3817,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9735, () => ended);
+    registerRecording(9735, clock, () => ended);
 
     const lines = captureRecoveredLines(t);
     const fake = makeFakePage({ clock });
@@ -3941,7 +3849,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9736, () => ended);
+    registerRecording(9736, clock, () => ended);
 
     const debug: string[] = [];
 
@@ -4078,7 +3986,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
     // Healthy ticks through six seconds, the index last moving at two, and the tab closes ahead of its recording's socket before the tick at eight.
     const clock = new TestClock();
 
-    registerRecording(9739, () => false);
+    registerRecording(9739, clock, () => false);
 
     const lines = captureRecoveredLines(t);
     const fake = makeAnsweringPage(clock);
@@ -4127,7 +4035,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
 
     let ended = false;
 
-    registerRecording(9741, () => ended);
+    registerRecording(9741, clock, () => ended);
 
     const lines = captureRecoveredLines(t);
 
@@ -4174,7 +4082,7 @@ describe("monitorPlaybackHealth: a replacement's time runs from the start of the
      */
     const clock = new TestClock();
 
-    registerRecording(9742, () => false);
+    registerRecording(9742, clock, () => false);
 
     const lines = captureRecoveredLines(t);
 

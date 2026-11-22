@@ -19,14 +19,13 @@ import { CONFIG } from "../config/index.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { DOCUMENT_LOAD_CEILING_MS } from "../browser/navigation.ts";
 import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
-import { PassThrough } from "node:stream";
 import type { PixelSize } from "../types/index.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
 import { isPageWaitError } from "../browser/pageWait.ts";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { settle } from "homebridge-plugin-utils/testing";
@@ -109,16 +108,13 @@ function makeStubPage(): Page {
  */
 const deps: CreatePageWithCaptureDeps = {
 
-  // The acquisition hands back a real PassThrough carrying the two capture controls, so createCaptureSession owns a genuine stream and destroys a real one.
+  // The acquisition hands back the capture stream double, a real PassThrough, so createCaptureSession owns a genuine stream and destroys a real one.
   acquireCaptureStream: async (_page: Page, options: CaptureStreamOptions): Promise<CaptureStream> => {
 
     depsCalls.push("acquireCaptureStream");
     acquiredOptions.push(options);
 
-    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
-      stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-      videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+    return makeCaptureStreamDouble();
   },
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.

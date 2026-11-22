@@ -21,7 +21,6 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { closeBrowser, setGracefulShutdown } from "./browser/index.ts";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./streaming/registry.helpers.ts";
-import type { CaptureSession } from "./streaming/captureSession.ts";
 import type { ExitSequenceDeps } from "./exitSequence.ts";
 import type { FMP4SegmenterResult } from "./streaming/fmp4Segmenter.ts";
 import type { ResumeStreamData } from "./streaming/hlsResume.ts";
@@ -30,6 +29,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { flushHealthStateNow } from "./config/health.ts";
 import { getAllStreams } from "./streaming/registry.ts";
+import { makeCaptureSessionDouble } from "./testing.helpers.ts";
 import { releaseInstanceSlot } from "./instanceSlot.ts";
 import { saveResumeState } from "./streaming/hlsResume.ts";
 import { scheduleRelaunch } from "./service/relaunch.ts";
@@ -254,7 +254,7 @@ StreamRegistryEntry {
   const identity: CaptureStreamIdentity = {
 
     captureCodec: null,
-    captureSession: { encoder: Object.freeze({ bitrateMode: "variable", hardware: false }), segmenter: segmenter ? fake : null } as unknown as CaptureSession,
+    captureSession: makeCaptureSessionDouble({ encoder: Object.freeze({ bitrateMode: "variable", hardware: false }), segmenter: segmenter ? fake : null }),
     hardwareAccelerated: false,
     mode: "capture"
   };

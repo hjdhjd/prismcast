@@ -246,16 +246,12 @@ describe("startPrecaching", () => {
     let browserConnected = true;
     let retryObserved: (string | undefined)[] = [];
 
-    const page = {
+    const { page } = makeFakePage({
 
-      close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
-      evaluateOnNewDocument: async (): Promise<void> => { /* No document to prepare. */ },
-      goto: async (): Promise<never> => {
-
-        throw Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
-      },
-      isClosed: (): boolean => false
-    } as unknown as Page;
+      clock,
+      onEvaluateOnNewDocument: (registration): void => { registration.resolve({ identifier: "script" }); },
+      onGoto: (call): void => { call.reject(Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" })); }
+    });
 
     const stub = {
 

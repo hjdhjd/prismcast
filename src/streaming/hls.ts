@@ -2733,15 +2733,15 @@ interface TuningPhase extends Disposable {
 
 /**
  * A stream's failover while it holds a ready tab of the channel's next source beside the source it plays, whose delivery window was open when the tab became ready:
- * the held candidate's attempt, source and setup, and the freeze check the playing monitor arms for it. Disposing the phase releases the held tab unswitched: the
- * freeze check disarms, the candidate's record drops, so its source stays in the order untried, and its setup's page, capture and monitor are released.
+ * the held candidate's attempt, source and setup, and the hold the playing monitor arms for it. Disposing the phase releases the held tab unswitched: the hold
+ * disarms, the candidate's record drops, so its source stays in the order untried, and its setup's page, capture and monitor are released.
  */
 interface HoldingPhase extends Disposable {
 
   // The held candidate's attempt, which a switch to the held tab makes the attempt the stream plays.
   readonly attempt: TuneAttempt;
 
-  // The playing monitor's freeze check, armed for the held tab.
+  // The playing monitor's hold, armed for the held tab, which a frozen picture or a stopped sound answers.
   readonly hold: Disposable;
 
   readonly kind: "holding";
@@ -3862,8 +3862,8 @@ function closeEndedWalkAttempt({ attempt, displayName, end, entry, failover, sou
  * ending switches at once under that ending's phrase. With none held, the source's playing monitor having no delivery window open says the source's own capture
  * and its replacement have brought no video back, so the candidate came first and the stream switches under the race's phrase, its switch aborting a replacement
  * still in flight. A source capturing a static page switches alike whatever its window reads, because its ticks never read a window to its close. Otherwise the
- * source's video came first and the candidate is held beside the stream, its setup owned by the failover state and the playing monitor's freeze check armed for
- * it, until the window holds and the source recovers, the source gives up, its window freezes, or the stream ends.
+ * source's video came first and the candidate is held beside the stream, its setup owned by the failover state and the playing monitor's hold armed for it, until
+ * the window holds and the source recovers, the source gives up, its window freezes or its capture's sound stops, or the stream ends.
  * @param options - The race's options.
  * @param options.attempt - The candidate's attempt.
  * @param options.candidate - The candidate's source.
@@ -3886,7 +3886,8 @@ function raceCandidate({ attempt, candidate, failover, owner, phase, setup, stre
     return;
   }
 
-  // The freeze answer reads the phase as it stands when it fires, the hold it was armed for, since every path that ends the hold disarms it first.
+  // The hold's answer to a frozen picture or a stopped sound reads the phase as it stands when it fires, the hold it was armed for, since every path that ends
+  // the hold disarms it first.
   const hold = monitor.holdReadyTab((): void => {
 
     if(failover.phase.kind === "holding") {
@@ -3904,12 +3905,13 @@ function raceCandidate({ attempt, candidate, failover, owner, phase, setup, stre
 }
 
 /**
- * Takes a stream to the ready tab its failover holds, at the playing source's fixable ending or at the hold's freeze, the race the held tab won, re-reading the
- * stream's terms in the switch frame as a candidate's return reads them. A term failing there releases the tab, and a stream holding an ending then ends under it
- * while one holding none plays on. A held tab whose capture ended is released and settles as a tune that did not start playing, and the walk resumes at the next
- * candidate of the order, holding the ending when one came. Otherwise the stream switches to the held tab under the ending's phrase, or the race's at a freeze.
+ * Takes a stream to the ready tab its failover holds, at the playing source's fixable ending or at the hold's answer to a frozen picture or a stopped sound, the
+ * race the held tab won, re-reading the stream's terms in the switch frame as a candidate's return reads them. A term failing there releases the tab, and a stream
+ * holding an ending then ends under it while one holding none plays on. A held tab whose capture ended is released and settles as a tune that did not start
+ * playing, and the walk resumes at the next candidate of the order, holding the ending when one came. Otherwise the stream switches to the held tab under the
+ * ending's phrase, or the race's at the hold's answer.
  * @param options - The take's options.
- * @param options.ending - The ending the playing source gave up on, or null at the hold's freeze.
+ * @param options.ending - The ending the playing source gave up on, or null at the hold's answer.
  * @param options.failover - The stream's failover state.
  * @param options.held - The failover's holding phase.
  * @param options.owner - The stream's owner.
@@ -3920,7 +3922,7 @@ function takeHeldTab({ ending, failover, held, owner, stream }: { readonly endin
 
   const now = owner.deps.clock.now();
 
-  // The playing monitor's freeze check is done with the held tab whichever way the take goes.
+  // The playing monitor's hold is done with the held tab whichever way the take goes.
   held.hold[Symbol.dispose]();
 
   if(readFailoverStop(owner, now)) {
@@ -4119,7 +4121,7 @@ function emitSwitchedStatus(stream: StreamRegistryEntry, setup: StreamSetupResul
 }
 
 // The phrase that follows the label of a source the stream moves off when a tab of the channel's next source brought video first while the source's tab
-// replacement ran, a held tab whose source froze among them: the source gave nothing up of its own, so no ending names how it stopped playing.
+// replacement ran, a held tab whose source froze or lost its sound among them: the source gave nothing up of its own, so no ending names how it stopped playing.
 const RACE_WON_PHRASE = "stayed stuck after a tab replacement";
 
 /**

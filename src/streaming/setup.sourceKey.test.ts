@@ -9,12 +9,11 @@
  * network answers on the link from the tune's load until its initialization settles, a confirmed answer holding the link wall back.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup suites use: a stub browser hands back a page that navigates without complaint,
- * and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The tune reaches the real selectChannel, where the Fox provider's
- * category resolver and its guide walk are the members a row substitutes: the resolver answers with a call sign, which fires the write, and the walk fails, which
- * ends the tune there. The link row substitutes the tile strategy's walk the same way, and its page answers the classification's reads.
+ * and the capture acquisition returns the capture stream double, so no Chrome and no CDP are involved. The tune reaches the real selectChannel, where the Fox
+ * provider's category resolver and its guide walk are the members a row substitutes: the resolver answers with a call sign, which fires the write, and the walk
+ * fails, which ends the tune there. The link row substitutes the tile strategy's walk the same way, and its page answers the classification's reads.
  */
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
-import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { CreatePageWithCaptureDeps, StreamSetupOptions } from "./setup.ts";
 import { PREDEFINED_SUFFIX, getResolvedChannel } from "../config/services.ts";
 import type { PixelSize, ResolvedChannel } from "../types/index.ts";
@@ -23,11 +22,11 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushHealthStateNow, getSignInState, loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { initializeUserProfiles, mutateProfiles } from "../config/userProfiles.ts";
-import { makeFakePage, makePageResponse } from "../testing.helpers.ts";
+import { makeCaptureStreamDouble, makeFakePage, makePageResponse } from "../testing.helpers.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureStream } from "../capture/index.ts";
 import { LOG } from "../utils/index.ts";
-import { Readable } from "node:stream";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -91,10 +90,7 @@ function makeDeps(url: string, evaluate?: StubEvaluate): CreatePageWithCaptureDe
 
   return {
 
-    acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+    acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
     awaitCaptureVerdict: async (): Promise<null> => null,
     emulateCaptureSurface: async (): Promise<PixelSize> => SURFACE,
     getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage(url, evaluate) } as unknown as Browser),

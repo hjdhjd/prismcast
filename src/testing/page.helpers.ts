@@ -322,9 +322,10 @@ export function isDocumentReadinessRead(pageFunction: unknown): boolean {
 
 /**
  * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM and on network idle,
- * reading the page's performance metrics, clicking with the mouse, sending text through the keyboard, registering scripts to run on every new document, opening
- * a CDP session, closing the page, and registering and removing event listeners, which the test fires through emit. A row stands in for a navigation committing
- * and for each frame's document reaching DOMContentLoaded and load through commitNavigation and reportLifecycle, with child frames that report on their own.
+ * reading the page's performance metrics and its viewport, clicking with the mouse, sending text through the keyboard, registering scripts to run on every new
+ * document, opening a CDP session, closing the page, and registering and removing event listeners, which the test fires through emit. A row stands in for a
+ * navigation committing and for each frame's document reaching DOMContentLoaded and load through commitNavigation and reportLifecycle, with child frames that
+ * report on their own.
  * The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and nothing else, so a
  * structural conformance to Puppeteer's full Page interface would be noise rather than safety.
  * @param options - Handlers and initial values for the double's members.
@@ -512,6 +513,10 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       return promise;
     },
     url: (): string => currentUrl,
+
+    // PrismCast launches Chrome with no launch-wide viewport, so a page no emulation has declared a surface on reports none, and the capture surface's
+    // re-affirm leaves such a page alone.
+    viewport: (): null => null,
     waitForFrame: (...args: unknown[]): Promise<unknown> => {
 
       const { call, promise } = openCall<unknown>(clock, ...args);

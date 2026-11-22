@@ -40,12 +40,12 @@ import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from
 import { setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
 import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, updateVideoPlaylist } from "../../../src/streaming/hlsSegments.ts";
 import { CONFIG } from "../../../src/config/index.ts";
-import type { CaptureSession } from "../../../src/streaming/captureSession.ts";
 import type { MonitorHandle } from "../../../src/streaming/recovery.ts";
 import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { createRecoveryMetrics } from "../../../src/streaming/recovery.ts";
+import { makeCaptureSessionDouble } from "../../../src/testing.helpers.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
@@ -605,10 +605,11 @@ describe("cleanupIdleStreams idle reclamation", () => {
 
     registerAll(ctx, [pending]);
 
-    // What setup produced. The teardown reads the session's segmenter and the monitor's metrics and disposes each, so the doubles answer those calls alone.
+    // What setup produced. The teardown reads the session's segmenter and the monitor's metrics and disposes each, so the monitor double answers those calls
+    // alone, and the session double has no segmenter.
     const monitor: MonitorHandle = { deliveryWindowOpen: (): boolean => false, dispose: (): void => undefined, getMetrics: createRecoveryMetrics,
       holdReadyTab: (): Disposable => ({ [Symbol.dispose]: (): void => undefined }), [Symbol.dispose]: (): void => undefined };
-    const captureSession = { dispose: (): void => undefined, segmenter: null } as unknown as CaptureSession;
+    const captureSession = makeCaptureSessionDouble({ segmenter: null });
     const completedAt = Date.now();
 
     fillPendingEntry({ now: completedAt, setup: { captureSession, monitor, page: ESTABLISHED_PAGE, probeIdentity: { key: "setup-filled", stamp: "" },

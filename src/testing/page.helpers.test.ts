@@ -9,6 +9,7 @@ import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePa
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
+import { reaffirmCaptureSurface } from "../browser/index.ts";
 import { waitForPage } from "../browser/pageWait.ts";
 
 describe("makeFakePage", () => {
@@ -476,6 +477,14 @@ describe("makeFakePage", () => {
     assert.equal(popup.page.isClosed(), true, "the window reads closed after its close");
     assert.deepEqual(tab.closes, [], "closing the window leaves the tab open");
     assert.equal(tab.page.isClosed(), false, "the tab still reads open");
+  });
+
+  test("reports no viewport, as a page no emulation has declared a surface on, so the capture surface's re-affirm leaves it alone", async () => {
+
+    const fake = makeFakePage();
+
+    assert.equal(fake.page.viewport(), null, "the double reports no viewport");
+    await assert.doesNotReject(reaffirmCaptureSurface(fake.page), "and the re-affirm returns at once, asking the page for nothing more");
   });
 
   test("builds a document response whose ok() follows the HTTP success range", async () => {

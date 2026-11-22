@@ -3,14 +3,14 @@
  * tune.helpers.ts: The doubles a tune suite composes over initializeStream's port: the collaborators a tune reaches after its setup returns, and the result a
  * played attempt's setup answers with.
  */
-import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { StreamSetupOptions, StreamSetupResult } from "../streaming/setup.ts";
+import type { CaptureStreamDouble } from "./capture.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { InitializeStreamDeps } from "../streaming/hls.ts";
 import type { Page } from "puppeteer-core";
-import { PassThrough } from "node:stream";
 import { createCaptureSession } from "../streaming/captureSession.ts";
 import { createRecoveryMetrics } from "../streaming/recovery.ts";
+import { makeCaptureStreamDouble } from "./capture.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { unregisterAbortController } from "../utils/index.ts";
 import { unregisterStream } from "../streaming/registry.ts";
@@ -44,6 +44,23 @@ export function makeAfterSetupDeps(clock: Clock): Pick<InitializeStreamDeps, "at
 }
 
 /**
+ * What a row reads of a played attempt's result: the counter its cleanup counts on, and the clock its capture stream's sound arrives on or that stream itself, the
+ * type refusing a row that states the clock beside the stream.
+ */
+type PlayedSetupReads = {
+
+  readonly cleanups?: { count: number };
+} & ({
+
+  readonly clock?: Clock;
+  readonly stream?: never;
+} | {
+
+  readonly clock?: never;
+  readonly stream: CaptureStreamDouble;
+});
+
+/**
  * Builds the result a played attempt's setup answers with, a real capture session over a stream double, and the unwinding the result owes. The result reads the
  * attempt's own options back. Its page closes and reads closed once it has, and its monitor answers fresh recovery metrics beside its dispose, a delivery window
  * that is never open and a hold that arms nothing, so a stream the attempt played ends through terminateStream as a real one does and a candidate beside it
@@ -52,16 +69,17 @@ export function makeAfterSetupDeps(clock: Clock): Pick<InitializeStreamDeps, "at
  * @param options - What the attempt's setup was handed.
  * @param reads - What a row reads of the result, when it reads anything.
  * @param reads.cleanups - Counts each call of the result's cleanup, the setup's own release.
- * @param reads.stream - The capture stream the session wraps, given the encoder and the clocks a session reads. Defaults to a fresh one.
+ * @param reads.clock - The clock the default capture stream's sound arrives on, at every read as a healthy capture's does, with no picture frame read.
+ *                      Defaults to the system clock a real capture stamps its arrivals on, and a row whose own monitor reads the session on a test clock names
+ *                      that clock.
+ * @param reads.stream - The capture stream double the session wraps, for a row that writes to it, fails it or reads it. Defaults to a healthy capture's on the
+ *                       clock.
  * @returns The result and its unwinding.
  */
-export function makePlayedSetupResult(options: StreamSetupOptions, { cleanups, stream = new PassThrough() }: { readonly cleanups?: { count: number };
-  readonly stream?: PassThrough; } = {}): { readonly result: StreamSetupResult; readonly unwind: () => void } {
+export function makePlayedSetupResult(options: StreamSetupOptions, { cleanups, clock, stream = makeCaptureStreamDouble({ clock }) }: PlayedSetupReads = {}): {
+  readonly result: StreamSetupResult; readonly unwind: () => void; } {
 
-  const rawCaptureStream = Object.assign(stream, { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-    startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise,
-    videoClock: Promise.withResolvers<VideoClock>().promise }) as unknown as CaptureStream;
-  const captureSession = createCaptureSession({ rawCaptureStream });
+  const captureSession = createCaptureSession({ rawCaptureStream: stream });
   const dispose = (): void => { /* No monitor runs. */ };
 
   let closed = false;

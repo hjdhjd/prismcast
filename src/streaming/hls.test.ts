@@ -20,7 +20,7 @@ import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, desc
   handleHLSPlaylist, handleHLSSegment, handlePlayStream, handleSetupFailure, hasStreamCapacity, readFallbackOff, readTuneRequest, sendSetupFailure,
   sendValidationError, validateChannel } from "./hls.ts";
 import { buildServiceGroups, getResolvedChannel, setChannelSources, setServiceOrder } from "../config/services.ts";
-import { capturingLog, makeBox } from "../testing.helpers.ts";
+import { capturingLog, makeBox, makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
@@ -31,7 +31,7 @@ import { makeRegistryEntry, makeSourceAttempt } from "./registry.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { recordSourceFailure, resetSourceDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureStream } from "../browser/index.ts";
+import type { CaptureStreamDouble } from "../testing.helpers.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import { PassThrough } from "node:stream";
@@ -40,7 +40,6 @@ import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamSetupResult } from "./setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
@@ -1184,19 +1183,15 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
    */
 
   /**
-   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its resolved encoder, its completion, its start skew
-   * and its video clock.
+   * Builds a capture stream double whose recording completes only on the row's word.
    * @returns The stream and a handle that completes its recording, the way the recording's socket closing would.
    */
-  function makeRecording(): { complete: () => void; stream: CaptureStream } {
+  function makeRecording(): { complete: () => void; stream: CaptureStreamDouble } {
 
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const stopped = Promise.withResolvers<void>();
-    const stream = Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise,
-      videoClock: Promise.withResolvers<VideoClock>().promise }) as unknown as CaptureStream;
 
-    return { complete: (): void => { stopped.resolve(); }, stream };
+    return { complete: (): void => { stopped.resolve(); }, stream: makeCaptureStreamDouble({ stopped: stopped.promise }) };
   }
 
   /**

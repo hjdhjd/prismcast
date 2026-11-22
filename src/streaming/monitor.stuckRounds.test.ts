@@ -9,8 +9,8 @@
  *   2. A round for a degraded resolution and the native fallback's rounds never count, so a later stuck round after them is the stream's first.
  *
  *   3. The tally clears once a replacement's capture keeps delivering for a whole staleness window, and once a capture keeps delivering for a whole window past
- *      the index the round ended at, so the round after a clearing is a first. The index is the segmenter's as the round ends, so a segment the round's own
- *      attempts cut, or a dead recording's last flush, clears nothing.
+ *      the index the round ended at, so the round after a clearing is a first, each window holding only at a reading that finds the capture's sound arriving.
+ *      The index is the segmenter's as the round ends, so a segment the round's own attempts cut, or a dead recording's last flush, clears nothing.
  *
  *   4. The sustained-healthy stretch that clears the breaker leaves the tally standing: a staleness round longer than that stretch, on a page whose video keeps
  *      playing, is followed by a second that ends the stream.
@@ -21,9 +21,11 @@
  *      nothing, or a segment and then nothing, ends rather than replacing its tab without bound.
  *
  *   6. A stuck round short of the end tells the stream's owner the source struggles, and a window that clears a standing tally tells it the source recovered.
- *      The handle reads a window open from its first delivery until it holds or fails, a replacement's and the stream's own resumed capture's alike. While the
- *      owner holds a ready tab, a window whose latest segment stands past the freeze bound, counted in the stream's own segment durations, answers the source's
- *      freeze once, and the staleness check reads its timeout only outside a hold. A monitor whose entry holds another page reports and recovers nothing.
+ *      The handle reads a window open from its first delivery until it holds or fails, a replacement's and the stream's own resumed capture's alike, and a
+ *      capture that delivers its picture with no sound keeps its window open at any monitor interval. While the owner holds a ready tab, a window whose latest
+ *      segment stands past the freeze bound, counted in the stream's own segment durations, answers the hold once, as does a capture whose sound has stopped for
+ *      the sound limit while its picture keeps arriving, in place of a replacement, and the staleness check reads its timeout only outside a hold. A monitor
+ *      whose entry holds another page reports and recovers nothing.
  *
  *   7. A limit the replacement handler learned and threw ends its round with no retry: a stuck or native fallback round gives up on the source with the limit's
  *      ending, and a resolution round fails as an exhausted round does, its stream playing on. The close-first own-slot answer keeps the round's retry.
@@ -34,12 +36,11 @@ import type { MonitorCallbacks, MonitorDeps, MonitorStreamInfo } from "./monitor
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
+import { collectStreamStatuses, flushMicrotasks, makeCaptureSessionDouble, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
-import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import { LOG } from "../utils/index.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
@@ -70,6 +71,14 @@ const RESOLUTION_NO_CLIMB_PERIOD = 300000;
 
 // How many of a stream's own segment durations a held tab's freeze check lets a window's latest segment stand, a copy of the monitor's constant.
 const HELD_TAB_FREEZE_SEGMENTS = 3;
+
+// How long a capture's sound may go without a frame before the monitor reads it as stopped, a copy of the monitor's constant.
+const AUDIO_STALL_MS = 6000;
+
+// The warnings a stopped sound writes: the one that hands the stream to a held tab, and the one that replaces the tab with no tab held.
+const SOUND_HOLD_LINE = "This stream's capture has delivered no sound for %s while its picture kept arriving, so the stream is being handed to the ready tab of " +
+  "the channel's next source.";
+const SOUND_REPLACEMENT_LINE = "This stream's capture has delivered no sound for %s while its picture kept arriving, so its tab is being replaced with a fresh capture.";
 
 // The lines the rule writes: the warning a failed round that leaves the stream continuing writes, and the error the round that ends the stream writes.
 const CONTINUES_LINE = "Tab replacement was unsuccessful. The stream continues on its existing capture.";
@@ -217,32 +226,6 @@ function makeAnsweringPage(clock: TestClock): ReturnType<typeof makeFakePage> {
   let playhead = 0;
 
   return makeFakePage({ clock, onEvaluate: (call): void => call.resolve({ ...videoState(++playhead), networkState: 1 }) });
-}
-
-/**
- * Builds a segmenter double whose segment index the row sets, which is every segment fact the monitor reads.
- * @param index - Reads the index the row holds.
- * @returns The segmenter double.
- */
-function makeSegmenter(index: () => number): FMP4SegmenterResult {
-
-  return { getSegmentIndex: index, pipe: (): void => undefined, stop: (): void => undefined } as unknown as FMP4SegmenterResult;
-}
-
-/**
- * Builds a capture session double around a segmenter, the shape the monitor reads the segment index and the recording's end through.
- * @param segmenter - The segmenter double the session exposes.
- * @param ended - Reads whether the recording ended under the session, which the row sets. Defaults to a recording still running.
- * @returns The session double.
- */
-function makeCapturingSession(segmenter: FMP4SegmenterResult, ended: () => boolean = (): boolean => false): CaptureSession {
-
-  return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-    get ended(): boolean {
-
-      return ended();
-    }, lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), segmenter, [Symbol.dispose]: (): void => undefined
-  } as unknown as CaptureSession;
 }
 
 // The registry entry and monitor handle each row builds.
@@ -457,7 +440,8 @@ describe("monitorPlaybackHealth: what clears the stuck-round tally", () => {
     // The index stands at one until the row starts the fresh capture's delivery, which cuts a segment every tick from then on.
     const index = (): number => ((deliveringFrom === null) ? 1 : (2 + Math.floor((clock.now() - deliveringFrom) / MONITOR_INTERVAL)));
 
-    register({ ...makeRegistryEntry({ id: 9604 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(index)) } });
+    register({ ...makeRegistryEntry({ id: 9604 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: index }) } });
 
     const messages = captureLogs(t);
 
@@ -518,7 +502,8 @@ describe("monitorPlaybackHealth: what clears the stuck-round tally", () => {
 
     let index = 1;
 
-    register({ ...makeRegistryEntry({ id: 9605 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+    register({ ...makeRegistryEntry({ id: 9605 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
 
     const messages = captureLogs(t);
 
@@ -579,7 +564,8 @@ describe("monitorPlaybackHealth: what clears the stuck-round tally", () => {
 
     let index = 1;
 
-    register({ ...makeRegistryEntry({ id: 9607 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+    register({ ...makeRegistryEntry({ id: 9607 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
 
     const messages = captureLogs(t);
 
@@ -639,7 +625,7 @@ describe("monitorPlaybackHealth: what clears the stuck-round tally", () => {
       let index = 1;
 
       register({ ...makeRegistryEntry({ id: 9608 }), identity: { ...makePendingCaptureIdentity(),
-        captureSession: makeCapturingSession(makeSegmenter(() => index), () => ended) } });
+        captureSession: makeCaptureSessionDouble({ clock, ended: () => ended, segmentIndex: () => index }) } });
 
       const messages = captureLogs(t);
 
@@ -687,7 +673,8 @@ describe("monitorPlaybackHealth: what clears the stuck-round tally", () => {
        */
       const clock = new TestClock();
 
-      register({ ...makeRegistryEntry({ id: 9606 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => 1)) } });
+      register({ ...makeRegistryEntry({ id: 9606 }), identity: { ...makePendingCaptureIdentity(),
+        captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => 1 }) } });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -733,7 +720,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     const index = (): number => 5 + (segmentsPerSwap * swaps.filter((swappedAt) => clock.now() > swappedAt).length);
 
     register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(index)) } });
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: index }) } });
 
     const fake = makeAnsweringPage(clock);
     const reasons: string[] = [];
@@ -809,13 +796,13 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     const cuts = [ 1000, 5000, 9000 ];
     const swaps: number[] = [];
 
-    register({ ...makeRegistryEntry({ id: 9621 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => {
+    register({ ...makeRegistryEntry({ id: 9621 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => {
 
       const swappedAt = swaps[0];
       const since = (swappedAt === undefined) ? -1 : (clock.now() - swappedAt);
 
       return 5 + cuts.filter((cut) => since >= cut).length;
-    })) } });
+    } }) } });
 
     const messages = captureLogs(t);
     const fake = makeAnsweringPage(clock);
@@ -876,7 +863,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     const freshIndex = (): number => 5 + (((cutsFirstAt !== null) && (since() >= cutsFirstAt)) ? 1 : 0) + (dead() ? 1 : 0);
 
     register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(() => 5)) } });
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => 5 }) } });
 
     const messages = captureLogs(t);
     const fake = makeAnsweringPage(clock);
@@ -893,7 +880,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
         }
 
         swappedAt = clock.now();
-        entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(freshIndex), dead) };
+        entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, ended: dead, segmentIndex: freshIndex }) };
 
         return { context: fake.page, page: fake.page };
       }
@@ -1006,7 +993,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
       let index = 5;
 
       register({ ...makeRegistryEntry({ id: 9614 }), identity: { ...makePendingCaptureIdentity(),
-        captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+        captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
@@ -1084,7 +1071,8 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     let paused = false;
     let playhead = 0;
 
-    register({ ...makeRegistryEntry({ id: 9617 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+    register({ ...makeRegistryEntry({ id: 9617 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock, onEvaluate: (call): void => call.resolve(paused ? { ...videoState(playhead), networkState: 1, paused: true, readyState: 4 } :
@@ -1185,7 +1173,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     const captureIndex = (): number => (((swappedAt === null) || (clock.now() <= swappedAt)) ? 1 : index(readsAt.length));
 
     register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(captureIndex)) } });
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: captureIndex }) } });
 
     const messages = captureLogs(t);
     const stuck = makeFakePage({ clock });
@@ -1306,7 +1294,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
         swaps++;
 
         // Stands in for the real handler's splice: the entry takes a fresh capture that delivers nothing.
-        entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) };
+        entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) };
 
         return { context: fake.page, page: fake.page };
       }
@@ -1346,7 +1334,7 @@ describe("monitorPlaybackHealth: a replacement whose capture delivers no segment
     });
 });
 
-describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery window and the held tab's freeze check", () => {
+describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery window and the ready tab's hold", () => {
 
   /**
    * Builds the owner hand-offs a row's monitor is started with, each recording what it was told: an ending by its reason, "struggling" and "recovered".
@@ -1368,21 +1356,22 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
    * that fails every attempt, and drives the frozen index to its first staleness round, which fails on the page still open and leaves the tally standing at one.
    * @param options - The drive.
    * @param options.clock - The row's clock.
+   * @param options.lastSampleArrivals - What the capture answers for each track's last arrival. Defaults to the session double's own default.
    * @param options.numericStreamId - The id the monitor and registry agree on.
    * @param options.page - The page double the monitor watches. Defaults to one that answers every read at once.
    * @param options.segmentDuration - The stream's own segment duration, in seconds. Defaults to the settings default.
    * @param options.t - The row's test context, whose mocks capture the lines.
    * @returns What the monitor told the owner, a step of the capture's index, the captured lines, the monitor, and how many replacement attempts the handler took.
    */
-  async function startStruggling({ clock, numericStreamId, page, segmentDuration, t }: { clock: TestClock; numericStreamId: number;
-    page?: ReturnType<typeof makeFakePage>; segmentDuration?: number; t: TestContext; }): Promise<{ calls: string[]; deliver: () => void; messages: string[];
-    monitor: MonitorHandle; replacements: () => number; }> {
+  async function startStruggling({ clock, lastSampleArrivals, numericStreamId, page, segmentDuration, t }: { clock: TestClock;
+    lastSampleArrivals?: CaptureSession["lastSampleArrivals"]; numericStreamId: number; page?: ReturnType<typeof makeFakePage>; segmentDuration?: number;
+    t: TestContext; }): Promise<{ calls: string[]; deliver: () => void; messages: string[]; monitor: MonitorHandle; replacements: () => number }> {
 
     let index = 1;
     let replacements = 0;
 
     register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+      captureSession: makeCaptureSessionDouble({ clock, lastSampleArrivals, segmentIndex: () => index }) } });
 
     const messages = captureLogs(t);
     const fake = page ?? makeAnsweringPage(clock);
@@ -1451,7 +1440,8 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
 
     let index = 1;
 
-    register({ ...makeRegistryEntry({ id: 9631 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+    register({ ...makeRegistryEntry({ id: 9631 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
 
     const messages = captureLogs(t);
     const fake = makeAnsweringPage(clock);
@@ -1515,7 +1505,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
 
     // The capture cuts one segment just past each swap and freezes.
     register({ ...makeRegistryEntry({ id: 9632 }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(() => 5 + swaps.filter((swappedAt) => clock.now() > swappedAt).length)) } });
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => 5 + swaps.filter((swappedAt) => clock.now() > swappedAt).length }) } });
 
     const messages = captureLogs(t);
     const fake = makeAnsweringPage(clock);
@@ -1577,6 +1567,137 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     assert.equal(monitor.deliveryWindowOpen(), false, "and reads closed");
     assert.deepEqual(freezes, [], "the hold's freeze answer never called, the capture delivering throughout");
   });
+
+  /**
+   * Starts a monitor on a capture frozen at index one whose sound arrives, and drives its staleness round, whose attempts fail and leave a stuck round standing,
+   * and the round after it, whose first attempt swaps in a fresh capture. The fresh capture cuts a segment on each tick the row delivers one, and its sound
+   * arrives only once the row turns it on. It reads no picture frame, so the audio stall check leaves it alone and the delivery window alone reads its sound.
+   * @param options - The drive.
+   * @param options.clock - The row's clock.
+   * @param options.numericStreamId - The id the monitor and registry agree on.
+   * @param options.t - The row's test context, whose mocks capture the lines.
+   * @returns What the monitor told the owner, a step of the fresh capture's index, the captured lines, the monitor, and the switch that turns its sound on.
+   */
+  async function startSoundlessSwap({ clock, numericStreamId, t }: { clock: TestClock; numericStreamId: number; t: TestContext }): Promise<{ calls: string[];
+    deliver: () => void; messages: string[]; monitor: MonitorHandle; soundOn: () => void; }> {
+
+    let index = 1;
+    let sound = false;
+
+    register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
+
+    const messages = captureLogs(t);
+    const fake = makeAnsweringPage(clock);
+    const calls: string[] = [];
+
+    let answers: Nullable<TabReplacementResult>[] = [ null, null, { context: fake.page, page: fake.page } ];
+
+    const monitor = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), URL, "stuck-rounds-" + String(numericStreamId), streamInfo(numericStreamId, clock), {
+
+      ...recordingOwner(calls),
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        const [ answer = null, ...rest ] = answers;
+
+        answers = rest;
+
+        // Stands in for the real handler's splice: the entry takes the fresh capture, whose own sound the monitor reads from here on.
+        if(answer !== null) {
+
+          entry.identity = { ...makePendingCaptureIdentity(),
+            captureSession: makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: null } => ({ audio: sound ? clock.now() : null,
+              video: null }), segmentIndex: () => index }) };
+        }
+
+        return answer;
+      }
+    }, makeDeps(clock));
+
+    handle = monitor;
+
+    await advance(clock, SEGMENT_STALENESS_TIMEOUT_MS + (MONITOR_INTERVAL * 2));
+
+    assert.deepEqual(calls, ["struggling"], "precondition: the frozen index's round failed on the page still open, a stuck round short of the end");
+
+    await tickUntil(clock, () => answers.length === 0, SEGMENT_STALENESS_TIMEOUT_MS * 2);
+
+    assert.equal(answers.length, 0, "precondition: the next round swapped in the fresh capture");
+
+    return { calls, deliver: (): void => { index++; }, messages, monitor, soundOn: (): void => { sound = true; } };
+  }
+
+  /**
+   * Delivers a segment on each tick from the swap, the fresh capture's sound missing throughout, until a whole staleness timeout past the tick that opened its
+   * window has passed, and reads whether the window read open before every tick of it.
+   * @param clock - The row's clock.
+   * @param monitor - The row's monitor.
+   * @param deliver - Cuts the fresh capture's next segment.
+   * @returns Whether the window read open throughout, and how long past the tick that opened it the delivery ran.
+   */
+  async function deliverWithoutSound(clock: TestClock, monitor: MonitorHandle, deliver: () => void): Promise<{ elapsed: number; openThroughout: boolean }> {
+
+    deliver();
+    await advance(clock, MONITOR_INTERVAL);
+
+    const openedAt = clock.now();
+
+    assert.equal(monitor.deliveryWindowOpen(), true, "precondition: the fresh capture's first segment opened its window");
+
+    // The window as each tick of the delivery found it, and as the last one left it.
+    const readings: boolean[] = [];
+
+    await tickUntil(clock, () => false, SEGMENT_STALENESS_TIMEOUT_MS + (MONITOR_INTERVAL * 2), () => {
+
+      readings.push(monitor.deliveryWindowOpen());
+      deliver();
+    });
+
+    readings.push(monitor.deliveryWindowOpen());
+
+    return { elapsed: clock.now() - openedAt, openThroughout: readings.every(Boolean) };
+  }
+
+  test("a replacement whose capture delivers its picture with no sound keeps its window open past the staleness timeout, confirms no recovery, and the next " +
+    "round counts it undelivered", async (t) => {
+
+    // The capture the swap retired reports its sound arriving throughout, so a window that stays open reads the swapped capture's own missing sound, never the
+    // retired capture's.
+    const clock = new TestClock();
+    const { calls, deliver, messages, monitor } = await startSoundlessSwap({ clock, numericStreamId: 9642, t });
+    const { elapsed, openThroughout } = await deliverWithoutSound(clock, monitor, deliver);
+
+    assert.ok(openThroughout, "the window reads open while the capture delivers its picture with no sound");
+    assert.ok(elapsed > SEGMENT_STALENESS_TIMEOUT_MS, "past a whole staleness timeout from its first delivery, every tick of it finding the index risen");
+    assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "the window writes no recovery line");
+    assert.deepEqual(calls, ["struggling"], "and tells the owner nothing of a recovery");
+
+    // The capture freezes, and tick by tick to the stall's round, which the read stops at.
+    await tickUntil(clock, () => countMessages(messages, UNDELIVERED_LINE) > 0, SEGMENT_STALENESS_TIMEOUT_MS * 2);
+
+    assert.equal(countMessages(messages, UNDELIVERED_LINE), 1, "the next round counts the replacement undelivered");
+    assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "and no recovery was ever read");
+    assert.deepEqual(calls, [ "struggling", STUCK_REASON ], "so that round raises the standing tally to the stream's end, the owner told no recovery");
+  });
+
+  test("a replacement whose capture delivers its picture with no sound holds its window at the first rise past the staleness timeout once its sound arrives",
+    async (t) => {
+
+      const clock = new TestClock();
+      const { calls, deliver, messages, monitor, soundOn } = await startSoundlessSwap({ clock, numericStreamId: 9643, t });
+      const { elapsed, openThroughout } = await deliverWithoutSound(clock, monitor, deliver);
+
+      assert.ok(openThroughout && (elapsed > SEGMENT_STALENESS_TIMEOUT_MS), "precondition: the window stood open past the staleness timeout with no sound");
+      assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "precondition: and confirmed nothing");
+
+      soundOn();
+      deliver();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, RECOVERED_PREFIX), 1, "the first reading with the sound arriving and the index risen holds the window");
+      assert.deepEqual(calls, [ "struggling", "recovered" ], "which tells the owner the source recovered, once");
+      assert.equal(monitor.deliveryWindowOpen(), false, "and the window reads closed");
+    });
 
   test("with a ready tab held, a capture frozen inside its window reads as the source's freeze on the first tick past three of the stream's own segment " +
     "durations from its latest segment, and not before, with no staleness replacement", async (t) => {
@@ -1727,7 +1848,8 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     let playhead = 0;
     let raiseOnRead = false;
 
-    register({ ...makeRegistryEntry({ id: 9639 }), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeSegmenter(() => index)) } });
+    register({ ...makeRegistryEntry({ id: 9639 }), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => index }) } });
     captureLogs(t);
 
     // A page whose state read cuts the capture's next segment when the row asks, so the segment lands after the tick read the replacement's window at its start
@@ -1802,6 +1924,176 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     assert.equal(replacements, swapReplacements, "with no staleness replacement");
   });
 
+  /**
+   * Drives a struggling source's resumed capture, whose picture arrives at every read, to an open window, arms a hold on it, and keeps the capture delivering
+   * with its sound through the recovery grace its failed round armed, and then stops its sound, well inside a staleness timeout from the window's first delivery.
+   * @param options - The drive.
+   * @param options.answer - The hold's answer, handed the monitor.
+   * @param options.clock - The row's clock.
+   * @param options.numericStreamId - The id the monitor and registry agree on.
+   * @param options.t - The row's test context, whose mocks capture the lines.
+   * @returns The struggling source's drive, with the instant of the sound's last frame.
+   */
+  async function startHeldSoundStall({ answer, clock, numericStreamId, t }: { answer: (monitor: MonitorHandle) => void; clock: TestClock; numericStreamId: number;
+    t: TestContext; }): Promise<Awaited<ReturnType<typeof startStruggling>> & { soundStoppedAt: number }> {
+
+    let soundStoppedAt: Nullable<number> = null;
+
+    const struggling = await startStruggling({ clock, lastSampleArrivals: (): { audio: number; video: number } => ({ audio: soundStoppedAt ?? clock.now(),
+      video: clock.now() }), numericStreamId, t });
+    const { deliver, monitor } = struggling;
+
+    deliver();
+    await advance(clock, MONITOR_INTERVAL);
+
+    assert.equal(monitor.deliveryWindowOpen(), true, "precondition: the resumed capture opened its window");
+
+    monitor.holdReadyTab(() => { answer(monitor); });
+
+    await tickUntil(clock, () => false, RECOVERY_GRACE_MS, deliver);
+
+    soundStoppedAt = clock.now();
+
+    return { ...struggling, soundStoppedAt };
+  }
+
+  test("with a ready tab held, a capture whose sound stops while its picture keeps arriving moves the stream to the held tab on the first tick at the sound " +
+    "limit, starting no replacement", async (t) => {
+
+    const clock = new TestClock();
+    const answers: number[] = [];
+
+    // The answer moves the stream off this source, as the owner's switch does, which stops this monitor in the same frame.
+    const { calls, deliver, messages, replacements, soundStoppedAt } = await startHeldSoundStall({ answer: (monitor): void => {
+
+      answers.push(clock.now());
+      monitor.dispose();
+    }, clock, numericStreamId: 9644, t });
+    const roundReplacements = replacements();
+
+    await tickUntil(clock, () => answers.length > 0, AUDIO_STALL_MS * 2, deliver);
+
+    assert.deepEqual(answers, [soundStoppedAt + AUDIO_STALL_MS], "the first tick at the sound limit past the sound's last frame answers the hold");
+    assert.equal(countMessages(messages, SOUND_HOLD_LINE), 1, "under the warning that the stream is moving to the held tab");
+
+    await advance(clock, AUDIO_STALL_MS * 2);
+
+    assert.equal(answers.length, 1, "the hold is answered once");
+    assert.equal(replacements(), roundReplacements, "and no replacement starts, on the answer's tick or after it");
+    assert.equal(countMessages(messages, SOUND_REPLACEMENT_LINE), 0, "nor is one announced");
+    assert.deepEqual(calls, ["struggling"], "and the owner is told nothing else");
+  });
+
+  test("an answered sound stall that leaves the monitor running disarms the hold and replaces the tab on the answer's own tick", async (t) => {
+
+    const clock = new TestClock();
+    const answers: number[] = [];
+    const { calls, deliver, messages, replacements } = await startHeldSoundStall({ answer: (): void => { answers.push(clock.now()); }, clock,
+      numericStreamId: 9645, t });
+    const roundReplacements = replacements();
+
+    await tickUntil(clock, () => answers.length > 0, AUDIO_STALL_MS * 2, deliver);
+
+    assert.equal(answers.length, 1, "precondition: the stopped sound answered the hold");
+    assert.ok(replacements() > roundReplacements, "the stall falls through to a replacement on the answer's own tick");
+    assert.equal(countMessages(messages, SOUND_HOLD_LINE), 1, "after the hold's own warning");
+    assert.equal(countMessages(messages, SOUND_REPLACEMENT_LINE), 1, "under the replacement's own warning");
+
+    await tickUntil(clock, () => calls.length > 1, AUDIO_STALL_MS * 2, deliver);
+
+    assert.equal(answers.length, 1, "the answered hold answers nothing again");
+    assert.deepEqual(calls, [ "struggling", STUCK_REASON ], "whose failed round is the second stuck round, which ends the stream");
+  });
+
+  // The monitor interval the long-interval rows tick at, every tick of it past the sound limit and past a staleness timeout from the tick before it.
+  const LONG_INTERVAL_MS = 20000;
+
+  /**
+   * Starts a monitor at the long interval on a capture whose picture arrives at every read and whose sound never does, its index rising every second, with a
+   * handler that swaps in a fresh capture of the same kind at every replacement.
+   * @param options - The drive.
+   * @param options.clock - The row's clock.
+   * @param options.numericStreamId - The id the monitor and registry agree on.
+   * @param options.t - The row's test context, whose mocks capture the lines.
+   * @returns What the monitor told the owner, the captured lines, the monitor, and the instant of each swap.
+   */
+  function startLongIntervalSoundless({ clock, numericStreamId, t }: { clock: TestClock; numericStreamId: number; t: TestContext }): { calls: string[];
+    messages: string[]; monitor: MonitorHandle; swaps: number[]; } {
+
+    const soundless = (): CaptureSession => makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: null; video: number } => ({ audio: null,
+      video: clock.now() }), segmentIndex: () => Math.floor(clock.now() / 1000) });
+
+    register({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(), captureSession: soundless() } });
+
+    const messages = captureLogs(t);
+    const fake = makeAnsweringPage(clock);
+    const calls: string[] = [];
+    const swaps: number[] = [];
+
+    const monitor = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), URL, "stuck-rounds-" + String(numericStreamId),
+      { ...streamInfo(numericStreamId, clock), settings: makeStreamSettings({ monitorInterval: LONG_INTERVAL_MS }) }, {
+
+        ...recordingOwner(calls),
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          swaps.push(clock.now());
+
+          // Stands in for the real handler's splice: the entry takes a fresh capture whose sound is missing as well.
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: soundless() };
+
+          return { context: fake.page, page: fake.page };
+        }
+      }, makeDeps(clock));
+
+    handle = monitor;
+
+    return { calls, messages, monitor, swaps };
+  }
+
+  test("at a twenty-second monitor interval, a source whose sound stays missing ends through the stuck-round tally, no window holding on its picture alone",
+    async (t) => {
+
+      const clock = new TestClock();
+      const { calls, messages, swaps } = startLongIntervalSoundless({ clock, numericStreamId: 9646, t });
+
+      await tickUntil(clock, () => calls.includes(STUCK_REASON), LONG_INTERVAL_MS * 12);
+
+      assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "no window confirmed a recovery on the picture alone");
+      assert.deepEqual(calls, [ "struggling", STUCK_REASON ], "so the stuck-round tally reached the stream's end");
+      assert.equal(countMessages(messages, SOUND_REPLACEMENT_LINE), 3, "through the replacement the stopped sound fired on every second tick");
+      assert.equal(swaps.length, 2, "the first two of which swapped in fresh captures");
+      assert.equal(countMessages(messages, UNDELIVERED_LINE), 2, "each counted undelivered by the replacement after it, its window never holding");
+    });
+
+  test("at a twenty-second monitor interval, a source whose sound stays missing moves to the held tab while one is held, no window holding on its picture " +
+    "alone", async (t) => {
+
+    const clock = new TestClock();
+    const { messages, monitor, swaps } = startLongIntervalSoundless({ clock, numericStreamId: 9647, t });
+    const answers: number[] = [];
+
+    // Tick by tick to the first replacement's window opening, which a hold needs.
+    await tickUntil(clock, () => monitor.deliveryWindowOpen(), LONG_INTERVAL_MS * 6);
+
+    assert.equal(swaps.length, 1, "precondition: the stopped sound's first replacement swapped in a fresh capture, whose first delivery opened its window");
+
+    // The answer moves the stream off this source, as the owner's switch does, which stops this monitor in the same frame.
+    monitor.holdReadyTab(() => {
+
+      answers.push(clock.now());
+      monitor.dispose();
+    });
+
+    const openedAt = clock.now();
+
+    await tickUntil(clock, () => answers.length > 0, LONG_INTERVAL_MS * 4);
+
+    assert.deepEqual(answers, [openedAt + LONG_INTERVAL_MS], "the next tick, past the sound limit and the window's close alike, answers the hold");
+    assert.equal(countMessages(messages, SOUND_HOLD_LINE), 1, "under the warning that the stream is moving to the held tab");
+    assert.equal(swaps.length, 1, "with no further replacement");
+    assert.equal(countMessages(messages, RECOVERED_PREFIX), 0, "and no window confirmed a recovery on the picture alone");
+  });
+
   test("a tick whose page read resumes after the monitor stopped, a hold armed and its window open past the freeze bound, answers no freeze", async (t) => {
 
     const clock = new TestClock();
@@ -1862,7 +2154,7 @@ describe("monitorPlaybackHealth: a struggling source's hand-offs, its delivery w
     const other = { isClosed: (): boolean => false } as unknown as Page;
 
     register({ ...makeRegistryEntry({ id: 9637, page: other }), identity: { ...makePendingCaptureIdentity(),
-      captureSession: makeCapturingSession(makeSegmenter(() => 1)) } });
+      captureSession: makeCaptureSessionDouble({ clock, segmentIndex: () => 1 }) } });
 
     const messages = captureLogs(t);
 

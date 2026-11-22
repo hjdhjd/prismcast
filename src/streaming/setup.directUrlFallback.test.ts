@@ -8,9 +8,9 @@
  * establishment the stream's own signal, which ends the capture verdict's wait for a stream terminated while its capture start was pending.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup.captureLock.test.ts already uses: a stub browser hands back a recording
- * page whose goto rejects with the failure each case wants, and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The direct
- * URL under test comes from the persisted lineup store rather than a live provider cache, which is the cold-boot shape the feature exists for - the store is
- * pointed at a temp data directory so nothing is written outside it.
+ * page whose goto rejects with the failure each case wants, and the capture acquisition returns the capture stream double, so no Chrome and no CDP are involved.
+ * The direct URL under test comes from the persisted lineup store rather than a live provider cache, which is the cold-boot shape the feature exists for - the
+ * store is pointed at a temp data directory so nothing is written outside it.
  */
 import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
 import type { Browser, Page } from "puppeteer-core";
@@ -27,12 +27,11 @@ import { CONFIG } from "../config/index.ts";
 import { PageWaitError } from "../browser/pageWait.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
-import { Readable } from "node:stream";
 import { StreamLimitError } from "../browser/streamLimit.ts";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
@@ -103,13 +102,10 @@ function makeStubPage(): Page {
 }
 
 // The injected browser-boundary collaborators. Capture initialization has to succeed for the establishment to reach navigation at all, so the acquisition hands
-// back a plain Readable carrying the two capture controls - the capture session only ever destroys it on the unwind.
+// back the capture stream double - the capture session only ever destroys it on the unwind.
 const deps: CreatePageWithCaptureDeps = {
 
-  acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-    { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-      startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-      videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+  acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
 
   // Every failure these rows drive happens past acquisition, where the verdict is started and never waited on, so the stub answers with no verdict. It counts
   // each hand-off, so the fallback row can read how many of its establishments handed a failure on.

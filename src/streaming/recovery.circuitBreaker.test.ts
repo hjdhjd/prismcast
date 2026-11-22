@@ -3,7 +3,7 @@
  * recovery.circuitBreaker.test.ts: Unit tests for the circuit-breaker and failure-window primitives in recovery.ts - checkCircuitBreaker, resetCircuitBreaker,
  * recordFailure, and resetFailureWindow. Issue classification helpers live in recovery.test.ts; metrics tracking lives in recovery.metrics.test.ts.
  */
-import type { CircuitBreakerState, FailureWindowState } from "./recovery.ts";
+import type { CircuitBreakerState, FailureWindowOptions, FailureWindowState } from "./recovery.ts";
 import { checkCircuitBreaker, recordFailure, resetCircuitBreaker, resetFailureWindow } from "./recovery.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
@@ -50,7 +50,7 @@ describe("checkCircuitBreaker", () => {
     assert.equal(result.withinWindow, true, "all failures fell within the window");
   });
 
-  test("resets the count when a failure occurs outside the window", () => {
+  test("trips on a failure outside the window below the threshold, keeping the count and the start time", () => {
 
     const state = freshState();
 
@@ -59,13 +59,16 @@ describe("checkCircuitBreaker", () => {
     checkCircuitBreaker(state, 1500);
 
     assert.equal(state.totalFailureCount, 2, "two failures recorded inside the window");
+    assert.ok(threshold > 3, "precondition: a third failure is below the threshold");
 
-    // Third failure beyond the window from the first - state must be reset to count 1, with a fresh start time.
+    // Third failure beyond the window from the first - the breaker trips on it, and the state keeps every failure since the window opened for the trip line.
     const result = checkCircuitBreaker(state, 1000 + window + 1);
 
     assert.equal(result.withinWindow, false, "post-window failure should report withinWindow=false");
-    assert.equal(state.totalFailureCount, 1, "count reset to 1 after the window expires");
-    assert.equal(state.firstFailureTime, 1000 + window + 1, "first-failure timestamp updated to the new failure");
+    assert.equal(result.shouldTrip, true, "the failure past the window trips the breaker below its threshold");
+    assert.equal(result.totalCount, 3, "counting every failure since the window opened");
+    assert.equal(state.totalFailureCount, 3, "the count is kept");
+    assert.equal(state.firstFailureTime, 1000, "and so is the first failure's timestamp");
   });
 
   test("populates firstFailureTime on the very first failure", () => {
@@ -174,6 +177,23 @@ describe("recordFailure (failure-window primitive)", () => {
     assert.equal(lapsed.tripped, false, "a restarted window cannot trip on its first failure");
     assert.equal(state.totalFailureCount, 1, "the window restarts from this failure");
     assert.equal(state.firstFailureTime, 1500, "the window re-anchors to this failure");
+  });
+
+  test("trips on a failure after the window has lapsed under the trip policy, below the threshold, keeping the count and the anchor", () => {
+
+    const state = freshState();
+    const options: FailureWindowOptions = { ...OPTIONS, onLapse: "trip" };
+
+    recordFailure(state, 0, options);
+
+    // This failure is outside the 1000ms window anchored at t=0, and the second of a threshold of three, so only the trip policy can trip the window on it.
+    const lapsed = recordFailure(state, 1500, options);
+
+    assert.equal(lapsed.withinWindow, false, "the lapsed failure is outside the window");
+    assert.equal(lapsed.tripped, true, "the trip policy trips the window on it");
+    assert.equal(lapsed.totalCount, 2, "counting every failure since the window opened");
+    assert.equal(state.totalFailureCount, 2, "the count is kept");
+    assert.equal(state.firstFailureTime, 0, "and so is the window's anchor");
   });
 
   test("honors the supplied bounds rather than any single config value (the reuse contract)", () => {

@@ -21,12 +21,11 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { LOG } from "../utils/index.ts";
 import type { PixelSize } from "../types/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
-import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -78,10 +77,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
 
   return {
 
-    acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+    acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
 
     // The refusal lands at the browser accessor, before any capture is attempted, and leaves through the establishment's one hand-off; the stub records what it
     // is handed and answers with no verdict.

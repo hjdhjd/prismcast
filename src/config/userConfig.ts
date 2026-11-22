@@ -468,7 +468,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Time window for counting failures toward circuit breaker.",
+      description: "Time window for counting failures toward the circuit breaker. A source still failing at the end of it is given up.",
       displayDivisor: 60000,
       displayUnit: "minutes",
       envVar: "CIRCUIT_BREAKER_WINDOW",

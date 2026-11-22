@@ -24,10 +24,9 @@ import { BrowserCaptureImpairedError } from "../browser/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import { LOG } from "../utils/index.ts";
-import { PassThrough } from "node:stream";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
@@ -87,10 +86,7 @@ const deps: CreatePageWithCaptureDeps = {
       throw failure;
     }
 
-    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
-      stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-      videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+    return makeCaptureStreamDouble();
   },
   awaitCaptureVerdict: (): Promise<Nullable<CaptureProbeOutcome>> => {
 

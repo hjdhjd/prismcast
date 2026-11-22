@@ -111,8 +111,9 @@ export interface RecoveryConfig {
   // broken streams (wrong URL, geo-blocked content, expired authentication). When tripped, the stream is terminated and the client connection closed.
   circuitBreakerThreshold: number;
 
-  // Time window in milliseconds for counting failures toward the circuit breaker threshold. Failures outside this window don't count. This allows occasional
-  // failures without triggering termination, while catching streams that fail repeatedly in a short period.
+  // Time window in milliseconds for the circuit breaker, timed from the first failure counted since the last sustained-health reset. The breaker trips when the
+  // threshold is reached within the window, or at the first failure at or past its end. Occasional failures a stream recovers from are cleared by the sustained
+  // healthy playback that follows them, while a stream that keeps failing is given up on however slowly its failures recur.
   circuitBreakerWindow: number;
 
   // Maximum delay in milliseconds between retry attempts. Exponential backoff doubles the delay after each failure, but this cap prevents excessively long waits.

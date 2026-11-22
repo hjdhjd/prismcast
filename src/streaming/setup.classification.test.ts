@@ -32,7 +32,7 @@ import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, s
 import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { assertNoUnhandledRejections, driveProtocolTimeout, settleOnMockTimers } from "../testing.helpers.ts";
+import { assertNoUnhandledRejections, driveProtocolTimeout, makeCaptureStreamDouble, settleOnMockTimers } from "../testing.helpers.ts";
 import { loadHealthState, markSignInNeedsLogin } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
@@ -40,10 +40,8 @@ import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
-import { Readable } from "node:stream";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
@@ -186,10 +184,7 @@ const deps: CreatePageWithCaptureDeps = {
       throw acquisitionFailure;
     }
 
-    return Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: recording.promise,
-        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+    return makeCaptureStreamDouble({ stopped: recording.promise });
   },
 
   // What these rows read is the status code each phase's failure produces and what was handed off, so the verdict records each failure and answers with the

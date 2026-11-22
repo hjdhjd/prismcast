@@ -8,24 +8,23 @@
  */
 import type { FMP4SegmenterResult, KeyframeStats } from "./fmp4Segmenter.ts";
 import { LOG, getAbortController } from "../utils/index.ts";
-import type { VideoClock, VideoRate } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { capturingLog, makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
 import { createPendingEntry, serviceStreamReader } from "./hls.ts";
 import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { noteStreamEstablished, readStreamLimit, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
 import type { CaptureSession } from "./captureSession.ts";
-import type { CaptureStream } from "../browser/index.ts";
+import type { CaptureStreamDouble } from "../testing.helpers.ts";
 import type { DemotionEvent } from "../config/demotion.ts";
-import { EventEmitter } from "node:events";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import { VIDEO_RATE_EVENT } from "../capture/index.ts";
+import type { VideoRate } from "../capture/index.ts";
 import assert from "node:assert/strict";
-import { capturingLog } from "../testing.helpers.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { createRecoveryMetrics } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -76,37 +75,32 @@ function makeSegmenter(keyframeStats: Partial<KeyframeStats> = {}): { calls: str
   return { calls, segmenter };
 }
 
-// Synthetic capture handles a lifecycle test can supply to makeCaptureSession, and a rate report its capture stream makes; each is optional so a test provides
-// only the part its assertion reads.
+// The parts of a capture a lifecycle test can supply to makeCaptureSession, and a rate report its capture stream makes; each is optional so a test provides only
+// the part its assertion reads.
 interface CaptureSessionParts {
 
-  rawStream?: { destroy: () => void; destroyed: boolean };
   segmenter?: FMP4SegmenterResult;
+  stream?: CaptureStreamDouble;
   videoRate?: VideoRate;
 }
 
-/* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
- * disposes the session, which destroys the capture stream and stops the segmenter in order. Omitted parts get inert defaults. The capture stream is an event
- * emitter carrying its destroy members, the encoder its capture resolved, and a recording completion, start skew and video clock that never settle, because the
- * session listens for the stream's error and reads the encoder, the completion, the skew and the clock. A rate report the row states is emitted on that stream
- * once the session listens, as the capture's muxer emits one on a running recording.
+/* makeCaptureSession builds a real CaptureSession over the capture stream double so the lifecycle tests exercise the production teardown path: terminateStream
+ * disposes the session, which destroys the capture stream and stops the segmenter in order. The session owns the stream the row states, whose destroy the row
+ * hooks, and a healthy capture's otherwise. A rate report the row states is emitted on that stream once the session listens, as the capture's muxer emits one on
+ * a running recording.
  */
-function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
+function makeCaptureSession({ segmenter, stream = makeCaptureStreamDouble(), videoRate }: CaptureSessionParts = {}): CaptureSession {
 
-  const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
-  const pending = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.withResolvers<number>().promise,
-    stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.withResolvers<VideoClock>().promise };
-  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending);
-  const session = createCaptureSession({ rawCaptureStream: rawCaptureStream as unknown as CaptureStream });
+  const session = createCaptureSession({ rawCaptureStream: stream });
 
-  if(parts.segmenter) {
+  if(segmenter) {
 
-    session.attachSegmenter(parts.segmenter);
+    session.attachSegmenter(segmenter);
   }
 
-  if(parts.videoRate) {
+  if(videoRate) {
 
-    rawCaptureStream.emit(VIDEO_RATE_EVENT, parts.videoRate);
+    stream.emit(VIDEO_RATE_EVENT, videoRate);
   }
 
   return session;
@@ -410,7 +404,7 @@ describe("terminateStream", () => {
 
     // terminateStream disposes the capture session, which destroys the raw capture stream.
     let destroyed = false;
-    const session = makeCaptureSession({ rawStream: { destroy: () => { destroyed = true; }, destroyed: false } });
+    const session = makeCaptureSession({ stream: makeCaptureStreamDouble({ onDestroy: () => { destroyed = true; } }) });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
 
     registerStream(entry);
@@ -421,15 +415,20 @@ describe("terminateStream", () => {
 
   test("does NOT call destroy when the raw capture stream is already destroyed", () => {
 
-    // Negative test: avoid double-destroy. The session's destroyed guard prevents re-firing the capture stream's close handler.
-    let destroyed = false;
-    const session = makeCaptureSession({ rawStream: { destroy: () => { destroyed = true; }, destroyed: true } });
+    // Negative test: avoid double-destroy. The session's destroyed guard prevents re-firing the capture stream's close handler. The stream ends on its own, its
+    // one destroy counted, before the session owns it.
+    let destroys = 0;
+    const stream = makeCaptureStreamDouble({ onDestroy: () => { destroys++; } });
+
+    stream.destroy();
+
+    const session = makeCaptureSession({ stream });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test");
 
-    assert.equal(destroyed, false, "destroy not called on already-destroyed stream");
+    assert.equal(destroys, 1, "destroy not called again on the already-destroyed stream");
   });
 
   test("destroys the capture stream and then stops the segmenter during cleanup", () => {
@@ -437,7 +436,7 @@ describe("terminateStream", () => {
     // terminateStream disposes the capture session, which destroys the capture stream and stops the segmenter (the composite owns the destroy-before-stop order;
     // this test confirms terminateStream routes the teardown through it so both run, in that order).
     const { calls, segmenter } = makeSegmenter();
-    const session = makeCaptureSession({ rawStream: { destroy: () => { calls.push("destroy"); }, destroyed: false }, segmenter });
+    const session = makeCaptureSession({ segmenter, stream: makeCaptureStreamDouble({ onDestroy: () => { calls.push("destroy"); } }) });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
 
     registerStream(entry);

@@ -15,21 +15,21 @@
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import { LOG, registerAbortController, unregisterAbortController } from "../utils/index.ts";
-import type { ResolvedEncoder, VideoClock } from "../capture/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { computeProgressiveReveal, ensurePrerollVariant, getPrerollSegmentCount } from "./preroll.ts";
 import { createTabReplacementHandler, serviceStreamReader } from "./hls.ts";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
+import { makeCaptureSessionDouble, makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { readDemotionKeys, readStreamLimit, resetSourceDemotion, setServiceStreamReader } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
-import type { CaptureStream } from "../browser/index.ts";
+import type { CaptureSessionDouble } from "../testing.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PrerollVariantKey } from "./preroll.ts";
+import type { ResolvedEncoder } from "../capture/index.ts";
 import { StreamLimitError } from "../browser/streamLimit.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
@@ -40,57 +40,6 @@ import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
-
-/**
- * A capture session that records its own teardown. Every row's real question is how many times a given pipeline was disposed, so the count is the fixture's
- * whole purpose; attachSegmenter records what was wired to it, which is how a row reads the seed the new segmenter was built with.
- */
-interface RecordingSession extends CaptureSession {
-
-  // How many times dispose() has been called on this session.
-  readonly disposals: () => number;
-
-  // The segmenter attachSegmenter received, or null before one was wired.
-  readonly attached: () => Nullable<FMP4SegmenterResult>;
-}
-
-/**
- * Builds a capture session double that counts its disposals and remembers what was attached to it.
- * @param options - The double's scripted parts.
- * @param options.encoder - The encoder the session's capture resolved, a frozen variable-rate hardware encoder unless a row states its own.
- * @param options.onAttach - Invoked as attachSegmenter runs, so a row can observe the exact instant of the wire-up.
- * @returns The recording session.
- */
-function makeRecordingSession(options: { encoder?: ResolvedEncoder; onAttach?: () => void } = {}): RecordingSession {
-
-  const { encoder = Object.freeze({ bitrateMode: "variable", hardware: true }), onAttach } = options;
-
-  let attached: Nullable<FMP4SegmenterResult> = null;
-  let disposals = 0;
-
-  const dispose = (): void => { disposals++; };
-
-  return {
-
-    attachSegmenter: (segmenter: FMP4SegmenterResult): void => {
-
-      attached = segmenter;
-      onAttach?.();
-    },
-    attached: (): Nullable<FMP4SegmenterResult> => attached,
-    disposals: (): number => disposals,
-    dispose,
-    disposed: false,
-    encoder,
-    end: new AbortController().signal,
-    ended: false,
-    fault: (): void => { /* No row faults this double's pipeline. */ },
-    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-    segmenter: null,
-    videoRate: null,
-    [Symbol.dispose]: dispose
-  };
-}
 
 // The segment history the outgoing segmenter hands over: a marker, a measured duration and a production instant at index 5, and a pruned count of 2.
 const OUTGOING_HISTORY: SegmentHistory = {
@@ -129,7 +78,7 @@ function makeOutgoingSegmenter(readIndex: () => number): { segmenter: FMP4Segmen
       };
     },
     pipe: (): void => { /* Nothing consumes this double's output. */ },
-    stop: (): void => { /* The recording session's dispose is what the rows count. */ }
+    stop: (): void => { /* The session double's dispose is what the rows count. */ }
   } as unknown as FMP4SegmenterResult;
 
   return { segmenter, snapshots: (): number => snapshots };
@@ -168,9 +117,9 @@ before(async () => {
   assert.equal(getPrerollSegmentCount(FALLBACK_VARIANT), 1, "precondition: and holds one segment");
 });
 
-// The stream every row builds on: a registered entry in capture mode whose pipeline is a recording session with a live outgoing segmenter attached.
+// The stream every row builds on: a registered entry in capture mode whose pipeline is a session double with a live outgoing segmenter attached.
 let entry: StreamRegistryEntry;
-let oldSession: RecordingSession;
+let oldSession: CaptureSessionDouble;
 let oldPage: { closes: () => number; page: Page };
 let outgoing: { segmenter: FMP4SegmenterResult; snapshots: () => number };
 let outgoingIndex: number;
@@ -192,12 +141,11 @@ beforeEach(() => {
   resetSourceDemotion();
   outgoingIndex = 100;
   outgoing = makeOutgoingSegmenter(() => outgoingIndex);
-  oldSession = makeRecordingSession();
+
+  // The session double reports the outgoing segmenter through the same member production reads it through, and no sound or picture frame, as no row reads one.
+  oldSession = makeCaptureSessionDouble({ lastSampleArrivals: null, segmenter: outgoing.segmenter });
   oldPage = makePageDouble();
   unregistered = [];
-
-  // The recording session reports the outgoing segmenter through the same member production reads it through.
-  Object.defineProperty(oldSession, "segmenter", { get: (): FMP4SegmenterResult => outgoing.segmenter });
 
   entry = makeRegistryEntry({
 
@@ -254,20 +202,20 @@ interface Establishment {
   readonly newPage: { closes: () => number; page: Page };
 
   // The fresh capture pipeline, and what it recorded.
-  readonly newSession: RecordingSession;
+  readonly newSession: CaptureSessionDouble;
 
   // The result the substituted establishment hands back.
   readonly result: CreatePageWithCaptureResult;
 }
 
 /**
- * Builds a successful establishment result around a fresh recording session and page.
+ * Builds a successful establishment result around a fresh session double and page.
  * @param options - Forwarded to the new session: the encoder its capture resolved, and the hook a row observes the wire-up instant through.
  * @returns The establishment result plus the recording handles behind it.
  */
 function makeEstablishment(options: { encoder?: ResolvedEncoder; onAttach?: () => void } = {}): Establishment {
 
-  const newSession = makeRecordingSession(options);
+  const newSession = makeCaptureSessionDouble({ ...options, lastSampleArrivals: null, segmenter: null });
   const newPage = makePageDouble();
 
   return { newPage, newSession, result: { captureSession: newSession, context: newPage.page, directTune: false, manifestInterception: null,
@@ -304,26 +252,10 @@ function makeLiveEstablishment(): LiveEstablishment {
 
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const stopped = Promise.withResolvers<void>();
-  const stream = new EventEmitter();
 
-  let destroyed = false;
   let destroys = 0;
 
-  Object.assign(stream, {
-
-    destroy: (): void => {
-
-      destroys++;
-      destroyed = true;
-    },
-    encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-    startSkewMs: Promise.withResolvers<number>().promise,
-    stopped: stopped.promise,
-    videoClock: Promise.withResolvers<VideoClock>().promise
-  });
-  Object.defineProperty(stream, "destroyed", { get: (): boolean => destroyed });
-
-  const newSession = createCaptureSession({ rawCaptureStream: stream as unknown as CaptureStream });
+  const newSession = createCaptureSession({ rawCaptureStream: makeCaptureStreamDouble({ onDestroy: (): void => { destroys++; }, stopped: stopped.promise }) });
   const newPage = makePageDouble();
 
   return { complete: (): void => { stopped.resolve(); }, destroys: (): number => destroys, newPage, newSession,

@@ -3,29 +3,16 @@
  * setup.retire.test.ts: Unit tests for retireRawStream, the destroy-and-confirm core every capture teardown that precedes a page close runs through. Two
  * outcomes are asserted because both matter to a caller: the ordinary one, where the capture extension confirms the recording stopped and the page may be closed
  * safely, and the lapse, where the confirmation never arrives and the function warns and returns rather than holding the page open for a browser that has
- * stopped answering. The stub capture is a real PassThrough carrying the two capture controls, so the destroy under test is a genuine one.
+ * stopped answering. The capture is the capture stream double, a real PassThrough, so the destroy under test is a genuine one: its close completes the
+ * ordinary row's recording as an acquired capture's does, and the lapse row hands it a completion that never settles.
  */
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
-import { PassThrough } from "node:stream";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { retireRawStream } from "./setup.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
-
-/**
- * Builds a stub capture over a real PassThrough, with the completion signal the row wants.
- * @param stopped - The completion signal the stub reports.
- * @returns The stub capture.
- */
-function makeStubCapture(stopped: Promise<void>): CaptureStream {
-
-  return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
-    stop: async (): Promise<void> => undefined, stopped, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
-}
 
 describe("retireRawStream", () => {
 
@@ -48,7 +35,7 @@ describe("retireRawStream", () => {
     // The destroy is what sends the stop request, and the confirmation is what makes the page safe to close afterwards. Neither is optional, and a confirmation
     // that arrives normally is not an event worth logging.
     const clock = new TestClock();
-    const stream = makeStubCapture(Promise.resolve());
+    const stream = makeCaptureStreamDouble();
 
     await retireRawStream(stream, clock);
 
@@ -69,7 +56,7 @@ describe("retireRawStream", () => {
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const { promise: never } = Promise.withResolvers<void>();
     const clock = new TestClock();
-    const stream = makeStubCapture(never);
+    const stream = makeCaptureStreamDouble({ stopped: never });
     const retiring = retireRawStream(stream, clock);
 
     // The expectation is attached before the clock is driven, so whatever the lapse produces is observed rather than left unhandled.

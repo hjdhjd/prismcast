@@ -12,12 +12,12 @@
  * observer window is sized from.
  *
  * The establishment runs through the CreatePageWithCaptureDeps collaborators the sibling setup-tier suites use, so no Chrome and no CDP are involved past the
- * page double: the capture acquisition answers a plain Readable, and the page is the general page double, whose navigations the rows hold open and whose
- * request events the rows emit to stand in for a page loading. The step reads its deadline on the system clock, so every row puts the timers and the clock
- * reads on the runner's mock timers and moves them itself.
+ * page double: the capture acquisition answers the capture stream double, and the page is the general page double, whose navigations the rows hold open and
+ * whose request events the rows emit to stand in for a page loading. The step reads its deadline on the system clock, so every row puts the timers and the
+ * clock reads on the runner's mock timers and moves them itself.
  */
 import type { Browser, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { FakeCdpSession, FakeConnection, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
+import { FakeCdpSession, FakeConnection, makeCaptureStreamDouble, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../testing.helpers.ts";
 import type { HlsPlaylistObserver, HlsPlaylistObserverOptions } from "../browser/hlsPlaylistObserver.ts";
 import { LOG, TimeLimitError, formatProseDuration } from "../utils/index.ts";
@@ -30,9 +30,7 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { FINALIZE_SETTLE_DELAY } from "../browser/manifestInterceptor.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../browser/navigation.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
-import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
-import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { format } from "node:util";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -121,10 +119,7 @@ function makeDeps(page: Page, verdicts: unknown[] = []): CreatePageWithCaptureDe
 
   return {
 
-    acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
-        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+    acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
     awaitCaptureVerdict: async (error: unknown): Promise<null> => {
 
       verdicts.push(error);

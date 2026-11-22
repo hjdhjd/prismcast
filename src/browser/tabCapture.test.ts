@@ -10,18 +10,18 @@
  * that answers only the close it can emit, and an identification that records the page and extension it was handed rather than talking to a browser.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions, VideoClock } from "../capture/index.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions } from "../capture/index.ts";
 import type { CaptureStreamOptions, TabCaptureDeps } from "./tabCapture.ts";
 import { describe, test } from "node:test";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
-import { PassThrough } from "node:stream";
 import { TAB_NOT_FOUND_MESSAGE } from "./tabSelection.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import { acquireCaptureStream } from "./tabCapture.ts";
 import assert from "node:assert/strict";
+import { makeCaptureStreamDouble } from "../testing.helpers.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 // The capture options every row asks for. The constraint numbers are incidental here - what matters is that they arrive at the start unchanged.
@@ -90,30 +90,6 @@ function makeFakeCapture(): FakeCapture {
 }
 
 /**
- * Builds a recording double: a stream with its capture controls and the encoder its start resolved, whose stop counts itself and settles the recording's
- * completion.
- * @param fake - The capture module double the stop requests are counted on.
- * @param encoder - The encoder the recording's start resolved.
- * @returns The recording.
- */
-function makeFakeRecording(fake: FakeCapture, encoder: ResolvedEncoder = ENCODER): CaptureStream {
-
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-  const stopped = Promise.withResolvers<void>();
-
-  const stop = (): Promise<void> => {
-
-    fake.stops++;
-    stopped.resolve();
-
-    return stopped.promise;
-  };
-
-  return Object.assign(new PassThrough(), { encoder, lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-    startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
-}
-
-/**
  * Builds the capture-page double. It carries no keyboard and no selection surface, so an acquisition that reached for a key press or a selection would fail the
  * row rather than pass it quietly.
  * @returns The page double.
@@ -169,20 +145,20 @@ async function captureWarnings(body: () => Promise<void>): Promise<LogEntry[]> {
  * @param options.onStart - What a start does. Resolves by default.
  * @returns The deps.
  */
-function makeDeps(fake: FakeCapture, options: { encoder?: ResolvedEncoder; lookup?: () => CaptureBrowser; onIdentify?: () => Promise<void>;
-  onStart?: () => Promise<void>; } = {}): TabCaptureDeps {
+function makeDeps(fake: FakeCapture, { encoder = ENCODER, lookup, onIdentify, onStart }: { encoder?: ResolvedEncoder; lookup?: () => CaptureBrowser;
+  onIdentify?: () => Promise<void>; onStart?: () => Promise<void>; } = {}): TabCaptureDeps {
 
   const timeline = fake.timeline;
 
   return {
 
-    getCaptureExtension: (): CaptureBrowser => options.lookup?.() ?? fake.capture,
+    getCaptureExtension: (): CaptureBrowser => lookup?.() ?? fake.capture,
     identifyTab: async (page: Page, extension: CaptureExtension, signal: AbortSignal): Promise<number> => {
 
       fake.identifications.push({ extension, page, signal });
       timeline.push("identify");
 
-      await options.onIdentify?.();
+      await onIdentify?.();
 
       return 42;
     },
@@ -191,9 +167,10 @@ function makeDeps(fake: FakeCapture, options: { encoder?: ResolvedEncoder; looku
       fake.starts.push(start);
       timeline.push("start");
 
-      await options.onStart?.();
+      await onStart?.();
 
-      return makeFakeRecording(fake, options.encoder);
+      // The recording is the capture stream double with the encoder its start resolved, whose stops the capture module double counts.
+      return makeCaptureStreamDouble({ encoder, onStop: (): void => { fake.stops++; } });
     }
   };
 }

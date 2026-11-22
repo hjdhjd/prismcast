@@ -21,7 +21,6 @@
  */
 import type { Browser, HTTPResponse, Page } from "puppeteer-core";
 import { BrowserUnavailableError, CaptureLaunchError, setGracefulShutdown } from "../browser/index.ts";
-import type { CaptureStream, VideoClock } from "../capture/index.ts";
 import type { CreatePageWithCaptureDeps, CreatePageWithCaptureResult, StreamSetupOptions, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { HealthEvent, SourceDelivery } from "../config/health.ts";
@@ -31,10 +30,9 @@ import { LOG, TimeLimitError, extractDomain, getAbortController, getAbortSignal,
 import type { MonitorCallbacks, MonitorDeps, StreamEndKind } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, SignInSubject } from "../types/index.ts";
 import { PageClosedRetriesExhaustedError, StreamSetupError, labelTuneSource, setupStream } from "./setup.ts";
-import { PassThrough, Readable } from "node:stream";
 import { STREAM_END_REASONS, monitorPlaybackHealth } from "./monitor.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makeFakePage, makePageResponse, makePlayedSetupResult } from "../testing.helpers.ts";
+import { capturingLog, flushMicrotasks, makeAfterSetupDeps, makeCaptureStreamDouble, makeFakePage, makePageResponse, makePlayedSetupResult } from "../testing.helpers.ts";
 import { cleanupIdleStreams, completeStreamSetup, ensureChannelStream, handleHLSPlaylist, initializeStream, joinChannelStream, registerPendingStream,
   serviceStreamReader, validateChannel } from "./hls.ts";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
@@ -53,6 +51,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { readDemotionKeys, readStreamLimit, recordSourceFailure, resetSourceDemotion, setServiceStreamReader, subscribeToDemotion } from "../config/demotion.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/index.ts";
+import type { CaptureStream } from "../capture/index.ts";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DemotionEvent } from "../config/demotion.ts";
 import type { Express } from "express";
@@ -119,12 +118,13 @@ type Answer = Error | "play" | { readonly answer: Error | "play"; readonly durin
 /**
  * Builds the result a played attempt answers with through the shared double, and registers its unwinding with the row's.
  * @param options - What the attempt's setup was handed.
+ * @param clock - The row's clock, on which the result's capture delivers its sound.
  * @param cleanups - Counts the result's cleanup calls, when a row reads them.
  * @returns The setup result.
  */
-function playedResult(options: StreamSetupOptions, cleanups?: { count: number }): StreamSetupResult {
+function playedResult(options: StreamSetupOptions, clock: TestClock, cleanups?: { count: number }): StreamSetupResult {
 
-  const { result, unwind } = makePlayedSetupResult(options, { cleanups });
+  const { result, unwind } = makePlayedSetupResult(options, { cleanups, clock });
 
   unwinds.push(unwind);
 
@@ -159,7 +159,7 @@ function makeDeps(answers: readonly Answer[], clock: TestClock): InitializeStrea
         throw answer.answer;
       }
 
-      return playedResult(options);
+      return playedResult(options, clock);
     }
   };
 }
@@ -379,7 +379,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
           setupStream: async (options: StreamSetupOptions): Promise<StreamSetupResult> => {
 
             const fake = makeFakePage({ clock });
-            const result = playedResult(options);
+            const result = playedResult(options, clock);
 
             handed.push(options);
             Object.assign(result.page, { off: fake.page.off.bind(fake.page), on: fake.page.on.bind(fake.page) });
@@ -1520,7 +1520,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         handed.push(options);
         terminateStream(options.numericStreamId, CHANNEL, "test stop");
 
-        return playedResult(options, cleanups);
+        return playedResult(options, clock, cleanups);
       } });
 
     await flushMicrotasks();
@@ -1551,7 +1551,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         handed.push(options);
 
         // The recording fails before setup returns, so the session the entry is filled with reads ended at the attach.
-        const stream = new PassThrough();
+        const stream = makeCaptureStreamDouble({ clock });
         const { result, unwind } = makePlayedSetupResult(options, { stream });
 
         unwinds.push(unwind);
@@ -2869,16 +2869,16 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       const STALENESS_MS = 20000;
 
       /**
-       * A monitor as the race reads it: whether its delivery window is open, which the row sets, the freeze answer of each hold armed on it, how many of its
+       * A monitor as the race reads it: whether its delivery window is open, which the row sets, the stall answer of each hold armed on it, how many of its
        * holds were disposed, and how many times it was disposed.
        */
       interface RacedMonitor {
 
         disposals: number;
-        readonly freezes: (() => void)[];
         readonly handle: MonitorHandle;
         holdsDisposed: number;
         open: boolean;
+        readonly stalls: (() => void)[];
       }
 
       // Each attempt's monitor, in the order the attempts' setups returned, as the results are.
@@ -2896,16 +2896,16 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
       function makeRacedMonitor(): RacedMonitor {
 
         const metrics = createRecoveryMetrics();
-        const state = { disposals: 0, freezes: [] as (() => void)[], holdsDisposed: 0, open: false };
+        const state = { disposals: 0, holdsDisposed: 0, open: false, stalls: [] as (() => void)[] };
         const dispose = (): void => { state.disposals++; };
         const handle: MonitorHandle = {
 
           deliveryWindowOpen: (): boolean => state.open,
           dispose,
           getMetrics: () => metrics,
-          holdReadyTab: (onFreeze): Disposable => {
+          holdReadyTab: (onStall): Disposable => {
 
-            state.freezes.push(onFreeze);
+            state.stalls.push(onStall);
 
             return { [Symbol.dispose]: (): void => { state.holdsDisposed++; } };
           },
@@ -3090,7 +3090,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
             const options = handed[0];
 
             assert.ok(options, "precondition: the source's setup was handed its options");
-            const fresh = makePlayedSetupResult(options).result;
+            const fresh = makePlayedSetupResult(options, { clock }).result;
 
             replaced.fresh = fresh;
 
@@ -3140,7 +3140,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         const { entry, held, source } = await holdNextSource();
 
         assert.equal(entry.page, results[0]?.page, "the stream stays on its source");
-        assert.equal(source.freezes.length, 1, "whose monitor arms the freeze check for the held tab");
+        assert.equal(source.stalls.length, 1, "whose monitor arms its hold for the held tab");
         assert.equal(held.disposals, 0, "and the held tab's monitor runs beside it");
         assert.deepEqual(projectSourceAttempts(entry.sourceAttempts).map(({ label }) => label), [SOURCE_LABEL], "the held tab lists no row");
 
@@ -3148,7 +3148,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
         assert.equal(entry.failover?.phase.kind, "idle", "the held window releases the background tab");
         assert.ok(releasedTab(1), "closing its page and disposing its capture and monitor");
-        assert.equal(source.holdsDisposed, 1, "and disarming the freeze check");
+        assert.equal(source.holdsDisposed, 1, "and disarming the hold");
         assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [CHANNEL], "its record dropped");
         assert.deepEqual(entry.failover.order.map(({ key }) => key), [ "abc-hulu", "abc-yttv" ], "and its source left untried");
         assert.equal(getRecentFailurePhrase("abc-hulu"), null, "with no recent failure");
@@ -3167,7 +3167,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         assert.equal(handed.length, 2, "with no tune of its own");
         assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, "stayed stuck through its tab replacements" ]],
           "under the ending's phrase");
-        assert.ok(source.holdsDisposed >= 1, "the freeze check disarmed");
+        assert.ok(source.holdsDisposed >= 1, "the hold disarmed");
         assert.equal(entry.failover?.phase.kind, "idle", "and the failover idle");
       });
 
@@ -3178,7 +3178,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         const error = t.mock.method(LOG, "error", () => undefined);
         const { entry, source } = await holdNextSource();
 
-        source.freezes[0]?.();
+        source.stalls[0]?.();
         await settleTurns();
 
         assert.equal(entry.page, results[1]?.page, "the hold's freeze moves the stream to the held tab");
@@ -3201,7 +3201,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         await tell("onSourceStruggling");
 
         assert.equal(entry.page, results[1]?.page, "the stream moves to the background tab");
-        assert.equal(source.freezes.length, 0, "holding nothing beside the source");
+        assert.equal(source.stalls.length, 0, "holding nothing beside the source");
         assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, RACE_PHRASE ]], "under the race's phrase");
       });
 
@@ -3268,11 +3268,11 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
         assert.equal(handed[2]?.sourceKey, "abc-hulu", "the second struggle tries the candidate again");
         assert.equal(entry.failover?.phase.kind, "holding", "and holds its tab");
-        assert.equal(source.freezes.length, 2, "a second hold armed");
+        assert.equal(source.stalls.length, 2, "a second hold armed");
         assert.equal(source.holdsDisposed, 1, "the first disarmed");
         assert.deepEqual(entry.sourceAttempts.map(({ key }) => key), [ CHANNEL, "abc-hulu" ], "one record for the candidate");
 
-        source.freezes[1]?.();
+        source.stalls[1]?.();
         await settleTurns();
 
         assert.deepEqual(projectSourceAttempts(entry.sourceAttempts).map(({ label, phrase }) => ({ label, phrase })), [ { label: SOURCE_LABEL, phrase: RACE_PHRASE },
@@ -3301,7 +3301,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
         await settleTurns();
 
         assert.equal(entry.page, results[1]?.page, "the walk's candidate takes the stream");
-        assert.equal(source.freezes.length, 0, "beside a source given up, holding nothing");
+        assert.equal(source.stalls.length, 0, "beside a source given up, holding nothing");
         assert.deepEqual(linesOf(warn, SWITCH_LINE), [[ SWITCH_LINE, "Hulu", "ABC", SOURCE_LABEL, "stayed stuck through its tab replacements" ]],
           "under the ending's phrase");
       });
@@ -3560,7 +3560,7 @@ describe("completeStreamSetup - the walk over a channel's sources", () => {
 
           tunes.push({ acquire: (): void => { options.onCaptureAcquired?.(); }, fail: settled.reject, options, play: (): void => {
 
-            const result = playedResult(options);
+            const result = playedResult(options, clock);
 
             settled.resolve({ ...result, cleanup: async (): Promise<void> => {
 
@@ -4309,7 +4309,7 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
         const settled = Promise.withResolvers<StreamSetupResult>();
 
-        held.push({ fail: settled.reject, options, play: (result): void => { settled.resolve(result ?? playedResult(options)); } });
+        held.push({ fail: settled.reject, options, play: (result): void => { settled.resolve(result ?? playedResult(options, clock)); } });
 
         if(!ignoresSignal) {
 
@@ -4484,7 +4484,7 @@ describe("completeStreamSetup - the time limit on a tune's walk", () => {
 
     assert.ok(attempt, "precondition: the attempt ran");
 
-    attempt.play(playedResult(attempt.options, cleanups));
+    attempt.play(playedResult(attempt.options, clock, cleanups));
     await flushMicrotasks();
 
     assert.equal(cleanups.count, 1, "the late return's setup is released once");
@@ -4702,19 +4702,8 @@ describe("completeStreamSetup - the walk over the real setup", () => {
 
     return {
 
-      acquireCaptureStream: async (): Promise<CaptureStream> => {
-
-        // The capture confirms its stop once it is destroyed, as the extension does, so a setup that retires it unwinds at once rather than at the stop's ceiling.
-        const stopped = Promise.withResolvers<undefined>();
-        const stream = Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-          { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
-            startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: stopped.promise,
-            videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
-
-        stream.once("close", () => { stopped.resolve(undefined); });
-
-        return stream;
-      },
+      // The capture confirms its stop once it is destroyed, as the extension does, so a setup that retires it unwinds at once rather than at the stop's ceiling.
+      acquireCaptureStream: async (): Promise<CaptureStream> => makeCaptureStreamDouble(),
       awaitCaptureVerdict: async (error: unknown): Promise<null> => {
 
         verdicts.push(error);
