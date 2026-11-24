@@ -1,16 +1,26 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * subtab.ts: The Channels tab's subtab bar: the switch its buttons and an address naming a Channels subtab run.
+ * subtab.ts: The Channels tab's subtab bar: the switch its buttons, its arrow keys and an address naming a Channels subtab run.
  */
+import type { SubtabBar, SubtabSwitch } from "../kit/subtabs.ts";
+import { createSubtabSwitch, stepTabBar } from "../kit/subtabs.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CHANNELS_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { SubtabSwitch } from "../kit/subtabs.ts";
 import { attributeOf } from "../kit/dom.ts";
-import { createSubtabSwitch } from "../kit/subtabs.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { registerSubtabSwitch } from "../tabs/tabs.ts";
 import { subtabAddressOf } from "../tabs/address.ts";
+
+// The bar, which its switch and its arrow keys read.
+const channelsSubtabBar: SubtabBar = {
+
+  addressOf: (subtab) => subtabAddressOf(CHANNELS_SUBTAB_GROUP, subtab),
+  attribute: CHANNELS_SUBTAB_GROUP.attribute,
+  buttonAttribute: "data-channels-subtab",
+  buttonSelector: ".channels-subtab-btn",
+  storageKey: CHANNELS_SUBTAB_GROUP.storageKey
+};
 
 // The bar's switch, once the bar has started.
 let channelsSubtabSwitch: Nullable<SubtabSwitch> = null;
@@ -32,17 +42,16 @@ export function switchChannelsSubtab(subtab: string, updateUrl?: boolean): void 
 }
 
 /**
- * Starts the Channels subtab bar: its switch, the action its buttons run and the switch the tabs run for an address naming a Channels subtab.
+ * Starts the Channels subtab bar: its switch, the actions its buttons and its arrow keys run and the switch the tabs run for an address naming a Channels
+ * subtab.
  */
 export function startChannelsSubtab(): void {
 
-  channelsSubtabSwitch = createSubtabSwitch({
+  channelsSubtabSwitch = createSubtabSwitch(channelsSubtabBar);
 
-    attribute: CHANNELS_SUBTAB_GROUP.attribute,
-    btnSelector: ".channels-subtab-btn",
-    dataAttr: "data-channels-subtab",
-    hashFn: (subtab) => subtabAddressOf(CHANNELS_SUBTAB_GROUP, subtab),
-    storageKey: CHANNELS_SUBTAB_GROUP.storageKey
+  registerAction(ACTIONS.moveChannelsSubtab, (_target, event) => {
+
+    stepTabBar(channelsSubtabBar, event, switchChannelsSubtab);
   });
 
   registerAction(ACTIONS.switchChannelsSubtab, (target) => {

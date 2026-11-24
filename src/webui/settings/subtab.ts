@@ -1,16 +1,26 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * subtab.ts: The Configuration tab's subtab bar: the switch its buttons and an address naming a Configuration subtab run.
+ * subtab.ts: The Configuration tab's subtab bar: the switch its buttons, its arrow keys and an address naming a Configuration subtab run.
  */
+import type { SubtabBar, SubtabSwitch } from "../kit/subtabs.ts";
+import { createSubtabSwitch, stepTabBar } from "../kit/subtabs.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { CONFIG_SUBTAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { SubtabSwitch } from "../kit/subtabs.ts";
 import { attributeOf } from "../kit/dom.ts";
-import { createSubtabSwitch } from "../kit/subtabs.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { registerSubtabSwitch } from "../tabs/tabs.ts";
 import { subtabAddressOf } from "../tabs/address.ts";
+
+// The bar, which its switch and its arrow keys read.
+const configSubtabBar: SubtabBar = {
+
+  addressOf: (subtab) => subtabAddressOf(CONFIG_SUBTAB_GROUP, subtab),
+  attribute: CONFIG_SUBTAB_GROUP.attribute,
+  buttonAttribute: "data-subtab",
+  buttonSelector: ".subtab-btn",
+  storageKey: CONFIG_SUBTAB_GROUP.storageKey
+};
 
 // The bar's switch, once the bar has started.
 let configSubtabSwitch: Nullable<SubtabSwitch> = null;
@@ -32,17 +42,16 @@ export function switchConfigSubtab(subtab: string, updateUrl?: boolean): void {
 }
 
 /**
- * Starts the Configuration subtab bar: its switch, the action its buttons run and the switch the tabs run for an address naming a Configuration subtab.
+ * Starts the Configuration subtab bar: its switch, the actions its buttons and its arrow keys run and the switch the tabs run for an address naming a
+ * Configuration subtab.
  */
 export function startConfigSubtab(): void {
 
-  configSubtabSwitch = createSubtabSwitch({
+  configSubtabSwitch = createSubtabSwitch(configSubtabBar);
 
-    attribute: CONFIG_SUBTAB_GROUP.attribute,
-    btnSelector: ".subtab-btn",
-    dataAttr: "data-subtab",
-    hashFn: (subtab) => subtabAddressOf(CONFIG_SUBTAB_GROUP, subtab),
-    storageKey: CONFIG_SUBTAB_GROUP.storageKey
+  registerAction(ACTIONS.moveConfigSubtab, (_target, event) => {
+
+    stepTabBar(configSubtabBar, event, switchConfigSubtab);
   });
 
   registerAction(ACTIONS.switchConfigSubtab, (target) => {

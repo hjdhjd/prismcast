@@ -990,9 +990,9 @@ export function generateChannelsTabContent(): string {
   return [
 
     // Channels subtab bar. Uses scoped CSS classes to avoid collision with Configuration tab subtabs. Each button renders unselected, because the root element
-    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press reaches the bar's switch
-    // through the action dispatcher.
-    "<div class=\"channels-subtab-bar\" role=\"tablist\">",
+    // carries the selection, the stylesheet marks the selected button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right
+    // arrows reach the bar's switch through the action dispatcher.
+    "<div class=\"channels-subtab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveChannelsSubtab + "\">",
     ...CHANNELS_SUBTABS.map((tab) => "<button type=\"button\" class=\"channels-subtab-btn\" data-channels-subtab=\"" + tab.id +
       "\" role=\"tab\" aria-selected=\"false\" data-click-action=\"" + ACTIONS.switchChannelsSubtab + "\">" + tab.label + "</button>"),
     "</div>",
@@ -1088,8 +1088,9 @@ export function generateConfigContent(): string {
   }
 
   // Subtab bar: Settings tabs plus Backup. Each button renders unselected, because the root element carries the selection, the stylesheet marks the selected
-  // button from it, and the subtab switcher sets aria-selected. A press reaches the bar's switch through the action dispatcher.
-  lines.push("<div class=\"subtab-bar\" role=\"tablist\">");
+  // button from it, and the subtab switcher sets aria-selected. A press and the bar's Left and Right arrows reach the bar's switch through the action
+  // dispatcher.
+  lines.push("<div class=\"subtab-bar\" role=\"tablist\" data-keydown-action=\"" + ACTIONS.moveConfigSubtab + "\">");
 
   for(const tab of CONFIG_SUBTABS) {
 

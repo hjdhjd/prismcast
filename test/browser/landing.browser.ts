@@ -148,7 +148,7 @@ describe("the landing page in Chrome", () => {
     }
   });
 
-  test("every subtab opens by click and by address", async () => {
+  test("every subtab opens by click, by the Left and Right arrows with the focus on the subtab reached, and by address", async () => {
 
     await using row = await openRow(chrome());
 
@@ -164,6 +164,40 @@ describe("the landing page in Chrome", () => {
         // eslint-disable-next-line no-await-in-loop -- The subtab is read once its click has landed.
         await assertOpen(row, group, id, "by click");
       }
+
+      // The arrows step from the first subtab through every subtab and back to it, each way, wrapping at the ends.
+      const [ first = "", second = "" ] = group.ids;
+      const count = group.ids.length;
+
+      // eslint-disable-next-line no-await-in-loop -- The arrows start from the group's first subtab once its clicks have landed.
+      await row.page.click(group.button(first));
+
+      for(const [ key, at ] of [ [ "ArrowRight", (step: number): number => step % count ], [ "ArrowLeft", (step: number): number => (count - step) % count ] ] as const) {
+
+        for(let step = 1; step <= count; step++) {
+
+          const id = group.ids[at(step)] ?? "";
+
+          // eslint-disable-next-line no-await-in-loop -- Each key moves from the subtab the key before it reached.
+          await row.page.keyboard.press(key);
+
+          // eslint-disable-next-line no-await-in-loop -- The subtab is read once its key has landed.
+          assert.deepEqual(await readGroup(row, group), { focused: id, panels: [group.panel(id)], selected: id },
+            id + " opens by " + key + " with the focus on it");
+        }
+      }
+
+      /* Tab gives a subtab's button the focus without a switch, so a step starts from the subtab the root element selects and never from the focused button:
+       * with the first subtab selected and the focus on the last, Right reaches the second.
+       */
+      // eslint-disable-next-line no-await-in-loop -- The focus moves once the arrows above have landed.
+      await row.page.focus(group.button(group.ids.at(-1) ?? ""));
+      // eslint-disable-next-line no-await-in-loop -- The key moves once the focus has.
+      await row.page.keyboard.press("ArrowRight");
+
+      // eslint-disable-next-line no-await-in-loop -- The subtab is read once its key has landed.
+      assert.deepEqual(await readGroup(row, group), { focused: second, panels: [group.panel(second)], selected: second },
+        "Right steps from the selected subtab");
 
       // An address naming the subtab outranks the choice the clicks saved, so each load opens the subtab it names.
       for(const id of group.ids) {

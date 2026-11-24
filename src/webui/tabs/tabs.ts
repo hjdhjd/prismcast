@@ -3,15 +3,16 @@
  * tabs.ts: The landing page's main tab bar: the switch its buttons, its arrow keys and the address run, the address it writes, the tab it announces, and the row
  * step that locates the Services tab row an address names.
  */
+import type { SubtabSwitch, TabBar } from "../kit/subtabs.ts";
 import { addressOf, parseAddress } from "./address.ts";
 import { ACTIONS } from "../../routes/clientActions.shared.ts";
 import { MAIN_TAB_GROUP } from "../../routes/root/tabGroups.shared.ts";
 import type { Nullable } from "../../types/common.shared.ts";
-import type { SubtabSwitch } from "../kit/subtabs.ts";
 import { TAB_ACTIVATED } from "../kit/tabActivated.ts";
 import { attributeOf } from "../kit/dom.ts";
 import { registerAction } from "../kit/actionRegistry.ts";
 import { safeStorageSet } from "../kit/storage.ts";
+import { stepTabBar } from "../kit/subtabs.ts";
 
 /* The main tab's selection is the root element's attribute, which the entry's tab selection records before the first paint and each switch here records after,
  * so the stylesheet shows the selected panel from the first frame and nothing resolves the selection again. A switch marks the buttons for assistive technology
@@ -46,6 +47,14 @@ export interface MainTabSwitchOptions {
   // Whether the switch writes the address, as it does when absent; a switch the address itself caused writes none.
   readonly updateUrl?: boolean;
 }
+
+// The main tab bar, which its switch marks and its arrow keys step.
+const MAIN_TAB_BAR: TabBar = {
+
+  attribute: MAIN_TAB_GROUP.attribute,
+  buttonAttribute: "data-category",
+  buttonSelector: ".tab-btn"
+};
 
 // Each subtab bar's switch, by the main tab the bar stands under, as each bar's feature registers it.
 const subtabSwitches = new Map<string, SubtabSwitch>();
@@ -119,9 +128,9 @@ export function switchMainTab(tab: string, { updateUrl = true }: MainTabSwitchOp
 
   document.documentElement.setAttribute(MAIN_TAB_GROUP.attribute, tab);
 
-  for(const button of document.querySelectorAll(".tab-btn")) {
+  for(const button of document.querySelectorAll(MAIN_TAB_BAR.buttonSelector)) {
 
-    const selected = attributeOf(button, "data-category") === tab;
+    const selected = attributeOf(button, MAIN_TAB_BAR.buttonAttribute) === tab;
 
     button.setAttribute("aria-selected", selected ? "true" : "false");
     button.setAttribute("tabindex", selected ? "0" : "-1");
@@ -139,32 +148,6 @@ export function switchMainTab(tab: string, { updateUrl = true }: MainTabSwitchOp
   }
 
   document.dispatchEvent(new CustomEvent<TabActivated>(TAB_ACTIVATED, { detail: { category: tab } }));
-}
-
-/**
- * Steps the main tab bar one tab for the Left or Right arrow, wrapping at either end, from the tab the root element selects, and moves the focus to the tab it
- * reaches. Any other key is left to the page.
- * @param event - The key's event.
- */
-function moveMainTab(event: Event): void {
-
-  if(!(event instanceof KeyboardEvent) || ![ "ArrowLeft", "ArrowRight" ].includes(event.key)) {
-
-    return;
-  }
-
-  const buttons = Array.from(document.querySelectorAll<HTMLElement>(".tab-btn"));
-  const selected = attributeOf(document.documentElement, MAIN_TAB_GROUP.attribute);
-  const index = buttons.findIndex((button) => attributeOf(button, "data-category") === selected);
-  const reached = buttons[(index + ((event.key === "ArrowRight") ? 1 : -1) + buttons.length) % buttons.length];
-
-  if(!reached) {
-
-    return;
-  }
-
-  reached.focus();
-  switchMainTab(attributeOf(reached, "data-category"));
 }
 
 /**
@@ -199,7 +182,7 @@ export function startTabs(signal: AbortSignal): void {
 
   registerAction(ACTIONS.moveMainTab, (_target, event) => {
 
-    moveMainTab(event);
+    stepTabBar(MAIN_TAB_BAR, event, switchMainTab);
   });
 
   registerAction(ACTIONS.switchMainTab, (target) => {

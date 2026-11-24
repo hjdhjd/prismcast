@@ -76,6 +76,8 @@ export const ACTIONS = {
   keepCurrentSetup: "keep-current-setup",
   keepEditingChannel: "keep-editing-channel",
   logLevelChange: "log-level-change",
+  moveChannelsSubtab: "move-channels-subtab",
+  moveConfigSubtab: "move-config-subtab",
   moveEditorTab: "move-editor-tab",
   moveMainTab: "move-main-tab",
   openBrowseModal: "open-browse-modal",
